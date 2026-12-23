@@ -1,0 +1,1612 @@
+namespace stla
+
+// Translated from tla2tex/FormatComments.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// CLASS FormatComments                                                     *
+//                                                                          *
+// A that provides the following methods having to do with the formating    *
+// of comments:                                                             *
+//                                                                          *
+// WriteComment(writer, vec, commentType, indentOrWidth, tlaMode)           *
+//    Writes the comment, which is represented as a vector vec of the       *
+//    strings that form the lines of the comment.  The tlaMode argument     *
+//    determines if the comments are to be formatted (true), or treated     *
+//    as raw LaTeX input (false).                                           *
+//                                                                          *
+// Initialize                                                               *
+//    Initializes the tables used by the methods.                           *
+//                                                                          *
+// IsWord(str)                                                              *
+//    True iff str is in the list of common English words.                  *
+//                                                                          *
+// isAmbiguous(str)                                                         *
+//    True iff str is a built-in symbol that can also appear as             *
+//    ordinary punctuation.                                                 *
+//                                                                          *
+// isRepeatChar(ch)                                                         *
+//    True iff ch is a character like "~", a sequence of which is           *
+//    treated as a single token.                                            *
+//                                                                          *
+// getRepeatCharMin(ch)                                                     *
+//    If ch is a repeat character, then this is the minimum number of       *
+//    ch characters regarded as a single repeated-sequence token.           *
+//                                                                          *
+// ------------------------------------------------------------------------ *
+//                                                                          *
+// THINGS POSSIBLY TO CLEAN UP:                                             *
+//                                                                          *
+// - If "foo" and "bar" are determined not to be TLA tokens, then           *
+//   "foo (+) bar" has more space around the (+) than if they were          *
+//   TLA tokens.  Should this be fixed?                                     *
+//                                                                          *
+// - Various built-in symbols should produce different output when          *
+//   used in a comment.  What they should produce depends on the            *
+//   context.  For example,                                                 *
+//                                                                          *
+//   * ELSE, LET, and IN  shouldn't have extra space around them            *
+//     if they're not part of a TLA expression.  In fact, it might          *
+//     be better to type them in Roman, since they could be part            *
+//     of a title.                                                          *
+//                                                                          *
+//   * IN should probably have extra space after it in a TLA expression     *
+//     only if it begins the line.                                          *
+//                                                                          *
+//   At the moment, this doesn't seem worth bothering with.                 *
+//                                                                          *
+// - The program does a pretty hackish job of formatting shaped             *
+//   paragraphs, essentially just starting a new paragraph when it          *
+//   thinks the text should start on a new line.  Should we try to do       *
+//   some clever alignment, using tabular environments?                     *
+//                                                                          *
+// - It currently typesets most all-uppercase words like symbols,           *
+//   in italics.  Should this be changed so an all upper-case English       *
+//   word is typeset in Roman or small caps.  (The latter would             *
+//   work reasonably well if the user types "WOMEN IN LOVE", and            *
+//   the "IN" is typeset as a TLA built-in symbol.                          *
+// class tla2tex.FormatComments
+@derive(Copy, Eq) pub struct FormatComments { pub r: u32 }
+pub const FormatComments.null: FormatComments = FormatComments { r: 0 }
+@inline(always) pub fn FormatComments.nn(this: FormatComments) -> FormatComments fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn FormatComments.keep(this: FormatComments, at: u32, vm: VM) -> FormatComments { vm.st(at, this.r); this }
+@inline(always) pub fn FormatComments.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_FormatComments }
+@inline(always) pub fn FormatComments.cast(o: u32, vm: VM) -> FormatComments fails { Ex } { if o != 0 && !FormatComments.is(o, vm) { fail badCast(o, C_FormatComments, vm) }; FormatComments { r: o } }
+@inline(always) pub fn FormatComments.nullString_(vm: VM) -> Str { Str { r: vm.getL(1342, 0) } }
+@inline(always) pub fn FormatComments.nullString_set(v: Str, vm: VM) { vm.putL(1342, 0, v.r) }
+@inline(always) pub fn FormatComments.wordHashTable_(vm: VM) -> Hashtable { Hashtable { r: vm.getL(1343, 0) } }
+@inline(always) pub fn FormatComments.wordHashTable_set(v: Hashtable, vm: VM) { vm.putL(1343, 0, v.r) }
+@inline(always) pub fn FormatComments.ambiguousHashTable_(vm: VM) -> Hashtable { Hashtable { r: vm.getL(1344, 0) } }
+@inline(always) pub fn FormatComments.ambiguousHashTable_set(v: Hashtable, vm: VM) { vm.putL(1344, 0, v.r) }
+@inline(always) pub fn FormatComments.repeatCharHashTable_(vm: VM) -> Hashtable { Hashtable { r: vm.getL(1345, 0) } }
+@inline(always) pub fn FormatComments.repeatCharHashTable_set(v: Hashtable, vm: VM) { vm.putL(1345, 0, v.r) }
+@inline(always) pub fn FormatComments.alignTokenHashTable_(vm: VM) -> Hashtable { Hashtable { r: vm.getL(1346, 0) } }
+@inline(always) pub fn FormatComments.alignTokenHashTable_set(v: Hashtable, vm: VM) { vm.putL(1346, 0, v.r) }
+pub const FormatComments.ONE_LINE: i32 = 1
+pub const FormatComments.ZERO_WIDTH: i32 = 2
+pub const FormatComments.PAR: i32 = 3
+pub const FormatComments.RIGHT_MULTI: i32 = 4
+
+pub fn FormatComments.init(this: FormatComments) {
+    return ()
+}
+pub fn FormatComments.new(vm: VM, mut th: Th) -> FormatComments needs { Os } fails { Ex } {
+    let this = FormatComments { r: alloc(C_FormatComments, 1, vm, mut th)? }
+    this.init()
+    return this
+}
+
+pub fn FormatComments.WriteComment(writer: OutputFileWriter, vec: Vector_java, commentType: i32, indentOrWidth: f32, tlaMode: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // Tokenize the comment.                                              *
+    let tokens: Arr = Arr.null.keep(sf, vm)
+    if tlaMode {
+        tokens = TokenizeComment.Tokenize(vec, TokenizeComment.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    } else {
+        tokens = TokenizeComment.TeXTokenize(vec, TokenizeComment.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    }
+    if tokens.r == 0 {
+        th.sp = sf; return ()
+    }
+    // Return if called with a null comment (one having no lines).      *
+    // This can happen if the input contains a (*******) not followed   *
+    // by any aligned comment lines, in which case the (*****) becomes  *
+    // a BEGIN_MULTI token with no following MULTI or NULL token.       *
+    CToken.FindPfStepCTokens(tokens, CToken.on(vm, mut th)?, mut th)?
+    // INSERT here code to create PFLEVELNUM tokens in the array `tokens'
+    // Debug.print2DArray(tokens, "comtok");
+    // Try to determine which of the tokens should be formated as         *
+    // symbols.                                                           *
+    if tlaMode {
+        FormatComments.adjustIsTLA(tokens, vm, mut th)?
+    }
+    // Write out the comment.                                             *
+    FormatComments.InnerWriteComment(writer, tokens, commentType, indentOrWidth, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// Writes the comment to the writer.                                    *
+//                                                                      *
+//    vec: A vector of the strings that form the lines of the           *
+//         comment.                                                     *
+//                                                                      *
+//    commentType: The type of comment.                                 *
+//                                                                      *
+//    indentOrWidth: For a multi-line comment, either the               *
+//      amount it is to be indented, or its width, depending            *
+//      on the commentType.                                             *
+//                                                                      *
+//                                                                      *
+// The possible commentTypes, and the meaning of the indentOrWidth      *
+// argument for them, is as follows:                                    *
+//                                                                      *
+//   ONE_LINE                                                           *
+//     A one-line comment typeset in LR mode.  The other arguments      *
+//     are ignored.  For this commentType, the com argument must have   *
+//     at most one line.                                                *
+//                                                                      *
+//   ZERO_WIDTH                                                         *
+//     Like ONE-LINE, except it is typeset as a zero-width box.         *
+//                                                                      *
+//   PAR                                                                *
+//     A multi-line comment typeset in paragraph mode as a              *
+//     sequence of paragraphs indented indentOrWidth points             *
+//     from the left margin using the LaTeXCommentPar                   *
+//     environment.  However, if indentOrWidth < -1,                    *
+//     then the indentation is determined by the minimum                *
+//     number of spaces at the beginning of lines.                      *
+//                                                                      *
+//   RIGHT_MULTI                                                        *
+//     A multi-line comment typeset as a zero-depth box                 *
+//     of width indentOrWidth points, using the                         *
+//     LaTeXRightMultiLineComment environment.                          *
+//                                                                      *
+// The tlaMode argument is true iff this is called for the tlatex.TLA   *
+// program; it is false if called for the tlatex.TeX program.           *
+//                                                                      *
+// This will start writing on a new line, so the caller must be careful *
+// to end the previous output line with a "%" if necessary to avoid     *
+// adding an unwanted space in the TeX output.                          *
+// ------------------------ THE HASH TABLES ------------------------------
+pub fn FormatComments.Initialize(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    FormatComments.ReadWordFile(vm, mut th)?
+    FormatComments.InitializeAmbiguousHashtable(vm, mut th)?
+    FormatComments.InitializeRepeatCharHashtable(vm, mut th)?
+    FormatComments.InitializeAlignTokenHashtable(vm, mut th)?
+    return ()
+}
+
+// Initializes the hash tables.                                         *
+// Often, we want a hashtable that just keeps a bunch of keys, without  *
+// associating a value to the key.  But a Java hashtable entry needs a  *
+// value, which must be an object.  A string is an object, so a simple  *
+// null value is the empty string "".  However, if we just use "" as    *
+// the value, then Java creates a new object each time.  By using       *
+// nullString, there's just one object and lots of pointers to it.      *
+// ---------------------- THE word HASH TABLE -------------------------
+/// A hashtable of all common English words.                             *
+pub fn FormatComments.IsWord(str: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return 0 != Hashtable.get_v(FormatComments.wordHashTable_(vm), Object { r: str.r }, vm, mut th)?.r
+}
+
+// Returns true iff str is a common English word.                     *
+pub fn FormatComments.ReadWordFile(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(7, vm)?
+    let wordFileReader: ResourceFileReader = ResourceFileReader.new(Parameters.WordFile_(Parameters.on(vm, mut th)?), vm, mut th)?.keep(sf, vm)
+    let word: Str = ResourceFileReader.getLine(wordFileReader.nn()?, vm, mut th)?.keep(sf + 1, vm)
+    while word.r != 0 {
+        let _ = Hashtable.put_v(FormatComments.wordHashTable_(vm), Object { r: word.r }, Object { r: FormatComments.nullString_(vm).r }, vm, mut th)?
+        let _ = Hashtable.put_v(FormatComments.wordHashTable_(vm), Object { r: cat2(Str.toUpperCase(Str.substring_int_int(word.nn()?, 0, 1, vm, mut th)?.keep(sf + 2, vm).nn()?, vm, mut th)?.keep(sf + 4, vm), Str.substring_int(word.nn()?, 1, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.r }.keep(sf + 6, vm), Object { r: ({ let _ = Str.on(vm, mut th)?; Str.new(vm, mut th)? }).r }.keep(sf + 5, vm), vm, mut th)?
+        word = ResourceFileReader.getLine(wordFileReader.nn()?, vm, mut th)?.keep(sf + 1, vm)
+    }
+    ResourceFileReader.close(wordFileReader.nn()?, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// Reads in the WordFile and puts its contents in wordHashTable.        *
+// -------------------- THE ambiguous HASH TABLE ----------------------
+/// A hashtable of all built-in symbols that can appear as ordinary      *
+/// punctuation.  The entry for a symbol is the TeX string that          *
+/// produces it.  (That string need work only outside math mode.)        *
+pub fn FormatComments.isAmbiguous(str: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return 0 != Hashtable.get_v(FormatComments.ambiguousHashTable_(vm), Object { r: str.r }, vm, mut th)?.r
+}
+
+// Returns true iff str is a built-in symbol that can also appear as    *
+// ordinary punctuation.                                                *
+pub fn FormatComments.getAmbiguous(str: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    return Str.cast(Hashtable.get_v(FormatComments.ambiguousHashTable_(vm), Object { r: str.r }, vm, mut th)?.r, vm)?
+}
+
+// Returns the true non-TLA TeX string for an ambiguous symbol.         *
+pub fn FormatComments.add(tla: Str, tex: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let _ = Hashtable.put_v(FormatComments.ambiguousHashTable_(vm), Object { r: tla.r }, Object { r: tex.r }, vm, mut th)?
+    return ()
+}
+
+// Adds an entry to the ambiguousHashTable.                             *
+pub fn FormatComments.InitializeAmbiguousHashtable(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    FormatComments.add(S__b696, S__589d, vm, mut th)?
+    FormatComments.add(S__b8ab, S__b8ab, vm, mut th)?
+    FormatComments.add(S__3db8, S__3db8, vm, mut th)?
+    FormatComments.add(S__56e2, S__56e2, vm, mut th)?
+    FormatComments.add(S__7a27, S__7a27, vm, mut th)?
+    FormatComments.add(S__df4d, S_ensuremath_sim, vm, mut th)?
+    FormatComments.add(S__1a73, S_mbox__d98b, vm, mut th)?
+    FormatComments.add(S__cfc0, S__cfc0, vm, mut th)?
+    FormatComments.add(S__9351, S__9351, vm, mut th)?
+    FormatComments.add(S__f519, S__f519, vm, mut th)?
+    FormatComments.add(S__0c2f, S__0c2f, vm, mut th)?
+    FormatComments.add(S__7c3c, S__1e43, vm, mut th)?
+    FormatComments.add(S__a195, S__439d, vm, mut th)?
+    FormatComments.add(S__d891, S__d891, vm, mut th)?
+    FormatComments.add(S__8e73, S_dots, vm, mut th)?
+    FormatComments.add(S__3fcd, S__6c60, vm, mut th)?
+    FormatComments.add(S__efa6, S__7ea4, vm, mut th)?
+    FormatComments.add(S__f4de, S__ba86, vm, mut th)?
+    FormatComments.add(S__de04, S__9517, vm, mut th)?
+    FormatComments.add(S__a4d5, S__0983, vm, mut th)?
+    FormatComments.add(S__3188, S__3188, vm, mut th)?
+    FormatComments.add(S__6526, S__6526, vm, mut th)?
+    FormatComments.add(S__6df7, S__6df7, vm, mut th)?
+    FormatComments.add(S__8dde, S__8dde, vm, mut th)?
+    FormatComments.add(S__f80c, S__f80c, vm, mut th)?
+    return ()
+}
+
+// Initializes the hash-table of ambiguous built-in symbols.            *
+// -------------------- THE repeatChar HASH TABLE ---------------------
+/// A hashtable of all characters that can be repeated to make some      *
+/// sort of "dash", for example writing "==========".  We should define  *
+/// a new object type for the entries.  However, to avoid the hassle,    *
+/// we just let the entry be a Symbol object, where the fields have the  *
+/// following meaning.                                                   *
+///                                                                      *
+///     TeXString  : A command \foo such that \foo{n} produces           *
+///                  the output for a string of n of the characters.     *
+///                  It equals "" if the TeXified characters themselves  *
+///                  should be used.                                     *
+///                                                                      *
+///     symbolType : The minimum number of characters needed             *
+///                  to qualify as a REP_CHAR CToken.                    *
+pub fn FormatComments.isRepeatChar(ch: u16, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    return leave(0 != Hashtable.get_v(FormatComments.repeatCharHashTable_(vm), Object { r: cat2(S__00000, Str.valueOf_char(ch, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?.r, sf, mut th)
+}
+
+// Returns true iff ch is a repeatable char.                            *
+pub fn FormatComments.getRepeatCharCommand(ch: u16, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    return leave(Symbol.cast(Hashtable.get_v(FormatComments.repeatCharHashTable_(vm), Object { r: cat2(S__00000, Str.valueOf_char(ch, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?.r, vm)?.nn()?.TeXString_(vm), sf, mut th)
+}
+
+// Returns the command \foo such that \foo{n} produces the output for   *
+// a string of n ch characters, or "" if Misc.TeXify(the string of n    *
+// ch's) should be output.                                              *
+pub fn FormatComments.getRepeatCharMin(ch: u16, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    return leave(Symbol.cast(Hashtable.get_v(FormatComments.repeatCharHashTable_(vm), Object { r: cat2(S__00000, Str.valueOf_char(ch, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?.r, vm)?.nn()?.symbolType_(vm), sf, mut th)
+}
+
+// Returns the minimum number of ch characters that constitutes a       *
+// REPEATED_CHAR CToken.                                                *
+pub fn FormatComments.addRepeatChar(ch: u16, tex: Str, min: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let _ = Hashtable.put_v(FormatComments.repeatCharHashTable_(vm), Object { r: cat2(S__00000, Str.valueOf_char(ch, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.r }.keep(sf + 2, vm), Object { r: Symbol.new_Str_Str_int_int(S__00000, tex, min, 0, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// Adds an entry to the RepeatCharHashTable.                             *
+pub fn FormatComments.InitializeRepeatCharHashtable(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    FormatComments.addRepeatChar('-', S_cdash, 3, vm, mut th)?
+    FormatComments.addRepeatChar('=', S_ceqdash, 3, vm, mut th)?
+    FormatComments.addRepeatChar('^', S__00000, 3, vm, mut th)?
+    FormatComments.addRepeatChar('#', S__00000, 3, vm, mut th)?
+    FormatComments.addRepeatChar('_', S_usdash, 2, vm, mut th)?
+    FormatComments.addRepeatChar('~', S_tdash, 2, vm, mut th)?
+    FormatComments.addRepeatChar('*', S__00000, 3, vm, mut th)?
+    FormatComments.addRepeatChar('.', S__00000, 4, vm, mut th)?
+    FormatComments.addRepeatChar('+', S__00000, 3, vm, mut th)?
+    return ()
+}
+
+// -------------------- THE alignToken HASH TABLE ---------------------
+/// A hashtable of all alignment tokens.  An alignment token t is one    *
+/// such that, if two successive lines in a comment have t in the same   *
+/// column, then those lines are considered to be aligned.  (Currently,  *
+/// that alignment just causes the lines to begin separate paragraphs.)  *
+pub fn FormatComments.isAlignToken(str: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return 0 != Hashtable.get_v(FormatComments.alignTokenHashTable_(vm), Object { r: str.r }, vm, mut th)?.r
+}
+
+// Returns true iff str is (the string representation of) an alignment  *
+// comment token.                                                       *
+pub fn FormatComments.addAlignToken(str: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let _ = Hashtable.put_v(FormatComments.alignTokenHashTable_(vm), Object { r: str.r }, Object { r: FormatComments.nullString_(vm).r }, vm, mut th)?
+    return ()
+}
+
+// Adds an entry to the alignTokenHashTable.                             *
+pub fn FormatComments.InitializeAlignTokenHashtable(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    FormatComments.addAlignToken(S__0537, vm, mut th)?
+    FormatComments.addAlignToken(S_cdot__3cfe, vm, mut th)?
+    FormatComments.addAlignToken(S__dc2c, vm, mut th)?
+    FormatComments.addAlignToken(S_equiv__ef88, vm, mut th)?
+    FormatComments.addAlignToken(S__5bde3, vm, mut th)?
+    FormatComments.addAlignToken(S__c436, vm, mut th)?
+    FormatComments.addAlignToken(S_ll__8bda, vm, mut th)?
+    FormatComments.addAlignToken(S_gg__a92e, vm, mut th)?
+    FormatComments.addAlignToken(S__dbef, vm, mut th)?
+    FormatComments.addAlignToken(S_cap__078a, vm, mut th)?
+    FormatComments.addAlignToken(S_intersect__0c99, vm, mut th)?
+    FormatComments.addAlignToken(S_cup__35e5, vm, mut th)?
+    FormatComments.addAlignToken(S_union__1302, vm, mut th)?
+    FormatComments.addAlignToken(S__55ab, vm, mut th)?
+    FormatComments.addAlignToken(S__ae37, vm, mut th)?
+    FormatComments.addAlignToken(S_land__0d9c, vm, mut th)?
+    FormatComments.addAlignToken(S_lor__de44, vm, mut th)?
+    FormatComments.addAlignToken(S_X__0519, vm, mut th)?
+    FormatComments.addAlignToken(S__cfc0, vm, mut th)?
+    FormatComments.addAlignToken(S__9351, vm, mut th)?
+    FormatComments.addAlignToken(S__f519, vm, mut th)?
+    FormatComments.addAlignToken(S__185e, vm, mut th)?
+    FormatComments.addAlignToken(S__a2de, vm, mut th)?
+    FormatComments.addAlignToken(S__5bde, vm, mut th)?
+    FormatComments.addAlignToken(S__7c3c, vm, mut th)?
+    FormatComments.addAlignToken(S__8782, vm, mut th)?
+    FormatComments.addAlignToken(S__6a2e, vm, mut th)?
+    FormatComments.addAlignToken(S__f80c, vm, mut th)?
+    FormatComments.addAlignToken(S__a33e, vm, mut th)?
+    FormatComments.addAlignToken(S__0bd5, vm, mut th)?
+    FormatComments.addAlignToken(S__88bf, vm, mut th)?
+    FormatComments.addAlignToken(S__6c37, vm, mut th)?
+    FormatComments.addAlignToken(S__cb2b1, vm, mut th)?
+    FormatComments.addAlignToken(S__56a6d, vm, mut th)?
+    FormatComments.addAlignToken(S__63a1, vm, mut th)?
+    FormatComments.addAlignToken(S__8b10, vm, mut th)?
+    FormatComments.addAlignToken(S__ecd8, vm, mut th)?
+    FormatComments.addAlignToken(S__e74e, vm, mut th)?
+    FormatComments.addAlignToken(S__67b7, vm, mut th)?
+    FormatComments.addAlignToken(S__b927, vm, mut th)?
+    FormatComments.addAlignToken(S_oplus__6b32, vm, mut th)?
+    FormatComments.addAlignToken(S_ominus__35db, vm, mut th)?
+    FormatComments.addAlignToken(S__e1df, vm, mut th)?
+    FormatComments.addAlignToken(S_odot__71ba, vm, mut th)?
+    FormatComments.addAlignToken(S__0a96, vm, mut th)?
+    FormatComments.addAlignToken(S_oslash__bd62, vm, mut th)?
+    FormatComments.addAlignToken(S_X__fa19, vm, mut th)?
+    FormatComments.addAlignToken(S_otimes__4b18, vm, mut th)?
+    FormatComments.addAlignToken(S_uplus__9c99, vm, mut th)?
+    FormatComments.addAlignToken(S_sqcap__51f2, vm, mut th)?
+    FormatComments.addAlignToken(S_sqcup__804d, vm, mut th)?
+    FormatComments.addAlignToken(S_div__f0d5, vm, mut th)?
+    FormatComments.addAlignToken(S_star__4625, vm, mut th)?
+    FormatComments.addAlignToken(S_o__3c15, vm, mut th)?
+    FormatComments.addAlignToken(S_circ__dcb5, vm, mut th)?
+    FormatComments.addAlignToken(S_bigcirc__d0d1, vm, mut th)?
+    FormatComments.addAlignToken(S_bullet__9a33, vm, mut th)?
+    FormatComments.addAlignToken(S_in__4e21, vm, mut th)?
+    FormatComments.addAlignToken(S_notin__a633, vm, mut th)?
+    FormatComments.addAlignToken(S__b337, vm, mut th)?
+    FormatComments.addAlignToken(S__a195, vm, mut th)?
+    FormatComments.addAlignToken(S__2cf3, vm, mut th)?
+    FormatComments.addAlignToken(S__1500, vm, mut th)?
+    FormatComments.addAlignToken(S__516f, vm, mut th)?
+    FormatComments.addAlignToken(S__c8c8, vm, mut th)?
+    FormatComments.addAlignToken(S__8fb7, vm, mut th)?
+    FormatComments.addAlignToken(S_prec__3a15, vm, mut th)?
+    FormatComments.addAlignToken(S_succ__4094, vm, mut th)?
+    FormatComments.addAlignToken(S_preceq__f2b5, vm, mut th)?
+    FormatComments.addAlignToken(S_succeq__55b6, vm, mut th)?
+    FormatComments.addAlignToken(S_sim__569f, vm, mut th)?
+    FormatComments.addAlignToken(S_simeq__13b4, vm, mut th)?
+    FormatComments.addAlignToken(S_approx__7e3a, vm, mut th)?
+    FormatComments.addAlignToken(S_doteq__364e, vm, mut th)?
+    FormatComments.addAlignToken(S_asymp__d349, vm, mut th)?
+    FormatComments.addAlignToken(S_sqsubset__b654, vm, mut th)?
+    FormatComments.addAlignToken(S_sqsupset__9e85, vm, mut th)?
+    FormatComments.addAlignToken(S_sqsubseteq__58db, vm, mut th)?
+    FormatComments.addAlignToken(S_sqsupseteq__f90e, vm, mut th)?
+    FormatComments.addAlignToken(S_propto__b38f, vm, mut th)?
+    FormatComments.addAlignToken(S__d891, vm, mut th)?
+    FormatComments.addAlignToken(S__79bb, vm, mut th)?
+    FormatComments.addAlignToken(S__e0a5, vm, mut th)?
+    FormatComments.addAlignToken(S__5ad0, vm, mut th)?
+    FormatComments.addAlignToken(S__66ff, vm, mut th)?
+    FormatComments.addAlignToken(S_ELSE__42b3, vm, mut th)?
+    FormatComments.addAlignToken(S_THEN__a186, vm, mut th)?
+    FormatComments.addAlignToken(S_LET__9eab, vm, mut th)?
+    FormatComments.addAlignToken(S_IN__d14b, vm, mut th)?
+    FormatComments.addAlignToken(S__f377, vm, mut th)?
+    FormatComments.addAlignToken(S__befb, vm, mut th)?
+    FormatComments.addAlignToken(S__8e73, vm, mut th)?
+    FormatComments.addAlignToken(S__3fcd, vm, mut th)?
+    FormatComments.addAlignToken(S__f9a3, vm, mut th)?
+    FormatComments.addAlignToken(S__de04, vm, mut th)?
+    FormatComments.addAlignToken(S__c092, vm, mut th)?
+    FormatComments.addAlignToken(S__32b4, vm, mut th)?
+    FormatComments.addAlignToken(S__bbcd, vm, mut th)?
+    FormatComments.addAlignToken(S_times__adb4, vm, mut th)?
+    FormatComments.addAlignToken(S_leq__a8df, vm, mut th)?
+    FormatComments.addAlignToken(S_geq__01a0, vm, mut th)?
+    FormatComments.addAlignToken(S_mod__257b, vm, mut th)?
+    FormatComments.addAlignToken(S_wr__010c, vm, mut th)?
+    FormatComments.addAlignToken(S_cong__4833, vm, mut th)?
+    FormatComments.addAlignToken(S__9643, vm, mut th)?
+    FormatComments.addAlignToken(S__8dde, vm, mut th)?
+    return ()
+}
+
+// Sets the AlignToken hash table.  The idea is to consider a built-in  *
+// symbol to be an alignment token unless it seems likely that it will  *
+// lead to spurious alignments in ordinary text.                        *
+// ---------------------- MISCELLANEOUS METHODS -------------------------
+@overflow(wrap)
+pub fn FormatComments.PossibleAlignment(com: Arr, line: i32, itemNo: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    return leave((CToken { r: Arr { r: com.at(line, vm)? }.at(itemNo, vm)? }.nn()?.column_(vm) > ((CToken { r: Arr { r: com.at(line, vm)? }.at(itemNo - 1, vm)? }.nn()?.column_(vm) + CToken.getWidth(CToken { r: Arr { r: com.at(line, vm)? }.at(itemNo - 1, vm)? }.nn()?, vm)?) + 1)) || ((((CToken { r: Arr { r: com.at(line, vm)? }.at(itemNo, vm)? }.nn()?.column_(vm) > (CToken { r: Arr { r: com.at(line, vm)? }.at(itemNo - 1, vm)? }.nn()?.column_(vm) + CToken.getWidth(CToken { r: Arr { r: com.at(line, vm)? }.at(itemNo - 1, vm)? }.nn()?, vm)?)) && (CToken { r: Arr { r: com.at(line, vm)? }.at(itemNo - 1, vm)? }.nn()?.type__(vm) == CToken.BUILTIN)) && !Str.equals(CToken { r: Arr { r: com.at(line, vm)? }.at(itemNo - 1, vm)? }.nn()?.string_(vm).keep(sf, vm).nn()?, Object { r: S__6df7.r }, vm, mut th)?) && !Str.equals(CToken { r: Arr { r: com.at(line, vm)? }.at(itemNo - 1, vm)? }.nn()?.string_(vm).keep(sf + 1, vm).nn()?, Object { r: S__3188.r }, vm, mut th)?), sf, mut th)
+}
+
+// True iff the token at com[line][item] is a candidate for an          *
+// word-alignment position.                                             *
+//                                                                      *
+//   Precondition: 0 < itemNo                                           *
+@overflow(wrap)
+pub fn FormatComments.nextCToken(com: Arr, line: i32, item: i32, vm: VM, mut th: Th) -> CToken needs { Os } fails { Ex } {
+    if ((item + 1) < Arr { r: com.at(line, vm)? }.len(vm)?) {
+        return CToken { r: Arr { r: com.at(line, vm)? }.at(item + 1, vm)? }
+    } else {
+        if (((line + 1) < com.len(vm)?) && (Arr { r: com.at(line + 1, vm)? }.len(vm)? != 0)) {
+            return CToken { r: Arr { r: com.at(line + 1, vm)? }.at(0, vm)? }
+        }
+    }
+    return CToken.nullCToken_(CToken.on(vm, mut th)?)
+}
+
+// The CToken following com[line][item].  However, if item is the last  *
+// one the line, then it equals a null Token (one with type NULL) if    *
+// the following line is blank, or the null value if this is the last   *
+// line.                                                                *
+@overflow(wrap)
+pub fn FormatComments.previousCToken(com: Arr, line: i32, item: i32, vm: VM, mut th: Th) -> CToken needs { Os } fails { Ex } {
+    if item > 0 {
+        return CToken { r: Arr { r: com.at(line, vm)? }.at(item - 1, vm)? }
+    } else {
+        if ((line > 0) && (Arr { r: com.at(line - 1, vm)? }.len(vm)? != 0)) {
+            return CToken { r: Arr { r: com.at(line - 1, vm)? }.at(Arr { r: com.at(line - 1, vm)? }.len(vm)? - 1, vm)? }
+        }
+    }
+    return CToken.nullCToken_(CToken.on(vm, mut th)?)
+}
+
+// The CToken preceding com[line][item].  However, if item is the       *
+// first one on the line, then it equals a null Token (one with type    *
+// NULL) if the previous line is blank, or the null value if this is    *
+// the first line.                                                      *
+@overflow(wrap)
+pub fn FormatComments.isPreviousAdjacent(com: Arr, line: i32, item: i32, vm: VM) -> bool fails { Ex } {
+    return (item > 0) && ((CToken { r: Arr { r: com.at(line, vm)? }.at(item - 1, vm)? }.nn()?.column_(vm) + CToken.getWidth(CToken { r: Arr { r: com.at(line, vm)? }.at(item - 1, vm)? }.nn()?, vm)?) == CToken { r: Arr { r: com.at(line, vm)? }.at(item, vm)? }.nn()?.column_(vm))
+}
+
+// True iff the token preceding the one at position (line, item) is     *
+// adjacent to the token at (line, item), with no intervening spaces.   *
+@overflow(wrap)
+pub fn FormatComments.isNextAdjacent(com: Arr, line: i32, item: i32, vm: VM) -> bool fails { Ex } {
+    return ((item + 1) < Arr { r: com.at(line, vm)? }.len(vm)?) && ((CToken { r: Arr { r: com.at(line, vm)? }.at(item, vm)? }.nn()?.column_(vm) + CToken.getWidth(CToken { r: Arr { r: com.at(line, vm)? }.at(item, vm)? }.nn()?, vm)?) == CToken { r: Arr { r: com.at(line, vm)? }.at(item + 1, vm)? }.nn()?.column_(vm))
+}
+
+// True iff the token following the one at position (line, item) is     *
+// adjacent to the token at (line, item), with no intervening spaces.   *
+// --------------------- THE adjustIsTLA METHODS ------------------------
+@overflow(wrap)
+pub fn FormatComments.adjustIsTLA(com: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let line: i32 = 0
+    let item: i32 = 0
+    let tok: CToken = CToken.null.keep(sf, vm)
+    let ptok: CToken = CToken.null.keep(sf + 1, vm)
+    let ntok: CToken = CToken.null.keep(sf + 2, vm)
+    // Check for the following special cases.                              *
+    //  - a "'" token is immediately followed by an IDENT.                 *
+    //  - a "-" token is either:                                           *
+    //     * Ends the line and is immediately preceded by an IDENT id1     *
+    //     * Is immediately preceded by an IDENT and immediately           *
+    //       followed by an IDENT that are not both TLA tokenS.            *
+    // - a "+" token immediately following "TLA".                          *
+    line = 0
+    while line < com.len(vm)? {
+        item = 0
+        while (item < Arr { r: com.at(line, vm)? }.len(vm)?) {
+            tok = CToken { r: Arr { r: com.at(line, vm)? }.at(item, vm)? }.keep(sf, vm)
+            if !tok.nn()?.isTLA_(vm) {
+                ptok = FormatComments.previousCToken(com, line, item, vm, mut th)?.keep(sf + 1, vm)
+                ntok = FormatComments.nextCToken(com, line, item, vm, mut th)?.keep(sf + 2, vm)
+                if (Str.equals(tok.nn()?.string_(vm).nn()?, Object { r: S__1a73.r }, vm, mut th)?) {
+                    if FormatComments.isNextAdjacent(com, line, item, vm)? && (ntok.nn()?.type__(vm) == CToken.IDENT) {
+                        tok.nn()?.isAmbiguous_set(false, vm)
+                        ntok.nn()?.isAmbiguous_set(false, vm)
+                        ntok.nn()?.isTLA_set(false, vm)
+                    }
+                }
+                if (Str.equals(tok.nn()?.string_(vm).nn()?, Object { r: S__cfc0.r }, vm, mut th)?) {
+                    if FormatComments.isPreviousAdjacent(com, line, item, vm)? {
+                        if (((item == (Arr { r: com.at(line, vm)? }.len(vm)? - 1)) && (ptok.nn()?.type__(vm) == CToken.IDENT)) && !ptok.nn()?.isTLA_(vm)) {
+                            tok.nn()?.isAmbiguous_set(false, vm)
+                            ptok.nn()?.isAmbiguous_set(false, vm)
+                        }
+                        if (FormatComments.isNextAdjacent(com, line, item, vm)? && (ntok.nn()?.type__(vm) == CToken.IDENT)) && (!ntok.nn()?.isTLA_(vm) || !ptok.nn()?.isTLA_(vm)) {
+                            tok.nn()?.isAmbiguous_set(false, vm)
+                            ptok.nn()?.isAmbiguous_set(false, vm)
+                            ntok.nn()?.isAmbiguous_set(false, vm)
+                        }
+                    }
+                }
+                if ((Str.equals(tok.nn()?.string_(vm).nn()?, Object { r: S__9351.r }, vm, mut th)? && FormatComments.isPreviousAdjacent(com, line, item, vm)?) && Str.equals(ptok.nn()?.string_(vm).nn()?, Object { r: S_TLA__6f92.r }, vm, mut th)?) {
+                    tok.nn()?.isAmbiguous_set(false, vm)
+                    ptok.nn()?.isAmbiguous_set(false, vm)
+                }
+            }
+            item = item + 1
+        }
+        // END while (item < ...)
+        line = line + 1
+    }
+    // END while (line < ...)
+    // Set the isTLA field true in the following cases:                    *
+    //                                                                     *
+    //  - If an IDENT immediately follows a "." (with no space),           *
+    //    set true for Ident and ".".  If the "." is also                  *
+    //    immediately preceded by a token (with no intervening space),     *
+    //    set true for that token too.                                     *
+    //                                                                     *
+    //  - If a "(" or "[" immediately follows a token (with no space),     *
+    //    set true for it and the preceding token.                         *
+    line = 0
+    while line < com.len(vm)? {
+        item = 0
+        while (item < Arr { r: com.at(line, vm)? }.len(vm)?) {
+            tok = CToken { r: Arr { r: com.at(line, vm)? }.at(item, vm)? }.keep(sf, vm)
+            if ((Str.equals(tok.nn()?.string_(vm).nn()?, Object { r: S__6df7.r }, vm, mut th)? && FormatComments.isNextAdjacent(com, line, item, vm)?) && (CToken { r: Arr { r: com.at(line, vm)? }.at(item + 1, vm)? }.nn()?.type__(vm) == CToken.IDENT)) {
+                tok.nn()?.isTLA_set(true, vm)
+                CToken { r: Arr { r: com.at(line, vm)? }.at(item + 1, vm)? }.nn()?.isTLA_set(true, vm)
+                if FormatComments.isPreviousAdjacent(com, line, item, vm)? {
+                    CToken { r: Arr { r: com.at(line, vm)? }.at(item - 1, vm)? }.nn()?.isTLA_set(true, vm)
+                }
+            } else {
+                if ((Str.equals(tok.nn()?.string_(vm).nn()?, Object { r: S__b8ab.r }, vm, mut th)? || Str.equals(tok.nn()?.string_(vm).nn()?, Object { r: S__3db8.r }, vm, mut th)?) && FormatComments.isPreviousAdjacent(com, line, item, vm)?) {
+                    tok.nn()?.isTLA_set(true, vm)
+                    CToken { r: Arr { r: com.at(line, vm)? }.at(item - 1, vm)? }.nn()?.isTLA_set(true, vm)
+                }
+            }
+            item = item + 1
+        }
+        line = line + 1
+    }
+    // END while
+    // Set the isTLA field for any ambiguous IDENT that is NOT either      *
+    //                                                                     *
+    //     (i) All lower-case or                                           *
+    //                                                                     *
+    //    (ii) All-upper case whose lower-case form is in the dictionary.  *
+    //                                                                     *
+    //   (iii) All letters with the first letter capitalized that either   *
+    //           (a) follows a ".", "(", ")", double-quote, or two or      *
+    //               more spaces, or                                       *
+    //           (b) is the first token of the line.                       *
+    line = 0
+    while line < com.len(vm)? {
+        item = 0
+        while (item < Arr { r: com.at(line, vm)? }.len(vm)?) {
+            tok = CToken { r: Arr { r: com.at(line, vm)? }.at(item, vm)? }.keep(sf, vm)
+            ptok = FormatComments.previousCToken(com, line, item, vm, mut th)?.keep(sf + 1, vm)
+            let tstr: Str = tok.nn()?.string_(vm).keep(sf + 3, vm)
+            if (((tok.nn()?.type__(vm) == CToken.IDENT) && tok.nn()?.isAmbiguous_(vm)) && !((Misc.IsLowerCase(tstr, vm, mut th)? || (Misc.IsUpperCase(tstr, vm, mut th)? && FormatComments.IsWord(Str.toLowerCase(tstr.nn()?, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?)) || (Misc.IsCapitalized(tstr, vm, mut th)? && (((((((item == 0) || Str.equals(ptok.nn()?.string_(vm).nn()?, Object { r: S__6df7.r }, vm, mut th)?) || Str.equals(ptok.nn()?.string_(vm).nn()?, Object { r: S__b8ab.r }, vm, mut th)?) || Str.equals(ptok.nn()?.string_(vm).nn()?, Object { r: S__56e2.r }, vm, mut th)?) || (ptok.nn()?.type__(vm) == CToken.RIGHT_DQUOTE)) || (ptok.nn()?.type__(vm) == CToken.LEFT_DQUOTE)) || ((ptok.nn()?.column_(vm) + CToken.getWidth(ptok.nn()?, vm)?) <= (tok.nn()?.column_(vm) - 2)))))) {
+                tok.nn()?.isTLA_set(true, vm)
+            }
+            item = item + 1
+        }
+        line = line + 1
+    }
+    // END while
+    // We now catch anomalies like "CONSTANT DECLARATIONS", to turn the    *
+    // "CONSTANT" from a BUILTIN token to an IDENT. We do this if the      *
+    // BUILTIN is an upper-case word and is adjacent to an upper-case      *
+    // IDENT.                                                              *
+    line = 0
+    while line < com.len(vm)? {
+        item = 0
+        while (item < Arr { r: com.at(line, vm)? }.len(vm)?) {
+            tok = CToken { r: Arr { r: com.at(line, vm)? }.at(item, vm)? }.keep(sf, vm)
+            if (((tok.nn()?.type__(vm) == CToken.BUILTIN) && Misc.IsUpperCase(tok.nn()?.string_(vm), vm, mut th)?) && (((((item > 0) && (CToken { r: Arr { r: com.at(line, vm)? }.at(item - 1, vm)? }.nn()?.type__(vm) == CToken.IDENT)) && !CToken { r: Arr { r: com.at(line, vm)? }.at(item - 1, vm)? }.nn()?.isTLA_(vm)) && Misc.IsUpperCase(CToken { r: Arr { r: com.at(line, vm)? }.at(item - 1, vm)? }.nn()?.string_(vm).keep(sf + 3, vm), vm, mut th)?) || (((((item + 1) < Arr { r: com.at(line, vm)? }.len(vm)?) && (CToken { r: Arr { r: com.at(line, vm)? }.at(item + 1, vm)? }.nn()?.type__(vm) == CToken.IDENT)) && !CToken { r: Arr { r: com.at(line, vm)? }.at(item + 1, vm)? }.nn()?.isTLA_(vm)) && Misc.IsUpperCase(CToken { r: Arr { r: com.at(line, vm)? }.at(item + 1, vm)? }.nn()?.string_(vm).keep(sf + 4, vm), vm, mut th)?))) {
+                tok.nn()?.type__set(CToken.IDENT, vm)
+                tok.nn()?.isTLA_set(false, vm)
+            }
+            item = item + 1
+        }
+        line = line + 1
+    }
+    // For each built-in symbol of type LEFT_PAREN whose isTLA field is    *
+    // true, set the isTLA field true of every token through the next      *
+    // matching RIGHT_PAREN, "]_", or next blank line.                     *
+    let parenLevel: i32 = 0
+    // The number of levels deep within a LEFT_PAREN token with isTLA =  *
+    // true.                                                             *
+    line = 0
+    while line < com.len(vm)? {
+        item = 0
+        if com.len(vm)? == 0 {
+            parenLevel = 0
+        }
+        while (item < Arr { r: com.at(line, vm)? }.len(vm)?) {
+            tok = CToken { r: Arr { r: com.at(line, vm)? }.at(item, vm)? }.keep(sf, vm)
+            if parenLevel > 0 {
+                tok.nn()?.isTLA_set(true, vm)
+            }
+            if ((tok.nn()?.type__(vm) == CToken.BUILTIN) && (BuiltInSymbols.GetBuiltInSymbol_Str_boolean(tok.nn()?.string_(vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn()?.symbolType_(vm) == Symbol.LEFT_PAREN)) && ((parenLevel > 0) || tok.nn()?.isTLA_(vm)) {
+                parenLevel = parenLevel + 1
+            } else {
+                if (((tok.nn()?.type__(vm) == CToken.BUILTIN) && ((BuiltInSymbols.GetBuiltInSymbol_Str_boolean(tok.nn()?.string_(vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn()?.symbolType_(vm) == Symbol.RIGHT_PAREN) || Str.equals(tok.nn()?.string_(vm).nn()?, Object { r: S__8155.r }, vm, mut th)?)) && (parenLevel > 0)) {
+                    parenLevel = parenLevel - 1
+                }
+            }
+            item = item + 1
+        }
+        line = line + 1
+    }
+    // Try to resolve ambiguous tokens based on what's next to them,       *
+    // using the following rules:                                          *
+    //                                                                     *
+    //  - Set isTLA true for an ambiguous IDENT if it is preceded by       *
+    //    an INFIX or PREFIX operator or is followed by a POSTFIX          *
+    //    operator--or if the -tlaComment option is chosen.                *
+    //                                                                     *
+    //  - Set isTLA true for an ambiguous INFIX operator if it is          *
+    //    preceded or followed by an isTLA or ambiguous token.             *
+    //                                                                     *
+    //  - Set isTLA true for an ambiguous PREFIX/POSTFIX operator          *
+    //    if it is followed/preceded by an isTLA or ambiguous token.       *
+    line = 0
+    while line < com.len(vm)? {
+        item = 0
+        while (item < Arr { r: com.at(line, vm)? }.len(vm)?) {
+            tok = CToken { r: Arr { r: com.at(line, vm)? }.at(item, vm)? }.keep(sf, vm)
+            ptok = FormatComments.previousCToken(com, line, item, vm, mut th)?.keep(sf + 1, vm)
+            ntok = FormatComments.nextCToken(com, line, item, vm, mut th)?.keep(sf + 2, vm)
+            if !tok.nn()?.isTLA_(vm) && tok.nn()?.isAmbiguous_(vm) {
+                match tok.nn()?.type__(vm) {
+                    CToken.IDENT | CToken.NUMBER => {
+                        if Parameters.TLACommentOption_(Parameters.on(vm, mut th)?) {
+                            tok.nn()?.isTLA_set(true, vm)
+                        } else {
+                            if ptok.nn()?.type__(vm) == CToken.BUILTIN {
+                                let stype: i32 = BuiltInSymbols.GetBuiltInSymbol_Str_boolean(ptok.nn()?.string_(vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn()?.symbolType_(vm)
+                                if ((stype == Symbol.INFIX) || (stype == Symbol.PREFIX)) && (ptok.nn()?.isTLA_(vm) || ptok.nn()?.isAmbiguous_(vm)) {
+                                    tok.nn()?.isTLA_set(true, vm)
+                                    ptok.nn()?.isTLA_set(true, vm)
+                                }
+                            }
+                        }
+                        if ntok.nn()?.type__(vm) == CToken.BUILTIN {
+                            let stype: i32 = BuiltInSymbols.GetBuiltInSymbol_Str_boolean(ntok.nn()?.string_(vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn()?.symbolType_(vm)
+                            if ((stype == Symbol.INFIX) || (stype == Symbol.POSTFIX)) && (ntok.nn()?.isTLA_(vm) || ntok.nn()?.isAmbiguous_(vm)) {
+                                tok.nn()?.isTLA_set(true, vm)
+                                ntok.nn()?.isTLA_set(true, vm)
+                            }
+                        }
+                    }
+                    CToken.BUILTIN => {
+                        let stype: i32 = BuiltInSymbols.GetBuiltInSymbol_Str_boolean(tok.nn()?.string_(vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn()?.symbolType_(vm)
+                        if ((stype == Symbol.PREFIX) || (stype == Symbol.INFIX)) && (ntok.nn()?.isTLA_(vm) || ntok.nn()?.isAmbiguous_(vm)) {
+                            tok.nn()?.isTLA_set(true, vm)
+                            ntok.nn()?.isTLA_set(true, vm)
+                        }
+                        if ((stype == Symbol.INFIX) || (stype == Symbol.POSTFIX)) && (ptok.nn()?.isTLA_(vm) || ptok.nn()?.isAmbiguous_(vm)) {
+                            tok.nn()?.isTLA_set(true, vm)
+                            ptok.nn()?.isTLA_set(true, vm)
+                        }
+                    }
+                    _ => {
+                        Debug.ReportBug(S_FormatComments_adjustIsTLA_ambiguous_C, vm, mut th)?
+                    }
+                }
+            }
+            item = item + 1
+        }
+        line = line + 1
+    }
+    // For each ambiguous IDENT token, set it to be a TLA token if it      *
+    // occurs anywhere in the comment as a TLA token and is not a word.    *
+    // Set thisCommentTLA to be a hash table of all TLA IDENT tokens.      *
+    let thisCommentTLA: Hashtable = Hashtable.new_int(100, vm, mut th)?.keep(sf + 3, vm)
+    line = 0
+    while line < com.len(vm)? {
+        item = 0
+        while (item < Arr { r: com.at(line, vm)? }.len(vm)?) {
+            tok = CToken { r: Arr { r: com.at(line, vm)? }.at(item, vm)? }.keep(sf, vm)
+            if (tok.nn()?.type__(vm) == CToken.IDENT) && tok.nn()?.isTLA_(vm) {
+                let _ = Hashtable.put_v(thisCommentTLA, Object { r: tok.nn()?.string_(vm).r }, Object { r: FormatComments.nullString_(vm).r }, vm, mut th)?
+            }
+            item = item + 1
+        }
+        line = line + 1
+    }
+    // Set all the ambiguous IDENTs that are in thisCommentTLA to TLA      *
+    // tokens..                                                            *
+    line = 0
+    while line < com.len(vm)? {
+        item = 0
+        while (item < Arr { r: com.at(line, vm)? }.len(vm)?) {
+            tok = CToken { r: Arr { r: com.at(line, vm)? }.at(item, vm)? }.keep(sf, vm)
+            if ((tok.nn()?.isAmbiguous_(vm) && !FormatComments.IsWord(tok.nn()?.string_(vm), vm, mut th)?) && (0 != Hashtable.get_v(thisCommentTLA, Object { r: tok.nn()?.string_(vm).r }, vm, mut th)?.r)) {
+                tok.nn()?.isTLA_set(true, vm)
+            }
+            item = item + 1
+        }
+        line = line + 1
+    }
+    // We now set the isTLA field false for any VERB and TEX token.  (The  *
+    // field can get set for these tokens by bizarre inputs, and it's      *
+    // easier to just reset them here than worry about it in the code      *
+    // above.)                                                             *
+    line = 0
+    while line < com.len(vm)? {
+        item = 0
+        while (item < Arr { r: com.at(line, vm)? }.len(vm)?) {
+            tok = CToken { r: Arr { r: com.at(line, vm)? }.at(item, vm)? }.keep(sf, vm)
+            if (tok.nn()?.type__(vm) == CToken.VERB) || (tok.nn()?.type__(vm) == CToken.TEX) {
+                tok.nn()?.isTLA_set(false, vm)
+            }
+            item = item + 1
+        }
+        line = line + 1
+    }
+    th.sp = sf; return ()
+}
+
+// Called after creating com with TokenizeComment.  That method sets    *
+// the isTLA field of tokens it determines to be TLA tokens (ones       *
+// typeset in math mode), and sets the isAmbiguous field of tokens      *
+// that might be TLA tokens.  The adjustIsTLA method decides which      *
+// ambiguous tokens should become TLA tokens.                           *
+// END public static void adjustIsTLA
+// ------------------- THE InnerWriteComment METHOD ---------------------
+@overflow(wrap)
+pub fn FormatComments.IsTLALine(tokLine: Arr, vm: VM) -> bool fails { Ex } {
+    let result: bool = true
+    let i: i32 = 0
+    while result && (i < tokLine.len(vm)?) {
+        result = CToken { r: tokLine.at(i, vm)? }.nn()?.isTLA_(vm)
+        i = i + 1
+    }
+    return result
+}
+
+// Returns true iff every token in tokLine is a TLA token.              *
+@overflow(wrap)
+pub fn FormatComments.InnerWriteComment(writer: OutputFileWriter, com: Arr, commentType: i32, indentOrWidth: f32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(10, vm)?
+    // BEGIN InnerWriteComment(...)
+    // PARAGRAPH SHAPING                                                      *
+    //                                                                        *
+    // Paragraph shaping is defined by the following rules, where the         *
+    // prevailing (left) margin is initially the left-most column occupied by *
+    // a token.  The EDGE of a line is the column of its left-most token.     *
+    //                                                                        *
+    // Two paragraphs need not have a blank line between them.  If they       *
+    // don't, then there is no vertical space between them.                   *
+    //                                                                        *
+    // If line i begins a paragraph, then it is a one-line paragraph if it    *
+    // consists entirely of TLA tokens, it is aligned in some way with the    *
+    // following line, or the following line is indented less than it is.     *
+    // Otherwise, its paragraph ends with either the first blank line, or     *
+    // the first line whose left edge is different from the left edge of the  *
+    // paragraph's SECOND line.                                               *
+    //                                                                        *
+    // The prevailing margin at the start of a paragraph is the most recent   *
+    // prevailing margin that is at or to the left of the left-most edge of   *
+    // the lines of the paragraph.  For example, if the prevailing margin     *
+    // after each paragraph iiiiii is at its left edge, then the prevailing   *
+    // margin at the start of 3333 in                                         *
+    //     1111                                                               *
+    //        2222                                                            *
+    //       3333                                                             *
+    // is the edge of 1111.                                                   *
+    //                                                                        *
+    // The prevailing margin after the paragraph is the edge of the           *
+    // paragraph's SECOND line--or its first if it only has one line.  (Hence *
+    // the new prevailing margin is always \geq the old prevailing margin.)   *
+    //                                                                        *
+    // The shape of the paragraph is determined according to these two        *
+    // cases, where d is the distance between the new and old prevailing      *
+    // left margins.                                                          *
+    //                                                                        *
+    // - Edge of line 1 = Edge of line 2:                                     *
+    //      old margin ->|    111111                                          *
+    //                        222222                                          *
+    //           new margin ->|                                               *
+    //                                                                        *
+    // d is determined by number of columns between old margin and line 1.    *
+    // A single-line paragraph is also shaped in this way.                    *
+    //                                                                        *
+    // - Edge of line 1 to left of Edge of line 2:                            *
+    //   If the edge of line 2 aligns with the beginning of a                 *
+    //   token in line 1, then this is a labeled paragraph                    *
+    //                                                                        *
+    //      old margin ->|    111 111                                         *
+    //                            222222                                      *
+    //               new margin ->|                                           *
+    //                                                                        *
+    //   where line 2 is aligned with the token, and the space to the         *
+    //   left of the label and between the label and the rest of line 1       *
+    //   is determined by the number of spaces in the input.  Otherwise,      *
+    //                                                                        *
+    //      old margin ->|    111111                                          *
+    //                            222222                                      *
+    //               new margin ->|                                           *
+    //                                                                        *
+    //   Where the indentations of line 1 and of line 2 are determined by     *
+    //   the number of columns of indentation in the input.                   *
+    //                                                                        *
+    let lineType: IntArr = IntArr.new(com.len(vm)?, vm, mut th)?.keep(sf, vm)
+    let parStart: Arr = Arr.new(com.len(vm)?, C_Str, vm, mut th)?.keep(sf + 1, vm)
+    // These arrays determine the paragraph shape of the comment.  The    *
+    // value of lineType[i] has the following meaning:                    *
+    //                                                                    *
+    //    -2 : A blank line.                                              *
+    //                                                                    *
+    //    -1 : A non-blank line that does not begin a paragraph.          *
+    //                                                                    *
+    //     0 : A non-blank line that begins an unlabeled paragraph        *
+    //                                                                    *
+    //   > 0 : A non-blank line that begins a labeled paragraph.  In this *
+    //         case, the first lineType[i] tokens of the line form        *
+    //         the paragraph's label.                                     *
+    //                                                                    *
+    // If lineType[i] = 0, then parStart[i] is the "\begin{...}" command  *
+    // that begins the paragraph.  If lineType[i] > 0, it's the command   *
+    // "\begin...{", which must then be followed by the label and the     *
+    // closing "}"                                                        *
+    //                                                                    *
+    // For a one-line comment, they are arrays of length 1 with           *
+    // lineType[0] = -1                                                   *
+    //                                                                    *
+    // Invariant :                                                        *
+    //    (lineType[i] > 0) => (lineType[i] + 1 < com[i].length)          *
+    //                                                                    *
+    // In other words, there are always more than lineType[i] tokens      *
+    // on a non-blank line.                                               *
+    // We first set oneLine[i] to be true iff line i is a one-line        *
+    // paragraph.  This is the case if either:                            *
+    //                                                                    *
+    //  1. It is a line of all TLA tokens.                                *
+    //                                                                    *
+    //  2. There is an alignment or REP_CHAR token tok in this            *
+    //     line aligned with an identical token in the next line,         *
+    //     where tok is not immediately adjacent to the tokens on         *
+    //     both sides.  Moreover, in this case, the following line is     *
+    //     also a one-line par if the line after it is outdented from     *
+    //     it.  In this case, we also mark the following line as a        *
+    //     one-line paragraph if it ends the paragraph--that is, if it    *
+    //     is followed by a blank line or ends the comment.               *
+    let oneLine: BoolArr = BoolArr.new(com.len(vm)?, vm, mut th)?.keep(sf + 2, vm)
+    let thisAligned: bool = false
+    let prevAligned: bool = false
+    // True iff this or the previous line was aligned (case 2).         *
+    let line: i32 = 0
+    while line < com.len(vm)? {
+        thisAligned = false
+        if (((line + 1) < com.len(vm)?) && (Arr { r: com.at(line + 1, vm)? }.len(vm)? != 0)) {
+            let m: i32 = 0
+            let n: i32 = 0
+            let lastn: i32 = Arr { r: com.at(line + 1, vm)? }.len(vm)?
+            while ((!thisAligned && (m < Arr { r: com.at(line, vm)? }.len(vm)?)) && (CToken { r: Arr { r: com.at(line, vm)? }.at(m, vm)? }.nn()?.column_(vm) <= CToken { r: Arr { r: com.at(line + 1, vm)? }.at(lastn - 1, vm)? }.nn()?.column_(vm))) {
+                let mtok: CToken = CToken { r: Arr { r: com.at(line, vm)? }.at(m, vm)? }.keep(sf + 3, vm)
+                if (FormatComments.isAlignToken(mtok.nn()?.string_(vm), vm, mut th)? || (mtok.nn()?.type__(vm) == CToken.REP_CHAR)) && !(FormatComments.isPreviousAdjacent(com, line, m, vm)? && FormatComments.isNextAdjacent(com, line, m, vm)?) {
+                    while ((!thisAligned && (n < lastn)) && (mtok.nn()?.column_(vm) >= CToken { r: Arr { r: com.at(line + 1, vm)? }.at(n, vm)? }.nn()?.column_(vm))) {
+                        let ntok: CToken = CToken { r: Arr { r: com.at(line + 1, vm)? }.at(n, vm)? }
+                        if (((mtok.nn()?.column_(vm) == ntok.nn()?.column_(vm)) && ({ let t1: Str = mtok.nn()?.string_(vm); let t2: Object = Object { r: ntok.nn()?.string_(vm).r }.keep(sf + 4, vm); Str.equals(t1.nn()?, t2, vm, mut th)? })) && !(FormatComments.isPreviousAdjacent(com, line + 1, n, vm)? && FormatComments.isNextAdjacent(com, line + 1, n, vm)?)) {
+                            thisAligned = true
+                        }
+                        n = n + 1
+                    }
+                }
+                m = m + 1
+            }
+        }
+        oneLine.set(line, (thisAligned || FormatComments.IsTLALine(Arr { r: com.at(line, vm)? }, vm)?) || (((prevAligned && ((line + 1) < com.len(vm)?)) && (Arr { r: com.at(line + 1, vm)? }.len(vm)? > 0)) && (CToken { r: Arr { r: com.at(line, vm)? }.at(0, vm)? }.nn()?.column_(vm) > CToken { r: Arr { r: com.at(line + 1, vm)? }.at(0, vm)? }.nn()?.column_(vm))), vm)?
+        if (thisAligned && (((line + 2) == com.len(vm)?) || (Arr { r: com.at(line + 2, vm)? }.len(vm)? == 0))) {
+            oneLine.set(line + 1, true, vm)?
+        }
+        prevAligned = thisAligned
+        line = line + 1
+    }
+    // Now we look for successive lines that begin with the same token.     *
+    // If there are n successive lines beginning with the same token that   *
+    // is not a short (fewer than 4-character) or unambiguous lower-case    *
+    // word we make the first n-1 of them one-line paragraphs.  If the      *
+    // n-th is the end of a paragraph, we make it a one-line paragraph      *
+    // too.                                                                 *
+    line = 0
+    while (line + 1) < com.len(vm)? {
+        if (Arr { r: com.at(line, vm)? }.len(vm)? != 0) {
+            let tok: CToken = CToken { r: Arr { r: com.at(line, vm)? }.at(0, vm)? }.keep(sf + 3, vm)
+            if ((((Arr { r: com.at(line + 1, vm)? }.len(vm)? != 0) && ({ let t3: Str = tok.nn()?.string_(vm); let t4: Object = Object { r: CToken { r: Arr { r: com.at(line + 1, vm)? }.at(0, vm)? }.nn()?.string_(vm).r }.keep(sf + 4, vm); Str.equals(t3.nn()?, t4, vm, mut th)? })) && (((tok.nn()?.type__(vm) != CToken.IDENT) || ((Str.length(tok.nn()?.string_(vm).nn()?, vm)? >= 4) && tok.nn()?.isAmbiguous_(vm))) || tok.nn()?.isTLA_(vm))) && (tok.nn()?.isTLA_(vm) == CToken { r: Arr { r: com.at(line + 1, vm)? }.at(0, vm)? }.nn()?.isTLA_(vm))) {
+                // We might get lucky and avoid a chance alignment      *
+                // with this condition.                                 *
+                oneLine.set(line, true, vm)?
+                if (((line + 2) == com.len(vm)?) || (Arr { r: com.at(line + 2, vm)? }.len(vm)? == 0)) {
+                    oneLine.set(line + 1, true, vm)?
+                }
+            }
+        }
+        line = line + 1
+    }
+    // Now we look for successive lines that begin with a number.  If       *
+    // there are n successive lines beginning with a number, we make the    *
+    // first n-1 of them one-line paragraphs.  If the n-th is the end of a  *
+    // paragraph, we make it a one-line paragraph too.                      *
+    line = 0
+    while (line + 1) < com.len(vm)? {
+        if ((((Arr { r: com.at(line, vm)? }.len(vm)? != 0) && (CToken { r: Arr { r: com.at(line, vm)? }.at(0, vm)? }.nn()?.type__(vm) == CToken.NUMBER)) && (Arr { r: com.at(line + 1, vm)? }.len(vm)? != 0)) && (CToken { r: Arr { r: com.at(line + 1, vm)? }.at(0, vm)? }.nn()?.type__(vm) == CToken.NUMBER)) {
+            oneLine.set(line, true, vm)?
+            if (((line + 2) == com.len(vm)?) || (Arr { r: com.at(line + 2, vm)? }.len(vm)? == 0)) {
+                oneLine.set(line + 1, true, vm)?
+            }
+        }
+        line = line + 1
+    }
+    // We next look for alignments of arbitrary words that suggest some     *
+    // sort of table--for example                                           *
+    //                                                                      *
+    //      foo:    XXX                                                     *
+    //      grunch: XXX                                                     *
+    //      a:      XXX                                                     *
+    //                                                                      *
+    // We regard this as an alignment if there are at least three           *
+    // successive aligned lines, the aligned tokens have the same item      *
+    // number, which is betweem 1 and 5, and each token has either two or   *
+    // more spaces to its left, or one space and a built-in token to its    *
+    // left that is not "." or ",".  (This should make chance alignments    *
+    // unlikely.)                                                           *
+    //                                                                      *
+    // Note that this would be a fine opportunity to use tabular            *
+    // alignment, but we won't do that unless it seems worth doing.         *
+    // Instead, we just mark the first n-1 as single-paragraph lines, and   *
+    // the n-th as well if it ends a paragraph.                             *
+    //                                                                      *
+    // Note: requiring that the aligned tokens all have the same item       *
+    // number may be too strong.  However, I think I've reached the point   *
+    // of diminishing returns in this kind of tinkering.  If we want to do  *
+    // better, we need to re-design the whole paragraph shaping algorithm.  *
+    line = 0
+    while line < com.len(vm)? {
+        let itemNo: i32 = 1
+        let maxUnalignedLine: i32 = line + 1
+        while ((itemNo <= 5) && (itemNo < Arr { r: com.at(line, vm)? }.len(vm)?)) {
+            if FormatComments.PossibleAlignment(com, line, itemNo, vm, mut th)? {
+                let col: i32 = CToken { r: Arr { r: com.at(line, vm)? }.at(itemNo, vm)? }.nn()?.column_(vm)
+                let nextLine: i32 = line + 1
+                while ((((nextLine < com.len(vm)?) && (itemNo < Arr { r: com.at(nextLine, vm)? }.len(vm)?)) && FormatComments.PossibleAlignment(com, nextLine, itemNo, vm, mut th)?) && (CToken { r: Arr { r: com.at(nextLine, vm)? }.at(itemNo, vm)? }.nn()?.column_(vm) == col)) {
+                    nextLine = nextLine + 1
+                }
+                if nextLine > maxUnalignedLine {
+                    maxUnalignedLine = nextLine
+                }
+            }
+            itemNo = itemNo + 1
+        }
+        if (maxUnalignedLine - line) >= 3 {
+            let kk: i32 = line
+            while kk < (maxUnalignedLine - 1) {
+                oneLine.set(kk, true, vm)?
+                kk = kk + 1
+            }
+            if ((maxUnalignedLine == com.len(vm)?) || (Arr { r: com.at(maxUnalignedLine, vm)? }.len(vm)? == 0)) {
+                oneLine.set(maxUnalignedLine - 1, true, vm)?
+            }
+        }
+        line = line + 1
+    }
+    // We also turn any line consisting only of REP_CHAR tokens into a      *
+    // one-line paragraph.                                                  *
+    line = 0
+    while line < com.len(vm)? {
+        if (Arr { r: com.at(line, vm)? }.len(vm)? != 0) {
+            let item: i32 = 0
+            while ((item < Arr { r: com.at(line, vm)? }.len(vm)?) && (CToken { r: Arr { r: com.at(line, vm)? }.at(item, vm)? }.nn()?.type__(vm) == CToken.REP_CHAR)) {
+                item = item + 1
+            }
+            if (item == Arr { r: com.at(line, vm)? }.len(vm)?) {
+                oneLine.set(line, true, vm)?
+            }
+        }
+        line = line + 1
+    }
+    // Compute lineType and parStart.                                       *
+    let marginDepth: i32 = 0
+    // The depth of the current prevailing margin.                        *
+    let margin: IntArr = IntArr.new(200, vm, mut th)?.keep(sf + 3, vm)
+    // for 0 \leq i \leq parDepth, margin[i] is the depth i prevailing    *
+    // left margin (a column number)                                      *
+    // Set margin[0] to left-most token column.                             *
+    line = 0
+    margin.set(0, 999, vm)?
+    while line < com.len(vm)? {
+        if ((Arr { r: com.at(line, vm)? }.len(vm)? > 0) && (CToken { r: Arr { r: com.at(line, vm)? }.at(0, vm)? }.nn()?.column_(vm) < margin.at(0, vm)?)) {
+            margin.set(0, CToken { r: Arr { r: com.at(line, vm)? }.at(0, vm)? }.nn()?.column_(vm), vm)?
+        }
+        line = line + 1
+    }
+    // startNewPar is true if the next non-blank line starts a new          *
+    // paragraph.                                                           *
+    let startNewPar: bool = false
+    if FormatComments.IsParType(commentType) {
+        // BEGIN then OF if (IsParType(commentType))
+        startNewPar = true
+        line = 0
+        while line < com.len(vm)? {
+            // BEGIN while (line < com.length)
+            if (Arr { r: com.at(line, vm)? }.len(vm)? == 0) {
+                lineType.set(line, -2, vm)?
+                line = line + 1
+            } else {
+                // BEGIN else of if (com[line].length == 0)
+                // A new paragraph starts at this line.                         *
+                let nextParLine: i32 = line + 1
+                // The line after the end of this paragraph                    *
+                let newMargin: i32 = CToken { r: Arr { r: com.at(line, vm)? }.at(0, vm)? }.nn()?.column_(vm)
+                // The new prevailing margin.                                  *
+                let labelItem: i32 = 0
+                // The number of the item on this line with which the next     *
+                // line is aligned, if this is a labeled paragraph; otherwise  *
+                // zero.                                                       *
+                let popArg: i32 = 0
+                let nest: bool = false
+                let nestArg: Str = S_F__432b.keep(sf + 4, vm)
+                let isLabel: bool = false
+                let isLabelArg: Str = S_F__432b.keep(sf + 5, vm)
+                let dim1Cols: i32 = 0
+                let dim2Cols: i32 = 0
+                // The arguments or values that determine the arguments of     *
+                // the LaTeXCommentPar environment.                            *
+                if ((CToken { r: Arr { r: com.at(line, vm)? }.at(0, vm)? }.nn()?.type__(vm) == CToken.VERB) || ((CToken { r: Arr { r: com.at(line, vm)? }.at(0, vm)? }.nn()?.type__(vm) == CToken.TEX) && (Arr { r: com.at(line, vm)? }.len(vm)? == 1))) {
+                    // BEGIN then OF if ((com[line][0].type == CToken.VERB)...)
+                    // This is a VERB or TEX line.                                  *
+                    //                                                              *
+                    // A VERB line is one that begins with a VERB token.  A VERB    *
+                    // token that does not appear at the beginning of a line will   *
+                    // be TeXify'ed and typeset as is.  A sequence of VERB lines    *
+                    // is typeset verbatim, with the prevailing margin reset to     *
+                    // the left edge.                                               *
+                    //                                                              *
+                    // A TEX line is one consisting of a single TEX token.  A TEX   *
+                    // token that doesn't form a TEX line will be typeset in situ   *
+                    // as TeX input.  A sequence of lines beginning with a TEX      *
+                    // line and followed by lines beginning with a TEX token is     *
+                    // typeset in a new paragraph, whose left margin is determined  *
+                    // by the column of the "`^" token.  (If the "`^" token         *
+                    // appeared on a previous line, then we act as if the "`^"      *
+                    // appeared in column 0.)                                       *
+                    let tokType: i32 = CToken { r: Arr { r: com.at(line, vm)? }.at(0, vm)? }.nn()?.type__(vm)
+                    if tokType == CToken.VERB {
+                        // For a sequence of VERB lines, the margin is reset to the   *
+                        // left edge.                                                 *
+                        newMargin = 0
+                        popArg = marginDepth
+                        marginDepth = 0
+                    } else {
+                        // For a sequence of TEX lines, the margin is determined by   *
+                        // the column of the first token.                             *
+                        // Set newMargin to the first token's column, set           *
+                        // marginDepth to the depth of the prevailing margin for    *
+                        // this paragraph, and set popArg.                          *
+                        newMargin = CToken { r: Arr { r: com.at(line, vm)? }.at(0, vm)? }.nn()?.column_(vm)
+                        while margin.at(marginDepth, vm)? > newMargin {
+                            marginDepth = marginDepth - 1
+                            popArg = popArg + 1
+                        }
+                        // Set dim1Cols to number of columns from the prevailing    *
+                        // margin to newMargin of first line.                       *
+                        dim1Cols = CToken { r: Arr { r: com.at(line, vm)? }.at(0, vm)? }.nn()?.column_(vm) - margin.at(marginDepth, vm)?
+                    }
+                    // All immediately following VERB/TEX lines get lineType = -1.  *
+                    while (((nextParLine < com.len(vm)?) && (Arr { r: com.at(nextParLine, vm)? }.len(vm)? > 0)) && (CToken { r: Arr { r: com.at(nextParLine, vm)? }.at(0, vm)? }.nn()?.type__(vm) == tokType)) {
+                        nextParLine = nextParLine + 1
+                    }
+                } else {
+                    // END then OF ((com[line][0].type == CToken.VERB)...)
+                    // BEGIN else OF if ((com[line][0].type == CToken.VERB)...)
+                    if ((((!oneLine.at(line, vm)? && ((line + 1) < com.len(vm)?)) && (Arr { r: com.at(line + 1, vm)? }.len(vm)? != 0)) && !oneLine.at(line + 1, vm)?) && (CToken { r: Arr { r: com.at(line + 1, vm)? }.at(0, vm)? }.nn()?.column_(vm) >= CToken { r: Arr { r: com.at(line, vm)? }.at(0, vm)? }.nn()?.column_(vm))) {
+                        // This is a one-line paragraph if the following line    *
+                        // is outdented from this one.                           *
+                        // This paragraph has at least two lines.                   *
+                        newMargin = CToken { r: Arr { r: com.at(line + 1, vm)? }.at(0, vm)? }.nn()?.column_(vm)
+                        nextParLine = line + 2
+                        // Add new lines to the paragraph as long as they are       *
+                        // aligned with the second line.                            *
+                        while ((((nextParLine < com.len(vm)?) && (Arr { r: com.at(nextParLine, vm)? }.len(vm)? != 0)) && !oneLine.at(nextParLine, vm)?) && (CToken { r: Arr { r: com.at(nextParLine, vm)? }.at(0, vm)? }.nn()?.column_(vm) == newMargin)) {
+                            nextParLine = nextParLine + 1
+                        }
+                    }
+                    // Set leftMargin to the left margin of the paragraph, which    *
+                    // is the leftmost of the first two lines.                      *
+                    let leftMargin: i32 = CToken { r: Arr { r: com.at(line, vm)? }.at(0, vm)? }.nn()?.column_(vm)
+                    if leftMargin > newMargin {
+                        leftMargin = newMargin
+                    }
+                    // Set marginDepth to the depth of the prevailing margin for     *
+                    // this paragraph, and set popArg.                               *
+                    while margin.at(marginDepth, vm)? > leftMargin {
+                        marginDepth = marginDepth - 1
+                        popArg = popArg + 1
+                    }
+                    // Set dim1Cols to number of columns from the prevailing margin  *
+                    // to newMargin of first line.                                   *
+                    dim1Cols = CToken { r: Arr { r: com.at(line, vm)? }.at(0, vm)? }.nn()?.column_(vm) - margin.at(marginDepth, vm)?
+                    // Set nest and nestArg.                                         *
+                    nest = margin.at(marginDepth, vm)? != newMargin
+                    if nest {
+                        nestArg = S_T.keep(sf + 4, vm)
+                    }
+                    // Determine if this is a labeled paragraph.                     *
+                    if (CToken { r: Arr { r: com.at(line, vm)? }.at(0, vm)? }.nn()?.column_(vm) < newMargin) {
+                        let i: i32 = 0
+                        while (((i + 1) < Arr { r: com.at(line, vm)? }.len(vm)?) && (CToken { r: Arr { r: com.at(line, vm)? }.at(i + 1, vm)? }.nn()?.column_(vm) <= newMargin)) {
+                            i = i + 1
+                        }
+                        isLabel = CToken { r: Arr { r: com.at(line, vm)? }.at(i, vm)? }.nn()?.column_(vm) == newMargin
+                        if isLabel {
+                            labelItem = i
+                            isLabelArg = S_T.keep(sf + 5, vm)
+                        }
+                    }
+                    // Determine dim2Cols.                                            *
+                    if isLabel {
+                        dim2Cols = (CToken { r: Arr { r: com.at(line, vm)? }.at(labelItem, vm)? }.nn()?.column_(vm) - CToken { r: Arr { r: com.at(line, vm)? }.at(labelItem - 1, vm)? }.nn()?.column_(vm)) - CToken.getWidth(CToken { r: Arr { r: com.at(line, vm)? }.at(labelItem - 1, vm)? }.nn()?, vm)?
+                    } else {
+                        dim2Cols = newMargin - CToken { r: Arr { r: com.at(line, vm)? }.at(0, vm)? }.nn()?.column_(vm)
+                    }
+                    // Update marginDepth and margin, if necessary.                   *
+                    if nest {
+                        marginDepth = marginDepth + 1
+                        margin.set(marginDepth, newMargin, vm)?
+                    }
+                }
+                // END else OF if ((com[line][0].type == CToken.VERB)...)
+                // Set lineType[line] and parStart[line].                         *
+                lineType.set(line, labelItem, vm)?
+                let temp: Str = cat4(cat8(S_begin_cpar__47a3, Str.valueOf_int(popArg, Str.on(vm, mut th)?, mut th)?.keep(sf + 7, vm), S__e65e, nestArg, S__e65e, isLabelArg, S__e65e, Misc.floatToString(Parameters.LaTeXCommentLeftSpace(dim1Cols, Parameters.on(vm, mut th)?, mut th)?, 2, vm, mut th)?.keep(sf + 6, vm), vm, mut th)?.keep(sf + 9, vm), S__e65e, Misc.floatToString(Parameters.LaTeXCommentLeftSpace(dim2Cols, Parameters.on(vm, mut th)?, mut th)?, 2, vm, mut th)?.keep(sf + 8, vm), S__e65e, vm, mut th)?.keep(sf + 6, vm)
+                if isLabel {
+                    parStart.set(line, cat2(temp, S__de04, vm, mut th)?.r, vm)?
+                } else {
+                    parStart.set(line, cat2(temp, S__bfbb, vm, mut th)?.r, vm)?
+                }
+                // Set lineType for the rest of the lines of the paragraph, and   *
+                // set line to nextParLine.                                       *
+                line = line + 1
+                while line < nextParLine {
+                    lineType.set(line, -1, vm)?
+                    line = line + 1
+                }
+            }
+            // END else OF if (com[line].length == 0);
+        }
+        // END while (line < com.length)
+    } else {
+        // END then OF if (IsParType(commentType))
+        // BEGIN else OF if (IsParType(commentType))
+        if com.len(vm)? != 0 {
+            lineType.set(0, -1, vm)?
+        }
+    }
+    // END else OF if (IsParType(commentType))
+    line = 0
+    // Set line to the first non-null line (or com.length if there is       *
+    // none).                                                               *
+    while (line < com.len(vm)?) && (lineType.at(line, vm)? == (-2)) {
+        line = line + 1
+    }
+    // Set endLine to the line after the last non-null line, or to (or to   *
+    // com.length if there is none).                                        *
+    let endLine: i32 = com.len(vm)?
+    // The line after the last non-null line.                             *
+    while (endLine > line) && (lineType.at(endLine - 1, vm)? == (-2)) {
+        endLine = endLine - 1
+    }
+    if ((line == endLine) || (!FormatComments.IsParType(commentType) && (Arr { r: com.at(0, vm)? }.len(vm)? == 0))) {
+        // This is the null comment.  We write nothing except for commentType  *
+        // ONE_LINE, in which case we write a null comment.                    *
+        if commentType == FormatComments.ONE_LINE {
+            OutputFileWriter.putLine(writer.nn()?, S_y__ebaa, vm, mut th)?
+        }
+        th.sp = sf; return ()
+    }
+    // Write out the opening of the comment.                                *
+    let tempStr: Str = S__00000.keep(sf + 4, vm)
+    match commentType {
+        FormatComments.ONE_LINE => {
+            tempStr = S_y__126d.keep(sf + 4, vm)
+            if ((Arr { r: com.at(0, vm)? }.len(vm)? > 0) && (CToken { r: Arr { r: com.at(0, vm)? }.at(0, vm)? }.nn()?.column_(vm) > 0)) {
+                tempStr = cat5(tempStr, Parameters.LaTeXSpaceCommand, S__04a7, Misc.floatToString(Parameters.LaTeXCommentLeftSpace(CToken { r: Arr { r: com.at(0, vm)? }.at(0, vm)? }.nn()?.column_(vm) - 1, Parameters.on(vm, mut th)?, mut th)?, 2, vm, mut th)?.keep(sf + 5, vm), S__4116, vm, mut th)?.keep(sf + 4, vm)
+            }
+            { let t5: OutputFileWriter = writer; let t6: Str = cat2(tempStr, S__de04, vm, mut th)?.keep(sf + 5, vm); OutputFileWriter.putLine(t5.nn()?, t6, vm, mut th)? }
+        }
+        FormatComments.ZERO_WIDTH => {
+            tempStr = S_z__3b24.keep(sf + 4, vm)
+            if ((Arr { r: com.at(0, vm)? }.len(vm)? > 0) && (CToken { r: Arr { r: com.at(0, vm)? }.at(0, vm)? }.nn()?.column_(vm) > 0)) {
+                tempStr = cat5(tempStr, Parameters.LaTeXSpaceCommand, S__04a7, Misc.floatToString(Parameters.LaTeXCommentLeftSpace(CToken { r: Arr { r: com.at(0, vm)? }.at(0, vm)? }.nn()?.column_(vm) - 1, Parameters.on(vm, mut th)?, mut th)?, 2, vm, mut th)?.keep(sf + 5, vm), S__4116, vm, mut th)?.keep(sf + 4, vm)
+            }
+            { let t7: OutputFileWriter = writer; let t8: Str = cat2(tempStr, S__de04, vm, mut th)?.keep(sf + 5, vm); OutputFileWriter.putLine(t7.nn()?, t8, vm, mut th)? }
+        }
+        FormatComments.PAR => {
+            let indent: f32 = indentOrWidth
+            if indent < (-1.0f32) {
+                indent = Parameters.LaTeXCommentLeftSpace(margin.at(0, vm)?, Parameters.on(vm, mut th)?, mut th)?
+            }
+            { let t9: OutputFileWriter = writer; let t10: Str = cat3(S_begin_lcom__c17b, Misc.floatToString(indent, 2, vm, mut th)?.keep(sf + 5, vm), S__bfbb, vm, mut th)?.keep(sf + 6, vm); OutputFileWriter.putLine(t9.nn()?, t10, vm, mut th)? }
+        }
+        FormatComments.RIGHT_MULTI => {
+            { let t11: OutputFileWriter = writer; let t12: Str = cat3(S_begin_mcom__1611, Misc.floatToString(indentOrWidth, 2, vm, mut th)?.keep(sf + 5, vm), S__bfbb, vm, mut th)?.keep(sf + 6, vm); OutputFileWriter.putLine(t11.nn()?, t12, vm, mut th)? }
+        }
+        _ => {
+            Debug.ReportBug(S_The_impossible_has_happened_in_FormatC, vm, mut th)?
+        }
+    }
+    // Write out the body of the comment.                                   *
+    let curOutput: Str = S__00000.keep(sf + 5, vm)
+    // The current output line.                                           *
+    // Invariant: ~openPar => (curOutput = "")                            *
+    let openPar: bool = false
+    // True if we are writing tokens inside a LaTeXCommentPar.            *
+    let openVerb: bool = false
+    // True if currently writing tokens inside a verbatim environment.    *
+    // Invariant: openVerb => openPar                                     *
+    let openMath: bool = false
+    // True if we are writing tokens inside an \ensuremath argument.      *
+    // Invariant: openMath => openPar                                     *
+    let openLabel: bool = false
+    // openLabel is true iff we are writing tokens inside the label       *
+    // argument of a LaTeXCommentPar environment.  In that case,          *
+    // curOutput is the output for the label constructed thus far.        *
+    let item: i32 = 0
+    // The next token to process is com[line][item].                       *
+    while line < endLine {
+        // BEGIN while (line < endLine)
+        // Writing out next line.                                             *
+        //                                                                    *
+        // Invariant: curOutput = "".                                         *
+        if lineType.at(line, vm)? == (-2) {
+            // BEGIN then OF if ((lineType[line] == -2)...)
+            // This is a blank line.  Close the current paragraph and write     *
+            // out a LaTeXCommentVSpaceCmd command.                             *
+            if openPar {
+                // Close an open paragraph.                                      *
+                FormatComments.CloseParagraph(writer, curOutput, openMath, openVerb, vm, mut th)?
+                openPar = false
+                openMath = false
+                openVerb = false
+                curOutput = S__00000.keep(sf + 5, vm)
+            }
+            // Set numOfBlankLines to the number of blank lines before the     *
+            // next paragraph, and increment line by numOfBlankLines - 1.      *
+            let numOfBlankLines: i32 = 0
+            while lineType.at(line, vm)? == (-2) {
+                numOfBlankLines = numOfBlankLines + 1
+                line = line + 1
+            }
+            line = line - 1
+            // Write out a LaTeXCommentVSpaceCmd command.                      *
+            { let t13: OutputFileWriter = writer; let t14: Str = cat3(S_vshade__c083, Misc.floatToString(Parameters.LaTeXCommentVSpace(numOfBlankLines, Parameters.on(vm, mut th)?, mut th)?, 2, vm, mut th)?.keep(sf + 6, vm), S__bfbb, vm, mut th)?.keep(sf + 7, vm); OutputFileWriter.putLine(t13.nn()?, t14, vm, mut th)? }
+        } else {
+            // END then OF if ((lineType[line] == -2)...)
+            // BEGIN else OF if ((lineType[line] == -2)...)
+            // This is a non-blank line.                                       *
+            if lineType.at(line, vm)? != (-1) {
+                // BEGIN if (lineType[line] != -1)
+                // This line begins a new paragraph, so write parStart[line].    *
+                if openPar {
+                    // Need to start new paragraph, but old one is still open.    *
+                    // So, need to close it.                                      *
+                    FormatComments.CloseParagraph(writer, curOutput, openMath, openVerb, vm, mut th)?
+                    openMath = false
+                    openVerb = false
+                    curOutput = S__00000.keep(sf + 5, vm)
+                }
+                { let t15: OutputFileWriter = writer; let t16: Str = Str { r: parStart.at(line, vm)? }.keep(sf + 6, vm); OutputFileWriter.putLine(t15.nn()?, t16, vm, mut th)? }
+                openPar = true
+                Debug.Assert_boolean_Str(!(openVerb || openMath), S_FormatComments_InnerWriteComment_Invar, vm, mut th)?
+                // Set openLabel true iff this is a labeled paragraph.           *
+                openLabel = false
+                if lineType.at(line, vm)? > 0 {
+                    openLabel = true
+                }
+            }
+            // END if (lineType[line] != -1)
+            // Now, process the tokens on this line, which should be non-blank. *
+            Debug.Assert_boolean_Str(Str.equals(curOutput.nn()?, Object { r: S__00000.r }, vm, mut th)?, S_FormatComments_InnerWriteComment_Outpu, vm, mut th)?
+            item = 0
+            while (item < Arr { r: com.at(line, vm)? }.len(vm)?) {
+                // BEGIN while (item < com[item].length)
+                // Loop Invariant: openLabel => item \leq offSet                  *
+                if openLabel && (item == lineType.at(line, vm)?) {
+                    if openMath {
+                        // Have to close the \ensuremath.                          *
+                        curOutput = cat2(curOutput, S__4116, vm, mut th)?.keep(sf + 5, vm)
+                        openMath = false
+                    }
+                    Misc.BreakStringOut(writer, cat2(curOutput, S__bfbb, vm, mut th)?.keep(sf + 6, vm), vm, mut th)?
+                    curOutput = S__00000.keep(sf + 5, vm)
+                    openLabel = false
+                }
+                if (CToken { r: Arr { r: com.at(line, vm)? }.at(item, vm)? }.nn()?.type__(vm) == CToken.VERB) {
+                    // This is a VERB token.                                       *
+                    if openMath {
+                        curOutput = cat2(curOutput, S__4116, vm, mut th)?.keep(sf + 5, vm)
+                        openMath = false
+                    }
+                    if (FormatComments.IsParType(commentType) && !openLabel) && (item == 0) {
+                        // We write a verbatim command only if this is not a          *
+                        // one-line comment, we're not inside a label, and this is    *
+                        // the first item on the line.  Otherwise, we just TeXify     *
+                        // the string and write it out.  (A \verb command won't work  *
+                        // because TeX may process the string inside a command        *
+                        // argument.)                                                 *
+                        Debug.Assert_boolean_Str(Str.equals(curOutput.nn()?, Object { r: S__00000.r }, vm, mut th)?, S_FormatComments_InnerWriteComment_faile, vm, mut th)?
+                        if !openVerb {
+                            OutputFileWriter.putLine(writer.nn()?, S_begin_minipage_t_linewidth, vm, mut th)?
+                            // A verbatim environment is put inside a minipage     *
+                            // environment so it won't be broken across pages.     *
+                            OutputFileWriter.putLine(writer.nn()?, S_begin_verbatim, vm, mut th)?
+                            openVerb = true
+                            // Set curOutput to a number of spaces equal to the      *
+                            // number of spaces to the left of the "`.", if this     *
+                            // token begins a VERB.                                  *
+                            let w: i32 = CToken { r: Arr { r: com.at(line, vm)? }.at(item, vm)? }.nn()?.column_(vm)
+                            while w > 0 {
+                                curOutput = cat2(curOutput, S__c6ef, vm, mut th)?.keep(sf + 5, vm)
+                                w = w - 1
+                            }
+                        }
+                        { let t17: OutputFileWriter = writer; let t18: Str = cat2(curOutput, CToken { r: Arr { r: com.at(line, vm)? }.at(0, vm)? }.nn()?.string_(vm).keep(sf + 6, vm), vm, mut th)?.keep(sf + 7, vm); OutputFileWriter.putLine(t17.nn()?, t18, vm, mut th)? }
+                        curOutput = S__00000.keep(sf + 5, vm)
+                    } else {
+                        curOutput = cat2(curOutput, Misc.TeXify(CToken { r: Arr { r: com.at(line, vm)? }.at(item, vm)? }.nn()?.string_(vm).keep(sf + 6, vm), vm, mut th)?.keep(sf + 7, vm), vm, mut th)?.keep(sf + 5, vm)
+                    }
+                } else {
+                    // BEGIN else OF if (com[line][item].type == CToken.VERB)
+                    // This is not a VERB token.                                   *
+                    //                                                             *
+                    // Check if need to close a verbatim environment.              *
+                    if openVerb {
+                        OutputFileWriter.putLine(writer.nn()?, S_end_verbatim__f115, vm, mut th)?
+                        OutputFileWriter.putLine(writer.nn()?, S_end_minipage, vm, mut th)?
+                        openVerb = false
+                    }
+                    let tok: CToken = CToken { r: Arr { r: com.at(line, vm)? }.at(item, vm)? }.keep(sf + 6, vm)
+                    let ptok: CToken = FormatComments.previousCToken(com, line, item, vm, mut th)?.keep(sf + 7, vm)
+                    // tok is the current token, and ptok is the preceding one.  *
+                    // Check if need to close \ensuremath command.                 *
+                    if openMath && (!tok.nn()?.isTLA_(vm) || (tok.nn()?.type__(vm) == CToken.TEX)) {
+                        // We close \ensuremath for a TEX token that        *
+                        // somehow mangaged to get marked as a TLA token.   *
+                        // (For example, it might have been inside a        *
+                        // "`...'".)                                        *
+                        curOutput = cat2(curOutput, S__4116, vm, mut th)?.keep(sf + 5, vm)
+                        openMath = false
+                    }
+                    // Output a space if this there is a space between this token  *
+                    // and the preceding one--and this token doesn't either begin  *
+                    // a paragraph or come right after the label in a labeled      *
+                    // paragraph.                                                  *
+                    //                                                             *
+                    // If both tokens are on the same line and there are at least  *
+                    // 5 spaces between them, then leave a fair amount of extra    *
+                    // space between them, based on how many spaces apart they     *
+                    // are.  (I chose 4 spaces because "`foo'  bar" winds up with  *
+                    // 5 apparent spaces between the "`foo'" and the "bar".        *
+                    //                                                             *
+                    // If both tokens are in in math mode and their types          *
+                    // indicate that they probably shouldn't be printed right      *
+                    // next to one another, so we add a space.  (In this case,     *
+                    // either we've made a mistake in identifying TLA tokens, or   *
+                    // the input is strange.  Adding a space in the output seems   *
+                    // like the best thing to do here.)  Outputing a "\ " doesn't  *
+                    // work because that doesn't seem to permit a line break in    *
+                    // math mode.  So, we add "} \ensuremath{".                    *
+                    if !FormatComments.isPreviousAdjacent(com, line, item, vm)? && !((lineType.at(line, vm)? >= 0) && ((item == 0) || (item == lineType.at(line, vm)?))) {
+                        if (item > 0) && ((ptok.nn()?.column_(vm) + CToken.getWidth(ptok.nn()?, vm)?) <= (tok.nn()?.column_(vm) - 5)) {
+                            curOutput = cat5(curOutput, Parameters.LaTeXSpaceCommand, S__04a7, Misc.floatToString(Parameters.LaTeXCommentLeftSpace(tok.nn()?.column_(vm) - (ptok.nn()?.column_(vm) + CToken.getWidth(ptok.nn()?, vm)?), Parameters.on(vm, mut th)?, mut th)?, 2, vm, mut th)?.keep(sf + 8, vm), S__4116, vm, mut th)?.keep(sf + 5, vm)
+                        } else {
+                            if ((((tok.nn()?.isTLA_(vm) && ptok.nn()?.isTLA_(vm)) && (((tok.nn()?.type__(vm) != CToken.BUILTIN) || (BuiltInSymbols.GetBuiltInSymbol_Str_boolean(tok.nn()?.string_(vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn()?.symbolType_(vm) == Symbol.PREFIX)) || (BuiltInSymbols.GetBuiltInSymbol_Str_boolean(tok.nn()?.string_(vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn()?.symbolType_(vm) == Symbol.KEYWORD))) && (tok.nn()?.type__(vm) != CToken.RIGHT_DQUOTE)) && (((ptok.nn()?.type__(vm) != CToken.BUILTIN) || (BuiltInSymbols.GetBuiltInSymbol_Str_boolean(ptok.nn()?.string_(vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn()?.symbolType_(vm) == Symbol.POSTFIX)) || (BuiltInSymbols.GetBuiltInSymbol_Str_boolean(ptok.nn()?.string_(vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn()?.symbolType_(vm) == Symbol.KEYWORD))) && (ptok.nn()?.type__(vm) != CToken.LEFT_DQUOTE) {
+                                curOutput = cat2(curOutput, S_ensuremath__2a38, vm, mut th)?.keep(sf + 5, vm)
+                            } else {
+                                curOutput = cat2(curOutput, S__c6ef, vm, mut th)?.keep(sf + 5, vm)
+                            }
+                        }
+                    }
+                    // Check if need to start an \ensuremath argument.             *
+                    if !openMath && tok.nn()?.isTLA_(vm) {
+                        curOutput = cat2(curOutput, S_ensuremath__4cab, vm, mut th)?.keep(sf + 5, vm)
+                        openMath = true
+                    }
+                    // Output the token.                                           *
+                    match tok.nn()?.type__(vm) {
+                        CToken.BUILTIN => {
+                            if tok.nn()?.isTLA_(vm) {
+                                curOutput = cat2(curOutput, BuiltInSymbols.GetBuiltInSymbol_Str_boolean(tok.nn()?.string_(vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn()?.TeXString_(vm).keep(sf + 8, vm), vm, mut th)?.keep(sf + 5, vm)
+                                // For subscripted BUILINs like WF_, we don't do         *
+                                // subscripting in comments, so we must print the "_".   *
+                                if ((({ let t19: Str = tok.nn()?.string_(vm); let t20: i32 = Str.length(tok.nn()?.string_(vm).nn()?, vm)? - 1; Str.charAt(t19.nn()?, t20, vm, mut th)? }) == '_') && (Str.length(tok.nn()?.string_(vm).nn()?, vm)? != 1)) {
+                                    curOutput = cat2(curOutput, S__589d, vm, mut th)?.keep(sf + 5, vm)
+                                }
+                            } else {
+                                curOutput = cat2(curOutput, FormatComments.getAmbiguous(tok.nn()?.string_(vm), vm, mut th)?.keep(sf + 8, vm), vm, mut th)?.keep(sf + 5, vm)
+                            }
+                        }
+                        CToken.NUMBER => {
+                            curOutput = cat2(curOutput, Misc.TeXify(tok.nn()?.string_(vm), vm, mut th)?.keep(sf + 8, vm), vm, mut th)?.keep(sf + 5, vm)
+                            // Need to TeXify because of numbers like   *
+                            // "\O777".                                 *
+                        }
+                        CToken.STRING => {
+                            curOutput = cat5(curOutput, Parameters.LaTeXStringCommand, S__04a7, Misc.TeXify(tok.nn()?.string_(vm), vm, mut th)?.keep(sf + 8, vm), S__4116, vm, mut th)?.keep(sf + 5, vm)
+                        }
+                        CToken.PF_STEP => {
+                            curOutput = cat2(curOutput, LaTeXOutput.PfStepString(tok.nn()?.string_(vm), vm, mut th)?.keep(sf + 8, vm), vm, mut th)?.keep(sf + 5, vm)
+                        }
+                        CToken.IDENT => {
+                            curOutput = cat2(curOutput, Misc.TeXifyIdent(tok.nn()?.string_(vm), vm, mut th)?.keep(sf + 8, vm), vm, mut th)?.keep(sf + 5, vm)
+                        }
+                        CToken.OTHER => {
+                            curOutput = cat2(curOutput, Misc.TeXify(tok.nn()?.string_(vm), vm, mut th)?.keep(sf + 8, vm), vm, mut th)?.keep(sf + 5, vm)
+                        }
+                        CToken.REP_CHAR => {
+                            // Set outS to the command to produce the token.           *
+                            let outS: Str = FormatComments.getRepeatCharCommand(Str.charAt(tok.nn()?.string_(vm).nn()?, 0, vm, mut th)?, vm, mut th)?.keep(sf + 8, vm)
+                            if (Str.equals(outS.nn()?, Object { r: S__00000.r }, vm, mut th)?) {
+                                outS = Misc.TeXify(tok.nn()?.string_(vm), vm, mut th)?.keep(sf + 8, vm)
+                            } else {
+                                outS = cat4(outS, S__04a7, Str.valueOf_int(CToken.getWidth(tok.nn()?, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 9, vm), S__4116, vm, mut th)?.keep(sf + 8, vm)
+                            }
+                            // If this token is on a line by itself, then typeset it   *
+                            // on a line by itself.                                    *
+                            if (Arr { r: com.at(line, vm)? }.len(vm)? == 1) {
+                                if lineType.at(line, vm)? == (-1) {
+                                    // If this isn't the first line of the paragraph,     *
+                                    // must output a \par command first.                  *
+                                    outS = cat2(S_par, outS, vm, mut th)?.keep(sf + 8, vm)
+                                }
+                                if ((line + 1) < lineType.len(vm)?) && (lineType.at(line + 1, vm)? == (-1)) {
+                                    // If this isn't the last line of the paragraph,      *
+                                    // must output a \par command afterwards.             *
+                                    outS = cat2(outS, S_par, vm, mut th)?.keep(sf + 8, vm)
+                                }
+                            }
+                            curOutput = cat2(curOutput, outS, vm, mut th)?.keep(sf + 5, vm)
+                        }
+                        CToken.LEFT_DQUOTE => {
+                            if tok.nn()?.isTLA_(vm) {
+                                curOutput = cat2(curOutput, S_mbox__0859, vm, mut th)?.keep(sf + 5, vm)
+                            } else {
+                                curOutput = cat2(curOutput, S__99b4, vm, mut th)?.keep(sf + 5, vm)
+                            }
+                        }
+                        CToken.RIGHT_DQUOTE => {
+                            if tok.nn()?.isTLA_(vm) {
+                                curOutput = cat2(curOutput, S_mbox__eb3a, vm, mut th)?.keep(sf + 5, vm)
+                            } else {
+                                curOutput = cat2(curOutput, S__4e71, vm, mut th)?.keep(sf + 5, vm)
+                            }
+                        }
+                        CToken.TEX => {
+                            curOutput = cat2(curOutput, tok.nn()?.string_(vm), vm, mut th)?.keep(sf + 5, vm)
+                        }
+                        _ => {
+                            Debug.ReportBug(S_Bad_CToken_type_found_in_FormatComment, vm, mut th)?
+                        }
+                    }
+                }
+                // END else OF if (com[line][item].type == CToken.VERB)
+                item = item + 1
+            }
+            // END while (item < com[item].length)
+        }
+        // END else OF if ((lineType[line] == -2)...)
+        Misc.WriteIfNonNull(writer, curOutput, vm, mut th)?
+        curOutput = S__00000.keep(sf + 5, vm)
+        line = line + 1
+    }
+    // END while (line < endLine)
+    // Write out the end of the comment.                                    *
+    //                                                                      *
+    // Start by closing any open \ensuremath command or verbatim            *
+    // environment.                                                         *
+    if FormatComments.IsParType(commentType) && openPar {
+        FormatComments.CloseParagraph(writer, curOutput, openMath, openVerb, vm, mut th)?
+        curOutput = S__00000.keep(sf + 5, vm)
+    } else {
+        if openMath {
+            curOutput = cat2(curOutput, S__4116, vm, mut th)?.keep(sf + 5, vm)
+        }
+    }
+    match commentType {
+        FormatComments.ONE_LINE | FormatComments.ZERO_WIDTH => {
+            Misc.BreakStringOut(writer, cat2(curOutput, S__bfbb, vm, mut th)?.keep(sf + 6, vm), vm, mut th)?
+        }
+        FormatComments.PAR => {
+            Misc.WriteIfNonNull(writer, curOutput, vm, mut th)?
+            OutputFileWriter.putLine(writer.nn()?, S_end_lcom__8517, vm, mut th)?
+        }
+        FormatComments.RIGHT_MULTI => {
+            Misc.WriteIfNonNull(writer, curOutput, vm, mut th)?
+            OutputFileWriter.putLine(writer.nn()?, S_end_mcom__d9ad, vm, mut th)?
+        }
+        _ => {
+            Debug.ReportBug(S_The_impossible_happened_in_FormatComme, vm, mut th)?
+        }
+    }
+    th.sp = sf; return ()
+}
+
+// This does the actual writing of the output for the WriteComment       *
+// method.                                                               *
+// END InnerWriteComment(...)
+/// The possible commentType arguments to writeComment.                  *
+pub fn FormatComments.IsParType(type_: i32) -> bool {
+    return (type_ == FormatComments.PAR) || (type_ == FormatComments.RIGHT_MULTI)
+}
+
+// True if type is PAR or RIGHT_MULTI.                                  *
+pub fn FormatComments.CloseParagraph(writer: OutputFileWriter, curOutput: Str, openMath: bool, openVerb: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let curOut: Str = curOutput.keep(sf, vm)
+    if openMath {
+        curOut = cat2(curOut, S__bfbb, vm, mut th)?.keep(sf, vm)
+    }
+    if openVerb {
+        Misc.WriteIfNonNull(writer, curOut, vm, mut th)?
+        curOut = S__00000.keep(sf, vm)
+        OutputFileWriter.putLine(writer.nn()?, S_end_verbatim__9d84, vm, mut th)?
+        OutputFileWriter.putLine(writer.nn()?, S_end_minipage, vm, mut th)?
+        // Note: a verbatim environment is put inside a minipage         *
+        // environment so it won't be broken across pages.               *
+    }
+    Misc.WriteIfNonNull(writer, curOut, vm, mut th)?
+    OutputFileWriter.putLine(writer.nn()?, S_end_cpar__0b3f, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// A procedure for InnerWriteComments that closes the current           *
+// paragraph.  After this is called, the caller should execute:         *
+//                                                                      *
+//    openPar   = false ;                                               *
+//    openMath  = false ;                                               *
+//    openVerb  = false ;                                               *
+//    curOutput = "" ;                                                  *
+@overflow(wrap)
+pub fn FormatComments.HasDigit(str: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let i: i32 = 0
+    let result: bool = false
+    while !result && (i < Str.length(str.nn()?, vm)?) {
+        result = Misc.IsDigit_char(Str.charAt(str.nn()?, i, vm, mut th)?)
+        i = i + 1
+    }
+    return result
+}
+
+// Static initializers
+pub fn FormatComments.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    FormatComments.nullString_set(S__00000, vm)
+    FormatComments.wordHashTable_set(Hashtable.new_int(100000, vm, mut th)?, vm)
+    FormatComments.ambiguousHashTable_set(Hashtable.new_int(100, vm, mut th)?, vm)
+    FormatComments.repeatCharHashTable_set(Hashtable.new_int(100, vm, mut th)?, vm)
+    FormatComments.alignTokenHashTable_set(Hashtable.new_int(100, vm, mut th)?, vm)
+    return ()
+}
+@inline(always) pub fn FormatComments.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(1341) { return vm }; FormatComments.start(vm, mut th)?; vm }
+@cold pub fn FormatComments.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(1341, C_FormatComments, vm, mut th)? { return () }
+    try {
+        FormatComments.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(1341, C_FormatComments, e, vm, mut th) } }
+    initEnd(1341, vm)
+}

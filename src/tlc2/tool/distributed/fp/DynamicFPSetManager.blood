@@ -1,0 +1,80 @@
+namespace stla
+
+// Translated from tlc2/tool/distributed/fp/DynamicFPSetManager.java
+
+// Copyright (c) 2012 Markus Alexander Kuppe. All rights reserved.
+// Contrary to {@link FPSetManager}, this class is a {@link UnicastRemoteObject}
+// . This results in it being a singleton for a distributed TLC model checker
+// and thus a single point of failure and bottleneck.<br>
+// On the up side, it results in {@link TLCWorker}s seeing a consistent
+// distributed fingerprint set at all times.
+// class tlc2.tool.distributed.fp.DynamicFPSetManager extends tlc2.tool.distributed.fp.FPSetManager implements java.io.Serializable
+@derive(Copy, Eq) pub struct DynamicFPSetManager { pub r: u32 }
+pub const DynamicFPSetManager.null: DynamicFPSetManager = DynamicFPSetManager { r: 0 }
+@inline(always) pub fn DynamicFPSetManager.nn(this: DynamicFPSetManager) -> DynamicFPSetManager fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn DynamicFPSetManager.keep(this: DynamicFPSetManager, at: u32, vm: VM) -> DynamicFPSetManager { vm.st(at, this.r); this }
+@inline(always) pub fn DynamicFPSetManager.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_DynamicFPSetManager }
+@inline(always) pub fn DynamicFPSetManager.cast(o: u32, vm: VM) -> DynamicFPSetManager fails { Ex } { if o != 0 && !DynamicFPSetManager.is(o, vm) { fail badCast(o, C_DynamicFPSetManager, vm) }; DynamicFPSetManager { r: o } }
+@inline(always) pub fn DynamicFPSetManager.expectedNumOfServers_(this: DynamicFPSetManager, vm: VM) -> i32 { vm.getI(this.r, 5) }
+@inline(always) pub fn DynamicFPSetManager.expectedNumOfServers_set(this: DynamicFPSetManager, v: i32, vm: VM) { vm.putI(this.r, 5, v) }
+
+@overflow(wrap)
+pub fn DynamicFPSetManager.init(this: DynamicFPSetManager, expectedNumOfServers: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let expectedNumOfServers: i32 = expectedNumOfServers
+    FPSetManager.init(FPSetManager { r: this.r }, vm, mut th)?
+    // If expectedNumOfServers is no power of two, a subset of FPSet
+    // servers will act as passive backups. Each time a FPSet from
+    // the active set is lost, all workers switch over to the next
+    // available passive one on a list. The list has to be known
+    // prior to when the workers start (it's possible to send out
+    // list updates, but it hasn't been implemented).
+    this.expectedNumOfServers_set(expectedNumOfServers, vm)
+    // Guard against invalid values
+    if expectedNumOfServers <= 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+    }
+    // Round expectedNumOfServers to power of 2
+    let log: i32 = 0
+    while expectedNumOfServers > 0 {
+        expectedNumOfServers = expectedNumOfServers / 2
+        log = log + 1
+    }
+    // Zero upper bits of mask which won't be used when addressing the
+    // fingerprint servers anyway. See IFPSetManager#getFPSetIndex.
+    FPSetManager { r: this.r }.mask_set((1i64 << log.to_i64()) - 1i64, vm)
+    return ()
+}
+pub fn DynamicFPSetManager.new(a0: i32, vm: VM, mut th: Th) -> DynamicFPSetManager needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = DynamicFPSetManager { r: alloc(C_DynamicFPSetManager, 6, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.distributed.IFPSetManager#register(tlc2.tool.distributed.FPSetRMI)
+pub fn DynamicFPSetManager.register(this: DynamicFPSetManager, aFPSet: FPSetRMI, hostname: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    try {
+        // Only accept additional FPSets as long as we haven't reached the
+        // expected number of FPSets. Adding more FPSets to the set than
+        // expected, would screw up the fail over code in reassign() as workers
+        // potentially see an inconsistent list of FPSets.
+        // This is due to the fact that workers immediately retrieve the
+        // FPSetManager once the expected number of FPSets have registered.
+        if (Collection.size_v(Collection { r: FPSetManager { r: this.r }.fpSets_(vm).r }, vm, mut th)? < this.expectedNumOfServers_(vm)) {
+            let _ = List_java.add_Object_v(FPSetManager { r: this.r }.fpSets_(vm), Object { r: FPSetManager_FPSets.new(aFPSet, hostname, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?
+        } else {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; FPSetManagerException.new(cat3(S_Limit_for_FPset_servers_reached, Str.valueOf_int(this.expectedNumOfServers_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S_Cannot_handle_additional_servers, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+        }
+    } catch { ee3 => {
+        th.sp = sf + 2
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}

@@ -1,0 +1,269 @@
+namespace stla
+
+// Translated from tlc2/util/ObjectPoolStack.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Mon 30 Apr 2007 at 13:26:35 PST by lamport
+//      modified on Tue Feb 22 15:59:47 PST 2000 by yuanyu
+// class tlc2.util.ObjectPoolStack
+@derive(Copy, Eq) pub struct ObjectPoolStack { pub r: u32 }
+pub const ObjectPoolStack.null: ObjectPoolStack = ObjectPoolStack { r: 0 }
+@inline(always) pub fn ObjectPoolStack.nn(this: ObjectPoolStack) -> ObjectPoolStack fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ObjectPoolStack.keep(this: ObjectPoolStack, at: u32, vm: VM) -> ObjectPoolStack { vm.st(at, this.r); this }
+@inline(always) pub fn ObjectPoolStack.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ObjectPoolStack }
+@inline(always) pub fn ObjectPoolStack.cast(o: u32, vm: VM) -> ObjectPoolStack fails { Ex } { if o != 0 && !ObjectPoolStack.is(o, vm) { fail badCast(o, C_ObjectPoolStack, vm) }; ObjectPoolStack { r: o } }
+@inline(always) pub fn ObjectPoolStack.filePrefix_(this: ObjectPoolStack, vm: VM) -> Str { Str { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn ObjectPoolStack.filePrefix_set(this: ObjectPoolStack, v: Str, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn ObjectPoolStack.buf__(this: ObjectPoolStack, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn ObjectPoolStack.buf__set(this: ObjectPoolStack, v: Arr, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn ObjectPoolStack.hiPool_(this: ObjectPoolStack, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn ObjectPoolStack.hiPool_set(this: ObjectPoolStack, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+@inline(always) pub fn ObjectPoolStack.isIdle_(this: ObjectPoolStack, vm: VM) -> bool { vm.getZ(this.r, 4) }
+@inline(always) pub fn ObjectPoolStack.isIdle_set(this: ObjectPoolStack, v: bool, vm: VM) { vm.putZ(this.r, 4, v) }
+@inline(always) pub fn ObjectPoolStack.reader_(this: ObjectPoolStack, vm: VM) -> ObjectPoolStack_Reader { ObjectPoolStack_Reader { r: vm.getL(this.r, 5) } }
+@inline(always) pub fn ObjectPoolStack.reader_set(this: ObjectPoolStack, v: ObjectPoolStack_Reader, vm: VM) { vm.putL(this.r, 5, v.r) }
+@inline(always) pub fn ObjectPoolStack.writer_(this: ObjectPoolStack, vm: VM) -> ObjectPoolStack_Writer { ObjectPoolStack_Writer { r: vm.getL(this.r, 6) } }
+@inline(always) pub fn ObjectPoolStack.writer_set(this: ObjectPoolStack, v: ObjectPoolStack_Writer, vm: VM) { vm.putL(this.r, 6, v.r) }
+@inline(always) pub fn ObjectPoolStack.poolFile_(this: ObjectPoolStack, vm: VM) -> File { File { r: vm.getL(this.r, 7) } }
+@inline(always) pub fn ObjectPoolStack.poolFile_set(this: ObjectPoolStack, v: File, vm: VM) { vm.putL(this.r, 7, v.r) }
+
+pub fn ObjectPoolStack.init(this: ObjectPoolStack, bufSize: i32, filePrefix: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    this.filePrefix_set(filePrefix, vm)
+    this.buf__set(Arr.new(bufSize, C_Object, vm, mut th)?, vm)
+    this.hiPool_set(0, vm)
+    this.isIdle_set(true, vm)
+    this.reader_set(ObjectPoolStack_Reader.new(this, vm, mut th)?, vm)
+    this.writer_set(ObjectPoolStack_Writer.new(this, vm, mut th)?, vm)
+    this.poolFile_set(File.null, vm)
+    Thread.start_(Thread { r: this.reader_(vm).r }.keep(sf, vm).nn()?, vm, mut th)?
+    Thread.start_(Thread { r: this.writer_(vm).r }.keep(sf, vm).nn()?, vm, mut th)?
+    th.sp = sf; return ()
+}
+pub fn ObjectPoolStack.new(a0: i32, a1: Str, vm: VM, mut th: Th) -> ObjectPoolStack needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = ObjectPoolStack { r: alloc(C_ObjectPoolStack, 8, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn ObjectPoolStack.write(this: ObjectPoolStack, outBuf: Arr, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    try {
+        {
+            while !this.isIdle_(vm) {
+                Object.wait(Object { r: this.r }, vm, mut th)?
+            }
+        }
+    } catch { ee3 => {
+        th.sp = sf + 3
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    let res: Arr = this.buf__(vm).keep(sf, vm)
+    this.buf__set(outBuf, vm)
+    this.poolFile_set({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(this.filePrefix_(vm), Integer.toString_int({ let t1: i32 = this.hiPool_(vm); this.hiPool_set(t1 + 1, vm); t1 }, Integer.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }, vm)
+    this.isIdle_set(false, vm)
+    Object.notify(Object { r: this.writer_(vm).r }.nn()?, vm, mut th)?
+    return leave(res, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn ObjectPoolStack.read(this: ObjectPoolStack, inBuf: Arr, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    if this.hiPool_(vm) == 0 {
+        return leave(Arr.null, sf, mut th)
+    }
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    try {
+        {
+            while !this.isIdle_(vm) {
+                Object.wait(Object { r: this.r }, vm, mut th)?
+            }
+        }
+    } catch { ee3 => {
+        th.sp = sf + 3
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    let res: Arr = this.buf__(vm).keep(sf, vm)
+    this.buf__set(inBuf, vm)
+    this.hiPool_set(this.hiPool_(vm) - 1, vm)
+    if this.hiPool_(vm) > 0 {
+        this.poolFile_set({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(this.filePrefix_(vm), Integer.toString_int(this.hiPool_(vm) - 1, Integer.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }, vm)
+        this.isIdle_set(false, vm)
+        Object.notify(Object { r: this.reader_(vm).r }.nn()?, vm, mut th)?
+    }
+    return leave(res, sf, mut th)
+}
+
+pub fn ObjectPoolStack.beginChkpt(this: ObjectPoolStack, oos: ObjectOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    try {
+        ObjectOutputStream.writeInt(oos.nn()?, this.hiPool_(vm), vm, mut th)?
+    } catch { ee3 => {
+        th.sp = sf + 1
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}
+
+// Note that this method is not synchronized.
+@overflow(wrap)
+pub fn ObjectPoolStack.recover(this: ObjectPoolStack, ois: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    this.hiPool_set(ObjectInputStream.readInt(ois.nn()?, vm, mut th)?, vm)
+    if this.hiPool_(vm) > 0 {
+        this.poolFile_set({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(this.filePrefix_(vm), Integer.toString_int(this.hiPool_(vm) - 1, Integer.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }, vm)
+        this.isIdle_set(false, vm)
+        Object.notify(Object { r: this.reader_(vm).r }.nn()?, vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+
+// class tlc2.util.ObjectPoolStack$Reader extends java.lang.Thread
+@derive(Copy, Eq) pub struct ObjectPoolStack_Reader { pub r: u32 }
+pub const ObjectPoolStack_Reader.null: ObjectPoolStack_Reader = ObjectPoolStack_Reader { r: 0 }
+@inline(always) pub fn ObjectPoolStack_Reader.nn(this: ObjectPoolStack_Reader) -> ObjectPoolStack_Reader fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ObjectPoolStack_Reader.keep(this: ObjectPoolStack_Reader, at: u32, vm: VM) -> ObjectPoolStack_Reader { vm.st(at, this.r); this }
+@inline(always) pub fn ObjectPoolStack_Reader.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ObjectPoolStack_Reader }
+@inline(always) pub fn ObjectPoolStack_Reader.cast(o: u32, vm: VM) -> ObjectPoolStack_Reader fails { Ex } { if o != 0 && !ObjectPoolStack_Reader.is(o, vm) { fail badCast(o, C_ObjectPoolStack_Reader, vm) }; ObjectPoolStack_Reader { r: o } }
+@inline(always) pub fn ObjectPoolStack_Reader.this_0_(this: ObjectPoolStack_Reader, vm: VM) -> ObjectPoolStack { ObjectPoolStack { r: vm.getL(this.r, 13) } }
+@inline(always) pub fn ObjectPoolStack_Reader.this_0_set(this: ObjectPoolStack_Reader, v: ObjectPoolStack, vm: VM) { vm.putL(this.r, 13, v.r) }
+
+pub fn ObjectPoolStack_Reader.init(this: ObjectPoolStack_Reader, this_0: ObjectPoolStack, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.this_0_set(this_0, vm)
+    Thread.init(Thread { r: this.r }, vm, mut th)?
+    return ()
+}
+pub fn ObjectPoolStack_Reader.new(a0: ObjectPoolStack, vm: VM, mut th: Th) -> ObjectPoolStack_Reader needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = ObjectPoolStack_Reader { r: alloc(C_ObjectPoolStack_Reader, 14, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn ObjectPoolStack_Reader.run(this: ObjectPoolStack_Reader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    try {
+        let mm1: Object = Object { r: this.r }
+        mm1.enter(vm, mut th)?
+        try {
+            {
+                while true {
+                    while this.this_0_(vm).poolFile_(vm).r == 0 {
+                        Object.wait(Object { r: this.r }, vm, mut th)?
+                    }
+                    let ois: ObjectInputStream = FileUtil.newOBFIS_File(this.this_0_(vm).poolFile_(vm).keep(sf, vm), FileUtil.on(vm, mut th)?, mut th)?.keep(sf, vm)
+                    {
+                        let i: i32 = 0
+                        while i < this.this_0_(vm).buf__(vm).len(vm)? {
+                            this.this_0_(vm).buf__(vm).keep(sf + 1, vm).set(i, ObjectInputStream.readObject(ois.nn()?, vm, mut th)?.r, vm)?
+                            i = i + 1
+                        }
+                    }
+                    ObjectInputStream.close(ois.nn()?, vm, mut th)?
+                    this.this_0_(vm).poolFile_set(File.null, vm)
+                    this.this_0_(vm).isIdle_set(true, vm)
+                    Object.notify(Object { r: this.this_0_(vm).r }, vm, mut th)?
+                }
+            }
+        } catch { ee3 => {
+            th.sp = sf + 2
+            vm.st(sf, ee3.ref())
+            mm1.exit(vm, mut th)
+            fail ee3
+        } }
+    } catch { ee4 => {
+        th.sp = sf + 2
+        let xx5: Throwable = caught(ee4, sf, vm, mut th)
+        if Exception.is(xx5.r, vm) {
+            let e: Exception = Exception { r: xx5.r }
+            let _ = MP.printError_int_Throwable(EC.SYSTEM_ERROR_WRITING_POOL, Throwable { r: e.r }.keep(sf + 1, vm), MP.on(vm, mut th)?, mut th)?
+            System.exit_(1, System.on(vm, mut th)?, mut th)?
+        } else { fail ee4 }
+    } }
+    th.sp = sf; return ()
+}
+
+// class tlc2.util.ObjectPoolStack$Writer extends java.lang.Thread
+@derive(Copy, Eq) pub struct ObjectPoolStack_Writer { pub r: u32 }
+pub const ObjectPoolStack_Writer.null: ObjectPoolStack_Writer = ObjectPoolStack_Writer { r: 0 }
+@inline(always) pub fn ObjectPoolStack_Writer.nn(this: ObjectPoolStack_Writer) -> ObjectPoolStack_Writer fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ObjectPoolStack_Writer.keep(this: ObjectPoolStack_Writer, at: u32, vm: VM) -> ObjectPoolStack_Writer { vm.st(at, this.r); this }
+@inline(always) pub fn ObjectPoolStack_Writer.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ObjectPoolStack_Writer }
+@inline(always) pub fn ObjectPoolStack_Writer.cast(o: u32, vm: VM) -> ObjectPoolStack_Writer fails { Ex } { if o != 0 && !ObjectPoolStack_Writer.is(o, vm) { fail badCast(o, C_ObjectPoolStack_Writer, vm) }; ObjectPoolStack_Writer { r: o } }
+@inline(always) pub fn ObjectPoolStack_Writer.this_0_(this: ObjectPoolStack_Writer, vm: VM) -> ObjectPoolStack { ObjectPoolStack { r: vm.getL(this.r, 13) } }
+@inline(always) pub fn ObjectPoolStack_Writer.this_0_set(this: ObjectPoolStack_Writer, v: ObjectPoolStack, vm: VM) { vm.putL(this.r, 13, v.r) }
+
+pub fn ObjectPoolStack_Writer.init(this: ObjectPoolStack_Writer, this_0: ObjectPoolStack, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.this_0_set(this_0, vm)
+    Thread.init(Thread { r: this.r }, vm, mut th)?
+    return ()
+}
+pub fn ObjectPoolStack_Writer.new(a0: ObjectPoolStack, vm: VM, mut th: Th) -> ObjectPoolStack_Writer needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = ObjectPoolStack_Writer { r: alloc(C_ObjectPoolStack_Writer, 14, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn ObjectPoolStack_Writer.run(this: ObjectPoolStack_Writer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    try {
+        let mm1: Object = Object { r: this.r }
+        mm1.enter(vm, mut th)?
+        try {
+            {
+                while true {
+                    while this.this_0_(vm).poolFile_(vm).r == 0 {
+                        Object.wait(Object { r: this.r }, vm, mut th)?
+                    }
+                    let oos: ObjectOutputStream = FileUtil.newOBFOS_File(this.this_0_(vm).poolFile_(vm).keep(sf, vm), FileUtil.on(vm, mut th)?, mut th)?.keep(sf, vm)
+                    {
+                        let i: i32 = 0
+                        while i < this.this_0_(vm).buf__(vm).len(vm)? {
+                            { let t1: ObjectOutputStream = oos; let t2: Object = Object { r: this.this_0_(vm).buf__(vm).at(i, vm)? }.keep(sf + 1, vm); ObjectOutputStream.writeObject(t1.nn()?, t2, vm, mut th)? }
+                            i = i + 1
+                        }
+                    }
+                    ObjectOutputStream.close(oos.nn()?, vm, mut th)?
+                    this.this_0_(vm).poolFile_set(File.null, vm)
+                    this.this_0_(vm).isIdle_set(true, vm)
+                    Object.notify(Object { r: this.this_0_(vm).r }, vm, mut th)?
+                }
+            }
+        } catch { ee3 => {
+            th.sp = sf + 6
+            vm.st(sf, ee3.ref())
+            mm1.exit(vm, mut th)
+            fail ee3
+        } }
+    } catch { ee4 => {
+        th.sp = sf + 6
+        let xx5: Throwable = caught(ee4, sf, vm, mut th)
+        if Exception.is(xx5.r, vm) {
+            let e: Exception = Exception { r: xx5.r }.keep(sf + 1, vm)
+            let cause: Arr = if this.this_0_(vm).poolFile_(vm).r == 0 { Arr.from([Throwable.getMessage_v(Throwable { r: e.r }, vm, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)? } else { Arr.from([Throwable.getMessage_v(Throwable { r: e.r }, vm, mut th)?.keep(sf + 5, vm).r, File.getName(this.this_0_(vm).poolFile_(vm).keep(sf + 3, vm).nn()?, vm, mut th)?.keep(sf + 4, vm).r], C_Str, vm, mut th)? }
+            MP.printError_int_Strs_Throwable(EC.SYSTEM_ERROR_READING_POOL, cause.keep(sf + 2, vm), Throwable { r: e.r }, MP.on(vm, mut th)?, mut th)?
+            System.exit_(1, System.on(vm, mut th)?, mut th)?
+        } else { fail ee4 }
+    } }
+    th.sp = sf; return ()
+}

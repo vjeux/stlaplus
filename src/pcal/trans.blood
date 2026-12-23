@@ -1,0 +1,1759 @@
+namespace stla
+
+// Translated from pcal/trans.java
+
+// <pre>
+// CLASS trans                                                              *
+//                                                                          *
+//  BUGS:                                                                   *
+//    - Interprets                                                          *
+//                                                                          *
+//         if (...) call f(...) ; return                                    *
+//                                                                          *
+//      as if it were                                                       *
+//                                                                          *
+//         if (...) {call f(...) ; return }                                 *
+//                                                                          *
+//      See 2 Dec 2015 Tlaplus Google group post by Jaak Ristioja           *
+//                                                                          *
+//    - Accepts if (...) {...} ; else {...}                                 *
+//      Generates code as if the ";" were not there.                        *
+//
+//    - When the body of a macro contains a statement with(v \in ...)
+//      and v is a macro parameter, the argument is not being substituted
+//      for v.
+//
+//    - I came across a  "TLAExpr.renormalize() found anchor has moved to left"
+//      error, apparently caused by a substitution of an expression longer
+//      than the macro parameter it is instantiating in some weird case.
+//                                                                          *
+//  POSSIBLE FEATURE:                                                       *
+//     Adds the pc variable if a label has a + or - modifier.  It's         *
+//     not needed for a + modifier (and all the other conditions            *
+//     for eliminating pc hold).  The solution is not to try to handle      *
+//     this case, but to add a "strongly fair process" construct, since     *
+//     the pc can be eliminated only when there's just a single label.      *
+//     This would be easy to implement if + modifiers are ignored or        *
+//     cause an error and - modifiers mean no fairness.  Then "strongly     *
+//     fair" would act like "fair" except that + modifiers do nothing       *
+//     and an SF instead of a WF is produced.                               *
+// -----------------------------------------------------------------        *
+// History:                                                                 *
+//   Version 1.0: Original release.                                         *
+//                                                                          *
+//   Version 1.1: (March 2006)                                              *
+//                Introduced ability to have the translator                 *
+//                add missing labels.                                       *
+//                                                                          *
+//   Version 1.2: (August 2007)                                             *
+//                Introduced defaultInitValue so liveness can be            *
+//                checked even with "uninitialized" variables.              *
+//                                                                          *
+//   Version 1.3: (February 2008)                                           *
+//                Added "await" as a synonym for "when"                     *
+//                                                                          *
+//   Version 1.4: (June 2010)                                               *
+//                Added the options statement and the -lineWidth option.    *
+//                                                                          *
+//   Version 1.5: (Jan 2011)                                                *
+//                 1. Added the -noDoneDisjunct option.                     *
+//                 2. Added the new way of specifying fairness, with        *
+//                    the "fair" keyword with "+" modifier, and the "+"     *
+//                    and "-" label modifiers.                              *
+//                 3. Automatically removes the stuttering-on-termination   *
+//                    disjunction if all processes are "while (TRUE)"       *
+//                    statements with no gotos to "Done".                   *
+//                 4. In addition, if the "while (TRUE)"s have no           *
+//                    internal labels, it removes the pc variable.          *
+//                 5. Changed the representation of Process and Procedure   *
+//                    nodes in the abstract syntax tree produced by         *
+//                    the -writeAST option and used when TLC is producing   *
+//                    the translation.                                      *
+//                 The changes 3-5 are not implemented when the -version    *
+//                 option specifies an earlier version.                     *
+//                                                                          *
+//   Version 1.6: (July 2011)                                               *
+//                 - Added the "--fair algorithm" syntax for specifying     *
+//                   weak fairness of the next-state action. (This          *
+//                   changes the way fairness of a uniprocess algorithm was *
+//                   specified in Version 1.5.  All legal Version 1.5       *
+//                   algorithms should work with the "version 1.5" option.) *
+//                 - Permitted previously defined macros to be called       *
+//                   inside a macro definition.                             *
+//                                                                          *
+//   Version 1.7: (19 January 2012)                                         *
+//                 - Translator adds "BEGIN/END TRANSLATION" if needed.     *
+//                 - Added support for Toolbox Goto PCal Source command.    *
+//                                                                          *
+//   Version 1.8: (30 Mar 2012)                                             *
+//                 - Changed translation to remove stuttering-on-           *
+//                   termination disjunction if some process is             *
+//                   "while (TRUE)".                                        *
+//                 - Omitted the Termination definition if the stuttering-  *
+//                   on-termination disjunction is removed, since that      *
+//                   implies Termination is always FALSE.                   *
+//                (4 May 2012)                                              *
+//                 - Removed the unnecessary CASE in the pc = ... clause of *
+//                   the Init predicate when there is only a single process *
+//                   statement.                                             *
+//   Version 1.9: (10 July 2019)                                            *
+//                 - Change translation to generate an explicit             *
+//                   Terminating action instead of the implicit one which   *
+//                   is the disjunct of the next-state relation.            *
+//                 - Support in-memory only translation for better          *
+//                   Toolbox integration (old file based translation was    *
+//                   racy).                                                 *
+//                 - Minor changes related to better error reporting.       *
+// -----------------------------------------------------------------        *
+//                                                                          *
+// This is the main method of the +CAL to TLA+ translation program.         *
+// the program has the following command-line options. Only the ones        *
+// marked with ** besides them can be specified in the file's               *
+// options statement.  The "-" can be omitted when the option is in         *
+// the options statement.                                                   *
+//                                                                          *
+//   -help  : Type a help file instead of running the program.              *
+//                                                                          *
+//   -spec name : Uses TLC and the TLA+ specification name.tla to do        *
+//                the translation.  The files name.tla and name.cfg         *
+//                are copied from the java/ directory to the current        *
+//                directory; the file AST.tla that defines `fairness'       *
+//                to equal the fairness option and `ast' to equal           *
+//                the the AST data structure representing the algorithm     *
+//                is written to the current directory; and TLC is run       *
+//                on name.tla to produce the translation.                   *
+//                                                                          *
+//   -myspec name : Like -spec, except it finds the files names.tla         *
+//                  and names.cfg in the current directory, instead         *
+//                  of writing them there.                                  *
+//                                                                          *
+//   -spec2   name                                                          *
+//   -myspec2 name : Like -spec and -myspec, except they use TLC2           *
+//                   instead of TLC (aka TLC1).                             *
+//                                                                          *
+//   -writeAST : Writes the AST file as in the -spec option, but does       *
+//               not perform the translation.                               *
+//                                                                          *
+//   -debug : Run in debugging mode, whatever that means.  For the          *
+//            parser, it just means that the toString() methods             *
+//            output the line and column number along with the              *
+//            node.                                                         *
+//                                                                          *
+//   -unixEOL : Forces the use of Unix end-of-line convention, regardless   *
+//              of the system's default.  Without this, when run on         *
+//              Windows, the files it writes seem to have a "^M" at the     *
+//              end of every line when viewed with Emacs.                   *
+//                                                                          *
+// -wf : Conjoin to formula Spec weak fairness of each process's          *
+//         next-state action                                                *
+//                                                                          *
+// -sf : Conjoin to formula Spec strong fairness of each process's        *
+//         next-state action                                                *
+//                                                                          *
+// -wfNext : Conjoin to formula Spec weak fairness of the entire          *
+//             next-state action                                            *
+//                                                                          *
+// -nof : Conjoin no fairness formula to Spec.  This is the default,      *
+//          except when the -termination option is chosen.                  *
+//                                                                          *
+// -termination : Add to the .cfg file the command                        *
+//                     PROPERTY Termination                                 *
+//                  With this option, the default fairness option           *
+//                  becomes -wf.                                            *
+//                                                                          *
+//   -nocfg : Suppress writing of the .cfg file.                            *
+//                                                                          *
+// -noDoneDisjunct : Suppress the disjunct of the next-state              *
+//                     relation that describes stuttering steps taken       *
+//                     when the algorithm has halted.                       *
+//                                                                          *
+// -label : Tells the translator to add missing labels.  This is          *
+//            the default only for a uniprocess algorithm in which          *
+//            the user has typed no labels.                                 *
+//                                                                          *
+//   -reportLabels : True if the translator should print the names          *
+//                   and locations of all labels it adds.  Like             *
+//                   -label, it tells the translator to add missing         *
+//                   labels.                                                *
+//                                                                          *
+// -labelRoot name : If the translator adds missing labels, it            *
+//                     names them name1, name2, etc.  Default value         *
+//                     is "Lbl_".                                           *
+//                                                                          *
+//  THE FOLLOWING OPTION ADDED IN VERSION 1.31                              *
+//                                                                          *
+// -lineWidth : The translation tries to perform the translation so       *
+//                lines have this maximum width.  (It will often            *
+//                fail.)  Default is 78, minimum value is 60.               *
+//                                                                          *
+//  THE FOLLOWING OPTIONS ADDED IN VERSION 1.4                              *
+//                                                                          *
+// -lineWidth : The translation tries to perform the translation so       *
+//                lines have this maximum width.  (It will often            *
+//                fail.)  Default is 78, minimum value is 60.               *
+//                                                                          *
+// -version : The version of PlusCal for which this algorithm is          *
+//              written.  If the language is ever changed to make           *
+//              algorithms written for earlier versions no longer           *
+//              legal, then the translator should do the appropriate        *
+//              thing when the earlier version number is specified.         *
+// ------------------------------------------------------------------------ *
+//                                                                          *
+// The program uses vector objects from the Vector class to implement       *
+// sequences (lists).  This generates a compiler warning.                   *
+//                                                                          *
+// In Java data structures like arrays and Vectors, numbering starts with   *
+// 0.  Unlike programmers, human beings count from 1.  I use the term "Java *
+// ordinal" to refer a number that denotes a position that represents the   *
+// first item as 0, and the term "human ordinal" to refer to an ordinary    *
+// ordinal that counts the first item as 1.                                 *
+//                                                                          *
+//                                                                          *
+// NOTE:                                                                    *
+//                                                                          *
+// One process should be able to read the pc or stack of another.  There    *
+// is no logical reason to forbid this.  However, the definition of         *
+// Translation in PlusCal.tla does not distinguish between instances of pc  *
+// in the original algorithm and ones inserted by the translation.  The     *
+// latter instances must be subscripted--that is replaced by something      *
+// like pc[self].  Therefore, the Translation operator subscripts the       *
+// instances of pc from the original algorithm.  The Java Translate method  *
+// must not do this, but must subscript (and prime) only the instances of   *
+// pc and stack introduced during the translation process.                  *
+//                                                                          *
+//                                                                          *
+// The following bugs should all have been fixed by the addition of         *
+// ParseAlgorithm.Uncommment by LL on 18 Feb 2006.                          *
+//                                                                          *
+//  - There cannot be a comment between a label and the                     *
+//    following ":".                                                        *
+//                                                                          *
+//  - There cannot be a comment immediately before the ")" that ends        *
+//    the list of arguments in a call statement.                            *
+//                                                                          *
+//  - The code for reporting the location of an error has the               *
+//    following problem.  If the token where the error occurs is            *
+//    preceded by a comment, then the position reported is that of the      *
+//    beginning of the comment rather than that of the token.               *
+//                                                                          *
+// TENTATIVE CHANGE MADE                                                    *
+//                                                                          *
+// The following change was made along with a modification to the parser    *
+// to allow semi-colons to be omitted when they're obviously unnecessary.   *
+//                                                                          *
+// The parser does not parse expressions in the +CAL algorithm; it just     *
+// scans ahead to the first token that it can determine is not part of the  *
+// expression.  To make this work, the following tokens that are legal in   *
+// a TLA+ expression are illegal in a +CAL expression:                      *
+//                                                                          *
+//   variable   variables   begin   do   then   :=   ||                     *
+//                                                                          *
+// Making additional tokens illegal might help the parser find errors       *
+// sooner.  For example,  example, if one forgets the ";" and writes        *
+//                                                                          *
+//        x := x + 1                                                        *
+//       if x > y + 17 then ...                                             *
+//                                                                          *
+// the parser takes everything up to the "then" to be the right-hand side   *
+// of the "x :=" assignment.  Making "if" illegal in an expression would    *
+// allow the parser to catch the error at the "if".                         *
+// </pre>
+// class pcal.trans
+@derive(Copy, Eq) pub struct trans { pub r: u32 }
+pub const trans.null: trans = trans { r: 0 }
+@inline(always) pub fn trans.nn(this: trans) -> trans fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn trans.keep(this: trans, at: u32, vm: VM) -> trans { vm.st(at, this.r); this }
+@inline(always) pub fn trans.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_trans }
+@inline(always) pub fn trans.cast(o: u32, vm: VM) -> trans fails { Ex } { if o != 0 && !trans.is(o, vm) { fail badCast(o, C_trans, vm) }; trans { r: o } }
+pub const trans.STATUS_OK: i32 = 1
+pub const trans.STATUS_EXIT_WITHOUT_ERROR: i32 = 0
+pub const trans.STATUS_EXIT_WITH_ERRORS: i32 = -1
+pub const trans.PCAL_TRANSLATION_COMMENT_LINE_PREFIX: Str = S_BEGIN_TRANSLATION__2a6f
+pub const trans.TLA_TRANSLATION_COMMENT_LINE_PREFIX: Str = S_END_TRANSLATION__d2a5
+pub const trans.LABEL_ROOT_REGEX: Str = S_a_zA_Z_a_zA_Z0_9
+@inline(always) pub fn trans.LABEL_ROOT_PATTERN_(vm: VM) -> Pattern { Pattern { r: vm.getL(1082, 0) } }
+@inline(always) pub fn trans.LABEL_ROOT_PATTERN_set(v: Pattern, vm: VM) { vm.putL(1082, 0, v.r) }
+
+pub fn trans.init(this: trans) {
+    return ()
+}
+pub fn trans.new(vm: VM, mut th: Th) -> trans needs { Os } fails { Ex } {
+    let this = trans { r: alloc(C_trans, 1, vm, mut th)? }
+    this.init()
+    return this
+}
+
+// Status indicating no errors and successful process
+// Status of no errors, but abort of the translation
+// Status of present errors and abort of the translation
+/// Main function called from the command line
+/// @param args, command line arguments
+pub fn trans.main_(args: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let _ = trans.runMe(args, vm, mut th)?
+    return ()
+}
+
+/// The main translator method
+/// @return one of {@link trans#STATUS_OK}, {@link trans#STATUS_EXIT_WITH_ERRORS},
+/// {@link trans#STATUS_EXIT_WITH_ERRORS}
+/// indicating the status
+///
+/// Modified by LL on 16 Dec 2011.  Changed the return value to the
+/// TLAtoPCalMapping object for the translation.  (The status return
+/// value was not being used.)  If the translation fails, it returns
+/// null.
+@overflow(wrap)
+pub fn trans.runMe(args: Arr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(7, vm)?
+    // Get and print version number.                                      *
+    // String lastModified =
+    // "last modified on Wed 11 March 2009 at 14:52:58 PST by lamport";
+    // This string is inserted by an Emacs macro when a new version is  *
+    // saved.  Unfortunately, Eclipse isn't Emacs, so the modification  *
+    // date must be entered manually in the PcalParams module.          *
+    if ToolIO.getMode(ToolIO.on(vm, mut th)?) == ToolIO.SYSTEM {
+        PcalDebug.reportInfo(S_pcal_trans_Version_1_12_of_01_July_202, vm, mut th)?
+    }
+    // SZ Mar 9, 2009:
+    // This method is called in order to make sure, that  the
+    // parameters are not sticky because these are could have been initialized
+    // by the previous run
+    PcalParams.resetParams(PcalParams.on(vm, mut th)?)
+    // Get and process arguments.
+    let status: i32 = trans.parseAndProcessArguments(args, vm, mut th)?
+    if status != trans.STATUS_OK {
+        return leave(trans.exitWithStatus(status, vm, mut th)?, sf, mut th)
+    }
+    // Read the input file, and set the Vector inputVec equal to its      *
+    // contents, where inputVec[i] is the string containing the contents  *
+    // of line i+1 of the input file.                                     *
+    let inputVec: List_java = List_java.null.keep(sf, vm)
+    try {
+        inputVec = trans.fileToStringVector(cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 1, vm), TLAConstants_Files.TLA_EXTENSION, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf, vm)
+        // (PcalParams.fromPcalFile ? ".pcal" :
+        // )
+    } catch { ee1 => {
+        th.sp = sf + 7
+        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if FileToStringVectorException.is(xx2.r, vm) {
+            let e: FileToStringVectorException = FileToStringVectorException { r: xx2.r }
+            PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf + 2, vm), vm, mut th)?
+            return leave(trans.exitWithStatus(trans.STATUS_EXIT_WITH_ERRORS, vm, mut th)?, sf, mut th)
+        } else { fail ee1 }
+    } }
+    // outputVec is an alias for inputVec if the input is a .tla file,    *
+    // which was not always the case in the aborted version 1.31.         *
+    // Vector outputVec = PcalParams.fromPcalFile ? new Vector() : inputVec;
+    let outputVec: List_java = trans.performTranslation_List_java(inputVec, vm, mut th)?.keep(sf + 1, vm)
+    if outputVec.r == 0 {
+        return leave(trans.exitWithStatus(trans.STATUS_EXIT_WITH_ERRORS, vm, mut th)?, sf, mut th)
+    }
+    // For .tla input:                                                    *
+    // Rename the old file by changing its extension from "tla" to "old". *
+    // if (!PcalParams.fromPcalFile)
+    // {
+    let renameToOld: bool = !PcalParams.NoOld_(PcalParams.on(vm, mut th)?)
+    if renameToOld {
+        let file: File = File.null
+        try {
+            file = ({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 3, vm), S_old, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).keep(sf + 2, vm)
+            if File.exists(file.nn()?, vm, mut th)? {
+                let _ = File.delete(file.nn()?, vm, mut th)?
+            }
+            file = ({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 3, vm), TLAConstants_Files.TLA_EXTENSION, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).keep(sf + 2, vm)
+            let _ = { let t1: File = file; let t2: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 3, vm), S_old, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).keep(sf + 5, vm); File.renameTo(t1.nn()?, t2, vm, mut th)? }
+        } catch { ee3 => {
+            th.sp = sf + 7
+            let xx4: Throwable = caught(ee3, sf + 3, vm, mut th)
+            if Exception.is(xx4.r, vm) {
+                let e: Exception = Exception { r: xx4.r }
+                PcalDebug.reportError_Str(cat6(S_Could_not_rename_input_file, PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 5, vm), TLAConstants_Files.TLA_EXTENSION, S_to__9ad0, PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 4, vm), S_old, vm, mut th)?.keep(sf + 6, vm), vm, mut th)?
+                return leave(trans.exitWithStatus(trans.STATUS_EXIT_WITH_ERRORS, vm, mut th)?, sf, mut th)
+            } else { fail ee3 }
+        } }
+    }
+    // }
+    // Code from aborted version 1.31.                                    *
+    // For .pcal input, set outputSuffixLoc and add the rest of the       *
+    // input file to the output.                                          *
+    // if (PcalParams.fromPcalFile)
+    // {
+    // PcalParams.outputSuffixLoc = new IntPair(outputVec.size(), 0);
+    //  if there's stuff in the suffix on the same line with the
+    //  end of the algorithm, write it on a separate line.
+    // IntPair curLoc = new IntPair(PcalParams.inputSuffixLoc.one, PcalParams.inputSuffixLoc.two);
+    // if (curLoc.one < untabInputVec.size())
+    // {
+    // String lastLine = (String) untabInputVec.elementAt(curLoc.one);
+    // if (curLoc.two < lastLine.length())
+    // {
+    // outputVec.addElement(lastLine.substring(curLoc.two));
+    // }
+    // curLoc.one++;
+    // }
+    //  Copy the rest of the input file into the output file.
+    // for (int ii = curLoc.one; ii < untabInputVec.size(); ii++)
+    // {
+    // outputVec.addElement((String) untabInputVec.elementAt(ii));
+    // }
+    // }
+    // Write the output file.                                             *
+    try {
+        trans.WriteStringVectorToFile(outputVec, cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 2, vm), TLAConstants_Files.TLA_EXTENSION, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+    } catch { ee5 => {
+        th.sp = sf + 7
+        let xx6: Throwable = caught(ee5, sf + 2, vm, mut th)
+        if StringVectorToFileException.is(xx6.r, vm) {
+            let e: StringVectorToFileException = StringVectorToFileException { r: xx6.r }
+            PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf + 3, vm), vm, mut th)?
+            return leave(trans.exitWithStatus(trans.STATUS_EXIT_WITH_ERRORS, vm, mut th)?, sf, mut th)
+        } else { fail ee5 }
+    } }
+    PcalDebug.reportInfo(cat4(S_New_file, PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 2, vm), TLAConstants_Files.TLA_EXTENSION, S_written, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+    // Write the cfg file, unless the -nocfg option is used.              *
+    let cfgFile: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 2, vm), TLAConstants_Files.CONFIG_EXTENSION, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).keep(sf + 2, vm)
+    let cfg: List_java = List_java.null.keep(sf + 3, vm)
+    let writeCfg: bool = !PcalParams.Nocfg_(PcalParams.on(vm, mut th)?)
+    if writeCfg && File.exists(cfgFile.nn()?, vm, mut th)? {
+        if File.canRead(cfgFile.nn()?, vm, mut th)? {
+            try {
+                cfg = trans.fileToStringVector(cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 4, vm), TLAConstants_Files.CONFIG_EXTENSION, vm, mut th)?.keep(sf + 5, vm), vm, mut th)?.keep(sf + 3, vm)
+            } catch { ee7 => {
+                th.sp = sf + 7
+                let xx8: Throwable = caught(ee7, sf + 4, vm, mut th)
+                if FileToStringVectorException.is(xx8.r, vm) {
+                    let e: FileToStringVectorException = FileToStringVectorException { r: xx8.r }
+                    PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf + 5, vm), vm, mut th)?
+                    return leave(trans.exitWithStatus(trans.STATUS_EXIT_WITH_ERRORS, vm, mut th)?, sf, mut th)
+                } else { fail ee7 }
+            } }
+        } else {
+            // cfg file is read-only.                                     *
+            writeCfg = false
+            PcalDebug.reportInfo(cat3(S_File, PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 4, vm), S_cfg_is_read_only_new_version_not_writt, vm, mut th)?.keep(sf + 5, vm), vm, mut th)?
+        }
+    } else {
+        cfg = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf + 3, vm)
+        let _ = List_java.add_Object_v(cfg, Object { r: PcalParams.CfgFileDelimiter_(PcalParams.on(vm, mut th)?).r }, vm, mut th)?
+    }
+    // Delete previously written part of cfg file.                        *
+    if writeCfg {
+        let j: i32 = 0
+        let done: bool = false
+        while (!done && (Collection.size_v(Collection { r: cfg.r }, vm, mut th)? > j)) {
+            if (({ let t3: Str = Str.cast(List_java.get_v(cfg, j, vm, mut th)?.r, vm)?.keep(sf + 4, vm); let t4: Str = PcalParams.CfgFileDelimiter_(PcalParams.on(vm, mut th)?); Str.indexOf_Str(t3.nn()?, t4, vm)? }) == (-1)) {
+                j = j + 1
+            } else {
+                done = true
+            }
+        }
+        if done {
+            // Delete all lines before the delimiting comment string.     *
+            while j > 0 {
+                let _ = List_java.remove_int_v(cfg, 0, vm, mut th)?
+                j = j - 1
+            }
+        } else {
+            // The delimiting comment string written by the translator    *
+            // not found in the cfg file, so presumably the user created  *
+            // the cfg file before running the translator on the input    *
+            // file.  We insert the delimiter.                            *
+            List_java.add_int_Object_v(cfg, 0, Object { r: PcalParams.CfgFileDelimiter_(PcalParams.on(vm, mut th)?).r }, vm, mut th)?
+        }
+        // If defaultInitValue is used, add a CONSTANT statement setting   *
+        // it to a model value of the same name.                           *
+        // (Added 22 Aug 2007 by LL.)                                      *
+        if PcalParams.tlcTranslation(PcalParams.on(vm, mut th)?) || ParseAlgorithm.hasDefaultInitialization_(ParseAlgorithm.on(vm, mut th)?) {
+            List_java.add_int_Object_v(cfg, 0, Object { r: S_CONSTANT_defaultInitValue_defaultInitV.r }, vm, mut th)?
+        }
+        // Insert the `PROPERTY Termination' line if requested.            *
+        if PcalParams.CheckTermination_(PcalParams.on(vm, mut th)?) {
+            List_java.add_int_Object_v(cfg, 0, Object { r: S_PROPERTY_Termination.r }, vm, mut th)?
+        }
+        // Insert the SPECIFICATION line if there isn't already one.       *
+        let hasSpec: bool = false
+        {
+            let i_: Iterator = Iterable.iterator_v(Iterable { r: cfg.r }, vm, mut th)?.keep(sf + 4, vm)
+            while Iterator.hasNext_v(i_, vm, mut th)? {
+                let thisLine: Str = Str.cast(Iterator.next_v(i_, vm, mut th)?.r, vm)?
+                {
+                    if (Str.indexOf_Str(thisLine.nn()?, TLAConstants_KeyWords.SPECIFICATION, vm)? != (-1)) && ((Str.indexOf_Str(thisLine.nn()?, S__9721, vm)? == (-1)) || (Str.indexOf_Str(thisLine.nn()?, S__9721, vm)? > Str.indexOf_Str(thisLine.nn()?, TLAConstants_KeyWords.SPECIFICATION, vm)?)) {
+                        hasSpec = true
+                        break
+                    }
+                }
+            }
+        }
+        if hasSpec {
+            PcalDebug.reportInfo(cat5(S_File, PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 4, vm), S_cfg_already_contains, TLAConstants_KeyWords.SPECIFICATION, S_statement_so_new_one_not_written, vm, mut th)?.keep(sf + 5, vm), vm, mut th)?
+        } else {
+            List_java.add_int_Object_v(cfg, 0, Object { r: S_SPECIFICATION_Spec.r }, vm, mut th)?
+        }
+        try {
+            trans.WriteStringVectorToFile(cfg, cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 4, vm), TLAConstants_Files.CONFIG_EXTENSION, vm, mut th)?.keep(sf + 5, vm), vm, mut th)?
+        } catch { ee9 => {
+            th.sp = sf + 7
+            let xx10: Throwable = caught(ee9, sf + 4, vm, mut th)
+            if StringVectorToFileException.is(xx10.r, vm) {
+                let e: StringVectorToFileException = StringVectorToFileException { r: xx10.r }
+                PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf + 5, vm), vm, mut th)?
+                return leave(trans.exitWithStatus(trans.STATUS_EXIT_WITH_ERRORS, vm, mut th)?, sf, mut th)
+            } else { fail ee9 }
+        } }
+        PcalDebug.reportInfo(cat4(S_New_file, PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 4, vm), TLAConstants_Files.CONFIG_EXTENSION, S_written, vm, mut th)?.keep(sf + 5, vm), vm, mut th)?
+    }
+    return leave(trans.exitWithStatus(trans.STATUS_EXIT_WITHOUT_ERROR, vm, mut th)?, sf, mut th)
+}
+
+// END main
+// This is called from the main-invoked {@link #runMe(String[])}
+// For some reason this method used to both mutate the argument, and then also returns that argument... ?
+//        Now we copy the argument, mutate the copy, and return that.
+pub fn trans.performTranslation_List_java(specificationText: List_java, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(trans.performTranslation_List_java_ValidationCallBack(specificationText, ValidationCallBack { r: ValidationCallBack_Noop.new(vm, mut th)?.r }.keep(sf, vm), vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn trans.performTranslation_List_java_ValidationCallBack(specificationText: List_java, cb: ValidationCallBack, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
+    let sf = th.enter(17, vm)?
+    // Create the new TLAtoPCalMapping object, call it mapping
+    // here and set PcalParams.tlaPcalMapping to point to it.
+    let mapping: TLAtoPCalMapping = TLAtoPCalMapping.new(vm, mut th)?.keep(sf, vm)
+    PcalParams.tlaPcalMapping_set(mapping, PcalParams.on(vm, mut th)?)
+    // Set untabInputVec to be the vector of strings obtained from        *
+    // inputVec by replacing tabs with spaces.                            *
+    //                                                                    *
+    // Tabs are date from the days when memory cost $1 per bit and are a  *
+    // stupid anachronism.  They should be banned.  Although the various  *
+    // methods taken from TLATeX should deal with tabs, there are         *
+    // undoubtedly corner cases that don't work right.  In particular, I  *
+    // think there's one case where PcalCharReader.backspace() might be   *
+    // called to backspace over a tab.  It's easier to simply get rid of  *
+    // the tabs than to try to make it work.                              *
+    //                                                                    *
+    // Since the user might be evil enough to prefer tabs, with tla-file  *
+    // input, the parts of the output file that are not produced by the   *
+    // translator are copied from inputVec, so any tabs the user wants    *
+    // are kept.                                                          *
+    let untabInputVec: Vector_java = trans.removeTabs(specificationText, vm, mut th)?.keep(sf + 1, vm)
+    //  Look through the file for PlusCal options.  They are put anywhere
+    //  in the file (either before or after the module or in a comment)
+    //  with the following sequence
+    //     PlusCal <optional white space> options <optional white space>
+    //        ( <options> )
+    //
+    //  where <options> has the same format as options on the command
+    //  line.
+    let searchLoc: IntPair = IntPair.new(0, 0, vm, mut th)?.keep(sf + 2, vm)
+    let notDone: bool = true
+    while notDone {
+        try {
+            ParseAlgorithm.FindToken(S_PlusCal, untabInputVec, searchLoc, S__00000, ParseAlgorithm.on(vm, mut th)?, mut th)?
+            let line: Str = ParseAlgorithm.GotoNextNonSpace(untabInputVec, searchLoc, ParseAlgorithm.on(vm, mut th)?, mut th)?
+            let restOfLine: Str = { let t1: Str = line.keep(sf + 3, vm); let t2: i32 = searchLoc.nn()?.two_(vm); Str.substring_int(t1.nn()?, t2, vm, mut th)? }
+            if Str.startsWith_Str(restOfLine.nn()?, S_options, vm)? {
+                // The first string after "PlusCal" not starting with a
+                // space character is "options"
+                if ParseAlgorithm.NextNonIdChar(restOfLine.keep(sf + 3, vm), 0, ParseAlgorithm.on(vm, mut th)?, mut th)? == 7 {
+                    // The "options" should begin an options line
+                    PcalParams.optionsInFile_set(true, PcalParams.on(vm, mut th)?)
+                    let _ = ParseAlgorithm.ProcessOptions(untabInputVec, searchLoc, ParseAlgorithm.on(vm, mut th)?, mut th)?
+                    notDone = false
+                }
+            }
+        } catch { ee1 => {
+            th.sp = sf + 17
+            let xx2: Throwable = caught(ee1, sf + 3, vm, mut th)
+            if ParseAlgorithmException.is(xx2.r, vm) {
+                let e: ParseAlgorithmException = ParseAlgorithmException { r: xx2.r }
+                // The token "PlusCal" not found.
+                notDone = false
+            } else { fail ee1 }
+        } }
+    }
+    // translationLine is set to the line of the output file at which
+    // the \* BEGIN TRANSLATION appears--whether it is inserted into the
+    // tla-file input by the user, or inserted into the output by the
+    // translator for pcal-file input.
+    let translationLine: i32 = 0
+    // Set algLine, algCol to the line and column just after the string   *
+    // [--]algorithm that begins the algorithm.  (These are Java          *
+    // ordinals, in which counting begins at 0.)                          *
+    //                                                                    *
+    // Modified by LL on 18 Feb 2006 to use untabInputVec instead of      *
+    // inputVec, to correct bug that occurred when tabs preceded the      *
+    // "--algorithm".                                                     *
+    //                                                                    *
+    // For the code to handle pcal-input, I introduced the use of         *
+    // IntPair objects to hold <line, column> Java coordinates (counting  *
+    // from zero) in a file (or an image of a file in a String Vector).   *
+    // For methods that advance through the file, the IntPair object is   *
+    // passed as an argument and is advanced by the method.  This is      *
+    // what I should have been doing from the start, but I wasn't smart   *
+    // enough The IntPair curLoc is the main one used in the part of the  *
+    // following code that handles pcal-file input.                       *
+    let algLine: i32 = 0
+    let algCol: i32 = -1
+    // If the BEGIN/END TRANSLATION region exists, then set             *
+    // translationLine to the number of the line after which the        *
+    // translation is to be inserted and delete the previous version    *
+    // of the translation (if it exists) from inputVec.  (Line          *
+    // numbering is by Java ordinals.)  If the region doesn't exist,    *
+    // set translationLine to -1.                                       *
+    //                                                                  *
+    // Note: we remove the previous version from inputVec, because      *
+    // that's where the translated output is going to go, and also      *
+    // from untabInputVec, because we will then detect if the begin     *
+    // and end translation lines contain part of the algorithm within   *
+    // them.                                                            *
+    let output: ArrayList = ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_Collection(Collection { r: specificationText.r }, vm, mut th)? }).keep(sf + 3, vm)
+    translationLine = trans.findTokenPair(untabInputVec, 0, PcalParams.BeginXlation1, PcalParams.BeginXlation2, vm, mut th)?
+    let endTranslationLine: i32 = -1
+    if translationLine != (-1) {
+        endTranslationLine = trans.findTokenPair(untabInputVec, translationLine + 1, PcalParams.EndXlation1, PcalParams.EndXlation2, vm, mut th)?
+        if endTranslationLine == (-1) {
+            PcalDebug.reportError_Str(S_No_line_containing_END_TRANSLATION, vm, mut th)?
+            return leave(List_java.null, sf, mut th)
+        }
+        let etl: i32 = endTranslationLine - 1
+        while translationLine < etl {
+            let _ = ArrayList.remove_int(output.nn()?, etl, vm, mut th)?
+            let _ = Vector_java.remove_int(untabInputVec.nn()?, etl, vm, mut th)?
+            etl = etl - 1
+        }
+    }
+    // Search for "--algorithm" or "--fair".
+    // If found set algLine and algCol right after the last char,
+    // set foundBegin true, and set foundFairBegin true iff it
+    // was "--fair".  Otherwise, set foundBegin false.
+    let foundBegin: bool = false
+    let foundFairBegin: bool = false
+    while (algLine < Vector_java.size(untabInputVec.nn()?, vm, mut th)?) && !foundBegin {
+        let line: Str = Str.cast(Vector_java.elementAt(untabInputVec.nn()?, algLine, vm, mut th)?.r, vm)?
+        algCol = Str.indexOf_Str(line.nn()?, PcalParams.BeginAlg, vm)?
+        if algCol != (-1) {
+            algCol = algCol + Str.length(PcalParams.BeginAlg, vm)?
+            foundBegin = true
+        } else {
+            algCol = Str.indexOf_Str(line.nn()?, PcalParams.BeginFairAlg, vm)?
+            if algCol != (-1) {
+                // Found the "--fair".  The more structurally nice thing to
+                // do here would be to move past the following "algorithm".
+                // However, it's easier to pass a parameter to the ParseAlgorithm
+                // class's GetAlgorithm method that tells it to go past the
+                // "algorithm" token.
+                algCol = algCol + Str.length(PcalParams.BeginFairAlg, vm)?
+                foundBegin = true
+                foundFairBegin = true
+            } else {
+                algLine = algLine + 1
+            }
+        }
+    }
+    if !foundBegin {
+        PcalDebug.reportError_Str(S_Beginning_of_algorithm_string_algorith__8be8, vm, mut th)?
+        return leave(List_java.null, sf, mut th)
+    }
+    // Set the algColumn and algLine fields of the mapping object.
+    mapping.nn()?.algColumn_set(algCol, vm)
+    mapping.nn()?.algLine_set(algLine, vm)
+    if translationLine == (-1) {
+        // Insert BEGIN/END TRANSLATION comments immediately after the   *
+        // end of the comment that contains the beginning of the         *
+        // algorithm.  Set translationLine to the (Java) line number of  *
+        // the BEGIN TRANSLATION.                                        *
+        // Set ecLine, ecCol to the position immediately after the
+        // *) that closes the current comment.
+        let depth: i32 = 1
+        let ecLine: i32 = algLine
+        let ecCol: i32 = algCol
+        let notFound: bool = true
+        while notFound && (ecLine < Vector_java.size(untabInputVec.nn()?, vm, mut th)?) {
+            let line: CharArr = Str.toCharArray(Str.cast(Vector_java.elementAt(untabInputVec.nn()?, ecLine, vm, mut th)?.r, vm)?.keep(sf + 4, vm).nn()?, vm, mut th)?
+            // check current line
+            while notFound && (ecCol < (line.len(vm)? - 1)) {
+                let ch: u16 = line.at(ecCol, vm)?
+                let ch2: u16 = line.at(ecCol + 1, vm)?
+                // The following code isn't needed because the algorithm is inside a comment, and
+                // quotes and \* have no effect in determining where the comment ends.
+                //
+                //                    if (ch == '"') {
+                //                        // gobble string
+                //                        ch = ch2 ;
+                //                        ecCol++ ;
+                //                        while (ch != '"') {
+                //                            if (ch == '\\') {
+                //                                ecCol = ecCol + 2;
+                //                            }
+                //                            else {
+                //                                ecCol++ ;
+                //                            } ;
+                //                            if (ecCol < line.length - 1) {
+                //                               ch = line[ecCol] ;
+                //                            }
+                //                            else {
+                //                                ch = '"' ;
+                //                            }
+                //                        } ;
+                //                        ecCol++ ;
+                //                    }
+                //
+                //                    if (ch == '\\' && ch2 == '*' ) {
+                //                        // end of line comment, skip to end of line
+                //                        ecCol = 214748364;  // a very large int
+                //                    }
+                if (ch == '(') && (ch2 == '*') {
+                    // left comment delimiter
+                    depth = depth + 1
+                    ecCol = ecCol + 2
+                } else if (ch == '*') && (ch2 == ')') {
+                    // right comment delimiter
+                    depth = depth - 1
+                    ecCol = ecCol + 2
+                    if depth == 0 {
+                        notFound = false
+                    }
+                } else {
+                    // not an interesting character
+                    ecCol = ecCol + 1
+                }
+            }
+            // if not found, go to next line
+            if notFound {
+                ecLine = ecLine + 1
+                ecCol = 0
+            }
+        }
+        if notFound {
+            PcalDebug.reportError_Str(S_Algorithm_not_in_properly_terminated_c, vm, mut th)?
+            return leave(List_java.null, sf, mut th)
+        }
+        // Report an error  if there's something else on the line that doesn't begin with "\*".  This is probably
+        let endStuff: Str = Str.trim(Str.substring_int(Str.cast(Vector_java.elementAt(untabInputVec.nn()?, ecLine, vm, mut th)?.r, vm)?.keep(sf + 4, vm).nn()?, ecCol, vm, mut th)?.keep(sf + 5, vm).nn()?, vm, mut th)?.keep(sf + 4, vm)
+        if (!Str.equals(endStuff.nn()?, Object { r: S__00000.r }, vm, mut th)? && !Str.startsWith_Str(endStuff.nn()?, S__9721, vm)?) {
+            PcalDebug.reportError_Str(S_Text_on_same_line_following_that_ends_t, vm, mut th)?
+            return leave(List_java.null, sf, mut th)
+        }
+        { let t3: ArrayList = output; let t4: i32 = ecLine + 1; let t5: Object = Object { r: cat2(S_BEGIN_TRANSLATION__ea7e, Str.format_Str_Objects(Validator_pcal.CHECKSUM_TEMPLATE, Arr.from([Object { r: S_ffffffff.r }.r, Object { r: S_ffffffff.r }.r], C_Object, vm, mut th)?.keep(sf + 5, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 6, vm), vm, mut th)?.r }.keep(sf + 7, vm); ArrayList.add_int_Object(t3.nn()?, t4, t5, vm, mut th)? }
+        Vector_java.insertElementAt(untabInputVec.nn()?, Object { r: trans.PCAL_TRANSLATION_COMMENT_LINE_PREFIX.r }, ecLine + 1, vm, mut th)?
+        ArrayList.add_int_Object(output.nn()?, ecLine + 2, Object { r: S_END_TRANSLATION__48f1.r }, vm, mut th)?
+        Vector_java.insertElementAt(untabInputVec.nn()?, Object { r: trans.TLA_TRANSLATION_COMMENT_LINE_PREFIX.r }, ecLine + 2, vm, mut th)?
+        translationLine = ecLine + 1
+        // System.out.println(ecLine + ", " + ecCol);
+        // Debug.printVector(inputVec, "foo");
+    } else {
+        // Check if the existing TLA+ translation has been modified by the user and
+        // raise a warning (via cb) if translation should be cancelled to not
+        // lose/overwrite the user changes.
+        let m: Matcher = ({ let t6: Pattern = Validator_pcal.CHECKSUM_PATTERN_(Validator_pcal.on(vm, mut th)?); let t7: CharSequence = CharSequence.cast(ArrayList.get(output.nn()?, translationLine, vm, mut th)?.r, vm)?.keep(sf + 4, vm); Pattern.matcher(t6.nn()?, t7, vm, mut th)? }).keep(sf + 4, vm)
+        if Matcher.find(m.nn()?, vm, mut th)? && (Matcher.group_Str(m.nn()?, Validator_pcal.TLA_CHECKSUM, vm, mut th)?.r != 0) {
+            let checksumTLATranslation: Str = Validator_pcal.checksum_Vector_java(Vector_java.new_Collection(Collection { r: List_java.subList_v(specificationText, translationLine + 1, endTranslationLine, vm, mut th)?.r }.keep(sf + 5, vm), vm, mut th)?.keep(sf + 6, vm), Validator_pcal.on(vm, mut th)?, mut th)?.keep(sf + 5, vm)
+            if (!Str.equals(Matcher.group_Str(m.nn()?, Validator_pcal.TLA_CHECKSUM, vm, mut th)?.keep(sf + 6, vm).nn()?, Object { r: checksumTLATranslation.r }, vm, mut th)? && ValidationCallBack_Noop.shouldCancel(ValidationCallBack_Noop { r: cb.r }.nn()?)) {
+                return leave(List_java.null, sf, mut th)
+            }
+        }
+    }
+    // Set the mappings start line.
+    mapping.nn()?.tlaStartLine_set(translationLine + 1, vm)
+    // Added by LL on 18 Feb 2006 to fix bugs related to handling of      *
+    // comments.                                                          *
+    //                                                                    *
+    // Remove all comments from the algorithm in untabInputVec,           *
+    // replacing (* *) comments by spaces to keep the algorithm tokens    *
+    // in the same positions for error reporting.                         *
+    try {
+        ParseAlgorithm.uncomment(untabInputVec, algLine, algCol, ParseAlgorithm.on(vm, mut th)?, mut th)?
+    } catch { ee3 => {
+        th.sp = sf + 17
+        let xx4: Throwable = caught(ee3, sf + 4, vm, mut th)
+        if ParseAlgorithmException.is(xx4.r, vm) {
+            let e: ParseAlgorithmException = ParseAlgorithmException { r: xx4.r }
+            PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf + 5, vm), vm, mut th)?
+            //            return exitWithStatus(STATUS_EXIT_WITH_ERRORS);
+            return leave(List_java.null, sf, mut th)
+            // added for testing
+        } else { fail ee3 }
+    } }
+    // } // end else of if (PcalParams.fromPcalFile) -- i.e., end processing
+    // of .tla input file.
+    // Set reader to a PcalCharReader for the input file (with tabs and   *
+    // the previous translation removed), starting right after the        *
+    // PcalParams.BeginAlg string.                                        *
+    let reader: PcalCharReader = PcalCharReader.new(untabInputVec, algLine, algCol, ArrayList.size(output.nn()?, vm), 0, vm, mut th)?
+    // Set ast to the AST node representing the entire algorithm.         *
+    let ast: AST = AST.null.keep(sf + 4, vm)
+    try {
+        ast = ParseAlgorithm.getAlgorithm(reader.keep(sf + 5, vm), foundFairBegin, ParseAlgorithm.on(vm, mut th)?, mut th)?.keep(sf + 4, vm)
+        // System.out.println(ast.toString());
+        // For testing, we print out when the new code for eliminating the
+        // suttering-on-done and pc is used.
+        // if (ParseAlgorithm.omitPC || ParseAlgorithm.omitStutteringWhenDone) {
+        //  System.out.println("omit pc = " + ParseAlgorithm.omitPC +
+        //          ", omitStutteringWhenDone = " + ParseAlgorithm.omitStutteringWhenDone);
+        // }
+    } catch { ee5 => {
+        th.sp = sf + 17
+        let xx6: Throwable = caught(ee5, sf + 5, vm, mut th)
+        if ParseAlgorithmException.is(xx6.r, vm) {
+            let e: ParseAlgorithmException = ParseAlgorithmException { r: xx6.r }
+            PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf + 6, vm), vm, mut th)?
+            //            return exitWithStatus(STATUS_EXIT_WITH_ERRORS);
+            return leave(List_java.null, sf, mut th)
+            // added for testing
+        } else { fail ee5 }
+    } }
+    PcalDebug.reportInfo(S_Parsing_completed, vm, mut th)?
+    // tla-pcal debugging
+    // System.out.println("Translation Output:");
+    // System.out.println(ast.toString());
+    // For -writeAST option, just write the file AST.tla and halt.        *
+    if PcalParams.WriteASTFlag_(PcalParams.on(vm, mut th)?) {
+        let _ = trans.WriteAST(ast, vm, mut th)?
+        //            return exitWithStatus(STATUS_EXIT_WITHOUT_ERROR);
+        return leave(List_java.null, sf, mut th)
+        // added for testing
+    }
+    // Rename algorithm variables to eliminate name conflicts--for        *
+    // example, if the same variable is declared inside different         *
+    // procedures, if a variable name and a label are the same, or if     *
+    // the same label is used in to different procedures.  This should    *
+    // also report an error and terminate if it discovers a conflict      *
+    // between the variable of a `with' statement and some other          *
+    // identifier in the algorithm.  It should also detect other          *
+    // conflicts--for example, if there is a variable named "Init" or     *
+    // "TRUE".  However, there are conflicts that the translator can't    *
+    // spot--for example, if a variable name is the same as the name of   *
+    // some operator defined elsewhere in the TLA+ module.  So it's not   *
+    // worth going overboard in this checking.                            *
+    // SZ February.15 2009: made non-static to make PCal stateless for tool runs
+    let pcalTLAGenerator: PCalTLAGenerator = PCalTLAGenerator.new(ast, vm, mut th)?.keep(sf + 5, vm)
+    try {
+        PCalTLAGenerator.removeNameConflicts(pcalTLAGenerator.nn()?, vm, mut th)?
+    } catch { ee7 => {
+        th.sp = sf + 17
+        let xx8: Throwable = caught(ee7, sf + 6, vm, mut th)
+        if RemoveNameConflictsException.is(xx8.r, vm) {
+            let e1: RemoveNameConflictsException = RemoveNameConflictsException { r: xx8.r }
+            PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e1.r }.keep(sf + 7, vm), vm, mut th)?
+            //            return exitWithStatus(STATUS_EXIT_WITH_ERRORS);
+            return leave(List_java.null, sf, mut th)
+            // added for testing
+        } else { fail ee7 }
+    } }
+    // Set the vector `translation' to the translation of the algorithm   *
+    // represented by the AST ast.  If called with the -spec option,      *
+    // do the translation by calling TLC. Otherwise, call the ordinary    *
+    // Translate method.                                                  *
+    let translation: Vector_java = Vector_java.null.keep(sf + 6, vm)
+    if PcalParams.tlcTranslation(PcalParams.on(vm, mut th)?) {
+        try {
+            translation = trans.TLCTranslate(ast, vm, mut th)?.keep(sf + 6, vm)
+        } catch { ee9 => {
+            th.sp = sf + 17
+            let xx10: Throwable = caught(ee9, sf + 7, vm, mut th)
+            if TLCTranslationException.is(xx10.r, vm) {
+                let e: TLCTranslationException = TLCTranslationException { r: xx10.r }
+                PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf + 8, vm), vm, mut th)?
+                //                return exitWithStatus(STATUS_EXIT_WITH_ERRORS);
+                return leave(List_java.null, sf, mut th)
+                // added for testing
+            } else { fail ee9 }
+        } }
+    } else {
+        try {
+            translation = PCalTLAGenerator.translate(pcalTLAGenerator.nn()?, vm, mut th)?.keep(sf + 6, vm)
+        } catch { ee11 => {
+            th.sp = sf + 17
+            let xx12: Throwable = caught(ee11, sf + 7, vm, mut th)
+            if RemoveNameConflictsException.is(xx12.r, vm) {
+                let e: RemoveNameConflictsException = RemoveNameConflictsException { r: xx12.r }
+                PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf + 8, vm), vm, mut th)?
+                //                return exitWithStatus(STATUS_EXIT_WITH_ERRORS);
+                return leave(List_java.null, sf, mut th)
+                // added for testing
+            } else { fail ee11 }
+        } }
+    }
+    let m: Matcher = ({ let t10: Pattern = Validator_pcal.CHECKSUM_PATTERN_(Validator_pcal.on(vm, mut th)?); let t11: CharSequence = CharSequence.cast(({ let t8: ArrayList = output; let t9: i32 = mapping.nn()?.tlaStartLine_(vm) - 1; ArrayList.get(t8.nn()?, t9, vm, mut th)? }).r, vm)?.keep(sf + 7, vm); Pattern.matcher(t10.nn()?, t11, vm, mut th)? }).keep(sf + 7, vm)
+    let g: ValidationCallBack_Generate = ValidationCallBack_Generate.null.keep(sf + 8, vm)
+    if Matcher.find(m.nn()?, vm, mut th)? {
+        // Do TLA_CHECKSUM first because doing PCAL_CHECKSUM (at the front of the
+        // string) invalidates start end enf of the TLA_CHECKSUM match.
+        if Matcher.group_Str(m.nn()?, Validator_pcal.TLA_CHECKSUM, vm, mut th)?.r != 0 {
+            let _ = { let t14: ArrayList = output; let t15: i32 = mapping.nn()?.tlaStartLine_(vm) - 1; let t16: Object = Object { r: StringBuilder.toString(StringBuilder.replace(StringBuilder.new_Str(Str.cast(({ let t12: ArrayList = output; let t13: i32 = mapping.nn()?.tlaStartLine_(vm) - 1; ArrayList.get(t12.nn()?, t13, vm, mut th)? }).r, vm)?.keep(sf + 9, vm), vm, mut th)?.keep(sf + 11, vm), Matcher.start_Str(m.nn()?, Validator_pcal.TLA_CHECKSUM, vm, mut th)?, Matcher.end_Str(m.nn()?, Validator_pcal.TLA_CHECKSUM, vm, mut th)?, Validator_pcal.checksum_Vector_java(translation, Validator_pcal.on(vm, mut th)?, mut th)?.keep(sf + 10, vm), vm, mut th)?.keep(sf + 12, vm).nn()?, vm, mut th)?.r }.keep(sf + 13, vm); ArrayList.set(t14.nn()?, t15, t16, vm, mut th)? }
+        }
+        if Matcher.group_Str(m.nn()?, Validator_pcal.PCAL_CHECKSUM, vm, mut th)?.r != 0 {
+            let _ = { let t19: ArrayList = output; let t20: i32 = mapping.nn()?.tlaStartLine_(vm) - 1; let t21: Object = Object { r: StringBuilder.toString(StringBuilder.replace(StringBuilder.new_Str(Str.cast(({ let t17: ArrayList = output; let t18: i32 = mapping.nn()?.tlaStartLine_(vm) - 1; ArrayList.get(t17.nn()?, t18, vm, mut th)? }).r, vm)?.keep(sf + 9, vm), vm, mut th)?.keep(sf + 13, vm), Matcher.start_Str(m.nn()?, Validator_pcal.PCAL_CHECKSUM, vm, mut th)?, Matcher.end_Str(m.nn()?, Validator_pcal.PCAL_CHECKSUM, vm, mut th)?, Validator_pcal.checksum_Str((if foundFairBegin { Validator_pcal.FAIR } else { cat2(S__00000, Object.toString_v(Object { r: ast.r }, vm, mut th)?.keep(sf + 10, vm), vm, mut th)? }).keep(sf + 11, vm), Validator_pcal.on(vm, mut th)?, mut th)?.keep(sf + 12, vm), vm, mut th)?.keep(sf + 14, vm).nn()?, vm, mut th)?.r }.keep(sf + 15, vm); ArrayList.set(t19.nn()?, t20, t21, vm, mut th)? }
+            // --fair algorithm is not reflected in the AST, which is why we prepend it here.
+        }
+    } else if (({ g = ValidationCallBack_Noop.shouldGenerate(ValidationCallBack_Noop { r: cb.r }.nn()?, vm, mut th)?.keep(sf + 8, vm); g }).r != ValidationCallBack_Generate.NOT_NOW_(ValidationCallBack_Generate.on(vm, mut th)?).r) {
+        if g.r == ValidationCallBack_Generate.DO_IT_(ValidationCallBack_Generate.on(vm, mut th)?).r {
+            let _ = { let t24: ArrayList = output; let t25: i32 = mapping.nn()?.tlaStartLine_(vm) - 1; let t26: Object = Object { r: cat3(Str.cast(({ let t22: ArrayList = output; let t23: i32 = mapping.nn()?.tlaStartLine_(vm) - 1; ArrayList.get(t22.nn()?, t23, vm, mut th)? }).r, vm)?.keep(sf + 15, vm), S__c6ef, Str.format_Str_Objects(Validator_pcal.CHECKSUM_TEMPLATE, Arr.from([Object { r: Validator_pcal.checksum_Str((if foundFairBegin { Validator_pcal.FAIR } else { cat2(S__00000, Object.toString_v(Object { r: ast.r }, vm, mut th)?.keep(sf + 9, vm), vm, mut th)? }).keep(sf + 10, vm), Validator_pcal.on(vm, mut th)?, mut th)?.r }.keep(sf + 12, vm).r, Object { r: Validator_pcal.checksum_Vector_java(translation, Validator_pcal.on(vm, mut th)?, mut th)?.r }.keep(sf + 11, vm).r], C_Object, vm, mut th)?.keep(sf + 13, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 14, vm), vm, mut th)?.r }.keep(sf + 16, vm); ArrayList.set(t24.nn()?, t25, t26, vm, mut th)? }
+        } else {
+            let _ = { let t29: ArrayList = output; let t30: i32 = mapping.nn()?.tlaStartLine_(vm) - 1; let t31: Object = Object { r: cat3(Str.cast(({ let t27: ArrayList = output; let t28: i32 = mapping.nn()?.tlaStartLine_(vm) - 1; ArrayList.get(t27.nn()?, t28, vm, mut th)? }).r, vm)?.keep(sf + 9, vm), S__c6ef, Validator_pcal.CHECKSUM_TEMPLATE_IGNORE, vm, mut th)?.r }.keep(sf + 10, vm); ArrayList.set(t29.nn()?, t30, t31, vm, mut th)? }
+        }
+    }
+    // Add the translation to outputVec.                                  *
+    let i: i32 = 0
+    while i < Vector_java.size(translation.nn()?, vm, mut th)? {
+        { let t32: ArrayList = output; let t33: i32 = (i + translationLine) + 1; let t34: Object = Object { r: Str.cast(Vector_java.elementAt(translation.nn()?, i, vm, mut th)?.r, vm)?.r }.keep(sf + 9, vm); ArrayList.add_int_Object(t32.nn()?, t33, t34, vm, mut th)? }
+        i = i + 1
+    }
+    PcalDebug.reportInfo(S_Translation_completed, vm, mut th)?
+    return leave(List_java { r: output.r }, sf, mut th)
+    // tla-pcal Debugging
+    // System.exit(0);
+}
+
+/// If run in the system mode, exits the program, in tool mode returns the status
+/// @param status
+pub fn trans.exitWithStatus(status: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    if ToolIO.getMode(ToolIO.on(vm, mut th)?) == ToolIO.SYSTEM {
+        // return exit status in system mode
+        System.exit_(status, System.on(vm, mut th)?, mut th)?
+    }
+    // just exit the function in tool mode
+    return status
+}
+
+/// Writing the AST ***********************************
+pub fn trans.WriteAST(ast: AST, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let astFile: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, vm)
+    Vector_java.addElement(astFile.nn()?, Object { r: S_MODULE_AST.r }, vm, mut th)?
+    Vector_java.addElement(astFile.nn()?, Object { r: S_EXTENDS_TLC.r }, vm, mut th)?
+    { let t1: Vector_java = astFile; let t2: Object = Object { r: cat3(S_fairness__6a57, PcalParams.FairnessOption_(PcalParams.on(vm, mut th)?).keep(sf + 1, vm), S__035e, vm, mut th)?.r }.keep(sf + 2, vm); Vector_java.addElement(t1.nn()?, t2, vm, mut th)? }
+    Vector_java.addElement(astFile.nn()?, Object { r: S__c6ef.r }, vm, mut th)?
+    Vector_java.addElement(astFile.nn()?, Object { r: S_ast.r }, vm, mut th)?
+    { let t3: Vector_java = astFile; let t4: Object = Object { r: Object.toString_v(Object { r: ast.r }, vm, mut th)?.r }.keep(sf + 1, vm); Vector_java.addElement(t3.nn()?, t4, vm, mut th)? }
+    Vector_java.addElement(astFile.nn()?, Object { r: S__3067.r }, vm, mut th)?
+    try {
+        trans.WriteStringVectorToFile(List_java { r: astFile.r }, S_AST_tla, vm, mut th)?
+    } catch { ee1 => {
+        th.sp = sf + 3
+        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if StringVectorToFileException.is(xx2.r, vm) {
+            let e: StringVectorToFileException = StringVectorToFileException { r: xx2.r }
+            PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf + 2, vm), vm, mut th)?
+            return leave(false, sf, mut th)
+        } else { fail ee1 }
+    } }
+    PcalDebug.reportInfo(S_Wrote_file_AST_tla, vm, mut th)?
+    return leave(true, sf, mut th)
+}
+
+/// THE TLC TRANSLATION ****************************
+@overflow(wrap)
+pub fn trans.TLCTranslate(ast: AST, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
+    let sf = th.enter(7, vm)?
+    // Write the file AST.tla that contains                               *
+    let _ = trans.WriteAST(ast, vm, mut th)?
+    // For the -spec (rather than -myspec) option, copy the               *
+    // specification's .tla and .cfg files PlusCal.tla to current         *
+    // directory.                                                         *
+    if PcalParams.SpecOption_(PcalParams.on(vm, mut th)?) || PcalParams.Spec2Option_(PcalParams.on(vm, mut th)?) {
+        try {
+            let parseFile: Vector_java = PcalResourceFileReader.ResourceFileToStringVector(cat2(PcalParams.SpecFile_(PcalParams.on(vm, mut th)?).keep(sf, vm), TLAConstants_Files.TLA_EXTENSION, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf, vm)
+            trans.WriteStringVectorToFile(List_java { r: parseFile.r }, cat2(PcalParams.SpecFile_(PcalParams.on(vm, mut th)?).keep(sf + 1, vm), TLAConstants_Files.TLA_EXTENSION, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+            parseFile = PcalResourceFileReader.ResourceFileToStringVector(cat2(PcalParams.SpecFile_(PcalParams.on(vm, mut th)?).keep(sf + 1, vm), TLAConstants_Files.CONFIG_EXTENSION, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf, vm)
+            trans.WriteStringVectorToFile(List_java { r: parseFile.r }, cat2(PcalParams.SpecFile_(PcalParams.on(vm, mut th)?).keep(sf + 1, vm), TLAConstants_Files.CONFIG_EXTENSION, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+            PcalDebug.reportInfo(cat7(S_Wrote_files, PcalParams.SpecFile_(PcalParams.on(vm, mut th)?).keep(sf + 2, vm), TLAConstants_Files.TLA_EXTENSION, S_and__3fe5, PcalParams.SpecFile_(PcalParams.on(vm, mut th)?).keep(sf + 1, vm), TLAConstants_Files.CONFIG_EXTENSION, S__6df7, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+        } catch { ee1 => {
+            th.sp = sf + 7
+            let xx2: Throwable = caught(ee1, sf, vm, mut th)
+            if UnrecoverableException.is(xx2.r, vm) {
+                let e: UnrecoverableException = UnrecoverableException { r: xx2.r }.keep(sf + 1, vm)
+                fail thrown(({ let _ = Throwable.on(vm, mut th)?; TLCTranslationException.new(Throwable.getMessage_v(Throwable { r: e.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+            } else { fail ee1 }
+        } }
+    }
+    // Run TLC on the specification file and set tlcOut to TLC's output.  *
+    let javaInvocation: Str = Str.null
+    if PcalParams.SpecOption_(PcalParams.on(vm, mut th)?) || PcalParams.MyspecOption_(PcalParams.on(vm, mut th)?) {
+        // Modified on 29 May 2010 by LL so tlc2 is run in
+        // all cases.
+        PcalDebug.reportInfo(S_Running_TLC2, vm, mut th)?
+        javaInvocation = S_java_Xss1m_tlc2_TLC.keep(sf, vm)
+    } else {
+        PcalDebug.reportInfo(S_Running_TLC2, vm, mut th)?
+        javaInvocation = S_java_Xss1m_tlc2_TLC.keep(sf, vm)
+    }
+    let tlcOut: Str = S__2211.keep(sf + 1, vm)
+    let rt: Runtime = Runtime.getRuntime(Runtime.on(vm, mut th)?)
+    try {
+        // Modified on 29 May 2010 by LL to replace getErrorStream() with
+        // getInputStream(), which by Java logic gets standard out.  (And no,
+        // getErrorStream() did not get standard non-error.)  Apparently,
+        // TLC has been changed to put its output on stdout.
+        let bufferedReader: BufferedReader = BufferedReader.new_Reader(Reader { r: InputStreamReader.new_InputStream(Process.getInputStream(({ let t1: Runtime = rt.keep(sf + 4, vm); let t2: Str = cat2(javaInvocation, PcalParams.SpecFile_(PcalParams.on(vm, mut th)?).keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm); Runtime.exec_Str(t1.nn()?, t2, vm, mut th)? }).nn()?, vm).keep(sf + 5, vm), vm, mut th)?.r }.keep(sf + 6, vm), vm, mut th)?.keep(sf + 2, vm)
+        while Str.indexOf_Str(tlcOut.nn()?, S__a010, vm)? == (-1) {
+            tlcOut = BufferedReader.readLine(bufferedReader.nn()?, vm, mut th)?.keep(sf + 1, vm)
+        }
+        BufferedReader.close(bufferedReader.nn()?, vm, mut th)?
+    } catch { ee3 => {
+        th.sp = sf + 7
+        let xx4: Throwable = caught(ee3, sf + 2, vm, mut th)
+        if Exception.is(xx4.r, vm) {
+            let e: Exception = Exception { r: xx4.r }
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; TLCTranslationException.new(S_Error_reading_output_of_TLC, vm, mut th)? }).r)
+        } else { fail ee3 }
+    } }
+    // Test if the translation failed and reported an error message,      *
+    // bracketed by "@Error@" and "@EndError@" strings.  If it did,       *
+    // report the error and halt.  If not, set tlcOut to the value of     *
+    // Translation(ast) with the outermost "<<" and ">>" removed.         *
+    if Str.indexOf_Str(tlcOut.nn()?, S_Error__f359, vm)? != (-1) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; TLCTranslationException.new(cat2(S_TLC_s_translation_of_the_parsed_algori, ({ let t3: Str = tlcOut; let t4: i32 = Str.indexOf_Str(tlcOut.nn()?, S_Error__f359, vm)? + 7; let t5: i32 = Str.indexOf_Str(tlcOut.nn()?, S_EndError, vm)?; Str.substring_int_int(t3.nn()?, t4, t5, vm, mut th)? }).keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+    }
+    tlcOut = cat2(({ let t6: Str = tlcOut; let t7: i32 = Str.lastIndexOf_Str(tlcOut.nn()?, S__2def, vm)?; Str.substring_int_int(t6.nn()?, 2, t7, vm, mut th)? }).keep(sf + 2, vm), S__dde6, vm, mut th)?.keep(sf + 1, vm)
+    PcalDebug.reportInfo(S_Read_TLC_output, vm, mut th)?
+    // Set transl to the string obtained by converting tlcOut, which is   *
+    // a comma-separated sequence of strings, to the single string that   *
+    // they represent.  See PlusCal.tla for an explanation of the         *
+    // encoding of TLA+ statements as sequences of strings.               *
+    let i: i32 = 0
+    let transl: Str = S__00000.keep(sf + 2, vm)
+    while i < Str.length(tlcOut.nn()?, vm)? {
+        if Str.charAt(tlcOut.nn()?, i, vm, mut th)? == '"' {
+            i = i + 1
+            if (Str.charAt(tlcOut.nn()?, i, vm, mut th)? == '\\') && (Str.charAt(tlcOut.nn()?, i + 1, vm, mut th)? == '"') {
+                // This is a quoted string.                             *
+                if Str.charAt(tlcOut.nn()?, i + 2, vm, mut th)? != '"' {
+                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; TLCTranslationException.new(S_I_m_confused, vm, mut th)? }).r)
+                }
+                i = i + 3
+                while Str.charAt(tlcOut.nn()?, i, vm, mut th)? != '"' {
+                    i = i + 1
+                }
+                i = i + 1
+                transl = cat2(transl, S__035e, vm, mut th)?.keep(sf + 2, vm)
+                while Str.charAt(tlcOut.nn()?, i, vm, mut th)? != '"' {
+                    // "
+                    if Str.charAt(tlcOut.nn()?, i, vm, mut th)? == '\\' {
+                        // Get special character.                       *
+                        transl = cat2(transl, Str.substring_int_int(tlcOut.nn()?, i, i + 2, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 2, vm)
+                        i = i + 2
+                    } else {
+                        transl = cat2(transl, Str.substring_int_int(tlcOut.nn()?, i, i + 1, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 2, vm)
+                        i = i + 1
+                    }
+                }
+                i = i + 8
+                transl = cat2(transl, S__035e, vm, mut th)?.keep(sf + 2, vm)
+            } else {
+                while Str.charAt(tlcOut.nn()?, i, vm, mut th)? != '"' {
+                    if (Str.charAt(tlcOut.nn()?, i, vm, mut th)? == '\\') && (Str.charAt(tlcOut.nn()?, i + 1, vm, mut th)? == '\\') {
+                        i = i + 1
+                    }
+                    transl = cat2(transl, Str.substring_int_int(tlcOut.nn()?, i, i + 1, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 2, vm)
+                    i = i + 1
+                }
+                i = i + 1
+            }
+        } else if Str.charAt(tlcOut.nn()?, i, vm, mut th)? == ',' {
+            // END if (tlcOut.charAt(i) == '"')
+            i = i + 1
+        } else {
+            if Str.charAt(tlcOut.nn()?, i, vm, mut th)? != ' ' {
+                fail thrown(({ let _ = Throwable.on(vm, mut th)?; TLCTranslationException.new(cat3(S_Expected_space_but_found, Str.valueOf_char(Str.charAt(tlcOut.nn()?, i, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S__1a73, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+            }
+            transl = cat2(transl, Str.substring_int_int(tlcOut.nn()?, i, i + 1, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 2, vm)
+            i = i + 1
+        }
+    }
+    // END while
+    // Wrap the translated string into approximately 80 character lines *
+    transl = trans.WrapString(transl, 78, vm, mut th)?.keep(sf + 2, vm)
+    let result: Vector_java = Vector_java.new(vm, mut th)?.keep(sf + 3, vm)
+    Vector_java.addElement(result.nn()?, Object { r: transl.r }, vm, mut th)?
+    return leave(result, sf, mut th)
+}
+
+// The result is a translation of the algorithm represented by ast      *
+// obtained by using TLC to execute the definition of Translation(ast)  *
+// in the TLA+ module PlusCal.  It equals a vector with a single        *
+// element, which is the entire translation as a single string.         *
+//                                                                      *
+// This method relies on a bug in TLC's pretty-print routine that       *
+// causes it not to work properly on the output produced by the TLA     *
+// spec.  Instead of prettyprinting the output as                       *
+//                                                                      *
+//   << "VARIABLES ...",                                                *
+//      "vars == ... ",                                                 *
+//      ...                                                             *
+//   >>                                                                 *
+//                                                                      *
+// it prints the entire translation on a single line as                 *
+//                                                                      *
+//   << "VARIABLES ...", "vars == ... ", ... >>                         *
+//                                                                      *
+// This allows the method to find the entire translation as the single  *
+// line that begins with "<<".  If this TLC bug is fixed, then the      *
+// TLCTranslate method will have to be modified to read the spec as a   *
+// sequence of lines.  This will probably require the TLA module that   *
+// translates the spec to print a special marker line to indicate the   *
+// end of the translation.                                              *
+/// METHODS FOR READING AND WRITING FILES ****************
+pub fn trans.WriteStringVectorToFile(inputVec: List_java, fileName: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    try {
+        let fileW: BufferedWriter = Files.newBufferedWriter_Path_OpenOptions(Path.of_Str_Strs(fileName, Arr.new(0, C_Str, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), Arr.new(0, C_OpenOption, vm, mut th)?.keep(sf + 1, vm), Files.on(vm, mut th)?, mut th)?.keep(sf, vm)
+        try {
+            // I have no idea what Java does if you try to write a new version
+            // of a read-only file. On Windows, it's happy to write it. Who
+            // the hell knows what it does on other operating systems? So, something
+            // like the following code could be necessary. However, the setWritable()
+            // method was introduced in Java 1.6, and in December 2009, that version
+            // isn't available on the Mac. And I can't find out how to set a file
+            // to be writable in any earlier version of Java. On the web, the advice
+            // is to copy the file, delete the old version, and rename the copy.
+            // But the File method's documentation actually says that delete may or
+            // may not delete the read-only file, depending on the OS.
+            //
+            // File file = new File(fileName);
+            // if (! file.canWrite()) {
+            // file.setWritable(true);
+            // }
+            {
+                let i_: Iterator = Iterable.iterator_v(Iterable { r: inputVec.r }, vm, mut th)?.keep(sf + 1, vm)
+                while Iterator.hasNext_v(i_, vm, mut th)? {
+                    let line: Str = Str.cast(Iterator.next_v(i_, vm, mut th)?.r, vm)?
+                    {
+                        Writer.write_Str_v(Writer { r: fileW.r }, line.keep(sf + 2, vm), vm, mut th)?
+                        BufferedWriter.newLine(fileW.nn()?, vm, mut th)?
+                    }
+                }
+            }
+        } catch { ee2 => {
+            th.sp = sf + 5
+            let xx3: Throwable = caught(ee2, sf + 1, vm, mut th)
+            if Throwable.is(xx3.r, vm) {
+                let t_: Throwable = xx3.keep(sf + 2, vm)
+                if fileW.r != 0 {
+                    try {
+                        BufferedWriter.close(fileW.nn()?, vm, mut th)?
+                    } catch { ee4 => {
+                        th.sp = sf + 5
+                        let xx5: Throwable = caught(ee4, sf + 3, vm, mut th)
+                        if Throwable.is(xx5.r, vm) {
+                            let x2: Throwable = xx5
+                            Throwable.addSuppressed(t_.nn()?, x2.keep(sf + 4, vm), vm, mut th)?
+                        } else { fail ee4 }
+                    } }
+                }
+                fail thrown(t_.nn()?.r)
+            } else { fail ee2 }
+        } }
+        {
+            if fileW.r != 0 {
+                BufferedWriter.close(fileW.nn()?, vm, mut th)?
+            }
+        }
+    } catch { ee6 => {
+        th.sp = sf + 5
+        let xx7: Throwable = caught(ee6, sf, vm, mut th)
+        if Exception.is(xx7.r, vm) {
+            let e: Exception = Exception { r: xx7.r }
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; StringVectorToFileException.new(cat2(S_Could_not_write_file, fileName, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+        } else { fail ee6 }
+    } }
+    th.sp = sf; return ()
+}
+
+// Writes the List of strings inputVec to file named fileName, with     *
+// each element of inputVec written on a new line.                      *
+pub fn trans.fileToStringVector(fileName: Str, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    try {
+        return leave(Files.readAllLines_Path(Path.of_Str_Strs(fileName, Arr.new(0, C_Str, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), Files.on(vm, mut th)?, mut th)?, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 2
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if NoSuchFileException.is(xx2.r, vm) {
+            let e: NoSuchFileException = NoSuchFileException { r: xx2.r }
+            // Input file could not be found.                              *
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; FileToStringVectorException.new(cat3(S_Input_file, fileName, S_not_found__5655, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+        } else if IOException.is(xx2.r, vm) {
+            let e: IOException = IOException { r: xx2.r }
+            // Error while reading input file.                        *
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; FileToStringVectorException.new(cat3(S_Error_reading_file__6220, fileName, S__6df7, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+        } else { fail ee1 }
+    } }
+    return List_java.null
+}
+
+// Reads file fileName into a StringVector, a vector in which each      *
+// element is a line of the file.                                       *
+/// PROCESSING THE COMMAND LINE **********************
+/// Processes the command line arguments
+///
+/// This method changes values of public static variables of the {@link PcalParams}
+///
+/// SZ: This will cause problems, due to the fact that the PCalParams are static.
+/// Any initialization should overwrite the previous, which is currently NOT the case
+/// Should be re-factored to non-static access to the properties
+///
+/// @return status of processing.
+///  the status {@link trans#STATUS_OK} indicates that no errors has been detected.
+///  the status {@link trans#STATUS_EXIT_WITHOUT_ERROR} indicates that no errors has been found but translation
+///   should not be started (e.G -help call)
+///  the status {@link trans#STATUS_EXIT_WITH_ERRORS} indicates errors
+///
+/// Change made on 9 December 2009 for pcal-file input.  This procedure is
+/// called a second time if there is pcal-file input with an options statement.
+/// It will be the second call iff {@link PcalParams#optionsInFile} equals true.
+/// The second call should have a dummy extra argument in place of the
+/// command-line's file-name argument.   When pcal files were eliminated, this
+/// kludgy mechanism was kept and used to indicate if the method is being called
+/// for options specified inside the module.
+@overflow(wrap)
+pub fn trans.parseAndProcessArguments(args: Arr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    // *******************************************************************
+    // <pre>
+    // Get the command-line arguments and set the appropriate parameters.  *
+    // The following command line arguments are handled.  Only the ones    *
+    // marked with ** besides them can be specified in the module file's   *
+    // options statement.  The "-" can be omitted when the option is in    *
+    // the module file's options statement.                                *
+    //                                                                     *
+    //   -help  : Type a help file instead of running the program.         *
+    //                                                                     *
+    // -spec name : Uses TLC and the TLA+ specification name.tla to do   *
+    //                the translation.  The files name.tla and name.cfg    *
+    //                are copied from the java/ directory to the current   *
+    //                directory; the file AST.tla that defines `fairness'  *
+    //                to equal the fairness option and `ast' to equal      *
+    //                the the AST data structure representing the          *
+    //                algorithm is written to the current directory; and   *
+    //                TLC is run on name.tla to produce the translation.   *
+    //                                                                     *
+    // -myspec name : Like -spec, except it finds the files names.tla    *
+    //                  and names.cfg in the current directory, instead    *
+    //                  of writing them there.                             *
+    //                                                                     *
+    //   -spec2   name                                                     *
+    //   -myspec2 name : Like -spec and -myspec, except they use TLC2      *
+    //                   instead of TLC (aka TLC1).                        *
+    //                                                                     *
+    //   -writeAST : Writes the AST file as in the -spec option, but does  *
+    //               not perform the translation.                          *
+    //                                                                     *
+    //   -debug : Run in debugging mode, whatever that means.  For the     *
+    //            parser, it just means that the toString() methods        *
+    //            output the line and column number along with the         *
+    //            node.                                                    *
+    //                                                                     *
+    //   -unixEOL : Forces the use of Unix end-of-line convention,         *
+    //              regardless of the system's default.  Without this,     *
+    //              when run on Windows, the files it writes seem to have  *
+    //              a "^M" at the end of every line when viewed with       *
+    //              Emacs.                                                 *
+    //                                                                     *
+    // -wf : Conjoin to formula Spec weak fairness of each process's     *
+    //         next-state action                                           *
+    //                                                                     *
+    // -sf : Conjoin to formula Spec strong fairness of each process's   *
+    //         next-state action                                           *
+    //                                                                     *
+    // -wfNext : Conjoin to formula Spec weak fairness of the entire     *
+    //             next-state action                                       *
+    //                                                                     *
+    // -nof : Conjoin no fairness formula to Spec.  This is the default, *
+    //          except when the -termination option is chosen.             *
+    //                                                                     *
+    // -termination : Add to the .cfg file the command                   *
+    //                     PROPERTY Termination                            *
+    //                                                                     *
+    //   -nocfg : Suppress writing of the .cfg file.                       *
+    //                                                                     *
+    //                                                                     *
+    // -noDoneDisjunct : Suppress the disjunct of the next-state         *
+    //                     relation that describes stuttering steps taken  *
+    //                     when the algorithm has halted.                  *
+    //                                                                     *
+    // -label : Tells the translator to add missing labels.  This is     *
+    //            the default only for a uniprocess algorithm in which     *
+    //            the user has typed no labels.                            *
+    //                                                                     *
+    //   -reportLabels : True if the translator should print the names     *
+    //                   and locations of all labels it adds.  Like        *
+    //                   -label, it tells the translator to add missing    *
+    //                   labels.                                           *
+    //                                                                     *
+    // -labelRoot name : If the translator adds missing labels, it       *
+    //                     names them name1, name2, etc.  Default value    *
+    //                     is "Lbl_".                                      *
+    //                                                                     *
+    //  THE FOLLOWING OPTIONS ADDED IN VERSION 1.4                         *
+    //                                                                     *
+    // -lineWidth : The translation tries to perform the translation so  *
+    //                lines have this maximum width.  (It will often       *
+    //                fail.)  Default is 78, minimum value is 60.          *
+    //                                                                     *
+    // -version : The version of PlusCal for which this algorithm is     *
+    //              written.  If the language is ever changed to make      *
+    //              algorithms written for earlier versions no longer      *
+    //              legal, then the translator should do the appropriate   *
+    //              thing when the earlier version number is specified.    *
+    // </pre>
+    let inFile: bool = PcalParams.optionsInFile_(PcalParams.on(vm, mut th)?)
+    let notInFile: bool = !inFile
+    // Just convenient abbreviations
+    let firstFairness: bool = inFile
+    // Used to allow a fairness property specified by a command-line
+    // option to be overridden by one in the pcal-file's options statement.
+    // It is set false when the first fairness property is set from
+    // the options statement.
+    let explicitNof: bool = false
+    // Set true when the "nof" fairness option is set by an explicit
+    // user request, rather than by default. It was added to fix
+    // a bug in -termination introduced in version 1.4 by having
+    // the options statement in the file. I think option processing
+    // can be simplified to eliminate this, but it's easier to add
+    // this kludge.
+    let nextArg: i32 = 0
+    // The number of the argument being processed.                     *
+    let maxArg: i32 = args.len(vm)? - 1
+    // The number of option arguments.  (For processing command-line   *
+    // arguments, the last element of args is the input-file name.)    *
+    if maxArg < 0 {
+        return leave(trans.CommandLineError(S_No_arguments_specified, vm, mut th)?, sf, mut th)
+    }
+    if ((notInFile && (Str.length(Str { r: args.at(maxArg, vm)? }.nn()?, vm)? != 0)) && (Str.charAt(Str { r: args.at(maxArg, vm)? }.keep(sf, vm).nn()?, 0, vm, mut th)? == '-')) {
+        // If the last argument begins with "-", then no file has been     *
+        // specified.  This should mean that the user has typed "-help",   *
+        // but it could be a mistake.  But let's just assume she typed     *
+        // "-help", since she either wants or needs help.                  *
+        if trans.OutputHelpMessage(vm, mut th)? {
+            return leave(trans.STATUS_EXIT_WITHOUT_ERROR, sf, mut th)
+        } else {
+            return leave(trans.STATUS_EXIT_WITH_ERRORS, sf, mut th)
+        }
+    }
+    while nextArg < maxArg {
+        // Process all the arguments, except for the input-file name.       *
+        let option: Str = Str { r: args.at(nextArg, vm)? }.keep(sf, vm)
+        if (notInFile && Str.equals(option.nn()?, Object { r: S_help__4b33.r }, vm, mut th)?) {
+            if trans.OutputHelpMessage(vm, mut th)? {
+                return leave(trans.STATUS_EXIT_WITHOUT_ERROR, sf, mut th)
+            } else {
+                return leave(trans.STATUS_EXIT_WITH_ERRORS, sf, mut th)
+            }
+        } else if (notInFile && Str.equals(option.nn()?, Object { r: S_writeAST.r }, vm, mut th)?) {
+            PcalParams.WriteASTFlag_set(true, PcalParams.on(vm, mut th)?)
+            if trans.CheckForConflictingSpecOptions(vm, mut th)? {
+                return leave(trans.STATUS_EXIT_WITH_ERRORS, sf, mut th)
+            }
+        } else if (Str.equals(option.nn()?, Object { r: S_spec__bd1b.r }, vm, mut th)? || (inFile && Str.equals(option.nn()?, Object { r: S_spec__4a94.r }, vm, mut th)?)) {
+            PcalParams.SpecOption_set(true, PcalParams.on(vm, mut th)?)
+            if trans.CheckForConflictingSpecOptions(vm, mut th)? {
+                return leave(trans.STATUS_EXIT_WITH_ERRORS, sf, mut th)
+            }
+            nextArg = nextArg + 1
+            if nextArg == maxArg {
+                return leave(trans.CommandLineError(S_Specification_name_must_follow_spec_op, vm, mut th)?, sf, mut th)
+            }
+            PcalParams.SpecFile_set(Str { r: args.at(nextArg, vm)? }.keep(sf + 1, vm), PcalParams.on(vm, mut th)?)
+        } else if (Str.equals(option.nn()?, Object { r: S_myspec__7508.r }, vm, mut th)? || (inFile && Str.equals(option.nn()?, Object { r: S_myspec__880e.r }, vm, mut th)?)) {
+            PcalParams.MyspecOption_set(true, PcalParams.on(vm, mut th)?)
+            if trans.CheckForConflictingSpecOptions(vm, mut th)? {
+                return leave(trans.STATUS_EXIT_WITH_ERRORS, sf, mut th)
+            }
+            nextArg = nextArg + 1
+            if nextArg == maxArg {
+                return leave(trans.CommandLineError(S_Specification_name_must_follow_myspec_o, vm, mut th)?, sf, mut th)
+            }
+            PcalParams.SpecFile_set(Str { r: args.at(nextArg, vm)? }.keep(sf + 1, vm), PcalParams.on(vm, mut th)?)
+        } else if (notInFile && Str.equals(option.nn()?, Object { r: S_spec2.r }, vm, mut th)?) {
+            PcalParams.Spec2Option_set(true, PcalParams.on(vm, mut th)?)
+            if trans.CheckForConflictingSpecOptions(vm, mut th)? {
+                return leave(trans.STATUS_EXIT_WITH_ERRORS, sf, mut th)
+            }
+            nextArg = nextArg + 1
+            if nextArg == maxArg {
+                return leave(trans.CommandLineError(S_Specification_name_must_follow_spec_op, vm, mut th)?, sf, mut th)
+            }
+            PcalParams.SpecFile_set(Str { r: args.at(nextArg, vm)? }.keep(sf + 1, vm), PcalParams.on(vm, mut th)?)
+        } else if (notInFile && Str.equals(option.nn()?, Object { r: S_myspec2.r }, vm, mut th)?) {
+            PcalParams.Myspec2Option_set(true, PcalParams.on(vm, mut th)?)
+            if trans.CheckForConflictingSpecOptions(vm, mut th)? {
+                return leave(trans.STATUS_EXIT_WITH_ERRORS, sf, mut th)
+            }
+            nextArg = nextArg + 1
+            if nextArg == maxArg {
+                return leave(trans.CommandLineError(S_Specification_name_must_follow_myspec_o, vm, mut th)?, sf, mut th)
+            }
+            PcalParams.SpecFile_set(Str { r: args.at(nextArg, vm)? }.keep(sf + 1, vm), PcalParams.on(vm, mut th)?)
+        } else if (notInFile && Str.equals(option.nn()?, Object { r: S_debug__ca54.r }, vm, mut th)?) {
+            PcalParams.Debug_set(true, PcalParams.on(vm, mut th)?)
+        } else if (notInFile && Str.equals(option.nn()?, Object { r: S_unixEOL.r }, vm, mut th)?) {
+            let _ = System.setProperty(S_line_separator, S__2e2a, System.on(vm, mut th)?, mut th)?
+        } else if (Str.equals(option.nn()?, Object { r: S_termination__26d3.r }, vm, mut th)? || (inFile && Str.equals(option.nn()?, Object { r: S_termination__0ada.r }, vm, mut th)?)) {
+            PcalParams.CheckTermination_set(true, PcalParams.on(vm, mut th)?)
+        } else if (Str.equals(option.nn()?, Object { r: S_noold.r }, vm, mut th)?) {
+            PcalParams.NoOld_set(true, PcalParams.on(vm, mut th)?)
+        } else if (Str.equals(option.nn()?, Object { r: S_nocfg.r }, vm, mut th)?) {
+            PcalParams.Nocfg_set(true, PcalParams.on(vm, mut th)?)
+        } else if (Str.equals(option.nn()?, Object { r: S_noDoneDisjunct__3c25.r }, vm, mut th)? || (inFile && Str.equals(option.nn()?, Object { r: S_noDoneDisjunct__1909.r }, vm, mut th)?)) {
+            PcalParams.NoDoneDisjunct_set(true, PcalParams.on(vm, mut th)?)
+        } else if (Str.equals(option.nn()?, Object { r: S_wf__d8ba.r }, vm, mut th)? || (inFile && Str.equals(option.nn()?, Object { r: S_wf__f783.r }, vm, mut th)?)) {
+            if firstFairness {
+                PcalParams.FairnessOption_set(S__00000, PcalParams.on(vm, mut th)?)
+                firstFairness = false
+            }
+            if (!Str.equals(PcalParams.FairnessOption_(PcalParams.on(vm, mut th)?).keep(sf + 1, vm).nn()?, Object { r: S__00000.r }, vm, mut th)?) {
+                return leave(trans.CommandLineError(S_Can_only_have_one_of_wf_sf_wfNext_and_n, vm, mut th)?, sf, mut th)
+            }
+            PcalParams.FairnessOption_set(S_wf__f783, PcalParams.on(vm, mut th)?)
+        } else if (Str.equals(option.nn()?, Object { r: S_sf__35db.r }, vm, mut th)? || (inFile && Str.equals(option.nn()?, Object { r: S_sf__54a4.r }, vm, mut th)?)) {
+            if firstFairness {
+                PcalParams.FairnessOption_set(S__00000, PcalParams.on(vm, mut th)?)
+                firstFairness = false
+            }
+            if (!Str.equals(PcalParams.FairnessOption_(PcalParams.on(vm, mut th)?).keep(sf + 1, vm).nn()?, Object { r: S__00000.r }, vm, mut th)?) {
+                return leave(trans.CommandLineError(S_Can_only_have_one_of_wf_sf_wfNext_and_n, vm, mut th)?, sf, mut th)
+            }
+            PcalParams.FairnessOption_set(S_sf__54a4, PcalParams.on(vm, mut th)?)
+        } else if (Str.equals(option.nn()?, Object { r: S_wfNext__a3c1.r }, vm, mut th)? || (inFile && Str.equals(option.nn()?, Object { r: S_wfNext__b6c7.r }, vm, mut th)?)) {
+            if firstFairness {
+                PcalParams.FairnessOption_set(S__00000, PcalParams.on(vm, mut th)?)
+                firstFairness = false
+            }
+            if (!Str.equals(PcalParams.FairnessOption_(PcalParams.on(vm, mut th)?).keep(sf + 1, vm).nn()?, Object { r: S__00000.r }, vm, mut th)?) {
+                return leave(trans.CommandLineError(S_Can_only_have_one_of_wf_sf_wfNext_and_n, vm, mut th)?, sf, mut th)
+            }
+            PcalParams.FairnessOption_set(S_wfNext__b6c7, PcalParams.on(vm, mut th)?)
+        } else if (Str.equals(option.nn()?, Object { r: S_nof__56f3.r }, vm, mut th)? || (inFile && Str.equals(option.nn()?, Object { r: S_nof__1131.r }, vm, mut th)?)) {
+            if firstFairness {
+                PcalParams.FairnessOption_set(S__00000, PcalParams.on(vm, mut th)?)
+                firstFairness = false
+            }
+            if (!Str.equals(PcalParams.FairnessOption_(PcalParams.on(vm, mut th)?).keep(sf + 1, vm).nn()?, Object { r: S__00000.r }, vm, mut th)?) {
+                return leave(trans.CommandLineError(S_Can_only_have_one_of_wf_sf_wfNext_and_n, vm, mut th)?, sf, mut th)
+            }
+            PcalParams.FairnessOption_set(S_nof__1131, PcalParams.on(vm, mut th)?)
+            explicitNof = true
+        } else if (Str.equals(option.nn()?, Object { r: S_label__db8e.r }, vm, mut th)? || (inFile && Str.equals(option.nn()?, Object { r: S_label__fd34.r }, vm, mut th)?)) {
+            PcalParams.LabelFlag_set(true, PcalParams.on(vm, mut th)?)
+        } else if (notInFile && Str.equals(option.nn()?, Object { r: S_reportLabels.r }, vm, mut th)?) {
+            PcalParams.ReportLabelsFlag_set(true, PcalParams.on(vm, mut th)?)
+            PcalParams.LabelFlag_set(true, PcalParams.on(vm, mut th)?)
+        } else if (Str.equals(option.nn()?, Object { r: S_labelRoot__646c.r }, vm, mut th)? || (inFile && Str.equals(option.nn()?, Object { r: S_labelRoot__1faa.r }, vm, mut th)?)) {
+            nextArg = nextArg + 1
+            if nextArg == maxArg {
+                return leave(trans.CommandLineError(S_Label_root_must_follow_labelRoot_optio, vm, mut th)?, sf, mut th)
+            }
+            let labelRootArg: Str = Str { r: args.at(nextArg, vm)? }.keep(sf + 1, vm)
+            if (!Matcher.matches(Pattern.matcher(trans.LABEL_ROOT_PATTERN_(vm).nn()?, CharSequence { r: labelRootArg.r }, vm, mut th)?.keep(sf + 2, vm).nn()?, vm, mut th)?) {
+                return leave(trans.CommandLineError(S_Label_root_must_be_a_valid_PlusCal_ide, vm, mut th)?, sf, mut th)
+            }
+            PcalParams.LabelRoot_set(labelRootArg, PcalParams.on(vm, mut th)?)
+        } else if (Str.equals(option.nn()?, Object { r: S_version__8ccc.r }, vm, mut th)? || (inFile && Str.equals(option.nn()?, Object { r: S_version__da83.r }, vm, mut th)?)) {
+            // else if (option.equals("-readOnly") || (pcal && option.equals("readOnly"))) {
+            // PcalParams.readOnly = true;
+            // }
+            // else if (option.equals("-writable") || (pcal && option.equals("writable"))) {
+            // PcalParams.readOnly = false;
+            // }
+            nextArg = nextArg + 1
+            if nextArg == maxArg {
+                return leave(trans.CommandLineError(S_Version_number_must_follow_version_opt, vm, mut th)?, sf, mut th)
+            }
+            if (!PcalParams.ProcessVersion(Str { r: args.at(nextArg, vm)? }.keep(sf + 1, vm), PcalParams.on(vm, mut th)?, mut th)?) {
+                return leave(trans.CommandLineError(S_Bad_version_number, vm, mut th)?, sf, mut th)
+            }
+        } else if (Str.equals(option.nn()?, Object { r: S_lineWidth.r }, vm, mut th)?) {
+            nextArg = nextArg + 1
+            try {
+                if nextArg == maxArg {
+                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NumberFormatException.new(vm, mut th)? }).r)
+                }
+                let a: i32 = Integer.parseInt_Str(Str { r: args.at(nextArg, vm)? }.keep(sf + 1, vm), Integer.on(vm, mut th)?, mut th)?
+                if a < 60 {
+                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NumberFormatException.new(vm, mut th)? }).r)
+                }
+                PcalTLAGen.wrapColumn_set(a, vm)
+                PcalTLAGen.ssWrapColumn_set(a - 33, vm)
+            } catch { ee1 => {
+                th.sp = sf + 3
+                let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
+                if Exception.is(xx2.r, vm) {
+                    let e: Exception = Exception { r: xx2.r }
+                    return leave(trans.CommandLineError(S_Integer_value_at_least_60_must_follow_l, vm, mut th)?, sf, mut th)
+                } else { fail ee1 }
+            } }
+        } else if notInFile {
+            return leave(trans.CommandLineError(cat2(S_Unknown_command_line_option, option, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+        } else {
+            return leave(trans.CommandLineError(cat2(S_Unknown_or_illegal_option_in_options_s, option, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+        }
+        nextArg = nextArg + 1
+    }
+    // END while (nextArg < maxArg)
+    if nextArg > maxArg {
+        // The last option took an argument that was the last              *
+        // command-line argument.                                          *
+        return leave(trans.CommandLineError(S_No_input_file_specified, vm, mut th)?, sf, mut th)
+    }
+    // SZ 02.16.2009: since this is a modification of the parameters, moved
+    // to the parameter handling method
+    if (Str.equals(PcalParams.FairnessOption_(PcalParams.on(vm, mut th)?).keep(sf, vm).nn()?, Object { r: S_nof__56f3.r }, vm, mut th)?) {
+        PcalParams.FairnessOption_set(S__00000, PcalParams.on(vm, mut th)?)
+    }
+    if ((PcalParams.CheckTermination_(PcalParams.on(vm, mut th)?) && Str.equals(PcalParams.FairnessOption_(PcalParams.on(vm, mut th)?).keep(sf, vm).nn()?, Object { r: S__00000.r }, vm, mut th)?) && !explicitNof) {
+        PcalParams.FairnessOption_set(S_wf__f783, PcalParams.on(vm, mut th)?)
+    }
+    // If we are processing the command-line arguments, we need to get  *
+    // the input-file name.  Otherwise, we're done.                     *
+    if inFile {
+        return leave(trans.STATUS_OK, sf, mut th)
+    }
+    // Set PcalParams.TLAInputFile to the last argument, removing a      *
+    // "tla" extension if it has one.                                    *
+    //        int dotIndex = args[maxArg].lastIndexOf(".") ;
+    //        if (dotIndex == -1)
+    //        {
+    //          PcalParams.TLAInputFile = args[maxArg];
+    //        }
+    //        else if (args[maxArg].substring(dotIndex).equals(TLAConstants.FILE_TLA_EXTENSION))
+    //        {
+    //          PcalParams.TLAInputFile = args[maxArg].substring(0, dotIndex);
+    //        }
+    //        else
+    //        {
+    //          return CommandLineError("Input file has extension other than tla");
+    //        }
+    // SZ 02.16.2009: check for correct file extension (ignoring case)
+    // and file existence. also handles dots in the pathname
+    let file: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(Str { r: args.at(maxArg, vm)? }.keep(sf, vm), vm, mut th)? }).keep(sf, vm)
+    let hasExtension: bool = false
+    if Str.lastIndexOf_Str(File.getName(file.nn()?, vm, mut th)?.nn()?, S__6df7, vm)? == (-1) {
+        // no extension
+        PcalParams.TLAInputFile_set(File.getPath(file.nn()?, vm).keep(sf + 1, vm), PcalParams.on(vm, mut th)?)
+    } else if Str.endsWith(Str.toLowerCase(File.getName(file.nn()?, vm, mut th)?.keep(sf + 1, vm).nn()?, vm, mut th)?.nn()?, TLAConstants_Files.TLA_EXTENSION, vm)? {
+        // extension present
+        hasExtension = true
+    } else {
+        // Aborted version 1.31 code
+        // else if (file.getName().toLowerCase().endsWith(".pcal")){
+        // hasExtension = true;
+        // PcalParams.fromPcalFile = true;
+        // }
+        return leave(trans.CommandLineError(S_Input_file_has_extension_other_than_tl, vm, mut th)?, sf, mut th)
+        // pcal or
+    }
+    if hasExtension {
+        // cut the extension
+        PcalParams.TLAInputFile_set(({ let t1: Str = File.getPath(file.nn()?, vm).keep(sf + 1, vm); let t2: i32 = Str.lastIndexOf_Str(File.getPath(file.nn()?, vm).nn()?, S__6df7, vm)?; Str.substring_int_int(t1.nn()?, 0, t2, vm, mut th)? }).keep(sf + 2, vm), PcalParams.on(vm, mut th)?)
+    }
+    // else
+    // {
+    // aborted version 1.31 code
+    // file = new File(PcalParams.TLAInputFile + ".pcal");
+    // if (file.exists())
+    // {
+    // PcalParams.fromPcalFile = true;
+    // } else
+    // {
+    // file = new File(PcalParams.TLAInputFile + TLAConstants.Files.TLA_EXTENSION);
+    // if (!file.exists())
+    // {
+    //    return CommandLineError("Input file " + PcalParams.TLAInputFile + ".pcal and " + file.getPath()
+    //            + ".tla not found");
+    // }
+    // }
+    // }
+    // file = new File(PcalParams.TLAInputFile + (PcalParams.fromPcalFile?".pcal":TLAConstants.FILE_TLA_EXTENSION));
+    // if (!file.exists())
+    // {
+    // return CommandLineError("Input file " + file.getPath() + " not found");
+    // }
+    return leave(trans.STATUS_OK, sf, mut th)
+}
+
+/// Prints out the help message
+/// @return status if it has been successfully printed
+@overflow(wrap)
+pub fn trans.OutputHelpMessage(vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let helpVec: Vector_java = Vector_java.null.keep(sf, vm)
+    try {
+        helpVec = PcalResourceFileReader.ResourceFileToStringVector(S_help_txt, vm, mut th)?.keep(sf, vm)
+    } catch { ee1 => {
+        th.sp = sf + 3
+        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if PcalResourceFileReaderException.is(xx2.r, vm) {
+            let e: PcalResourceFileReaderException = PcalResourceFileReaderException { r: xx2.r }
+            PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf + 2, vm), vm, mut th)?
+            return leave(false, sf, mut th)
+        } else { fail ee1 }
+    } }
+    let i: i32 = 0
+    while i < Vector_java.size(helpVec.nn()?, vm, mut th)? {
+        PrintStream.println_Str_v(ToolIO.out_(ToolIO.on(vm, mut th)?).keep(sf + 2, vm), Str.cast(Vector_java.elementAt(helpVec.nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 1, vm), vm, mut th)?
+        i = i + 1
+    }
+    return leave(true, sf, mut th)
+}
+
+/// Returns if the options are conflicting
+/// @return true if the provided options are conflicting, false otherwise
+@overflow(wrap)
+pub fn trans.CheckForConflictingSpecOptions(vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if ((((((if PcalParams.SpecOption_(PcalParams.on(vm, mut th)?) { 1i32 } else { 0 }) + (if PcalParams.MyspecOption_(PcalParams.on(vm, mut th)?) { 1i32 } else { 0 })) + (if PcalParams.Spec2Option_(PcalParams.on(vm, mut th)?) { 1i32 } else { 0 })) + (if PcalParams.Myspec2Option_(PcalParams.on(vm, mut th)?) { 1i32 } else { 0 })) + (if PcalParams.WriteASTFlag_(PcalParams.on(vm, mut th)?) { 1i32 } else { 0 })) > 1) {
+        let _ = trans.CommandLineError(S_Can_have_at_most_one_of_the_options_sp, vm, mut th)?
+        return leave(true, sf, mut th)
+    }
+    return leave(false, sf, mut th)
+}
+
+pub fn trans.CommandLineError(msg: Str, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    PcalDebug.reportError_Str(cat3(S_Command_line_error, msg, S__6df7, vm, mut th)?.keep(sf, vm), vm, mut th)?
+    //        ToolIO.out.println("Command-line error: " + msg + ".");
+    //        ToolIO.out.println("Use -help option for more information.");
+    return leave(trans.STATUS_EXIT_WITH_ERRORS, sf, mut th)
+}
+
+// Announce a command line error with the string indicating the       *
+// explanation and halt.                                              *
+@overflow(wrap)
+pub fn trans.findTokenPair(vec: Vector_java, lineNum: i32, tok1: Str, tok2: Str, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let i: i32 = lineNum
+    while i < Vector_java.size(vec.nn()?, vm, mut th)? {
+        let line: Str = Str.cast(Vector_java.elementAt(vec.nn()?, i, vm, mut th)?.r, vm)?.keep(sf, vm)
+        let col: i32 = Str.indexOf_Str(line.nn()?, tok1, vm)?
+        let nextcol: i32 = col + Str.length(tok1.nn()?, vm)?
+        if col != (-1) {
+            while (nextcol < Str.length(line.nn()?, vm)?) && (Str.charAt(line.nn()?, nextcol, vm, mut th)? == ' ') {
+                nextcol = nextcol + 1
+            }
+            if (nextcol < Str.length(line.nn()?, vm)?) && (nextcol == Str.indexOf_Str(line.nn()?, tok2, vm)?) {
+                return leave(i, sf, mut th)
+            }
+        }
+        i = i + 1
+    }
+    return leave(-1, sf, mut th)
+}
+
+// Returns the number of the first line at or after lineNum in the    *
+// vector of strings vec containing tok1 followed by 1 or more        *
+// spaces followed by tok2.  Returns -1 if such a line is not found.  *
+///  RemoveTabs  ********************************
+@overflow(wrap)
+pub fn trans.removeTabs(input: List_java, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    // Returns a string vector obtained from the string vector vec by   *
+    // replacing any evil tabs with the appropriate number of spaces,   *
+    // where "appropriate" means adding from 1 to 8 spaces in order to  *
+    // make the next character fall on a column with Java column        *
+    // number (counting from 0) congruent to 0 mod 8.  This is what     *
+    // Emacs does when told to remove tabs, which makes it good enough  *
+    // for me.                                                          *
+    let newVec: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, vm)
+    {
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: input.r }, vm, mut th)?.keep(sf + 1, vm)
+        while Iterator.hasNext_v(i_, vm, mut th)? {
+            let oldLine: Str = Str.cast(Iterator.next_v(i_, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+            {
+                let newLine: Str = S__00000.keep(sf + 3, vm)
+                let next: i32 = 0
+                while next < Str.length(oldLine.nn()?, vm)? {
+                    if Str.charAt(oldLine.nn()?, next, vm, mut th)? == '\t' {
+                        let toAdd: i32 = 8 - (Str.length(newLine.nn()?, vm)? % 8)
+                        while toAdd > 0 {
+                            newLine = cat2(newLine, S__c6ef, vm, mut th)?.keep(sf + 3, vm)
+                            toAdd = toAdd - 1
+                        }
+                    } else {
+                        newLine = cat2(newLine, Str.substring_int_int(oldLine.nn()?, next, next + 1, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf + 3, vm)
+                    }
+                    next = next + 1
+                }
+                // The following line is a hack to eliminate a rare bug that caused
+                // the translation to loop forever if a line ended with a symbol
+                // that is the prefix of a legal BUILT_IN token and that is not
+                // a legal token but has a prefix that is a legal token--for
+                // example "(+" and "::" (since ::= is a legal operator).
+                // It was added by LL on 13 May 2020
+                newLine = cat2(newLine, S__c6ef, vm, mut th)?.keep(sf + 3, vm)
+                let _ = Vector_java.add_Object(newVec.nn()?, Object { r: newLine.r }, vm, mut th)?
+            }
+        }
+    }
+    return leave(newVec, sf, mut th)
+}
+
+/// STRING UTILITY FUNCTIONS **********************
+@overflow(wrap)
+pub fn trans.NextSpace(s: Str, cur: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let i: i32 = cur
+    let inString: bool = false
+    while (i < Str.length(s.nn()?, vm)?) && ((Str.charAt(s.nn()?, i, vm, mut th)? != ' ') || inString) {
+        if (Str.charAt(s.nn()?, i, vm, mut th)? == '"') && ((i == 0) || (Str.charAt(s.nn()?, i - 1, vm, mut th)? != '\\')) {
+            inString = !inString
+        }
+        i = i + 1
+    }
+    if i == Str.length(s.nn()?, vm)? {
+        return i - 1
+    } else {
+        return i
+    }
+}
+
+// Returns the first space in s at or after col. If there is none,   *
+// return the index of the last character in s. Spaces in strings    *
+// are not treated as spaces. Assumes s[cur] is not in a string.     *
+@overflow(wrap)
+pub fn trans.WrapString(inString: Str, col: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let i: i32 = 0
+    let ccol: i32 = 1
+    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    while i < Str.length(inString.nn()?, vm)? {
+        if Str.charAt(inString.nn()?, i, vm, mut th)? == ' ' {
+            // An initial space or a space
+            let _ = StringBuffer.append_char(sb.nn()?, ' ', vm, mut th)?
+            // that follows a space. It
+            i = i + 1
+            // can always be appended to a line.
+            ccol = ccol + 1
+        } else {
+            // Find next word, which starts at i.
+            let j: i32 = trans.NextSpace(inString, i, vm, mut th)?
+            if (ccol + ((j - i) + 1)) > col {
+                let _ = StringBuffer.append_char(sb.nn()?, '\n', vm, mut th)?
+                ccol = 1
+            }
+            while i <= j {
+                // If this overflows col, then the word
+                let _ = { let t1: StringBuffer = sb; let t2: u16 = Str.charAt(inString.nn()?, i, vm, mut th)?; StringBuffer.append_char(t1.nn()?, t2, vm, mut th)? }
+                // is longer than col.
+                i = i + 1
+                ccol = ccol + 1
+            }
+        }
+    }
+    return leave(StringBuffer.toString(sb.nn()?, vm, mut th)?, sf, mut th)
+}
+
+// Static initializers
+pub fn trans.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    trans.LABEL_ROOT_PATTERN_set(Pattern.compile_Str(trans.LABEL_ROOT_REGEX, vm, mut th)?, vm)
+    th.sp = sf; return ()
+}
+@inline(always) pub fn trans.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(1081) { return vm }; trans.start(vm, mut th)?; vm }
+@cold pub fn trans.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(1081, C_trans, vm, mut th)? { return () }
+    try {
+        trans.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(1081, C_trans, e, vm, mut th) } }
+    initEnd(1081, vm)
+}

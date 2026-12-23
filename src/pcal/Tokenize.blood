@@ -1,0 +1,1423 @@
+namespace stla
+
+// Translated from pcal/Tokenize.java
+
+// CLASS Tokenize                                                           *
+//                                                                          *
+// The main methods of this class are                                       *
+//                                                                          *
+//    TLAExpr TokenizeExpr(PcalCharReader charReader)                       *
+//                                                                          *
+//       It returns a TLAExpr obtained by reading characters from           *
+//       charReader.  It stops reading characters after it has read the     *
+//       first token that follows the expression.  Upon return,             *
+//                                                                          *
+//           Tokenize.Delimiter                                             *
+//              is the string that equals that following token.             *
+//           Tokenize.DelimiterLine, Tokenize.DelimiterCol                  *
+//              are the string's line and column numbers (first = 0)        *
+//                                                                          *
+//       It would be nicer if Tokenize simply left the reader               *
+//       positioned before that following token.  However, this             *
+//                                                                          *
+//       Note: If there are line breaks between the position at which       *
+//       this is called and the first token of the expression, then         *
+//       these will produce null lines in the output.  I think that         *
+//       will produce the proper translated output, but I'm not             *
+//       positive.                                                          *
+//                                                                          *
+//    String  GetAlgorithmToken(PcalCharReader charReader)                  *
+//       This returns the next token from charReader, ignoring TLA+         *
+//       comments.  It is used for parsing the algorithm.                   *
+//                                                                          *
+// This class was written by modifying tlatex.TokenizeSpec.  The major      *
+// changes are that it uses pcal.PcalBuiltInSymbols instead of              *
+// tlatex.BuiltInSymbols (which defines ";" as an additional built-in       *
+// token), CommentTokenOut was modified to throw away comments, and         *
+// TokenOut was modified to end the parsing when the end of the expression  *
+// is detected (and to detect some errors).                                 *
+//                                                                          *
+// In the +CAL grammar, an expression is ended by any of the following      *
+// tokens (which follow the express, and are not part of it):               *
+//                                                                          *
+//   ;   variable   variables   begin   do   then   :=   ||                 *
+//                                                                          *
+// or by a ")" or a "," that does not match or occur inside an unmatched    *
+// "(", "[", "{", or "<<" .                                                 *
+//                                                                          *
+// Because TokenizeExpr doesn't try to parse the expression but merely      *
+// looks for a delimiter, an error in the algorithm text can cause it to    *
+// gobble up a fair amount of the algorithm before it realizes that it's    *
+// outside the expression.  For example, if one forgets the ";" and writes  *
+//                                                                          *
+//        x := x + 1                                                        *
+//       if x > y + 17 then                                                 *
+//                                                                          *
+// then the parser keeps building the expression until it hits the "then",  *
+// and reports the missing semicolon at that point.  Error reporting could  *
+// be improved by being more aggressive at testing for the end of the       *
+// expression.  For example, we could prohibit "if", "when", "while",       *
+// "with", and "else" from appearing in an expression and test for them.    *
+//                                                                          *
+// Comment added by LL on 28 Feb 2006:                                      *
+// Because the ParseAlgorithm.Uncomment method is now called before the     *
+// algorithm is tokenized, the code here for handling comments is not       *
+// needed.  However, an unmatched *) before the "end algorithm" could       *
+// cause the tokenize methods in this class to encounter a comment.  An     *
+// error should be reported if this happens.  This has not been done.       *
+//                                                                          *
+// ------------------------------------------------------------------       *
+//                                                                          *
+//    THE FOLLOWING IS THE DOCUMENTATION FROM tlatex.TokenizeSpec           *
+//                                                                          *
+// This class contains the Tokenize method that takes a CharReader for a    *
+// TLA specification, or part of a specification, and tokenizes it.         *
+// After tokenizing the spec, it provides the methods                       *
+//                                                                          *
+//    isIdent                                                               *
+//    isUsedBuiltin                                                         *
+//    isString                                                              *
+//                                                                          *
+// that tell whether a particular string appeared in the spec as an         *
+// identifier, built-in operator, or TLA+ string.  These methods are used   *
+// in TokenizeComment.Tokenize to try to determine if a comment token       *
+// represents a specification symbol.                                       *
+//                                                                          *
+// The following comments are from tlatex.TokenizeSpec.  The description    *
+// of TLA mode describes how tokens are parsed by the current module.       *
+// However, in the current module, the parsing is normally stopped before   *
+// the DONE state.                                                          *
+//                                                                          *
+// -----------------------------------------------------------------------  *
+//                                                                          *
+// The Tokenize method can be called in one of two modes:                   *
+//                                                                          *
+//   TLA mode    : It assumes that the input is any arbitrary portion       *
+//                 of a TLA+ spec.                                          *
+//   MODULE mode : It assumes that the input consists of arbitrary          *
+//                 text, followed by a complete module, followed            *
+//                 by arbitrary text.                                       *
+//                                                                          *
+// The result returned by Tokenize is an an array of arrays spec of Token   *
+// objects, where spec[i][j] is token number j on line number i of the      *
+// input, where the first line is numbered 0 and the first token of a line  *
+// is numbered 0.                                                           *
+//                                                                          *
+// This is not quite a tokenizer for a parser for the following reasons:    *
+//                                                                          *
+//   -- Inner nested comments are thrown away.                              *
+//                                                                          *
+//   -- It keeps the "\" in escape sequences in strings.  For               *
+//      example, when tokenizing the string "a\"b", it produces             *
+//      the string with the four characters a \ " b instead                 *
+//      of the three characters a " b, which is what a tool would           *
+//      probably want.                                                      *
+//                                                                          *
+//   -- Expressions of the form "expr.WF_string" or "expr.SF_string"        *
+//      are parsed as  "expr . WF_ string" instead of "expr . WF_string".   *
+//      (This is a bug.)                                                    *
+//                                                                          *
+// The tokenizing algorithm is described below.  The description has the    *
+// following BNF syntax:                                                    *
+//                                                                          *
+//    <Description> ::=                                                     *
+//        <State_Action> | <State_Action> <Description>                     *
+//                                                                          *
+//    <State_Action>    ::=  <State_Name> ":" <Action_Sequence>             *
+//                                                                          *
+//    <Action_Sequence> ::=  <Action> | <Action> <Action_Sequence>          *
+//                                                                          *
+//    <Action> ::=                                                          *
+//         <Precondition> <Step_Sequence> "-->" <State_Name>                *
+//                                                                          *
+//    <Step_Sequence> ::= <Step> | <Step> ";" <StepSequence>                *
+//                                                                          *
+// The algorithm has a current state, which is initially START in TLA       *
+// mode and PROLOG in MODULE mode.  When in a state S, the algorithm        *
+// executes the <Action_Sequence> for the <State_Action> whose              *
+// <State_Name> is S. It executes an <Action_Sequence> by going through     *
+// its actions in order until it finds one whose <Precondition> is true.    *
+// It then executes the <Step>s in that <Action>'s <Step_Sequence>, and     *
+// then sets the current state to the <Action>'s <State_Name>.  However,    *
+// the special <State_Name>s DONE and ERROR indicate that the algorithm     *
+// is finished, either normally or with an error.                           *
+//                                                                          *
+// The algorithm uses the following variables:                              *
+//                                                                          *
+//    token :    The part of the token found so far.                        *
+//                                                                          *
+//    token1, token2, token3                                                *
+//    col1,   col2,   col3   :                                              *
+//               Temporary variables holding tokens and their starting      *
+//               columns, used in processing the prolog.                    *
+//                                                                          *
+//    nextChar : The next character from the input stream                   *
+//                                                                          *
+//    cdepth :   The number of nested comments currently in.                *
+//               (Equals 0 outside a comment.)                              *
+//                                                                          *
+//    mdepth :   The module nesting level.  (Determined by counting         *
+//               "MODULE" keywords and "===="'s.                            *
+//                                                                          *
+// A <Precondition> has the form [exp], where exp is an ordinary            *
+// expression, except the following conventions are used in it:             *
+//                                                                          *
+//   (S) asserts that nextChar equals S if S is a character, or             *
+//     that nextChar is an element of S if S is a set of characters.        *
+//     LegalStringChar is the set of all legal non-escaped characters       *
+//     in a TLA+ string.                                                    *
+//                                                                          *
+//   token+ is the string obtained by appending nextChar to token.          *
+//                                                                          *
+//   BuiltIns is the set of all strings that are recognized by              *
+//     TLA+ as operators or keywords.                                       *
+//                                                                          *
+//   BuiltInPrefix is the set of prefixes of all strings in                 *
+//     BuiltIns except all-letter strings or strings consisting             *
+//     of a "\\" (a backslash) followed by a sequence of letters.           *
+//                                                                          *
+//   OTHER equals TRUE.                                                     *
+//                                                                          *
+// I write (S) instead of [(S)].                                            *
+//                                                                          *
+// The following notation for steps is used.                                *
+//                                                                          *
+//   + means to append nextChar to token and set nextChar to the            *
+//     next character in the input stream.                                  *
+//                                                                          *
+//   - means to set nextChar to the next character in the input             *
+//     stream.                                                              *
+//                                                                          *
+//   TokenOut(type) and TokenOut(type, subtype) output  token               *
+//     as a token of the indicated type and perhaps subtype,                *
+//     and reset  token  to the empty string.                               *
+//                                                                          *
+// Here is the algorithm.                                                   *
+//                                                                          *
+// PROLOG:                                                                  *
+//   ("-")     token1 := token; col1 := col ;                               *
+//               token := "-" ; col := ncol; -     --> PROLOG_DASH          *
+//   ("\n")    - ; TokenOut(PROLOG)                --> PROLOG               *
+//   ("\t")                                        --> ERROR                *
+//   [OTHER]   +                                   --> PROLOG               *
+//                                                                          *
+// PROLOG_DASH                                                              *
+//   [("-") /\  Len(token) = 3]                                             *
+//            +                        --> PROLOG_DASHES                    *
+//   ("-")    +                        --> PROLOG_DASH                      *
+//   [OTHER]  token := token1 + token; col := col1  --> PROLOG              *
+//                                                                          *
+// PROLOG_DASHES                                                            *
+//   ("-")    +                              --> PROLOG_DASHES              *
+//   [OTHER]  token2 := token ; token := "" ;                               *
+//               col2 := col ; col = ncol    --> PROLOG_SPACES              *
+//                                                                          *
+// PROLOG_SPACES                                                            *
+//   (" ")      +                                       --> PROLOG_SPACES   *
+//   (Letter)   token3 := token ; col3 := ncol ;                            *
+//                 token := ""                          --> PROLOG_ID       *
+//   [OTHER]    token := token1 + token2 ; col := col1  --> PROLOG          *
+//                                                                          *
+// PROLOG_ID                                                                *
+//   (Letter)  +                                            --> PROLOG_ID   *
+//   [token = "MODULE"] token := token1; col := col1 ; TokenOut(PROLOG);    *
+//                      token := token2; col := col2; TokenOut(DASHES);     *
+//                      token := "MODULE"; col := col3;                     *
+//                      TokenOut(BUILTIN);                                  *
+//                      token := "" ;                                       *
+//                      mdepth := 1                           --> START     *
+//   [OTHER]   token := token1 + token2 + token3; col := col1 --> PROLOG    *
+//                                                                          *
+// START:                                                                   *
+//   (Space_Char)          -  --> START                                     *
+//   (Letter)              +  --> ID                                        *
+//   (Digit)               +  --> NUM_OR_ID                                 *
+//   ("\\")                +  --> BS                                        *
+//   ("-")                 +  --> DASH1                                     *
+//   ("=")                 +  --> EQ1                                       *
+//   ("(")                 -  --> LEFT_PAREN                                *
+//   ("\"")                -  --> STRING                                    *
+//   ("\n")                -  --> START                                     *
+//   (BuiltInPrefix)       +  --> BUILT_IN                                  *
+//   [("\t") /\ TLA mode]     --> DONE                                      *
+//   [OTHER]                  --> ERROR                                     *
+//                                                                          *
+// ID:                                                                      *
+//   [token = "WF_" or "SF_"]  TokenOut(BUILTIN)     --> START              *
+//   (Letter or Digit)         +                     --> ID                 *
+//   [token = "MODULE"]        TokenOut(BUILTIN);                           *
+//                             mdepth := mdepth + 1  --> START              *
+//   [token \in BuiltIns]      TokenOut(BUILTIN)     --> START              *
+//   [OTHER]                   TokenOut(IDENT)       --> START              *
+//                                                                          *
+// NUM_OR_ID:                                                               *
+//   (Digit)   +                 --> NUM_OR_ID                              *
+//   (Letter)  +                 --> ID                                     *
+//   [OTHER]   TokenOut(NUMBER)  --> START                                  *
+//                                                                          *
+// BS:                                                                      *
+//   ("b", "B", "o", "O", "h", or "H") +                --> NUM_OR_BI       *
+//   (Letter)                                           --> BSBUILT_IN      *
+//   ("*")                             - ; token := ""  --> LINE_COMMENT    *
+//   [OTHER]                                            --> BUILT_IN        *
+//                                                                          *
+// NUM_OR_BI                                                                *
+//   (Digit)   --> NUM                                                      *
+//   [OTHER]   --> BSBUILT_IN                                               *
+//                                                                          *
+// NUM:                                                                     *
+//   (Digit)  +                      --> NUM                                *
+//   (Letter /\ token[1] != '\')   + --> ID                                 *
+//   (Letter)                        --> ERROR                              *
+//   [OTHER]  TokenOut(NUMBER)       --> START                              *
+//                                                                          *
+// BSBUILT_IN:                                                              *
+//   (Letter)              +                  --> BSBUILT_IN                *
+//   [token \in BuiltIns]  TokenOut(BUILTIN)  --> START                     *
+//   [OTHER]                                  --> ERROR                     *
+//                                                                          *
+// BUILT_IN:                                                                *
+//   [token+ \in BuiltInPrefix]  +                  --> BUILT_IN            *
+//   [OTHER]   while (token \notin BuiltIn)                                 *
+//               {move last char in token back                              *
+//                to the CharReader};                                       *
+//             TokenOut(BUILTIN)                    --> START               *
+//                                                                          *
+// DASH1:                                                                   *
+//   ("-")   + --> DASH2                                                    *
+//   [OTHER]   --> BUILT_IN                                                 *
+//                                                                          *
+// DASH2:                                                                   *
+//   ("-")   + --> DASH3                                                    *
+//   [OTHER]   --> BUILT_IN                                                 *
+//                                                                          *
+// DASH3:                                                                   *
+//   ("-")   + --> DASHES                                                   *
+//   [OTHER]   --> ERROR                                                    *
+//                                                                          *
+// DASHES:                                                                  *
+//   ("-")   +                --> DASHES                                    *
+//   [OTHER] TokenOut(DASHES) --> START                                     *
+//                                                                          *
+// EQ1:                                                                     *
+//   ("=")   + --> EQ2                                                      *
+//   [OTHER]   --> BUILT_IN                                                 *
+//                                                                          *
+// EQ2:                                                                     *
+//   ("=")   + --> EQ3                                                      *
+//   [OTHER]   --> BUILT_IN                                                 *
+//                                                                          *
+// EQ3:                                                                     *
+//   ("=")   + --> EQS                                                      *
+//   [OTHER]   --> ERROR                                                    *
+//                                                                          *
+// EQS:                                                                     *
+//   ("=")   +                           --> EQS                            *
+//   [TLA mode]  TokenOut(END_MODULE)    --> START                          *
+//   [depth > 1] TokenOut(END_MODULE) ;                                     *
+//               mdepth := mdepth - 1    --> START                          *
+//   [depth = 1] TokenOut(END_MODULE) ;                                     *
+//               mdepth := mdepth - 1    --> EPILOG                         *
+//   [OTHER]                             --> ERROR                          *
+//                                                                          *
+// LEFT_PAREN:                                                              *
+//   ("*")   - ; ; cdepth := 1   --> COMMENT                                *
+//   [OTHER] token := "("        --> BUILT_IN                               *
+//                                                                          *
+// (**********************************************************)             *
+// (* Note that we leave in the string the "\" of an escape  *)             *
+// (* character like "\n".                                   *)             *
+// (**********************************************************)             *
+// STRING:                                                                  *
+//   ("\\")             +                     --> ESC_STRING                *
+//   ("\"")             - ; TokenOut(STRING)  --> START                     *
+//   (LegalStringChar)  +                     --> STRING                    *
+//   [OTHER]                                  --> ERROR                     *
+//                                                                          *
+// ESC_STRING:                                                              *
+//   ("\"", "\\", "t", "n", "f", or "r")  + --> STRING                      *
+//   [OTHER]                                --> ERROR                       *
+//                                                                          *
+// LINE_COMMENT:                                                            *
+//   ("(")                 -                           --> LINE_COM_PAREN   *
+//   [("*") /\ cdepth > 0]  -                          --> LINE_COM_STAR    *
+//   ("\n" or "\t")        TokenOut(COMMENT, LINE)                          *
+//                           ; cdepth := 0              --> START           *
+//   [OTHER]               IF cdepth = 0 THEN + ELSE -  --> LINE_COMMENT    *
+//                                                                          *
+// LINE_COM_PAREN:                                                          *
+//   ("*") - ; cdepth := cdepth + 1                   --> LINE_COMMENT      *
+//   [OTHER]  IF cdepth = 0 THEN token := token + "("                       *
+//                         ELSE                       --> LINE_COMMENT      *
+//                                                                          *
+// LINE_COM_STAR:                                                           *
+//   (")")    - ; cdepth := cdepth - 1                 --> LINE_COMMENT     *
+//   [OTHER]  IF cdepth = 0 THEN token := token + "*"                       *
+//                          ELSE                       --> LINE_COMMENT     *
+//                                                                          *
+// COMMENT:                                                                 *
+//   ("*")    -                                --> COMMENT_STAR             *
+//   ("("}    -                                --> COMMENT_PAREN            *
+//   ("\n")   TokenOut(COMMENT, BEGIN_OR) ; -  --> OR_COMMENT               *
+//   ("\t")                                    --> ERROR                    *
+//   [OTHER]  IF cdepth = 1 THEN + ELSE -      --> COMMENT                  *
+//                                                                          *
+//                                                                          *
+// COMMENT_STAR:                                                            *
+//   [(")") /\ cdepth = 1] - c; depth := cdepth - 1                         *
+//                          ; TokenOut(COMMENT, NORMAL)  --> START          *
+//   (")")                - ; cdepth := cdepth - 1       --> COMMENT        *
+//   [OTHER]              IF cdepth = 1                                     *
+//                          THEN token := token + "*"                       *
+//                          ELSE                       --> COMMENT          *
+//                                                                          *
+// COMMENT_PAREN:                                                           *
+//   ("*")    - ; cdepth := cdepth + 1                --> COMMENT           *
+//   [OTHER]  IF cdepth = 1 THEN token := token + "("                       *
+//                          ELSE                       --> COMMENT          *
+//                                                                          *
+// OR_COMMENT:                                                              *
+//   ("*")    -                               --> OR_COMMENT_STAR           *
+//   ("("}    -                               --> OR_COMMENT_PAREN          *
+//   ("\n")   TokenOut(COMMENT, OVERRUN) ; -  --> OR_COMMENT                *
+//   ("\t")                                   --> ERROR                     *
+//   [OTHER]  IF cdepth = 1 THEN + ELSE -      --> OR_COMMENT               *
+//                                                                          *
+// OR_COMMENT_STAR:                                                         *
+//   [(")") /\ cdepth = 1] - ; depth := depth - 1                           *
+//                          ; TokenOut(COMMENT, END_OR)  --> START          *
+//   (")")                - ; cdepth := cdepth - 1       --> OR_COMMENT     *
+//   [OTHER]              IF cdepth = 1                                     *
+//                          THEN token := token + "*"                       *
+//                          ELSE                         --> OR_COMMENT     *
+//                                                                          *
+// OR_COMMENT_PAREN:                                                        *
+//   ("*")    - ; cdepth := cdepth + 1                  --> OR_COMMENT      *
+//   [OTHER]  IF cdepth = 1 THEN token := token + "("   --> OR_COMMENT      *
+//                                                                          *
+// EPILOG:                                                                  *
+//   ("\n")  TokenOut(EPILOG) --> EPILOG                                    *
+//   ("\t")  TokenOut(EPILOG) --> DONE                                      *
+//   [OTHER] +                --> EPILOG                                    *
+// class pcal.Tokenize
+@derive(Copy, Eq) pub struct Tokenize { pub r: u32 }
+pub const Tokenize.null: Tokenize = Tokenize { r: 0 }
+@inline(always) pub fn Tokenize.nn(this: Tokenize) -> Tokenize fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn Tokenize.keep(this: Tokenize, at: u32, vm: VM) -> Tokenize { vm.st(at, this.r); this }
+@inline(always) pub fn Tokenize.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Tokenize }
+@inline(always) pub fn Tokenize.cast(o: u32, vm: VM) -> Tokenize fails { Ex } { if o != 0 && !Tokenize.is(o, vm) { fail badCast(o, C_Tokenize, vm) }; Tokenize { r: o } }
+pub const Tokenize.MODULE: i32 = 1
+pub const Tokenize.TLA: i32 = 2
+@inline(always) pub fn Tokenize.Delimiter_(vm: VM) -> Str { Str { r: vm.getL(1037, 0) } }
+@inline(always) pub fn Tokenize.Delimiter_set(v: Str, vm: VM) { vm.putL(1037, 0, v.r) }
+@inline(always) pub fn Tokenize.DelimiterLine_(vm: VM) -> i32 { vm.getI(1038, 0) }
+@inline(always) pub fn Tokenize.DelimiterLine_set(v: i32, vm: VM) { vm.putI(1038, 0, v) }
+@inline(always) pub fn Tokenize.DelimiterCol_(vm: VM) -> i32 { vm.getI(1039, 0) }
+@inline(always) pub fn Tokenize.DelimiterCol_set(v: i32, vm: VM) { vm.putI(1039, 0, v) }
+@inline(always) pub fn Tokenize.vspec_(vm: VM) -> Vector_java { Vector_java { r: vm.getL(1040, 0) } }
+@inline(always) pub fn Tokenize.vspec_set(v: Vector_java, vm: VM) { vm.putL(1040, 0, v.r) }
+@inline(always) pub fn Tokenize.linev_(vm: VM) -> Vector_java { Vector_java { r: vm.getL(1041, 0) } }
+@inline(always) pub fn Tokenize.linev_set(v: Vector_java, vm: VM) { vm.putL(1041, 0, v.r) }
+@inline(always) pub fn Tokenize.nextChar_(vm: VM) -> i32 { vm.getI(1042, 0) }
+@inline(always) pub fn Tokenize.nextChar_set(v: i32, vm: VM) { vm.putI(1042, 0, v) }
+@inline(always) pub fn Tokenize.getLineCorrection_(vm: VM) -> i32 { vm.getI(1043, 0) }
+@inline(always) pub fn Tokenize.getLineCorrection_set(v: i32, vm: VM) { vm.putI(1043, 0, v) }
+@inline(always) pub fn Tokenize.token_(vm: VM) -> Str { Str { r: vm.getL(1044, 0) } }
+@inline(always) pub fn Tokenize.token_set(v: Str, vm: VM) { vm.putL(1044, 0, v.r) }
+@inline(always) pub fn Tokenize.token1_(vm: VM) -> Str { Str { r: vm.getL(1045, 0) } }
+@inline(always) pub fn Tokenize.token1_set(v: Str, vm: VM) { vm.putL(1045, 0, v.r) }
+@inline(always) pub fn Tokenize.token2_(vm: VM) -> Str { Str { r: vm.getL(1046, 0) } }
+@inline(always) pub fn Tokenize.token2_set(v: Str, vm: VM) { vm.putL(1046, 0, v.r) }
+@inline(always) pub fn Tokenize.token3_(vm: VM) -> Str { Str { r: vm.getL(1047, 0) } }
+@inline(always) pub fn Tokenize.token3_set(v: Str, vm: VM) { vm.putL(1047, 0, v.r) }
+@inline(always) pub fn Tokenize.col1_(vm: VM) -> i32 { vm.getI(1048, 0) }
+@inline(always) pub fn Tokenize.col1_set(v: i32, vm: VM) { vm.putI(1048, 0, v) }
+@inline(always) pub fn Tokenize.col2_(vm: VM) -> i32 { vm.getI(1049, 0) }
+@inline(always) pub fn Tokenize.col2_set(v: i32, vm: VM) { vm.putI(1049, 0, v) }
+@inline(always) pub fn Tokenize.col3_(vm: VM) -> i32 { vm.getI(1050, 0) }
+@inline(always) pub fn Tokenize.col3_set(v: i32, vm: VM) { vm.putI(1050, 0, v) }
+@inline(always) pub fn Tokenize.parenDepth_(vm: VM) -> i32 { vm.getI(1051, 0) }
+@inline(always) pub fn Tokenize.parenDepth_set(v: i32, vm: VM) { vm.putI(1051, 0, v) }
+@inline(always) pub fn Tokenize.inQuantifier_(vm: VM) -> bool { vm.getZ(1052, 0) }
+@inline(always) pub fn Tokenize.inQuantifier_set(v: bool, vm: VM) { vm.putZ(1052, 0, v) }
+@inline(always) pub fn Tokenize.cdepth_(vm: VM) -> i32 { vm.getI(1053, 0) }
+@inline(always) pub fn Tokenize.cdepth_set(v: i32, vm: VM) { vm.putI(1053, 0, v) }
+@inline(always) pub fn Tokenize.mdepth_(vm: VM) -> i32 { vm.getI(1054, 0) }
+@inline(always) pub fn Tokenize.mdepth_set(v: i32, vm: VM) { vm.putI(1054, 0, v) }
+@inline(always) pub fn Tokenize.col_(vm: VM) -> i32 { vm.getI(1055, 0) }
+@inline(always) pub fn Tokenize.col_set(v: i32, vm: VM) { vm.putI(1055, 0, v) }
+@inline(always) pub fn Tokenize.ncol_(vm: VM) -> i32 { vm.getI(1056, 0) }
+@inline(always) pub fn Tokenize.ncol_set(v: i32, vm: VM) { vm.putI(1056, 0, v) }
+@inline(always) pub fn Tokenize.reader_(vm: VM) -> PcalCharReader { PcalCharReader { r: vm.getL(1057, 0) } }
+@inline(always) pub fn Tokenize.reader_set(v: PcalCharReader, vm: VM) { vm.putL(1057, 0, v.r) }
+pub const Tokenize.PROLOG: i32 = 1
+pub const Tokenize.PROLOG_DASH: i32 = 2
+pub const Tokenize.PROLOG_DASHES: i32 = 3
+pub const Tokenize.PROLOG_SPACES: i32 = 4
+pub const Tokenize.PROLOG_ID: i32 = 5
+pub const Tokenize.START: i32 = 6
+pub const Tokenize.ID: i32 = 7
+pub const Tokenize.NUM_OR_ID: i32 = 8
+pub const Tokenize.BS: i32 = 9
+pub const Tokenize.NUM: i32 = 10
+pub const Tokenize.NUM_OR_BI: i32 = 11
+pub const Tokenize.BSBUILT_IN: i32 = 12
+pub const Tokenize.BUILT_IN: i32 = 13
+pub const Tokenize.DASH1: i32 = 14
+pub const Tokenize.DASH2: i32 = 15
+pub const Tokenize.DASH3: i32 = 16
+pub const Tokenize.DASHES: i32 = 17
+pub const Tokenize.EQ1: i32 = 18
+pub const Tokenize.EQ2: i32 = 19
+pub const Tokenize.EQ3: i32 = 20
+pub const Tokenize.EQS: i32 = 21
+pub const Tokenize.LEFT_PAREN: i32 = 22
+pub const Tokenize.STRING: i32 = 23
+pub const Tokenize.ESC_STRING: i32 = 24
+pub const Tokenize.LINE_COMMENT: i32 = 25
+pub const Tokenize.LINE_COM_PAREN: i32 = 26
+pub const Tokenize.LINE_COM_STAR: i32 = 27
+pub const Tokenize.COMMENT: i32 = 28
+pub const Tokenize.COMMENT_STAR: i32 = 29
+pub const Tokenize.COMMENT_PAREN: i32 = 30
+pub const Tokenize.OR_COMMENT: i32 = 31
+pub const Tokenize.OR_COMMENT_PAREN: i32 = 32
+pub const Tokenize.OR_COMMENT_STAR: i32 = 33
+pub const Tokenize.EPILOG: i32 = 34
+pub const Tokenize.DONE: i32 = 35
+@inline(always) pub fn Tokenize.state_(vm: VM) -> i32 { vm.getI(1058, 0) }
+@inline(always) pub fn Tokenize.state_set(v: i32, vm: VM) { vm.putI(1058, 0, v) }
+@inline(always) pub fn Tokenize.exprEnd_(vm: VM) -> bool { vm.getZ(1059, 0) }
+@inline(always) pub fn Tokenize.exprEnd_set(v: bool, vm: VM) { vm.putZ(1059, 0, v) }
+@inline(always) pub fn Tokenize.parseExpression_(vm: VM) -> bool { vm.getZ(1060, 0) }
+@inline(always) pub fn Tokenize.parseExpression_set(v: bool, vm: VM) { vm.putZ(1060, 0, v) }
+@inline(always) pub fn Tokenize.inDefineBlock_(vm: VM) -> bool { vm.getZ(1061, 0) }
+@inline(always) pub fn Tokenize.inDefineBlock_set(v: bool, vm: VM) { vm.putZ(1061, 0, v) }
+@inline(always) pub fn Tokenize.prevToken_(vm: VM) -> Str { Str { r: vm.getL(1062, 0) } }
+@inline(always) pub fn Tokenize.prevToken_set(v: Str, vm: VM) { vm.putL(1062, 0, v.r) }
+
+pub fn Tokenize.init(this: Tokenize) {
+    return ()
+}
+pub fn Tokenize.new(vm: VM, mut th: Th) -> Tokenize needs { Os } fails { Ex } {
+    let this = Tokenize { r: alloc(C_Tokenize, 1, vm, mut th)? }
+    this.init()
+    return this
+}
+
+// Upon return, this equals the token following the expression.       *
+// The hash tables above are used only to remember the keys; there    *
+// is no value attached to them.  However, the Hashtable class        *
+// stores a non-null object with each key.  This is the object we     *
+// use.                                                               *
+// The following private class variables are used in the                *
+// implementation of the Tokenize method.  They are made class          *
+// variables so they can be accessed in procedures used by              *
+// TokenizedSpec (which are defined as private class methods).          *
+//                                                                      *
+// Note: This use of static fields makes the class totally thread       *
+// unsafe.                                                              *
+// vspec is a vector of vectors in which the TokenizedSpec is     *
+// constructed.  At the end, it is turned into an array.          *
+// Vector linev contains the tokens found so far on the current   *
+// line.                                                          *
+// nextChar is the next input character to be processed.          *
+// This is set to -1 when the last call to getNextChar returned a `\n',
+// and to 0 otherwise.  This is used by the TokenOut method, since if
+// a token is immediately followed by a `\n' character, then
+// reader.getLineNumber will have been incremented before TokenOut
+// is called.
+// token is the string containing the part of the token found so  *
+// far.                                                           *
+//                                                                *
+// token1, token2, and token3 are "temporary fields" holding a    *
+// previous value of token.                                       *
+// The current parenthesis nesting depth, where a parenthesis is      *
+// defined as a token of type BUILTIN whose corresponding Symbol      *
+// object has symbolType Symbol.LEFT_PAREN or Symbol.RIGHT_PAREN.     *
+// Set true if a `\A' or `\E' is found when parenDepth = 0, and set   *
+// false when a `:' is found with parenDepth = 0.  A comma does not   *
+// delimit the expression if encountered with inQuantifier = true.    *
+// This prevents the comma in an expression such as `\A i, j \in S :  *
+// P' from being interpreted as the end of the expression.  (A comma  *
+// found with parenDepth > 0 does not terminate the expression.)      *
+// The nesting depth within "(*" ... "*)" comments.               *
+// The module nesting depth.                                      *
+// col is the column from which the first character of token      *
+// came.                                                          *
+//                                                                *
+// ncol is the column from which nextChar came from.              *
+// made public for DEBUGGING  ***************
+// This is the "exposed" version of the CharReader argument to the    *
+// TokenizedSpec constructor, exposed so it can be used by the        *
+// following procedures.                                              *
+// Here are all the states for the tokenizing algorithm.                *
+// The state in the tokenizing algorithm.                             *
+/// Set true when at the end of the expression.                        *
+/// The following private methods are all procedures for use by the      *
+/// TokenizedSpec constructor.                                           *
+pub fn Tokenize.skipNextChar(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    Tokenize.ncol_set(PcalCharReader.getColumnNumber(Tokenize.reader_(vm).nn()?, vm), vm)
+    Tokenize.nextChar_set(PcalCharReader.getNextChar(Tokenize.reader_(vm).keep(sf, vm).nn()?, vm, mut th)?, vm)
+    // See declaration of getLineCorrection for an explanation of:
+    if Tokenize.nextChar_(vm) == 10 {
+        Tokenize.getLineCorrection_set(-1, vm)
+    } else {
+        Tokenize.getLineCorrection_set(0, vm)
+    }
+    th.sp = sf; return ()
+}
+
+// Sets nextChar to the next character in the input stream, and sets  *
+// ncol to its column.                                                *
+pub fn Tokenize.addNextChar(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    Tokenize.token_set(cat2(Tokenize.token_(vm).keep(sf + 1, vm), Character.toString_int(Tokenize.nextChar_(vm), Character.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?, vm)
+    Tokenize.skipNextChar(vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// Appends nextChar to token, sets nextChar to the next character in  *
+// the input stream, and sets ncol to its column.                     *
+pub fn Tokenize.gotoStart(vm: VM) {
+    Tokenize.state_set(Tokenize.START, vm)
+    Tokenize.col_set(Tokenize.ncol_(vm), vm)
+    return ()
+}
+
+// Set the state to START. Since this means that we are at or before  *
+// the beginning of the next token, we set col equal to ncol.         *
+// The Tokenize method sets this value to its isExpr argument so the  *
+// TokenOut method can use it.  (Doing it the right way and making    *
+// it an argument of TokenOut would have required modifying all the   *
+// calls of TokenOut.)                                                *
+// When true, a top-level `,' (one at parenDepth 0 and not inside a   *
+// \A/\E quantifier) is NOT treated as an expression terminator.      *
+// This is needed when tokenizing the body of a PlusCal `define'      *
+// block, which is a sequence of TLA+ unit-level constructs that may  *
+// legitimately contain top-level commas, e.g. inside the `WITH'      *
+// clause of an INSTANCE statement:                                   *
+//                                                                    *
+//     INSTANCE M WITH A <- {}, B <- {}                               *
+//                                                                    *
+// See GitHub issue tlaplus/tlaplus#136.                              *
+/// Used by TokenOut to remember the previous token for figuring out   *
+/// whether the current token is a record-field name rather than an    *
+/// identifier.  This is needed to prevent a +cal reservered word      *
+/// like "end" from screwing up the parsing when it is used as a       *
+/// record-field name.  It is initialized in InnerTokenize and         *
+/// set/reset by TokenOut.
+/// @throws TokenizerException *
+@overflow(wrap)
+pub fn Tokenize.TokenOut(type_: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(11, vm)?
+    if Tokenize.parseExpression_(vm) {
+        if (((type_ == Token_tla2tex.BUILTIN) || (type_ == Token_tla2tex.NUMBER)) || (type_ == Token_tla2tex.STRING)) || (type_ == Token_tla2tex.IDENT) {
+            // Check if this is a token that delimits the expression.   *
+            if ((type_ != Token_tla2tex.STRING) && ((Tokenize.IsDelimiter(Tokenize.token_(vm).keep(sf, vm), vm, mut th)? && !((type_ == Token_tla2tex.IDENT) && ((Str.equals(Tokenize.prevToken_(vm).keep(sf + 1, vm).nn()?, Object { r: S__6df7.r }, vm, mut th)? || Str.equals(Tokenize.prevToken_(vm).keep(sf + 2, vm).nn()?, Object { r: S__3db8.r }, vm, mut th)?) || Str.equals(Tokenize.prevToken_(vm).keep(sf + 3, vm).nn()?, Object { r: S__3188.r }, vm, mut th)?))) || (((((Str.equals(Tokenize.token_(vm).keep(sf + 4, vm).nn()?, Object { r: S__3188.r }, vm, mut th)? && !Tokenize.inQuantifier_(vm)) && !Tokenize.inDefineBlock_(vm)) || Str.equals(Tokenize.token_(vm).keep(sf + 5, vm).nn()?, Object { r: S__56e2.r }, vm, mut th)?) || Str.equals(Tokenize.token_(vm).keep(sf + 6, vm).nn()?, Object { r: S__4116.r }, vm, mut th)?) && (Tokenize.parenDepth_(vm) == 0)))) {
+                // Must not treat a string like ";" or "end" as   *
+                // delimiter.                                     *
+                // Do not treat a reserved word like `end'   *
+                // as a delimiter if it may be a record      *
+                // field.                                    *
+                // `! inDefineBlock' added for issue       *
+                // tlaplus/tlaplus#136 to permit a top-    *
+                // level comma inside an INSTANCE ... WITH *
+                // clause within a PlusCal `define' block. *
+                // Test for "}" added 25 Mar 2006 to     *
+                // permit c-syntax.                      *
+                // The current token is the next one after the end of   *
+                // the expression.  Terminate the parsing by setting    *
+                // exprEnd to true and setting Delimiter to the         *
+                // current token.                                       *
+                if Tokenize.parenDepth_(vm) != 0 {
+                    Tokenize.TokenizingError(S_Expression_with_an_unmatched_or_follow, vm, mut th)?
+                }
+                if Tokenize.inQuantifier_(vm) {
+                    Tokenize.TokenizingError(S_Expression_with_A_or_E_but_no_followin, vm, mut th)?
+                }
+                Tokenize.exprEnd_set(true, vm)
+                Tokenize.Delimiter_set(Tokenize.token_(vm), vm)
+                Tokenize.DelimiterCol_set(Tokenize.col_(vm), vm)
+                Tokenize.DelimiterLine_set(PcalCharReader.getLineNumber(Tokenize.reader_(vm).nn()?, vm), vm)
+                if Tokenize.nextChar_(vm) == 10 {
+                    Tokenize.DelimiterLine_set(Tokenize.DelimiterLine_(vm) - 1, vm)
+                }
+                // If current line is non-empty, add it to vspec.       *
+                if Vector_java.size(Tokenize.linev_(vm).keep(sf + 7, vm).nn()?, vm, mut th)? > 0 {
+                    Tokenize.startNewLine(vm, mut th)?
+                }
+            } else {
+                // Adjust parenDepth if necessary.                       *
+                if type_ == Token_tla2tex.BUILTIN {
+                    let sym: Symbol = PcalBuiltInSymbols.GetBuiltInSymbol(Tokenize.token_(vm).keep(sf + 7, vm), PcalBuiltInSymbols.on(vm, mut th)?, mut th)?
+                    if sym.nn()?.symbolType_(vm) == Symbol.LEFT_PAREN {
+                        Tokenize.parenDepth_set(Tokenize.parenDepth_(vm) + 1, vm)
+                    }
+                    if sym.nn()?.symbolType_(vm) == Symbol.RIGHT_PAREN {
+                        Tokenize.parenDepth_set(Tokenize.parenDepth_(vm) - 1, vm)
+                        if Tokenize.parenDepth_(vm) < 0 {
+                            Tokenize.TokenizingError(S_Extra_unmatching, vm, mut th)?
+                        }
+                    }
+                }
+                // Set prevToken.  We set it to " " if the current       *
+                // token is a string so that, for example, the `end' in  *
+                // `"[" end' is recognized as the +cal reserved word     *
+                // and not considered to be a record field.              *
+                if type_ == Token_tla2tex.STRING {
+                    Tokenize.prevToken_set(S__c6ef, vm)
+                } else {
+                    Tokenize.prevToken_set(Tokenize.token_(vm), vm)
+                }
+                // Set inQuantifier if necessary.                        *
+                if ((((Str.equals(Tokenize.token_(vm).keep(sf + 7, vm).nn()?, Object { r: S_A__ce1d.r }, vm, mut th)? || Str.equals(Tokenize.token_(vm).keep(sf + 8, vm).nn()?, Object { r: S__5e29.r }, vm, mut th)?) || Str.equals(Tokenize.token_(vm).keep(sf + 9, vm).nn()?, Object { r: S_E__46fb.r }, vm, mut th)?) || Str.equals(Tokenize.token_(vm).keep(sf + 10, vm).nn()?, Object { r: S__38cf.r }, vm, mut th)?) && (Tokenize.parenDepth_(vm) == 0)) {
+                    Tokenize.inQuantifier_set(true, vm)
+                }
+                if ((Tokenize.inQuantifier_(vm) && Str.equals(Tokenize.token_(vm).keep(sf + 7, vm).nn()?, Object { r: S__d891.r }, vm, mut th)?) && (Tokenize.parenDepth_(vm) == 0)) {
+                    Tokenize.inQuantifier_set(false, vm)
+                }
+                // Add the token to the expression.                      *
+                if (!Str.equals(Tokenize.token_(vm).keep(sf + 7, vm).nn()?, Object { r: S__00000.r }, vm, mut th)? || (type_ == Token_tla2tex.STRING)) {
+                    // I don't remember why I thought that TokenOut can    *
+                    // be called with a null argument other than for the   *
+                    // empty STRING. But, there are no other cases of      *
+                    // non-comment tokens with empty strings, so the test  *
+                    // seems harmless.                                     *
+                    // Line number argument added by LL for TLA-PCal mapping.
+                    // Experiment shows that it seems to do the right thing.
+                    // See the declaration of getLineCorrection for an explanation
+                    // of its use.
+                    { let t1: Object = Object { r: TLAToken.new_Str_int_int_int(Tokenize.token_(vm).keep(sf + 8, vm), Tokenize.col_(vm), type_, PcalCharReader.getLineNumber(Tokenize.reader_(vm).nn()?, vm) + Tokenize.getLineCorrection_(vm), vm, mut th)?.r }.keep(sf + 9, vm); Vector_java.addElement(Tokenize.linev_(vm).keep(sf + 10, vm).nn()?, t1, vm, mut th)? }
+                }
+                // Reset token.                                          *
+                Tokenize.token_set(S__00000, vm)
+            }
+        } else {
+            // This is a token type that does not belong in an expression. *
+            Tokenize.TokenizingError(S_Illegal_token_in_an_expression, vm, mut th)?
+        }
+    } else {
+        // parseExpression = false                                      *
+        Tokenize.exprEnd_set(true, vm)
+        Tokenize.Delimiter_set(Tokenize.token_(vm), vm)
+        Tokenize.DelimiterCol_set(Tokenize.col_(vm), vm)
+        Tokenize.DelimiterLine_set(PcalCharReader.getLineNumber(Tokenize.reader_(vm).nn()?, vm), vm)
+        if Tokenize.nextChar_(vm) == 10 {
+            Tokenize.DelimiterLine_set(Tokenize.DelimiterLine_(vm) - 1, vm)
+        }
+        Tokenize.token_set(S__00000, vm)
+    }
+    th.sp = sf; return ()
+}
+
+// If parseExpression is true, then add the token to linev and reset  *
+// token to the empty string unless it is the token following the     *
+// expression.  In that case, end the parsing and set Delimiter to    *
+// the token.  If parseExpression is false, then just set Delimiter   *
+// to the token and end the parsing.                                  *
+pub fn Tokenize.IsDelimiter(tok: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(((((((((((((((((((((((((((Str.equals(tok.nn()?, Object { r: S__76c9.r }, vm, mut th)? || Str.equals(tok.nn()?, Object { r: S_do__81d3.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_then__7eb2.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S__ecd8.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S__485d.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_begin__42fe.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_variable.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_variables.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S__5bde.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S__87fa.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_end__4bcc.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_else__1fdf.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_elsif.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_if.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_either.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_or__1c5e.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_while.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_with.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_call.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_return.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_goto__f4f6.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_print.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_assert.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_skip.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_procedure.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_define.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_process.r }, vm, mut th)?) || Str.equals(tok.nn()?, Object { r: S_fair__2e7f.r }, vm, mut th)?, sf, mut th)
+    // The following are added to improve error reporting
+    // and to make possible the omission of some final ";"s.
+}
+
+// True iff tok is a token that does not belong to the expression,    *
+// and hence must be the next token after the expression.             *
+pub fn Tokenize.CommentTokenOut(vm: VM) {
+    Tokenize.token_set(S__00000, vm)
+    return ()
+}
+
+// Add the token to linev and reset token to the empty string.        *
+//                                                                    *
+// REFINED FOR pcal TO BE A NO-OP, AND TO TAKE NO ARGUMENT, SO        *
+// COMMENT TOKENS GET THROWN AWAY. THE ARGUMENT HAS BEEN REMOVED      *
+// FROM ALL CALLS TO CommentTokenOut.                                 *
+pub fn Tokenize.startNewLine(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    Vector_java.addElement(Tokenize.vspec_(vm).keep(sf + 1, vm).nn()?, Object { r: Tokenize.linev_(vm).r }.keep(sf, vm), vm, mut th)?
+    Tokenize.linev_set(Vector_java.new_int_int(30, 30, vm, mut th)?, vm)
+    Tokenize.col_set(0, vm)
+    th.sp = sf; return ()
+}
+
+// Append linev to vspec and reset linev.  This should be called      *
+// whenever a \n character is removed from the input stream.          *
+@overflow(wrap)
+pub fn Tokenize.TokenizingError(msg: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; TokenizerException.new(cat7(msg, S__6bc5, Tokenize.token_(vm).keep(sf + 2, vm), S_found_at_line, Str.valueOf_int(PcalCharReader.getLineNumber(Tokenize.reader_(vm).nn()?, vm) + 1, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_column__8685, Str.valueOf_int(Tokenize.col_(vm) + 1, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+}
+
+pub fn Tokenize.TokenizeExpr(charReader: PcalCharReader, vm: VM, mut th: Th) -> TLAExpr needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let exp: TLAExpr = Tokenize.InnerTokenize(charReader, true, vm, mut th)?
+    return leave(exp, sf, mut th)
+}
+
+/// Like TokenizeExpr, but tokenizes the body of a PlusCal `define' block. *
+/// The only difference is that a top-level `,' (one at parenDepth 0 and   *
+/// not inside an unmatched \A/\E quantifier) is NOT treated as an         *
+/// expression terminator.  This is required because the body of a         *
+/// `define' block is a sequence of TLA+ unit-level constructs that can    *
+/// legitimately contain top-level commas, e.g. inside the WITH clause of  *
+/// an INSTANCE statement.  See GitHub issue tlaplus/tlaplus#136.          *
+pub fn Tokenize.TokenizeDefineBlock(charReader: PcalCharReader, vm: VM, mut th: Th) -> TLAExpr needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let savedInDefineBlock: bool = Tokenize.inDefineBlock_(vm)
+    Tokenize.inDefineBlock_set(true, vm)
+    let ff1: bool = false
+    try {
+        {
+            let rr2: TLAExpr = Tokenize.InnerTokenize(charReader, true, vm, mut th)?.keep(sf, vm)
+            ff1 = true
+            {
+                Tokenize.inDefineBlock_set(savedInDefineBlock, vm)
+            }
+            return leave(rr2, sf, mut th)
+        }
+    } catch { ee3 => {
+        if ff1 { fail ee3 }
+        th.sp = sf + 1
+        vm.st(sf, ee3.ref())
+        {
+            Tokenize.inDefineBlock_set(savedInDefineBlock, vm)
+        }
+        fail ee3
+    } }
+    return TLAExpr.null
+}
+
+pub fn Tokenize.GetAlgorithmToken(charReader: PcalCharReader, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let _ = Tokenize.InnerTokenize(charReader, false, vm, mut th)?
+    return leave(Tokenize.Delimiter_(vm), sf, mut th)
+}
+
+@overflow(wrap)
+pub fn Tokenize.InnerTokenize(charReader: PcalCharReader, isExpr: bool, vm: VM, mut th: Th) -> TLAExpr needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    let mode: i32 = Tokenize.TLA
+    // Modified by LL on 1 Feb 2006 to initialize ncol and col.  This   *
+    // is needed because the use of PcalCharReader.peek() between       *
+    // calls to the methods in the Tokenize class can cause the         *
+    // current values to be off, leading to wrong column numbers for    *
+    // tokens, which can cause misalignment.                            *
+    Tokenize.ncol_set(PcalCharReader.getColumnNumber(charReader.nn()?, vm), vm)
+    Tokenize.col_set(Tokenize.ncol_(vm), vm)
+    Tokenize.parseExpression_set(isExpr, vm)
+    Tokenize.prevToken_set(S__c6ef, vm)
+    Tokenize.vspec_set(Vector_java.new_int(4, vm, mut th)?, vm)
+    // Changed by LL on 13 Dec 2011 from new Vector(1000, 1000) ;
+    // I don't know why such a large vector was being used
+    Tokenize.reader_set(charReader, vm)
+    // This "exports" the charReader for use by the class's other    *
+    // (private) methods.                                            *
+    Tokenize.linev_set(Vector_java.new(vm, mut th)?, vm)
+    // I don't know where linev is initialized, but adding this       *
+    // initialization doesn't seem to make any difference.            *
+    Tokenize.token_set(S__00000, vm)
+    Tokenize.nextChar_set(PcalCharReader.getNextChar(Tokenize.reader_(vm).keep(sf, vm).nn()?, vm, mut th)?, vm)
+    // Initialize nextChar.                                           *
+    // See declaration of getLineCorrection for an explanation of:
+    if Tokenize.nextChar_(vm) == 10 {
+        Tokenize.getLineCorrection_set(-1, vm)
+    } else {
+        Tokenize.getLineCorrection_set(0, vm)
+    }
+    Tokenize.parenDepth_set(0, vm)
+    Tokenize.inQuantifier_set(false, vm)
+    match mode {
+        Tokenize.MODULE => {
+            Tokenize.state_set(Tokenize.PROLOG, vm)
+        }
+        Tokenize.TLA => {
+            Tokenize.state_set(Tokenize.START, vm)
+        }
+        _ => {
+            PcalDebug.ReportBug(S_TokenizeSpec_Tokenize_called_with_ille, vm, mut th)?
+        }
+    }
+    Tokenize.exprEnd_set(false, vm)
+    while (Tokenize.state_(vm) != Tokenize.DONE) && !Tokenize.exprEnd_(vm) {
+        // Set linev to the vector of tokens in the current line.       *
+        match Tokenize.state_(vm) {
+            Tokenize.START => {
+                // The following code is a direct translation of the          *
+                // description given in the comments above, with only minor   *
+                // optimizations that are local to a particular case clause.  *
+                if Misc.IsSpace_int(Tokenize.nextChar_(vm)) {
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.gotoStart(vm)
+                } else if Misc.IsLetter_int(Tokenize.nextChar_(vm)) {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.ID, vm)
+                } else if ((8469 == Tokenize.nextChar_(vm)) || (8484 == Tokenize.nextChar_(vm))) || (8477 == Tokenize.nextChar_(vm)) {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.TokenOut(Token_tla2tex.IDENT, vm, mut th)?
+                    Tokenize.gotoStart(vm)
+                } else if Misc.IsDigit_int(Tokenize.nextChar_(vm)) {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.NUM_OR_ID, vm)
+                } else if Tokenize.nextChar_(vm) == 92 {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.BS, vm)
+                } else if Tokenize.nextChar_(vm) == 45 {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.DASH1, vm)
+                } else if Tokenize.nextChar_(vm) == 61 {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.EQ1, vm)
+                } else if Tokenize.nextChar_(vm) == 40 {
+                    // )
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.LEFT_PAREN, vm)
+                } else if Tokenize.nextChar_(vm) == 34 {
+                    // " )
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.STRING, vm)
+                } else if Tokenize.nextChar_(vm) == 10 {
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.startNewLine(vm, mut th)?
+                    Tokenize.gotoStart(vm)
+                } else if PcalBuiltInSymbols.IsBuiltInPrefix(Character.toString_int(Tokenize.nextChar_(vm), Character.on(vm, mut th)?, mut th)?.keep(sf, vm), PcalBuiltInSymbols.on(vm, mut th)?, mut th)? {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.BUILT_IN, vm)
+                } else if Tokenize.nextChar_(vm) == 9 {
+                    if mode == Tokenize.MODULE {
+                        fail thrown(({ let _ = Throwable.on(vm, mut th)?; TokenizerException.new(S_Input_ended_before_end_of_module, vm, mut th)? }).r)
+                    }
+                    Tokenize.state_set(Tokenize.DONE, vm)
+                } else {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.TokenizingError(S_Illegal_lexeme__61ed, vm, mut th)?
+                }
+            }
+            Tokenize.ID => {
+                if ((Str.length(Tokenize.token_(vm).nn()?, vm)? == 3) && (Str.equals(Tokenize.token_(vm).keep(sf, vm).nn()?, Object { r: S_WF__d083.r }, vm, mut th)? || Str.equals(Tokenize.token_(vm).keep(sf + 1, vm).nn()?, Object { r: S_SF__1784.r }, vm, mut th)?)) {
+                    Tokenize.TokenOut(Token_tla2tex.BUILTIN, vm, mut th)?
+                    Tokenize.gotoStart(vm)
+                } else if Misc.IsLetter_int(Tokenize.nextChar_(vm)) || Misc.IsDigit_int(Tokenize.nextChar_(vm)) {
+                    Tokenize.addNextChar(vm, mut th)?
+                    // state = ID ;
+                } else if PcalBuiltInSymbols.IsBuiltInSymbol(Tokenize.token_(vm).keep(sf + 2, vm), PcalBuiltInSymbols.on(vm, mut th)?, mut th)? {
+                    if (Str.equals(Tokenize.token_(vm).keep(sf + 3, vm).nn()?, Object { r: S_MODULE__fd19.r }, vm, mut th)?) {
+                        Tokenize.mdepth_set(Tokenize.mdepth_(vm) + 1, vm)
+                    }
+                    Tokenize.TokenOut(Token_tla2tex.BUILTIN, vm, mut th)?
+                    Tokenize.gotoStart(vm)
+                } else {
+                    Tokenize.TokenOut(Token_tla2tex.IDENT, vm, mut th)?
+                    Tokenize.gotoStart(vm)
+                }
+            }
+            Tokenize.NUM_OR_ID => {
+                if Misc.IsDigit_int(Tokenize.nextChar_(vm)) {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.NUM_OR_ID, vm)
+                } else if Misc.IsLetter_int(Tokenize.nextChar_(vm)) {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.ID, vm)
+                } else {
+                    Tokenize.TokenOut(Token_tla2tex.NUMBER, vm, mut th)?
+                    Tokenize.gotoStart(vm)
+                }
+            }
+            Tokenize.BS => {
+                if (((((Tokenize.nextChar_(vm) == 98) || (Tokenize.nextChar_(vm) == 66)) || (Tokenize.nextChar_(vm) == 111)) || (Tokenize.nextChar_(vm) == 79)) || (Tokenize.nextChar_(vm) == 104)) || (Tokenize.nextChar_(vm) == 72) {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.NUM_OR_BI, vm)
+                } else if Misc.IsLetter_int(Tokenize.nextChar_(vm)) {
+                    Tokenize.state_set(Tokenize.BSBUILT_IN, vm)
+                } else if Tokenize.nextChar_(vm) == 42 {
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.token_set(S__00000, vm)
+                    Tokenize.state_set(Tokenize.LINE_COMMENT, vm)
+                } else {
+                    Tokenize.state_set(Tokenize.BUILT_IN, vm)
+                }
+            }
+            Tokenize.NUM_OR_BI => {
+                if Misc.IsDigit_int(Tokenize.nextChar_(vm)) {
+                    Tokenize.state_set(Tokenize.NUM, vm)
+                } else {
+                    Tokenize.state_set(Tokenize.BSBUILT_IN, vm)
+                }
+            }
+            Tokenize.NUM => {
+                if Misc.IsDigit_int(Tokenize.nextChar_(vm)) {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.NUM, vm)
+                } else if Misc.IsLetter_int(Tokenize.nextChar_(vm)) {
+                    Tokenize.addNextChar(vm, mut th)?
+                    if Str.charAt(Tokenize.token_(vm).keep(sf, vm).nn()?, 0, vm, mut th)? == '\\' {
+                        Tokenize.TokenizingError(S_Illegal_lexeme__61ed, vm, mut th)?
+                    } else {
+                        Tokenize.state_set(Tokenize.ID, vm)
+                    }
+                } else {
+                    Tokenize.TokenOut(Token_tla2tex.NUMBER, vm, mut th)?
+                    Tokenize.gotoStart(vm)
+                }
+            }
+            Tokenize.BSBUILT_IN => {
+                if Misc.IsLetter_int(Tokenize.nextChar_(vm)) && (Tokenize.nextChar_(vm) != 95) {
+                    // added test for /= '_' on 21 Feb 2004
+                    // to correct bug
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.BSBUILT_IN, vm)
+                } else if PcalBuiltInSymbols.IsBuiltInSymbol(Tokenize.token_(vm).keep(sf, vm), PcalBuiltInSymbols.on(vm, mut th)?, mut th)? {
+                    Tokenize.TokenOut(Token_tla2tex.BUILTIN, vm, mut th)?
+                    Tokenize.gotoStart(vm)
+                } else {
+                    Tokenize.TokenizingError(S_Illegal_lexeme__a2a3, vm, mut th)?
+                }
+            }
+            Tokenize.BUILT_IN => {
+                if PcalBuiltInSymbols.IsBuiltInPrefix(cat2(Tokenize.token_(vm).keep(sf + 1, vm), Character.toString_int(Tokenize.nextChar_(vm), Character.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), PcalBuiltInSymbols.on(vm, mut th)?, mut th)? {
+                    Tokenize.addNextChar(vm, mut th)?
+                    // state = BUILT_IN;
+                } else {
+                    if !PcalBuiltInSymbols.IsBuiltInSymbol(Tokenize.token_(vm).keep(sf + 3, vm), PcalBuiltInSymbols.on(vm, mut th)?, mut th)? {
+                        PcalCharReader.backspace(Tokenize.reader_(vm).keep(sf + 4, vm).nn()?, vm, mut th)?
+                        while !PcalBuiltInSymbols.IsBuiltInSymbol(Tokenize.token_(vm).keep(sf + 4, vm), PcalBuiltInSymbols.on(vm, mut th)?, mut th)? {
+                            PcalCharReader.backspace(Tokenize.reader_(vm).keep(sf + 5, vm).nn()?, vm, mut th)?
+                            if Str.length(Tokenize.token_(vm).nn()?, vm)? == 0 {
+                                Tokenize.TokenizingError(S_Illegal_lexeme__61ed, vm, mut th)?
+                            }
+                            Tokenize.token_set({ let t1: i32 = Str.length(Tokenize.token_(vm).nn()?, vm)? - 1; Str.substring_int_int(Tokenize.token_(vm).keep(sf + 5, vm).nn()?, 0, t1, vm, mut th)? }, vm)
+                        }
+                        // On 11 Jan 2011, LL changed
+                        //
+                        //     nextChar = reader.getNextChar();
+                        //
+                        // to the following so ncol gets set to the correct value in
+                        // case multiple reader.backspace calls occurred.  This fixed
+                        // a bug that caused parsing "(\E x...)" to put the "\E" token
+                        // one column too far to the right, causing it to be output
+                        // as "( \Ex...)".
+                        Tokenize.skipNextChar(vm, mut th)?
+                    }
+                    Tokenize.TokenOut(Token_tla2tex.BUILTIN, vm, mut th)?
+                    Tokenize.gotoStart(vm)
+                }
+            }
+            Tokenize.DASH1 => {
+                if Tokenize.nextChar_(vm) == 45 {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.DASH2, vm)
+                } else {
+                    Tokenize.state_set(Tokenize.BUILT_IN, vm)
+                }
+            }
+            Tokenize.DASH2 => {
+                if Tokenize.nextChar_(vm) == 45 {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.DASH3, vm)
+                } else {
+                    Tokenize.state_set(Tokenize.BUILT_IN, vm)
+                }
+            }
+            Tokenize.DASH3 => {
+                if Tokenize.nextChar_(vm) == 45 {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.DASHES, vm)
+                } else {
+                    Tokenize.TokenizingError(S_Illegal_lexeme__61ed, vm, mut th)?
+                }
+            }
+            Tokenize.DASHES => {
+                if Tokenize.nextChar_(vm) == 45 {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.DASHES, vm)
+                } else {
+                    Tokenize.TokenOut(Token_tla2tex.DASHES, vm, mut th)?
+                    Tokenize.gotoStart(vm)
+                }
+            }
+            Tokenize.EQ1 => {
+                if Tokenize.nextChar_(vm) == 61 {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.EQ2, vm)
+                } else {
+                    Tokenize.state_set(Tokenize.BUILT_IN, vm)
+                }
+            }
+            Tokenize.EQ2 => {
+                if Tokenize.nextChar_(vm) == 61 {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.EQ3, vm)
+                } else {
+                    Tokenize.state_set(Tokenize.BUILT_IN, vm)
+                }
+            }
+            Tokenize.EQ3 => {
+                if Tokenize.nextChar_(vm) == 61 {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.EQS, vm)
+                } else {
+                    Tokenize.TokenizingError(S_Illegal_lexeme__61ed, vm, mut th)?
+                }
+            }
+            Tokenize.EQS => {
+                if Tokenize.nextChar_(vm) == 61 {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.EQS, vm)
+                } else {
+                    Tokenize.mdepth_set(Tokenize.mdepth_(vm) - 1, vm)
+                    Tokenize.TokenOut(Token_tla2tex.END_MODULE, vm, mut th)?
+                    if (Tokenize.mdepth_(vm) > 0) || (mode == Tokenize.TLA) {
+                        Tokenize.gotoStart(vm)
+                    } else if Tokenize.mdepth_(vm) == 0 {
+                        Tokenize.state_set(Tokenize.EPILOG, vm)
+                    } else {
+                        fail thrown(({ let _ = Throwable.on(vm, mut th)?; TokenizerException.new(cat2(S_Extra_end_of_module_lexeme_on_line, Str.valueOf_int(PcalCharReader.getLineNumber(Tokenize.reader_(vm).nn()?, vm) + 1, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+                    }
+                }
+            }
+            Tokenize.LEFT_PAREN => {
+                if Tokenize.nextChar_(vm) == 42 {
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.cdepth_set(1, vm)
+                    Tokenize.state_set(Tokenize.COMMENT, vm)
+                } else {
+                    Tokenize.token_set(S__b8ab, vm)
+                    Tokenize.state_set(Tokenize.BUILT_IN, vm)
+                }
+            }
+            Tokenize.STRING => {
+                if Tokenize.nextChar_(vm) == 92 {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.ESC_STRING, vm)
+                } else if Tokenize.nextChar_(vm) == 34 {
+                    // " )
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.TokenOut(Token_tla2tex.STRING, vm, mut th)?
+                    Tokenize.gotoStart(vm)
+                } else if PcalBuiltInSymbols.IsStringChar(Character.toString_int(Tokenize.nextChar_(vm), Character.on(vm, mut th)?, mut th)?.keep(sf, vm), PcalBuiltInSymbols.on(vm, mut th)?, mut th)? {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.STRING, vm)
+                } else {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.TokenizingError(S_Illegal_character_in_string, vm, mut th)?
+                }
+            }
+            Tokenize.ESC_STRING => {
+                if (((((Tokenize.nextChar_(vm) == 34) || (Tokenize.nextChar_(vm) == 92)) || (Tokenize.nextChar_(vm) == 116)) || (Tokenize.nextChar_(vm) == 110)) || (Tokenize.nextChar_(vm) == 102)) || (Tokenize.nextChar_(vm) == 114) {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.STRING, vm)
+                } else {
+                    Tokenize.addNextChar(vm, mut th)?
+                    Tokenize.TokenizingError(S_Illegal_character_following_in_string, vm, mut th)?
+                }
+            }
+            Tokenize.LINE_COMMENT => {
+                if Tokenize.nextChar_(vm) == 40 {
+                    // )
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.LINE_COM_PAREN, vm)
+                } else if (Tokenize.nextChar_(vm) == 42) && (Tokenize.cdepth_(vm) > 0) {
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.LINE_COM_STAR, vm)
+                } else if (Tokenize.nextChar_(vm) == 10) || (Tokenize.nextChar_(vm) == 9) {
+                    Tokenize.CommentTokenOut(vm)
+                    Tokenize.cdepth_set(0, vm)
+                    Tokenize.gotoStart(vm)
+                } else {
+                    if Tokenize.cdepth_(vm) == 0 {
+                        Tokenize.addNextChar(vm, mut th)?
+                    } else {
+                        Tokenize.skipNextChar(vm, mut th)?
+                    }
+                    Tokenize.state_set(Tokenize.LINE_COMMENT, vm)
+                }
+            }
+            Tokenize.LINE_COM_PAREN => {
+                if Tokenize.nextChar_(vm) == 42 {
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.cdepth_set(Tokenize.cdepth_(vm) + 1, vm)
+                    Tokenize.state_set(Tokenize.LINE_COMMENT, vm)
+                } else {
+                    if Tokenize.cdepth_(vm) == 0 {
+                        Tokenize.token_set(cat2(Tokenize.token_(vm).keep(sf, vm), S__b8ab, vm, mut th)?, vm)
+                    }
+                    Tokenize.state_set(Tokenize.LINE_COMMENT, vm)
+                }
+            }
+            Tokenize.LINE_COM_STAR => {
+                // (
+                if Tokenize.nextChar_(vm) == 41 {
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.cdepth_set(Tokenize.cdepth_(vm) - 1, vm)
+                    PcalDebug.Assert_boolean_Str(Tokenize.cdepth_(vm) >= 0, S_case_LINE_COM_STAR, vm, mut th)?
+                    Tokenize.state_set(Tokenize.LINE_COMMENT, vm)
+                } else {
+                    if Tokenize.cdepth_(vm) == 0 {
+                        Tokenize.token_set(cat2(Tokenize.token_(vm).keep(sf, vm), S__f519, vm, mut th)?, vm)
+                    }
+                    Tokenize.state_set(Tokenize.LINE_COMMENT, vm)
+                }
+            }
+            Tokenize.COMMENT => {
+                if Tokenize.nextChar_(vm) == 42 {
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.COMMENT_STAR, vm)
+                } else if Tokenize.nextChar_(vm) == 40 {
+                    // )
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.COMMENT_PAREN, vm)
+                } else if Tokenize.nextChar_(vm) == 10 {
+                    Tokenize.CommentTokenOut(vm)
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.startNewLine(vm, mut th)?
+                    Tokenize.state_set(Tokenize.OR_COMMENT, vm)
+                } else if Tokenize.nextChar_(vm) == 9 {
+                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; TokenizerException.new(S_Input_ended_in_the_middle_of_a_comment, vm, mut th)? }).r)
+                } else {
+                    if Tokenize.cdepth_(vm) == 1 {
+                        Tokenize.addNextChar(vm, mut th)?
+                    } else {
+                        Tokenize.skipNextChar(vm, mut th)?
+                    }
+                    // state = COMMENT ;
+                }
+            }
+            Tokenize.COMMENT_STAR => {
+                // (
+                if Tokenize.nextChar_(vm) == 41 {
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.cdepth_set(Tokenize.cdepth_(vm) - 1, vm)
+                    if Tokenize.cdepth_(vm) == 0 {
+                        Tokenize.CommentTokenOut(vm)
+                        Tokenize.gotoStart(vm)
+                    } else {
+                        Tokenize.state_set(Tokenize.COMMENT, vm)
+                    }
+                } else {
+                    if Tokenize.cdepth_(vm) == 1 {
+                        Tokenize.token_set(cat2(Tokenize.token_(vm).keep(sf, vm), S__f519, vm, mut th)?, vm)
+                    }
+                    Tokenize.state_set(Tokenize.COMMENT, vm)
+                }
+            }
+            Tokenize.COMMENT_PAREN => {
+                if Tokenize.nextChar_(vm) == 42 {
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.cdepth_set(Tokenize.cdepth_(vm) + 1, vm)
+                    Tokenize.state_set(Tokenize.COMMENT, vm)
+                } else {
+                    if Tokenize.cdepth_(vm) == 1 {
+                        Tokenize.token_set(cat2(Tokenize.token_(vm).keep(sf, vm), S__b8ab, vm, mut th)?, vm)
+                    }
+                    Tokenize.state_set(Tokenize.COMMENT, vm)
+                }
+            }
+            Tokenize.OR_COMMENT => {
+                if Tokenize.nextChar_(vm) == 42 {
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.OR_COMMENT_STAR, vm)
+                } else if Tokenize.nextChar_(vm) == 40 {
+                    // )
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.OR_COMMENT_PAREN, vm)
+                } else if Tokenize.nextChar_(vm) == 10 {
+                    Tokenize.CommentTokenOut(vm)
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.startNewLine(vm, mut th)?
+                    Tokenize.state_set(Tokenize.OR_COMMENT, vm)
+                } else if Tokenize.nextChar_(vm) == 9 {
+                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; TokenizerException.new(S_Input_ended_in_the_middle_of_a_multi_l, vm, mut th)? }).r)
+                } else {
+                    if Tokenize.cdepth_(vm) == 1 {
+                        Tokenize.addNextChar(vm, mut th)?
+                    } else {
+                        Tokenize.skipNextChar(vm, mut th)?
+                    }
+                    // state = OR_COMMENT ;
+                }
+            }
+            Tokenize.OR_COMMENT_STAR => {
+                // (
+                if Tokenize.nextChar_(vm) == 41 {
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.cdepth_set(Tokenize.cdepth_(vm) - 1, vm)
+                    PcalDebug.Assert_boolean(Tokenize.cdepth_(vm) >= 0, vm, mut th)?
+                    if Tokenize.cdepth_(vm) == 0 {
+                        Tokenize.CommentTokenOut(vm)
+                        Tokenize.gotoStart(vm)
+                    } else {
+                        Tokenize.state_set(Tokenize.OR_COMMENT, vm)
+                    }
+                } else {
+                    if Tokenize.cdepth_(vm) == 1 {
+                        Tokenize.token_set(cat2(Tokenize.token_(vm).keep(sf, vm), S__f519, vm, mut th)?, vm)
+                    }
+                    Tokenize.state_set(Tokenize.OR_COMMENT, vm)
+                }
+            }
+            Tokenize.OR_COMMENT_PAREN => {
+                if Tokenize.nextChar_(vm) == 42 {
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.cdepth_set(Tokenize.cdepth_(vm) + 1, vm)
+                    Tokenize.state_set(Tokenize.OR_COMMENT, vm)
+                } else {
+                    if Tokenize.cdepth_(vm) == 1 {
+                        Tokenize.token_set(cat2(Tokenize.token_(vm).keep(sf, vm), S__b8ab, vm, mut th)?, vm)
+                    }
+                    Tokenize.state_set(Tokenize.OR_COMMENT, vm)
+                }
+            }
+            Tokenize.PROLOG => {
+                if Tokenize.nextChar_(vm) == 45 {
+                    Tokenize.token1_set(Tokenize.token_(vm), vm)
+                    Tokenize.col1_set(Tokenize.col_(vm), vm)
+                    Tokenize.col_set(Tokenize.ncol_(vm), vm)
+                    Tokenize.token_set(S__cfc0, vm)
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.state_set(Tokenize.PROLOG_DASH, vm)
+                } else if Tokenize.nextChar_(vm) == 10 {
+                    Tokenize.TokenOut(Token_tla2tex.PROLOG, vm, mut th)?
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.startNewLine(vm, mut th)?
+                    // state = PROLOG ;
+                } else if Tokenize.nextChar_(vm) == 9 {
+                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; TokenizerException.new(S_Input_ended_before_beginning_of_module, vm, mut th)? }).r)
+                } else {
+                    Tokenize.addNextChar(vm, mut th)?
+                    // state = PROLOG ;
+                }
+            }
+            Tokenize.PROLOG_DASH => {
+                PcalDebug.Assert_boolean(Str.length(Tokenize.token_(vm).nn()?, vm)? <= 3, vm, mut th)?
+                if Tokenize.nextChar_(vm) == 45 {
+                    Tokenize.addNextChar(vm, mut th)?
+                    if Str.length(Tokenize.token_(vm).nn()?, vm)? == 4 {
+                        Tokenize.state_set(Tokenize.PROLOG_DASHES, vm)
+                    } else {
+                        // state = PROLOG_DASH
+                    }
+                } else {
+                    Tokenize.token_set(cat2(Tokenize.token1_(vm).keep(sf + 1, vm), Tokenize.token_(vm).keep(sf, vm), vm, mut th)?, vm)
+                    Tokenize.col_set(Tokenize.col1_(vm), vm)
+                    Tokenize.state_set(Tokenize.PROLOG, vm)
+                }
+            }
+            Tokenize.PROLOG_DASHES => {
+                if Tokenize.nextChar_(vm) == 45 {
+                    Tokenize.addNextChar(vm, mut th)?
+                    // state = PROLOG_DASHES ;
+                } else {
+                    Tokenize.token2_set(Tokenize.token_(vm), vm)
+                    Tokenize.col2_set(Tokenize.col_(vm), vm)
+                    Tokenize.token_set(S__00000, vm)
+                    Tokenize.col_set(Tokenize.ncol_(vm), vm)
+                    Tokenize.state_set(Tokenize.PROLOG_SPACES, vm)
+                }
+            }
+            Tokenize.PROLOG_SPACES => {
+                if Tokenize.nextChar_(vm) == 32 {
+                    Tokenize.addNextChar(vm, mut th)?
+                    // state = PROLOG_SPACES;
+                } else if Misc.IsLetter_int(Tokenize.nextChar_(vm)) {
+                    Tokenize.token3_set(Tokenize.token_(vm), vm)
+                    Tokenize.col3_set(Tokenize.ncol_(vm), vm)
+                    Tokenize.token_set(S__00000, vm)
+                    Tokenize.state_set(Tokenize.PROLOG_ID, vm)
+                } else {
+                    Tokenize.token_set(cat2(Tokenize.token1_(vm).keep(sf + 1, vm), Tokenize.token2_(vm).keep(sf, vm), vm, mut th)?, vm)
+                    Tokenize.col_set(Tokenize.col1_(vm), vm)
+                    Tokenize.state_set(Tokenize.PROLOG, vm)
+                }
+            }
+            Tokenize.PROLOG_ID => {
+                if Misc.IsLetter_int(Tokenize.nextChar_(vm)) {
+                    Tokenize.addNextChar(vm, mut th)?
+                    // state = PROLOG_ID ;
+                } else if (Str.equals(Tokenize.token_(vm).keep(sf, vm).nn()?, Object { r: S_MODULE__fd19.r }, vm, mut th)?) {
+                    Tokenize.token_set(Tokenize.token1_(vm), vm)
+                    Tokenize.col_set(Tokenize.col1_(vm), vm)
+                    Tokenize.TokenOut(Token_tla2tex.PROLOG, vm, mut th)?
+                    Tokenize.token_set(Tokenize.token2_(vm), vm)
+                    Tokenize.col_set(Tokenize.col2_(vm), vm)
+                    Tokenize.TokenOut(Token_tla2tex.DASHES, vm, mut th)?
+                    Tokenize.token_set(S_MODULE__fd19, vm)
+                    Tokenize.col_set(Tokenize.col3_(vm), vm)
+                    Tokenize.TokenOut(Token_tla2tex.BUILTIN, vm, mut th)?
+                    Tokenize.token_set(S__00000, vm)
+                    Tokenize.mdepth_set(1, vm)
+                    Tokenize.gotoStart(vm)
+                } else {
+                    Tokenize.token_set(cat3(Tokenize.token1_(vm).keep(sf + 3, vm), Tokenize.token2_(vm).keep(sf + 2, vm), Tokenize.token3_(vm).keep(sf + 1, vm), vm, mut th)?, vm)
+                    Tokenize.col_set(Tokenize.col1_(vm), vm)
+                    Tokenize.state_set(Tokenize.PROLOG, vm)
+                }
+            }
+            Tokenize.EPILOG => {
+                if Tokenize.nextChar_(vm) == 10 {
+                    Tokenize.TokenOut(Token_tla2tex.EPILOG, vm, mut th)?
+                    Tokenize.skipNextChar(vm, mut th)?
+                    Tokenize.startNewLine(vm, mut th)?
+                    // state = EPILOG ;
+                } else if Tokenize.nextChar_(vm) == 9 {
+                    Tokenize.TokenOut(Token_tla2tex.EPILOG, vm, mut th)?
+                    Tokenize.state_set(Tokenize.DONE, vm)
+                } else {
+                    Tokenize.addNextChar(vm, mut th)?
+                    // state = EPILOG ;
+                }
+            }
+            _ => {
+                PcalDebug.ReportBug(S_Illegal_state_in_TokenizeSpec_Tokenize, vm, mut th)?
+            }
+        }
+        // break;
+        // ends switch
+    }
+    // ends while
+    // Need to backspace one character because it has already read one  *
+    // character further--unless nextChar = \n (and the reader is       *
+    // therefore at the beginning of the next line).                    *
+    if Tokenize.nextChar_(vm) != 10 {
+        PcalCharReader.backspace(Tokenize.reader_(vm).keep(sf, vm).nn()?, vm, mut th)?
+    }
+    // Returns a normalized TLAExpr made from vspec.                    *
+    let rval: TLAExpr = TLAExpr.new_Vector_java(Tokenize.vspec_(vm).keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    TLAExpr.normalize(rval.nn()?, vm, mut th)?
+    return leave(rval, sf, mut th)
+}
+
+// Static initializers
+pub fn Tokenize.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    Tokenize.linev_set(Vector_java.new_int_int(30, 30, vm, mut th)?, vm)
+    Tokenize.getLineCorrection_set(0, vm)
+    Tokenize.token_set(S__00000, vm)
+    Tokenize.token1_set(S__00000, vm)
+    Tokenize.token2_set(S__00000, vm)
+    Tokenize.token3_set(S__00000, vm)
+    Tokenize.col1_set(0, vm)
+    Tokenize.col2_set(0, vm)
+    Tokenize.col3_set(0, vm)
+    Tokenize.parenDepth_set(0, vm)
+    Tokenize.inQuantifier_set(false, vm)
+    Tokenize.cdepth_set(0, vm)
+    Tokenize.mdepth_set(0, vm)
+    Tokenize.ncol_set(0, vm)
+    Tokenize.state_set(0, vm)
+    Tokenize.exprEnd_set(false, vm)
+    Tokenize.parseExpression_set(true, vm)
+    Tokenize.inDefineBlock_set(false, vm)
+    Tokenize.prevToken_set(S__c6ef, vm)
+    th.sp = sf; return ()
+}
+@inline(always) pub fn Tokenize.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(1036) { return vm }; Tokenize.start(vm, mut th)?; vm }
+@cold pub fn Tokenize.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(1036, C_Tokenize, vm, mut th)? { return () }
+    try {
+        Tokenize.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(1036, C_Tokenize, e, vm, mut th) } }
+    initEnd(1036, vm)
+}

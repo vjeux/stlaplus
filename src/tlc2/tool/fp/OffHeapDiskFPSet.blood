@@ -1,0 +1,2362 @@
+namespace stla
+
+// Translated from tlc2/tool/fp/OffHeapDiskFPSet.java
+
+// Copyright (c) 2012 Markus Alexander Kuppe. All rights reserved.
+// Copyright (c) 2024, Oracle and/or its affiliates.
+// see OpenAddressing.tla
+// class tlc2.tool.fp.OffHeapDiskFPSet extends tlc2.tool.fp.NonCheckpointableDiskFPSet implements tlc2.tool.fp.FPSetStatistic
+@derive(Copy, Eq) pub struct OffHeapDiskFPSet { pub r: u32 }
+pub const OffHeapDiskFPSet.null: OffHeapDiskFPSet = OffHeapDiskFPSet { r: 0 }
+@inline(always) pub fn OffHeapDiskFPSet.nn(this: OffHeapDiskFPSet) -> OffHeapDiskFPSet fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OffHeapDiskFPSet.keep(this: OffHeapDiskFPSet, at: u32, vm: VM) -> OffHeapDiskFPSet { vm.st(at, this.r); this }
+@inline(always) pub fn OffHeapDiskFPSet.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OffHeapDiskFPSet }
+@inline(always) pub fn OffHeapDiskFPSet.cast(o: u32, vm: VM) -> OffHeapDiskFPSet fails { Ex } { if o != 0 && !OffHeapDiskFPSet.is(o, vm) { fail badCast(o, C_OffHeapDiskFPSet, vm) }; OffHeapDiskFPSet { r: o } }
+@inline(always) pub fn OffHeapDiskFPSet.SYNC_(vm: VM) -> OffHeapDiskFPSet_OffHeapSynchronizer { OffHeapDiskFPSet_OffHeapSynchronizer { r: vm.getL(1742, 0) } }
+@inline(always) pub fn OffHeapDiskFPSet.SYNC_set(v: OffHeapDiskFPSet_OffHeapSynchronizer, vm: VM) { vm.putL(1742, 0, v.r) }
+@inline(always) pub fn OffHeapDiskFPSet.PROBE_LIMIT_(vm: VM) -> i32 { vm.getI(1743, 0) }
+@inline(always) pub fn OffHeapDiskFPSet.PROBE_LIMIT_set(v: i32, vm: VM) { vm.putI(1743, 0, v) }
+pub const OffHeapDiskFPSet.EMPTY: i64 = 0i64
+@inline(always) pub fn OffHeapDiskFPSet.array_(this: OffHeapDiskFPSet, vm: VM) -> LongArray { LongArray { r: vm.getL(this.r, 35) } }
+@inline(always) pub fn OffHeapDiskFPSet.array_set(this: OffHeapDiskFPSet, v: LongArray, vm: VM) { vm.putL(this.r, 35, v.r) }
+@inline(always) pub fn OffHeapDiskFPSet.indexer_(this: OffHeapDiskFPSet, vm: VM) -> OffHeapDiskFPSet_Indexer { OffHeapDiskFPSet_Indexer { r: vm.getL(this.r, 36) } }
+@inline(always) pub fn OffHeapDiskFPSet.indexer_set(this: OffHeapDiskFPSet, v: OffHeapDiskFPSet_Indexer, vm: VM) { vm.putL(this.r, 36, v.r) }
+@inline(always) pub fn OffHeapDiskFPSet.numThreads_(this: OffHeapDiskFPSet, vm: VM) -> i32 { vm.getI(this.r, 37) }
+@inline(always) pub fn OffHeapDiskFPSet.numThreads_set(this: OffHeapDiskFPSet, v: i32, vm: VM) { vm.putI(this.r, 37, v) }
+pub const OffHeapDiskFPSet.FOUND: i32 = -1
+
+// This barrier gets run after one thread signals the need to suspend
+// put and contains operations to evict to secondary. Signaling is done
+// via the flusherChoosen AtomicBoolean. All threads (numThreads) will
+// then await on the barrier and the Runnable be executed when the
+// last of numThreads arrives.
+// Compared to an AtomicBoolean, the barrier operation use locks and
+// are thus comparably expensive.
+// Atomically evict and reset flusherChosen to make sure no
+// thread re-read flusherChosen=true after an eviction and
+// waits again.
+// Release exclusive access. It has to be done by the runnable
+// before workers waiting on the barrier wake up again.
+// Don't want any copies.
+// We require a singleton here, because if TLC is run with multiple instances
+// of FPSets - the default - workers will call evict and awaitEvict on
+// all FPSet instances. Thus, an individual synchronization internal to each
+// FPSet would never see the complete set of waiting workers. TLC would thus
+// deadlock. This is why SYNC is a singleton and shared by all FPSet instances.
+/// @see LongArray#isSupported()
+pub fn OffHeapDiskFPSet.isSupported(vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return LongArray.isSupported(vm, mut th)?
+}
+
+// The indexer maps a fingerprint to a in-memory bucket.
+pub fn OffHeapDiskFPSet.init(this: OffHeapDiskFPSet, fpSetConfig: FPSetConfiguration, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    NonCheckpointableDiskFPSet.init(NonCheckpointableDiskFPSet { r: this.r }, fpSetConfig, vm, mut th)?
+    let positions: i64 = FPSetConfiguration.getMemoryInFingerprintCnt_v(fpSetConfig, vm, mut th)?
+    // Determine base address which varies depending on machine architecture.
+    this.array_set(LongArray.new_long(positions, vm, mut th)?, vm)
+    // If Hamming weight is 1, the logical index address can be calculated
+    // significantly faster by bit-shifting. However, with large memory
+    // sizes, only supporting increments of 2^n sizes would waste memory
+    // (e.g. either 32GiB or 64Gib). Hence, we check if the bitCount allows
+    // us to use bit-shifting. If not, we fall back to less efficient
+    // calculations.
+    if Long.bitCount(positions, Long.on(vm, mut th)?, mut th)? == 1 {
+        this.indexer_set(OffHeapDiskFPSet_Indexer { r: OffHeapDiskFPSet_BitshiftingIndexer.new(positions, FPSetConfiguration.getFpBits(fpSetConfig.nn()?, vm, mut th)?, vm, mut th)?.r }, vm)
+    } else if OffHeapDiskFPSet_Mult1024Indexer.isSupported(positions) {
+        // positions * 8L is a multiple of 1024mb.
+        this.indexer_set(OffHeapDiskFPSet_Indexer { r: OffHeapDiskFPSet_Mult1024Indexer.new(positions, FPSetConfiguration.getFpBits(fpSetConfig.nn()?, vm, mut th)?, vm, mut th)?.r }, vm)
+    } else {
+        // non 2^n buckets cannot use a bit shifting indexer
+        this.indexer_set(OffHeapDiskFPSet_Indexer { r: OffHeapDiskFPSet_InfinitePrecisionIndexer.new_long_int(positions, FPSetConfiguration.getFpBits(fpSetConfig.nn()?, vm, mut th)?, vm, mut th)?.r }, vm)
+    }
+    // Use the non-concurrent flusher as the default. Will be replaced by
+    // the CyclicBarrier-Runnable later. Just set to prevent NPEs when
+    // eviction/flush is called before init.
+    DiskFPSet { r: this.r }.flusher_set(DiskFPSet_Flusher { r: OffHeapDiskFPSet_OffHeapMSBFlusher.new(this, this.array_(vm).keep(sf, vm), vm, mut th)?.r }, vm)
+    DiskFPSet { r: this.r }.flusherChosen_set(OffHeapDiskFPSet_OffHeapSynchronizer.getFlusherChosen(OffHeapDiskFPSet.SYNC_(vm).nn()?, vm), vm)
+    OffHeapDiskFPSet_OffHeapSynchronizer.add(OffHeapDiskFPSet.SYNC_(vm).nn()?, this, vm, mut th)?
+    th.sp = sf; return ()
+}
+pub fn OffHeapDiskFPSet.new(a0: FPSetConfiguration, vm: VM, mut th: Th) -> OffHeapDiskFPSet needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = OffHeapDiskFPSet { r: alloc(C_OffHeapDiskFPSet, 38, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet#init(int, java.lang.String, java.lang.String)
+pub fn OffHeapDiskFPSet.init_(this: OffHeapDiskFPSet, numThreads: i32, aMetadir: Str, filename: Str, vm: VM, mut th: Th) -> FPSet needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let _ = DiskFPSet.init_(DiskFPSet { r: NonCheckpointableDiskFPSet { r: this.r }.r }, numThreads, aMetadir, filename, vm, mut th)?
+    this.numThreads_set(numThreads, vm)
+    LongArray.zeroMemory_int(this.array_(vm).nn()?, numThreads, vm, mut th)?
+    return leave(FPSet { r: this.r }, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.FPSet#incWorkers(int)
+pub fn OffHeapDiskFPSet.incWorkers(this: OffHeapDiskFPSet, numWorkers: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if !vm.noAssert && !(numWorkers == this.numThreads_(vm)) && vm.asserts(C_OffHeapDiskFPSet) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    OffHeapDiskFPSet_OffHeapSynchronizer.incWorkers(OffHeapDiskFPSet.SYNC_(vm).nn()?, numWorkers, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.evict(this: OffHeapDiskFPSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(8, vm)?
+    // statistics
+    let t1: DiskFPSet = DiskFPSet { r: this.r }; t1.growDiskMark_set(t1.growDiskMark_(vm) + 1, vm)
+    let timestamp: i64 = System.currentTimeMillis(System.on(vm, mut th)?, mut th)
+    let insertions: i64 = LongAdder.longValue(DiskFPSet { r: this.r }.tblCnt_(vm).nn()?, vm, mut th)?
+    let lf: f64 = LongAdder.doubleValue(DiskFPSet { r: this.r }.tblCnt_(vm).nn()?, vm, mut th)? / DiskFPSet { r: this.r }.maxTblCnt_(vm).to_f64()
+    { let t2: Level = Level.FINE_(Level.on(vm, mut th)?); let t3: Arr = Arr.from([Object { r: DiskFPSetMXWrapper.getObjectName(DiskFPSetMXWrapper.cast(DiskFPSet { r: this.r }.diskFPSetMXWrapper_(vm).r, vm)?.nn()?, vm).r }.keep(sf + 5, vm).r, Object { r: Integer.valueOf_int(DiskFPSet.getGrowDiskMark(DiskFPSet { r: this.r }, vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 4, vm).r, Object { r: Long.valueOf_long(timestamp, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 3, vm).r, Object { r: Long.valueOf_long(insertions, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm).r, Object { r: Double.valueOf_double(lf, Double.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm).r, Object { r: Integer.valueOf_int(OffHeapDiskFPSet.PROBE_LIMIT_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 6, vm); Logger.log_Level_Str_Objects(DiskFPSet.LOGGER_(vm).nn()?, t2, S_Started_eviction_of_disk_0_the_1_time_a, t3, vm, mut th)? }
+    // Check that the table adheres to our invariant. Otherwise, we
+    // can't hope to successfully evict it.
+    if !vm.noAssert && !OffHeapDiskFPSet.checkInput(this.array_(vm), this.indexer_(vm), OffHeapDiskFPSet.PROBE_LIMIT_(vm), vm, mut th)? && vm.asserts(C_OffHeapDiskFPSet) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: cat2(S_Table_violates_invariants_prior_to_evi__f58b, LongArray.toString(this.array_(vm).nn()?, vm, mut th)?.keep(sf, vm), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)? }).r)
+    }
+    // Only pay the price of creating threads when array is
+    // sufficiently large and the array size is large enough to
+    // partition it for multiple threads. A ConcurrentOffHeapMSBFlusher
+    // cannot be reused after its merge, thus do not assign it to
+    // this.flusher.
+    let flusher: DiskFPSet_Flusher = OffHeapDiskFPSet.getFlusher(this, this.numThreads_(vm), insertions, vm, mut th)?
+    try {
+        DiskFPSet_Flusher.flushTable(flusher.keep(sf, vm).nn()?, vm, mut th)?
+        // Evict()
+    } catch { ee1 => {
+        th.sp = sf + 8
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if IOException.is(xx2.r, vm) {
+            let e: IOException = IOException { r: xx2.r }.keep(sf + 1, vm)
+            // wrap in unchecked.
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; OffHeapDiskFPSet_OffHeapRuntimeException.new(Exception { r: e.r }, vm, mut th)? }).r)
+        } else { fail ee1 }
+    } }
+    // statistics and logging again.
+    let l: i64 = System.currentTimeMillis(System.on(vm, mut th)?, mut th) - timestamp
+    let t4: DiskFPSet = DiskFPSet { r: this.r }; t4.flushTime_set(t4.flushTime_(vm) + l, vm)
+    { let t5: Level = Level.FINE_(Level.on(vm, mut th)?); let t6: Arr = Arr.from([Object { r: DiskFPSetMXWrapper.getObjectName(DiskFPSetMXWrapper.cast(DiskFPSet { r: this.r }.diskFPSetMXWrapper_(vm).r, vm)?.nn()?, vm).r }.keep(sf + 6, vm).r, Object { r: Integer.valueOf_int(DiskFPSet.getGrowDiskMark(DiskFPSet { r: this.r }, vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 5, vm).r, Object { r: Long.valueOf_long(System.currentTimeMillis(System.on(vm, mut th)?, mut th), Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 4, vm).r, Object { r: Long.valueOf_long(l, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 3, vm).r, Object { r: Long.valueOf_long(insertions, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm).r, Object { r: Double.valueOf_double(lf, Double.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm).r, Object { r: Integer.valueOf_int(OffHeapDiskFPSet.PROBE_LIMIT_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 7, vm); Logger.log_Level_Str_Objects(DiskFPSet.LOGGER_(vm).nn()?, t5, S_Finished_eviction_of_disk_0_the_1_time, t6, vm, mut th)? }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.getFlusher(this: OffHeapDiskFPSet, numThreads: i32, insertions: i64, vm: VM, mut th: Th) -> DiskFPSet_Flusher needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if (LongArray.size(this.array_(vm).nn()?, vm) >= 8192i64) && (Math.floor(LongArray.size(this.array_(vm).nn()?, vm).to_f64() / numThreads.to_f64()) > (2 * OffHeapDiskFPSet.PROBE_LIMIT_(vm)).to_f64()) {
+        return leave(DiskFPSet_Flusher { r: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.new(this, this.array_(vm), OffHeapDiskFPSet.PROBE_LIMIT_(vm), numThreads, insertions, vm, mut th)?.r }, sf, mut th)
+    } else {
+        return leave(DiskFPSet { r: this.r }.flusher_(vm), sf, mut th)
+    }
+}
+
+pub fn OffHeapDiskFPSet.checkEvictPending(this: OffHeapDiskFPSet, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if OffHeapDiskFPSet_OffHeapSynchronizer.evictPending(OffHeapDiskFPSet.SYNC_(vm).nn()?, vm)? {
+        OffHeapDiskFPSet_OffHeapSynchronizer.awaitEviction(OffHeapDiskFPSet.SYNC_(vm).nn()?, vm, mut th)?
+        return leave(true, sf, mut th)
+    }
+    return leave(false, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet#sizeof()
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.sizeof(this: OffHeapDiskFPSet, vm: VM) -> i64 fails { Ex } {
+    let size: i64 = 44i64
+    // approx size of this DiskFPSet object
+    size = size + (DiskFPSet { r: this.r }.maxTblCnt_(vm) * FPSet.LongSize)
+    size = size + (DiskFPSet.getIndexCapacity(DiskFPSet { r: this.r }, vm)? * 4i64)
+    return size
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet#needsDiskFlush()
+pub fn OffHeapDiskFPSet.needsDiskFlush(this: OffHeapDiskFPSet, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return OffHeapDiskFPSet.loadFactorExceeds(this, 1.0f64, vm, mut th)? || DiskFPSet { r: this.r }.forceFlush_(vm)
+}
+
+/// This limits the (primary) in-memory hash table to grow beyond the given
+/// limit.
+///
+/// @param limit
+///            A limit in the domain [0, 1] which restricts the hash table
+///            from growing past it.
+/// @return true iff the current hash table load exceeds the given limit
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.loadFactorExceeds(this: OffHeapDiskFPSet, limit: f64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let d: f64 = LongAdder.doubleValue(DiskFPSet { r: this.r }.tblCnt_(vm).nn()?, vm, mut th)? / DiskFPSet { r: this.r }.maxTblCnt_(vm).to_f64()
+    return d >= limit
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet#memLookup(long)
+pub fn OffHeapDiskFPSet.memLookup(this: OffHeapDiskFPSet, fp0: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(OffHeapDiskFPSet.memLookup0(this, fp0, vm, mut th)? == OffHeapDiskFPSet.FOUND, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.memLookup0(this: OffHeapDiskFPSet, fp0: i64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let free: i32 = OffHeapDiskFPSet.PROBE_LIMIT_(vm)
+    {
+        let i: i32 = 0
+        while i <= OffHeapDiskFPSet.PROBE_LIMIT_(vm) {
+            let position: i64 = OffHeapDiskFPSet_Indexer.getIdx_long_int_v(this.indexer_(vm), fp0, i, vm, mut th)?
+            let l: i64 = LongArray.get(this.array_(vm).nn()?, position, vm, mut th)?
+            if fp0 == (l & DiskFPSet.FLUSHED_MASK) {
+                // zero the long msb (which is 1 if fp has been flushed to disk)
+                return leave(OffHeapDiskFPSet.FOUND, sf, mut th)
+            } else if l == OffHeapDiskFPSet.EMPTY {
+                return leave(Math.min_int_int(i, free), sf, mut th)
+            } else if (l < OffHeapDiskFPSet.EMPTY) && (free == OffHeapDiskFPSet.PROBE_LIMIT_(vm)) {
+                free = i
+            }
+            i = i + 1
+        }
+    }
+    return leave(free, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet#memInsert(long)
+pub fn OffHeapDiskFPSet.memInsert(this: OffHeapDiskFPSet, fp0: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return OffHeapDiskFPSet.memInsert0(this, fp0, 0, vm, mut th)?
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.memInsert0(this: OffHeapDiskFPSet, fp0: i64, start: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // See OffHeapDiskFPSetJPFTest for a (verbatim) version that has
+    // additionally been verified with JPF.
+    {
+        let i: i32 = start
+        while i < OffHeapDiskFPSet.PROBE_LIMIT_(vm) {
+            let position: i64 = OffHeapDiskFPSet_Indexer.getIdx_long_int_v(this.indexer_(vm), fp0, i, vm, mut th)?
+            let expected: i64 = LongArray.get(this.array_(vm).nn()?, position, vm, mut th)?
+            if (expected == OffHeapDiskFPSet.EMPTY) || ((expected < 0i64) && (fp0 != (expected & DiskFPSet.FLUSHED_MASK))) {
+                // Try to CAS the new fingerprint.
+                if LongArray.trySet(this.array_(vm).nn()?, position, expected, fp0, vm, mut th)? {
+                    LongAdder.increment(DiskFPSet { r: this.r }.tblCnt_(vm).nn()?, vm, mut th)?
+                    return leave(false, sf, mut th)
+                } else {
+                    // Retry at current position because another thread wrote a
+                    // value concurrently (possibly the same one this thread is
+                    // trying to write).
+                    i = i - 1
+                    i = i + 1
+                    continue
+                }
+            }
+            // Expected is the fingerprint to be inserted.
+            if (expected & DiskFPSet.FLUSHED_MASK) == fp0 {
+                return leave(true, sf, mut th)
+            }
+            i = i + 1
+        }
+    }
+    // We failed to insert into primary. Consequently, lets try and make
+    // some room by signaling all threads to wait for eviction.
+    OffHeapDiskFPSet.forceFlush(this, vm)?
+    // We've signaled for eviction to start or failed because some other
+    // thread beat us to it. Actual eviction and setting flusherChosen back
+    // to false is done by the Barrier's Runnable. We cannot set
+    // flusherChosen back to false after barrier.awaits returns because it
+    // leaves a window during which other threads read the old true value of
+    // flusherChosen a second time and immediately wait again.
+    return leave(OffHeapDiskFPSet.put(this, fp0, vm, mut th)?, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.FPSet#put(long)
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.put(this: OffHeapDiskFPSet, fp: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if OffHeapDiskFPSet.checkEvictPending(this, vm, mut th)? {
+        return leave(OffHeapDiskFPSet.put(this, fp, vm, mut th)?, sf, mut th)
+    }
+    // zeros the msb
+    let fp0: i64 = fp & DiskFPSet.FLUSHED_MASK
+    // Only check primary and disk iff there exists a disk file. index is
+    // created when we wait and thus cannot race.
+    let start: i32 = 0
+    if (DiskFPSet { r: this.r }.index_(vm).r != 0) {
+        // Lookup primary memory
+        if (({ start = OffHeapDiskFPSet.memLookup0(this, fp0, vm, mut th)?; start }) == OffHeapDiskFPSet.FOUND) {
+            LongAdder.increment(DiskFPSet { r: this.r }.memHitCnt_(vm).nn()?, vm, mut th)?
+            return leave(true, sf, mut th)
+        }
+        // Lookup on disk
+        if (DiskFPSet.diskLookup(DiskFPSet { r: this.r }, fp0, vm, mut th)?) {
+            LongAdder.increment(DiskFPSet { r: this.r }.diskHitCnt_(vm).nn()?, vm, mut th)?
+            return leave(true, sf, mut th)
+        }
+    }
+    // Lastly, try to insert into memory.
+    return leave(OffHeapDiskFPSet.memInsert0(this, fp0, start, vm, mut th)?, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.FPSet#contains(long)
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.contains(this: OffHeapDiskFPSet, fp: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // maintains happen-before with regards to successful put
+    if OffHeapDiskFPSet.checkEvictPending(this, vm, mut th)? {
+        return leave(OffHeapDiskFPSet.contains(this, fp, vm, mut th)?, sf, mut th)
+    }
+    // zeros the msb
+    let fp0: i64 = fp & DiskFPSet.FLUSHED_MASK
+    // Lookup in primary
+    if OffHeapDiskFPSet.memLookup(this, fp0, vm, mut th)? {
+        return leave(true, sf, mut th)
+    }
+    // Lookup on secondary/disk
+    if (DiskFPSet.diskLookup(DiskFPSet { r: this.r }, fp0, vm, mut th)?) {
+        LongAdder.increment(DiskFPSet { r: this.r }.diskHitCnt_(vm).nn()?, vm, mut th)?
+        return leave(true, sf, mut th)
+    }
+    return leave(false, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet#forceFlush()
+pub fn OffHeapDiskFPSet.forceFlush(this: OffHeapDiskFPSet, vm: VM) fails { Ex } {
+    OffHeapDiskFPSet_OffHeapSynchronizer.evict(OffHeapDiskFPSet.SYNC_(vm).nn()?, vm)?
+    return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet#acquireTblWriteLock()
+pub fn OffHeapDiskFPSet.acquireTblWriteLock(this: OffHeapDiskFPSet) {
+    // no-op for now
+    return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet#releaseTblWriteLock()
+pub fn OffHeapDiskFPSet.releaseTblWriteLock(this: OffHeapDiskFPSet) {
+    // no-op for now
+    return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet#getTblCapacity()
+pub fn OffHeapDiskFPSet.getTblCapacity(this: OffHeapDiskFPSet, vm: VM) -> i64 {
+    return DiskFPSet { r: this.r }.maxTblCnt_(vm)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet#getTblLoad()
+pub fn OffHeapDiskFPSet.getTblLoad(this: OffHeapDiskFPSet, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    return DiskFPSet.getTblCnt(DiskFPSet { r: this.r }, vm, mut th)?
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet#getOverallCapacity()
+pub fn OffHeapDiskFPSet.getOverallCapacity(this: OffHeapDiskFPSet, vm: VM) -> i64 fails { Ex } {
+    return LongArray.size(this.array_(vm).nn()?, vm)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet#getBucketCapacity()
+pub fn OffHeapDiskFPSet.getBucketCapacity(this: OffHeapDiskFPSet, vm: VM) -> i64 {
+    // A misnomer, but bucketCapacity is obviously not applicable with open
+    // addressing.
+    return OffHeapDiskFPSet.PROBE_LIMIT_(vm).to_i64()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet#checkFPs()
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.checkFPs(this: OffHeapDiskFPSet, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(8, vm)?
+    if (DiskFPSet.getTblCnt(DiskFPSet { r: this.r }, vm, mut th)? <= 0i64) {
+        return leave(Long.MAX_VALUE, sf, mut th)
+    }
+    // The superclass implementation provides insufficient performance and
+    // scalability. These problems get more pronounced with large arrays.
+    // In order to provide a faster solution to the closest pair problem in
+    // one-dimensional space, we cheat and determine the minimum distance
+    // between fingerprints only on a subset of fingerprints. The subset are
+    // those fingerprints which happen to be in main memory and have not yet
+    // been evicted to disk. We believe this to be a sufficient approximation.
+    // The algorithm to find the closest pair in one-dimensional space is:
+    // 1) Sort all fingerprints.
+    // 2) Perform a linear scan/search
+    // => O(n log n)
+    // Scalability is achieved by partitioning the array for 1) and 2),
+    // which is possible due to the bounded disorder in array.
+    // One can think of two shortcuts to approximate of the closest pair:
+    // a) Track the minimum distance during the 1) step in prepareTable. A possible
+    // implementation can pass something similar to a BinaryOpeartor to the
+    // LongComparator. Due to the bounded disorder, this generally works except for
+    // the corner case where the closest pair are two fingerprints in two
+    // non-adjacent partitions, i.e. [,,,fp23],[],...,[],[,,fp42,,,]. This is
+    // frequently the case for very sparsely populated arrays.
+    // b) For low load factors (thus low collision rates) simply skip step 1) and do
+    // not sort the array at all. A zero collision rate implies that the array
+    // is sorted (except for first PROBE_LIMIT slots) if fingerprints wrapped around.
+    // c) Select just 1..N partitions out of the set of all array partitions
+    // for which the closest pair gets calculated. This is a more extreme variant
+    // of the current approximation which skips fingerprints on disk.
+    // 1) Sort all fingerprints, either with a sequential or concurrent
+    // flusher depending on the size of the array. Use the numThreads passed
+    // to init, because braf has one entry per thread passed to init.
+    let numThreads: i32 = this.numThreads_(vm)
+    let flusher: DiskFPSet_Flusher = OffHeapDiskFPSet.getFlusher(this, numThreads, DiskFPSet.getTblCnt(DiskFPSet { r: this.r }, vm, mut th)?, vm, mut th)?.keep(sf, vm)
+    try {
+        {
+            DiskFPSet_Flusher.prepareTable_v(flusher, vm, mut th)?
+        }
+    } catch { ee2 => {
+        th.sp = sf + 8
+        vm.st(sf + 1, ee2.ref())
+        {
+            DiskFPSet_Flusher.shutdown_v(flusher, vm, mut th)?
+        }
+        fail ee2
+    } }
+    {
+        DiskFPSet_Flusher.shutdown_v(flusher, vm, mut th)?
+    }
+    // 2) A task finds the pair with the minimum distance in an ordered
+    // subrange of array. Each task is assigned an id. This id determines
+    // which subrange of array (partition) it searches.
+    let tasks: Collection = Collection { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_int(numThreads, vm, mut th)? }).r }.keep(sf + 1, vm)
+    let length: i64 = Math.floor(LongArray.size(this.array_(vm).nn()?, vm).to_f64() / numThreads.to_f64()).to_i64()
+    {
+        let i: i32 = 0
+        while i < numThreads {
+            let id: i32 = i
+            let _ = Collection.add_v(tasks, Object { r: OffHeapDiskFPSet_1.new(this, id, numThreads, length, vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?
+            // Partitions overlap in case the two fingerprints with
+            // minimum distance are in two adjacent partitions.
+            // Reuse Iterator implementation which already handles the
+            // various cases related to the cyclic table layout. Pass it
+            // getTblCnt to make sure next does not keep going forever
+            // if the array is empty. Instead, check the itr's position.
+            // If the partition is empty, next throws a NSEE.
+            // d < 0 indicates that the array is not sorted.
+            // d == 0 indicates two identical elements in the
+            // fingerprint set. Iff this is the last partition,
+            // itr.next might have returned the first element of the
+            // first partition.
+            i = i + 1
+        }
+    }
+    // Start as many tasks as we have workers. Afterwards, collect the
+    // minimum distance out of the set of results provided by the workers.
+    let executorService: ExecutorService = Executors.newFixedThreadPool_int(numThreads, Executors.on(vm, mut th)?, mut th)?.keep(sf + 2, vm)
+    let ff3: bool = false
+    try {
+        try {
+            let distance: i64 = Long.longValue(Long.cast(Future.get_v(Future.cast(Optional.get(({ let t1: Stream = Collection.stream(Collection { r: ThreadPoolExecutor.invokeAll(ThreadPoolExecutor { r: executorService.r }.nn()?, tasks, vm, mut th)?.r }.keep(sf + 3, vm).nn()?, vm, mut th)?.keep(sf + 5, vm); let t2: Comparator = Comparator { r: OffHeapDiskFPSet_2.new(this, vm, mut th)?.r }.keep(sf + 4, vm); Stream.min(t1.nn()?, t2, vm, mut th)? }).keep(sf + 6, vm).nn()?, vm, mut th)?.r, vm)?.keep(sf + 7, vm), vm, mut th)?.r, vm)?.nn()?, vm)
+            let rr4: i64 = distance
+            ff3 = true
+            {
+                ThreadPoolExecutor.shutdown(ThreadPoolExecutor { r: executorService.r }.nn()?, vm, mut th)?
+            }
+            return leave(rr4, sf, mut th)
+        } catch { ee5 => {
+            if ff3 { fail ee5 }
+            th.sp = sf + 8
+            let xx6: Throwable = caught(ee5, sf + 3, vm, mut th)
+            if InterruptedException.is(xx6.r, vm) {
+                let ie: InterruptedException = InterruptedException { r: xx6.r }.keep(sf + 4, vm)
+                Thread.interrupt(Thread.currentThread(vm, mut th).nn()?, vm, mut th)
+                fail thrown(({ let _ = Throwable.on(vm, mut th)?; OffHeapDiskFPSet_OffHeapRuntimeException.new(Exception { r: ie.r }, vm, mut th)? }).r)
+            } else if ExecutionException.is(xx6.r, vm) {
+                let e: ExecutionException = ExecutionException { r: xx6.r }.keep(sf + 4, vm)
+                fail thrown(({ let _ = Throwable.on(vm, mut th)?; OffHeapDiskFPSet_OffHeapRuntimeException.new(Exception { r: e.r }, vm, mut th)? }).r)
+            } else { fail ee5 }
+        } }
+    } catch { ee7 => {
+        if ff3 { fail ee7 }
+        th.sp = sf + 8
+        vm.st(sf + 3, ee7.ref())
+        {
+            ThreadPoolExecutor.shutdown(ThreadPoolExecutor { r: executorService.r }.nn()?, vm, mut th)?
+        }
+        fail ee7
+    } }
+    // Dynamic variant to maintain closest pair:
+    // The dynamic (during insertions and not on static data) variant of the closest
+    // pair problem also provides an approximation of the actual closest pair. It
+    // can be maintained with little overhead in runtime and space and returned in
+    // constant time O(1). Contrary to the current implementation, it does not skip
+    // fingerprints on disk but observes all fingerprints.
+    // For that, we observe the minimum distance OD of the fingerprint to be inserted
+    // and all fingerprints it collides with in the method memInsert0. Before
+    // returning from memInsert0, the global minimum distance GD gets updated to the
+    // observed distance OD iff OD < GD (for scalability reasons we want to use a
+    // java.util.concurrent.atomic.LongAccumulator).
+    // This provides a sufficient approximation iff the collision rate is
+    // sufficiently high. Under a low collision rate, the number of comparisons in
+    // memInsert0 will be low. But even under a high collision rate, the
+    // approximation GD does not necessarily converge with the real minimum distance:
+    // Let f1 differs from f2 in just the lowest significant bit (LSB) and let f1 <
+    // f2. Depending on the size of the array, it is possible that f1 and f2 are
+    // indexed to two adjacent positions. If both positions for f1 and f2 are empty
+    // by the time f1 and f2 get inserted, no distance for f1 and f2 will be
+    // calculated.
+    // For low hash table/array collision rates (small load factors), we could
+    // simply report "insufficient data". Users will still have the optimistic FP64
+    // collision probability, which will also be very small.
+    return 0
+}
+
+// We intentionally deviate from the standard mathematical approach by not
+// subtracting the minimum fingerprint from the maximum fingerprint. This
+// ensures that the divisor is always a power of two. Additionally, since the
+// number of positions is a multiple of 1 gig, the factor remains representable.
+// However, this approach has a drawback: the indexer's input lower bound for
+// its index range is 0, which corresponds to a fingerprint that will never
+// actually be stored in the fingerprint set. We accept this trade-off.
+// Ensuring that `(positions * 8L)` is a multiple of 1024MB guarantees that the
+// calculation is well behaved—specifically, that `positions` and `max` share a
+// large GCD that is also a power of two. This allows us to simplify both values
+// by dividing them by their GCD. Since `max / gcd` remains a power of two, we
+// can replace division with bit shifting when computing the index, improving
+// efficiency.
+// Use BigInteger because multiplying the largest fingerprint by multiplier
+// would certainly overflow.
+// Ensuring that `(positions * 8L)` is a multiple of 1024MB guarantees that the
+// calculation is well behaved—specifically, that `positions` and `max` share a
+// large GCD that is also a power of two. This allows us to simplify both values
+// by dividing them by their GCD. Since `max / gcd` remains a power of two, we
+// can replace division with bit shifting when computing the index, improving
+// efficiency.
+// == (n/2)
+// Have to mod positions because probe might cause us to overshoot.
+// **************************** Flusher ****************************//
+pub fn OffHeapDiskFPSet.getLongComparator(this: OffHeapDiskFPSet, vm: VM, mut th: Th) -> LongArrays_LongComparator needs { Os } fails { Ex } {
+    return LongArrays_LongComparator { r: OffHeapDiskFPSet_3.new(this, vm, mut th)?.r }
+    // Elements not in Nat \ {0} remain at their current
+    // position.
+}
+
+/// Returns the number of fingerprints stored in table/array in the range
+/// [start,limit].
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.getTableOffset(this: OffHeapDiskFPSet, a: LongArray, reprobe: i64, indexer: OffHeapDiskFPSet_Indexer, start: i64, limit: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let occupied: i64 = 0i64
+    {
+        let pos: i64 = start
+        while pos < limit {
+            let fp: i64 = { let t1: LongArray = a; let t2: i64 = lrem(pos, LongArray.size(a.nn()?, vm))?; LongArray.get(t1.nn()?, t2, vm, mut th)? }
+            if fp <= OffHeapDiskFPSet.EMPTY {
+                pos = pos + 1i64
+                continue
+            }
+            let idx: i64 = OffHeapDiskFPSet_Indexer.getIdx_long_v(indexer, fp, vm, mut th)?
+            if idx > pos {
+                // Ignore the elements that wrapped around the
+                // end when scanning the first partition.
+                pos = pos + 1i64
+                continue
+            }
+            if (idx + reprobe) < pos {
+                // Ignore the elements of the first partition
+                // when wrapping around for the last partition.
+                pos = pos + 1i64
+                continue
+            }
+            occupied = occupied + 1i64
+            pos = pos + 1i64
+        }
+    }
+    return leave(occupied, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.getNextLower(this: OffHeapDiskFPSet, idx: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let idx: i64 = idx
+    // Reverse to the next non-evicted/empty fp that belongs to this partition.
+    let fp: i64 = LongArray.get(this.array_(vm).nn()?, idx, vm, mut th)?
+    while (fp <= OffHeapDiskFPSet.EMPTY) || (OffHeapDiskFPSet_Indexer.getIdx_long_v(this.indexer_(vm), fp, vm, mut th)? > idx) {
+        fp = { let t2: i64 = { let t1: i64 = idx - 1i64; idx = t1; t1 }; LongArray.get(this.array_(vm).nn()?, t2, vm, mut th)? }
+    }
+    return leave(fp, sf, mut th)
+}
+
+/// The number of fingerprints stored on disk smaller than fp.
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.getDiskOffset(this: OffHeapDiskFPSet, id: i32, fp: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if (DiskFPSet { r: this.r }.index_(vm).r == 0) {
+        return leave(0i64, sf, mut th)
+    }
+    let indexLength: i32 = DiskFPSet { r: this.r }.index_(vm).len(vm)?
+    let loPage: i32 = 0
+    let hiPage: i32 = indexLength - 1
+    let loVal: i64 = DiskFPSet { r: this.r }.index_(vm).at(loPage, vm)?
+    let hiVal: i64 = DiskFPSet { r: this.r }.index_(vm).at(hiPage, vm)?
+    if fp <= loVal {
+        return leave(0i64, sf, mut th)
+    }
+    if fp >= hiVal {
+        return leave(BufferedRandomAccessFile.length(BufferedRandomAccessFile { r: DiskFPSet { r: this.r }.braf_(vm).at(id, vm)? }.keep(sf, vm).nn()?, vm, mut th)? / FPSet.LongSize, sf, mut th)
+    }
+    // See DiskFPSet#diskLookup for comments.
+    // Lookup the corresponding disk page in index.
+    let dfp: f64 = fp.to_f64()
+    while loPage < (hiPage - 1) {
+        let dhi: f64 = hiPage.to_f64()
+        let dlo: f64 = loPage.to_f64()
+        let dhiVal: f64 = hiVal.to_f64()
+        let dloVal: f64 = loVal.to_f64()
+        let midPage: i32 = (loPage + 1) + ((((dhi - dlo) - 1.0f64) * (dfp - dloVal)) / (dhiVal - dloVal)).to_i32()
+        if midPage == hiPage {
+            midPage = midPage - 1
+        }
+        let v: i64 = DiskFPSet { r: this.r }.index_(vm).at(midPage, vm)?
+        if fp < v {
+            hiPage = midPage
+            hiVal = v
+        } else if fp > v {
+            loPage = midPage
+            loVal = v
+        } else {
+            return leave((midPage.to_i64() * 1i64) * 1024i64, sf, mut th)
+        }
+    }
+    // no page is in between loPage and hiPage at this point
+    Assert_util.check_boolean_int(hiPage == (loPage + 1), EC.SYSTEM_INDEX_ERROR, vm, mut th)?
+    if (!vm.noAssert && !((DiskFPSet { r: this.r }.index_(vm).at(loPage, vm)? < fp) && (fp < DiskFPSet { r: this.r }.index_(vm).at(hiPage, vm)?))) && vm.asserts(C_OffHeapDiskFPSet) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    // Read the disk page and try to find the given fingerprint or the next
+    // smaller one. Calculate its offset in file.
+    let midEntry: i64 = -1i64
+    let loEntry: i64 = loPage.to_i64() * DiskFPSet.NumEntriesPerPage.to_i64()
+    let hiEntry: i64 = if loPage == (indexLength - 2) { DiskFPSet { r: this.r }.fileCnt_(vm) - 1i64 } else { hiPage.to_i64() * DiskFPSet.NumEntriesPerPage.to_i64() }
+    let raf: BufferedRandomAccessFile = BufferedRandomAccessFile { r: DiskFPSet { r: this.r }.braf_(vm).at(id, vm)? }.keep(sf, vm)
+    while loEntry < hiEntry {
+        midEntry = DiskFPSet.calculateMidEntry(DiskFPSet { r: this.r }, loVal, hiVal, dfp, loEntry, hiEntry)
+        BufferedRandomAccessFile.seek(raf.nn()?, midEntry * FPSet.LongSize, vm, mut th)?
+        let v: i64 = RandomAccessFile_java.readLong(RandomAccessFile_java { r: raf.r }.nn()?, vm, mut th)?
+        if fp < v {
+            hiEntry = midEntry
+            hiVal = v
+        } else if fp > v {
+            loEntry = midEntry + 1i64
+            loVal = v
+            midEntry = loEntry
+        } else {
+            break
+        }
+    }
+    if !vm.noAssert && !OffHeapDiskFPSet.isHigher(this, midEntry, fp, raf, vm, mut th)? && vm.asserts(C_OffHeapDiskFPSet) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    return leave(midEntry, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.isHigher(this: OffHeapDiskFPSet, midEntry: i64, fp: i64, raf: BufferedRandomAccessFile, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    BufferedRandomAccessFile.seek(raf.nn()?, (midEntry - 1i64) * FPSet.LongSize, vm, mut th)?
+    let low: i64 = RandomAccessFile_java.readLong(RandomAccessFile_java { r: raf.r }.nn()?, vm, mut th)?
+    let high: i64 = RandomAccessFile_java.readLong(RandomAccessFile_java { r: raf.r }.nn()?, vm, mut th)?
+    if (low < fp) && (fp < high) {
+        return leave(true, sf, mut th)
+    }
+    return leave(false, sf, mut th)
+}
+
+// The length of a single partition.
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet.Flusher#shutdown()
+// The constructor starts the executor and only mergeNewEntries shuts
+// it down. Any use that does not reach mergeNewEntries (prepareTable
+// alone, flushTable on an empty table, an exception before the merge)
+// must call shutdown, or the executor's non-daemon threads stay alive
+// until the JVM exits. Calling shutdown after mergeNewEntries is safe:
+// shutting down an executor that is already shut down has no effect.
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet.Flusher#prepareTable()
+// Sort partition p_n. We have exclusive access.
+// Wait for the other threads sorting p_n+1 to be done
+// before we stitch together p_n and p_n+1.
+// Sort the range between partition p_n and
+// p_n+1 bounded by reprobe.
+// Wait for table to be fully sorted before we calculate
+// the offsets. Offsets can only be correctly calculated
+// on a sorted table.
+// Count the occupied positions for this
+// partition. Occupied positions are those which
+// get evicted (written to disk).
+// This could be done as part of (insertion) sort
+// above at the price of higher complexity. Thus,
+// it's done here until it becomes a bottleneck.
+// No index, no need to calculate a disk offset.
+// Determine number of elements in the old/current file.
+// Calculate offsets for in and the out file, i.e. sum up the
+// combined number of elements in lower partitions.
+// Create a new RAF instance. The outRAF instance is
+// otherwise shared by multiple writers leading to race
+// conditions and inconsistent fingerprint set files.
+// Set offsets into the out (tmp) file.
+// Set offset and the number of elements the
+// iterator is supposed to return.
+// Stop reading after diskReads elements (after
+// which the next thread continues) except for the
+// last thread which reads until EOF. Pass 0 when
+// nothing can be read from disk.
+// Combine the callable results.
+// Finally close the out rafs after all tasks have finished. On
+// Linux, closing an instance of the tmpRAFs appears to be racy when
+// other tasks still execute.
+// We wrote some data to the underlying file through different file descriptors (the tmpRAF objects).  To
+// read that data back, we need to ensure that outRAF is not holding on to any cached bytes.
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet.Flusher#prepareTable()
+// Sort with a single thread.
+// (non-Javadoc)
+// @see tlc2.tool.fp.MSBDiskFPSet#mergeNewEntries(java.io.RandomAccessFile, java.io.RandomAccessFile)
+// maintain object invariants
+// See PlusCal spec OpenAddressing.ConcurrentFlusher.tla which has been checked for Nat == 0..6.
+// Disk might be empty.
+// A data corruption (either in memory or on disk) or a bug in the fingerprint
+// set implementation caused a fingerprints stored on disk to match one in
+// memory. Despite this issue, model checking can continue without any
+// compromise to the soundness or completeness of the safety checks. At worst,
+// TLC ends up checking the same state multiple times due to the duplicate
+// fingerprints.
+// Contrary to the two if blocks below, this writes to disk once but decrements
+// both counters.
+// From memory/table
+// Read next value if any.
+// From file/disk
+// Read next value if any.
+// both sets used up completely
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet#calculateIndexLen(long)
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.calculateIndexLen(this: OffHeapDiskFPSet, tblcnt: i64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let indexLen: i32 = DiskFPSet.calculateIndexLen(DiskFPSet { r: NonCheckpointableDiskFPSet { r: this.r }.r }, tblcnt, vm, mut th)?
+    if ((((tblcnt + DiskFPSet { r: this.r }.fileCnt_(vm)) - 1i64) % DiskFPSet.NumEntriesPerPage.to_i64()) == 0i64) {
+        // This is the special case where the largest fingerprint
+        // happened is going to end up on the last entry of the previous
+        // page. Thus, we won't need the last extra index cell.
+        indexLen = indexLen - 1
+    }
+    return leave(indexLen, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.writeIndex(this: OffHeapDiskFPSet, index: LongArr, raf: RandomAccessFile_java, length: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    {
+        let i: i32 = 0
+        while i < index.len(vm)? {
+            let pos: i64 = Math.min_long_long(i.to_i64() * DiskFPSet.NumEntriesPerPage.to_i64(), length)
+            RandomAccessFile_java.seek_v(raf, pos * FPSet.LongSize, vm, mut th)?
+            let value: i64 = RandomAccessFile_java.readLong(raf.nn()?, vm, mut th)?
+            index.set(i, value, vm)?
+            i = i + 1
+        }
+    }
+    th.sp = sf; return ()
+}
+
+// Returns the next element in the iteration that is not EMPTY nor
+// marked evicted.
+//
+// @return the next element in the iteration that is not EMPTY nor
+//         marked evicted.
+// @exception NoSuchElementException
+//                iteration has no more elements.
+// Returns the next element in the iteration that is not EMPTY nor
+// marked evicted and marks it to be evicted.
+// <p>
+// THIS IS NOT SIDEEFFECT FREE. AFTERWARDS, THE ELEMENT WILL BE MARKED
+// EVICTED.
+//
+// @return the next element in the iteration that is not EMPTY nor
+//         marked evicted.
+// @exception NoSuchElementException
+//                iteration has no more elements.
+// This branch should only be active for thread with id 0.
+// mark elem in array as being evicted.
+// Returns <tt>true</tt> if the iteration has more elements. (In other
+// words, returns <tt>true</tt> if <tt>next</tt> would return an element
+// rather than throwing an exception.)
+//
+// @return <tt>true</tt> if the iterator has more elements.
+// ***************** assertion helpers *******************//
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.checkInput(array: LongArray, indexer: OffHeapDiskFPSet_Indexer, reprobe: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(7, vm)?
+    {
+        let pos: i64 = 0i64
+        while pos <= ((LongArray.size(array.nn()?, vm) + reprobe.to_i64()) - 1i64) {
+            let tmp: i64 = { let t1: LongArray = array; let t2: i64 = lrem(pos, LongArray.size(array.nn()?, vm))?; LongArray.get(t1.nn()?, t2, vm, mut th)? }
+            if tmp == OffHeapDiskFPSet.EMPTY {
+                pos = pos + 1i64
+                continue
+            }
+            if tmp < OffHeapDiskFPSet.EMPTY {
+                // Convert evicted fps back.
+                tmp = tmp & DiskFPSet.FLUSHED_MASK
+            }
+            let idx: i64 = OffHeapDiskFPSet_Indexer.getIdx_long_v(indexer, tmp, vm, mut th)?
+            // Accept wrapped elements.
+            if (pos < reprobe.to_i64()) && (idx > (((LongArray.size(array.nn()?, vm) - 1i64) - pos) - reprobe.to_i64())) {
+                pos = pos + 1i64
+                continue
+            }
+            // Accept non-wrapped elements when pos > array.size
+            if (pos > (LongArray.size(array.nn()?, vm) - 1i64)) && ((idx + reprobe.to_i64()) < pos) {
+                pos = pos + 1i64
+                continue
+            }
+            // Accept any other valid elements where pos is within the range
+            // given by [idx,idx + reprobe].
+            if (idx <= pos) && (pos <= (idx + reprobe.to_i64())) {
+                pos = pos + 1i64
+                continue
+            }
+            PrintStream.println_Str_v(System.err_(System.on(vm, mut th)?).keep(sf + 6, vm), Str.format_Str_Objects(S_s_with_idx_s_at_pos_s_reprobe_s, Arr.from([Object { r: Long.valueOf_long(tmp, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 3, vm).r, Object { r: Long.valueOf_long(idx, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm).r, Object { r: Long.valueOf_long(pos, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm).r, Object { r: Integer.valueOf_int(reprobe, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 4, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), vm, mut th)?
+            return leave(false, sf, mut th)
+        }
+    }
+    return leave(true, sf, mut th)
+}
+
+/// @return -1L iff array is sorted, index/position of the element that violates otherwise in the range [start, end].
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.checkSorted_LongArray_OffHeapDiskFPSet_Indexer_int_long_long(array: LongArray, indexer: OffHeapDiskFPSet_Indexer, reprobe: i32, start: i64, end: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    let reprobe: i32 = reprobe
+    if reprobe.to_i64() >= LongArray.size(array.nn()?, vm) {
+        // When the array is smaller than the number of positions/slots, the
+        // loop below will run past its bounds. If this happens, it compares
+        // elements the element at the start with the element at the end.
+        reprobe = (LongArray.size(array.nn()?, vm) - 1i64).to_i32()
+    }
+    let e: i64 = 0i64
+    {
+        let pos: i64 = start
+        while pos <= end {
+            let tmp: i64 = { let t1: LongArray = array; let t2: i64 = lrem(pos, LongArray.size(array.nn()?, vm))?; LongArray.get(t1.nn()?, t2, vm, mut th)? }
+            if tmp <= OffHeapDiskFPSet.EMPTY {
+                pos = pos + 1i64
+                continue
+            }
+            let idx: i64 = OffHeapDiskFPSet_Indexer.getIdx_long_v(indexer, tmp, vm, mut th)?
+            if idx > pos {
+                pos = pos + 1i64
+                continue
+            }
+            if (idx + reprobe.to_i64()) < pos {
+                pos = pos + 1i64
+                continue
+            }
+            if e == 0i64 {
+                // Initialize e with the first element that is not <=EMPTY
+                // or has wrapped.
+                e = tmp
+                pos = pos + 1i64
+                continue
+            }
+            if e >= tmp {
+                PrintStream.println_Str_v(System.err_(System.on(vm, mut th)?).keep(sf + 5, vm), Str.format_Str_Objects(S_s_s_at_pos_s, Arr.from([Object { r: Long.valueOf_long(e, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm).r, Object { r: Long.valueOf_long(tmp, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm).r, Object { r: Long.valueOf_long(pos, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 3, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), vm, mut th)?
+                return leave(pos, sf, mut th)
+            }
+            e = tmp
+            pos = pos + 1i64
+        }
+    }
+    return leave(-1i64, sf, mut th)
+}
+
+/// @return -1L iff array is sorted, index/position of the element that violates otherwise.
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.checkSorted_LongArray_OffHeapDiskFPSet_Indexer_int(array: LongArray, indexer: OffHeapDiskFPSet_Indexer, reprobe: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(OffHeapDiskFPSet.checkSorted_LongArray_OffHeapDiskFPSet_Indexer_int_long_long(array, indexer, reprobe, 0i64, (LongArray.size(array.nn()?, vm) - 1i64) + reprobe.to_i64(), vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.checkRAFs(rafs: Arr, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    {
+        let i: i32 = 0
+        while i < (rafs.len(vm)? - 1) {
+            let end: i64 = BufferedRandomAccessFile.getFilePointer(BufferedRandomAccessFile { r: rafs.at(i, vm)? }.keep(sf, vm).nn()?, vm, mut th)?
+            let start: i64 = BufferedRandomAccessFile.getMark(BufferedRandomAccessFile { r: rafs.at(i + 1, vm)? }.nn()?, vm)
+            if end != start {
+                return leave(false, sf, mut th)
+            }
+            i = i + 1
+        }
+    }
+    return leave(true, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.checkTable(array: LongArray, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    {
+        let i: i64 = 0i64
+        while i < LongArray.size(array.nn()?, vm) {
+            let elem: i64 = LongArray.get(array.nn()?, i, vm, mut th)?
+            if elem > OffHeapDiskFPSet.EMPTY {
+                PrintStream.println_Str_v(System.err_(System.on(vm, mut th)?).keep(sf + 4, vm), Str.format_Str_Objects(S_s_elem_at_pos_s, Arr.from([Object { r: Long.valueOf_long(elem, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm).r, Object { r: Long.valueOf_long(i, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?
+                return leave(false, sf, mut th)
+            }
+            i = i + 1i64
+        }
+    }
+    return leave(true, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.checkIndex_longs(idx: LongArr, vm: VM) -> bool fails { Ex } {
+    {
+        let i: i32 = 1
+        while i < idx.len(vm)? {
+            if idx.at(i - 1, vm)? >= idx.at(i, vm)? {
+                return false
+            }
+            i = i + 1
+        }
+    }
+    return true
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet.checkIndex_longs_RandomAccessFile_java_long(idx: LongArr, raf: RandomAccessFile_java, length: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    {
+        let i: i64 = 0i64
+        while i < idx.len(vm)?.to_i64() {
+            let pos: i64 = Math.min_long_long(i * DiskFPSet.NumEntriesPerPage.to_i64(), length)
+            RandomAccessFile_java.seek_v(raf, pos * FPSet.LongSize, vm, mut th)?
+            let value: i64 = RandomAccessFile_java.readLong(raf.nn()?, vm, mut th)?
+            let index: i64 = idx.at(i.to_i32(), vm)?
+            if value != index {
+                return leave(false, sf, mut th)
+            }
+            i = i + 1i64
+        }
+    }
+    return leave(true, sf, mut th)
+}
+
+// Static initializers
+pub fn OffHeapDiskFPSet.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    OffHeapDiskFPSet.SYNC_set(OffHeapDiskFPSet_OffHeapSynchronizer.new(vm, mut th)?, vm)
+    OffHeapDiskFPSet.PROBE_LIMIT_set(Integer.intValue(Integer.getInteger_Str_int(cat2(Class.getName(classOf(C_OffHeapDiskFPSet), vm, mut th)?.keep(sf, vm), S_probeLimit, vm, mut th)?.keep(sf + 1, vm), 1024, Integer.on(vm, mut th)?, mut th)?.nn()?, vm), vm)
+    th.sp = sf; return ()
+}
+@inline(always) pub fn OffHeapDiskFPSet.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(1741) { return vm }; OffHeapDiskFPSet.start(vm, mut th)?; vm }
+@cold pub fn OffHeapDiskFPSet.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(1741, C_OffHeapDiskFPSet, vm, mut th)? { return () }
+    try {
+        let _ = DiskFPSet.on(vm, mut th)?
+        OffHeapDiskFPSet.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(1741, C_OffHeapDiskFPSet, e, vm, mut th) } }
+    initEnd(1741, vm)
+}
+
+// class tlc2.tool.fp.OffHeapDiskFPSet$OffHeapSynchronizer
+@derive(Copy, Eq) pub struct OffHeapDiskFPSet_OffHeapSynchronizer { pub r: u32 }
+pub const OffHeapDiskFPSet_OffHeapSynchronizer.null: OffHeapDiskFPSet_OffHeapSynchronizer = OffHeapDiskFPSet_OffHeapSynchronizer { r: 0 }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapSynchronizer.nn(this: OffHeapDiskFPSet_OffHeapSynchronizer) -> OffHeapDiskFPSet_OffHeapSynchronizer fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapSynchronizer.keep(this: OffHeapDiskFPSet_OffHeapSynchronizer, at: u32, vm: VM) -> OffHeapDiskFPSet_OffHeapSynchronizer { vm.st(at, this.r); this }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapSynchronizer.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OffHeapDiskFPSet_OffHeapSynchronizer }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapSynchronizer.cast(o: u32, vm: VM) -> OffHeapDiskFPSet_OffHeapSynchronizer fails { Ex } { if o != 0 && !OffHeapDiskFPSet_OffHeapSynchronizer.is(o, vm) { fail badCast(o, C_OffHeapDiskFPSet_OffHeapSynchronizer, vm) }; OffHeapDiskFPSet_OffHeapSynchronizer { r: o } }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapSynchronizer.sets_(this: OffHeapDiskFPSet_OffHeapSynchronizer, vm: VM) -> Set_java { Set_java { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapSynchronizer.sets_set(this: OffHeapDiskFPSet_OffHeapSynchronizer, v: Set_java, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapSynchronizer.flusherChosen_(this: OffHeapDiskFPSet_OffHeapSynchronizer, vm: VM) -> AtomicBoolean { AtomicBoolean { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapSynchronizer.flusherChosen_set(this: OffHeapDiskFPSet_OffHeapSynchronizer, v: AtomicBoolean, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapSynchronizer.phaser_(this: OffHeapDiskFPSet_OffHeapSynchronizer, vm: VM) -> Phaser { Phaser { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapSynchronizer.phaser_set(this: OffHeapDiskFPSet_OffHeapSynchronizer, v: Phaser, vm: VM) { vm.putL(this.r, 3, v.r) }
+
+pub fn OffHeapDiskFPSet_OffHeapSynchronizer.init(this: OffHeapDiskFPSet_OffHeapSynchronizer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    this.sets_set(Set_java { r: ({ let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? }).r }, vm)
+    this.flusherChosen_set(AtomicBoolean.new(vm, mut th)?, vm)
+    this.phaser_set(Phaser { r: OffHeapDiskFPSet_OffHeapSynchronizer_1.new(this, 1, vm, mut th)?.r }, vm)
+    // Don't want any copies.
+    th.sp = sf; return ()
+}
+pub fn OffHeapDiskFPSet_OffHeapSynchronizer.new(vm: VM, mut th: Th) -> OffHeapDiskFPSet_OffHeapSynchronizer needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = OffHeapDiskFPSet_OffHeapSynchronizer { r: alloc(C_OffHeapDiskFPSet_OffHeapSynchronizer, 4, vm, mut th)? }.keep(sf, vm)
+    this.init(vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn OffHeapDiskFPSet_OffHeapSynchronizer.add(this: OffHeapDiskFPSet_OffHeapSynchronizer, aSet: OffHeapDiskFPSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let _ = Collection.add_v(Collection { r: this.sets_(vm).r }, Object { r: aSet.r }, vm, mut th)?
+    return ()
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_OffHeapSynchronizer.incWorkers(this: OffHeapDiskFPSet_OffHeapSynchronizer, numWorkers: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let parties: i32 = Phaser.getRegisteredParties(this.phaser_(vm).nn()?, vm, mut th)?
+    if parties < numWorkers {
+        let _ = Phaser.bulkRegister(this.phaser_(vm).nn()?, numWorkers - parties, vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+
+pub fn OffHeapDiskFPSet_OffHeapSynchronizer.evictPending(this: OffHeapDiskFPSet_OffHeapSynchronizer, vm: VM) -> bool fails { Ex } {
+    return AtomicBoolean.get(this.flusherChosen_(vm).nn()?, vm)?
+}
+
+pub fn OffHeapDiskFPSet_OffHeapSynchronizer.evict(this: OffHeapDiskFPSet_OffHeapSynchronizer, vm: VM) fails { Ex } {
+    let _ = AtomicBoolean.compareAndSet(this.flusherChosen_(vm).nn()?, false, true, vm)?
+    return ()
+}
+
+pub fn OffHeapDiskFPSet_OffHeapSynchronizer.awaitEviction(this: OffHeapDiskFPSet_OffHeapSynchronizer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let _ = Phaser.arriveAndAwaitAdvance(this.phaser_(vm).nn()?, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn OffHeapDiskFPSet_OffHeapSynchronizer.getFlusherChosen(this: OffHeapDiskFPSet_OffHeapSynchronizer, vm: VM) -> AtomicBoolean {
+    return this.flusherChosen_(vm)
+}
+
+// class tlc2.tool.fp.OffHeapDiskFPSet$OffHeapSynchronizer$1 extends java.util.concurrent.Phaser
+@derive(Copy, Eq) pub struct OffHeapDiskFPSet_OffHeapSynchronizer_1 { pub r: u32 }
+pub const OffHeapDiskFPSet_OffHeapSynchronizer_1.null: OffHeapDiskFPSet_OffHeapSynchronizer_1 = OffHeapDiskFPSet_OffHeapSynchronizer_1 { r: 0 }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapSynchronizer_1.nn(this: OffHeapDiskFPSet_OffHeapSynchronizer_1) -> OffHeapDiskFPSet_OffHeapSynchronizer_1 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapSynchronizer_1.keep(this: OffHeapDiskFPSet_OffHeapSynchronizer_1, at: u32, vm: VM) -> OffHeapDiskFPSet_OffHeapSynchronizer_1 { vm.st(at, this.r); this }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapSynchronizer_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OffHeapDiskFPSet_OffHeapSynchronizer_1 }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapSynchronizer_1.cast(o: u32, vm: VM) -> OffHeapDiskFPSet_OffHeapSynchronizer_1 fails { Ex } { if o != 0 && !OffHeapDiskFPSet_OffHeapSynchronizer_1.is(o, vm) { fail badCast(o, C_OffHeapDiskFPSet_OffHeapSynchronizer_1, vm) }; OffHeapDiskFPSet_OffHeapSynchronizer_1 { r: o } }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapSynchronizer_1.this_0_(this: OffHeapDiskFPSet_OffHeapSynchronizer_1, vm: VM) -> OffHeapDiskFPSet_OffHeapSynchronizer { OffHeapDiskFPSet_OffHeapSynchronizer { r: vm.getL(this.r, 5) } }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapSynchronizer_1.this_0_set(this: OffHeapDiskFPSet_OffHeapSynchronizer_1, v: OffHeapDiskFPSet_OffHeapSynchronizer, vm: VM) { vm.putL(this.r, 5, v.r) }
+
+pub fn OffHeapDiskFPSet_OffHeapSynchronizer_1.init(this: OffHeapDiskFPSet_OffHeapSynchronizer_1, this_0: OffHeapDiskFPSet_OffHeapSynchronizer, arg0: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    this.this_0_set(this_0, vm)
+    Phaser.init_int(Phaser { r: this.r }, arg0, vm, mut th)?
+    th.sp = sf; return ()
+}
+pub fn OffHeapDiskFPSet_OffHeapSynchronizer_1.new(a0: OffHeapDiskFPSet_OffHeapSynchronizer, a1: i32, vm: VM, mut th: Th) -> OffHeapDiskFPSet_OffHeapSynchronizer_1 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = OffHeapDiskFPSet_OffHeapSynchronizer_1 { r: alloc(C_OffHeapDiskFPSet_OffHeapSynchronizer_1, 6, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn OffHeapDiskFPSet_OffHeapSynchronizer_1.onAdvance(this: OffHeapDiskFPSet_OffHeapSynchronizer_1, phase: i32, registeredParties: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    // Atomically evict and reset flusherChosen to make sure no
+    // thread re-read flusherChosen=true after an eviction and
+    // waits again.
+    {
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.this_0_(vm).sets_(vm).r }, vm, mut th)?.keep(sf, vm)
+        while Iterator.hasNext_v(i_, vm, mut th)? {
+            let set: OffHeapDiskFPSet = OffHeapDiskFPSet.cast(Iterator.next_v(i_, vm, mut th)?.r, vm)?
+            {
+                OffHeapDiskFPSet.evict(set.keep(sf + 1, vm).nn()?, vm, mut th)?
+            }
+        }
+    }
+    // Release exclusive access. It has to be done by the runnable
+    // before workers waiting on the barrier wake up again.
+    Assert_util.check_boolean_int(AtomicBoolean.compareAndSet(this.this_0_(vm).flusherChosen_(vm).nn()?, true, false, vm)?, EC.GENERAL, vm, mut th)?
+    return leave(Phaser.onAdvance(Phaser { r: this.r }, phase, registeredParties), sf, mut th)
+}
+
+// class tlc2.tool.fp.OffHeapDiskFPSet$1 implements java.util.concurrent.Callable
+@derive(Copy, Eq) pub struct OffHeapDiskFPSet_1 { pub r: u32 }
+pub const OffHeapDiskFPSet_1.null: OffHeapDiskFPSet_1 = OffHeapDiskFPSet_1 { r: 0 }
+@inline(always) pub fn OffHeapDiskFPSet_1.nn(this: OffHeapDiskFPSet_1) -> OffHeapDiskFPSet_1 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OffHeapDiskFPSet_1.keep(this: OffHeapDiskFPSet_1, at: u32, vm: VM) -> OffHeapDiskFPSet_1 { vm.st(at, this.r); this }
+@inline(always) pub fn OffHeapDiskFPSet_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OffHeapDiskFPSet_1 }
+@inline(always) pub fn OffHeapDiskFPSet_1.cast(o: u32, vm: VM) -> OffHeapDiskFPSet_1 fails { Ex } { if o != 0 && !OffHeapDiskFPSet_1.is(o, vm) { fail badCast(o, C_OffHeapDiskFPSet_1, vm) }; OffHeapDiskFPSet_1 { r: o } }
+@inline(always) pub fn OffHeapDiskFPSet_1.this_0_(this: OffHeapDiskFPSet_1, vm: VM) -> OffHeapDiskFPSet { OffHeapDiskFPSet { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn OffHeapDiskFPSet_1.this_0_set(this: OffHeapDiskFPSet_1, v: OffHeapDiskFPSet, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn OffHeapDiskFPSet_1.val_length_(this: OffHeapDiskFPSet_1, vm: VM) -> i64 { vm.getJ(this.r, 2) }
+@inline(always) pub fn OffHeapDiskFPSet_1.val_length_set(this: OffHeapDiskFPSet_1, v: i64, vm: VM) { vm.putJ(this.r, 2, v) }
+@inline(always) pub fn OffHeapDiskFPSet_1.val_numThreads_(this: OffHeapDiskFPSet_1, vm: VM) -> i32 { vm.getI(this.r, 4) }
+@inline(always) pub fn OffHeapDiskFPSet_1.val_numThreads_set(this: OffHeapDiskFPSet_1, v: i32, vm: VM) { vm.putI(this.r, 4, v) }
+@inline(always) pub fn OffHeapDiskFPSet_1.val_id_(this: OffHeapDiskFPSet_1, vm: VM) -> i32 { vm.getI(this.r, 5) }
+@inline(always) pub fn OffHeapDiskFPSet_1.val_id_set(this: OffHeapDiskFPSet_1, v: i32, vm: VM) { vm.putI(this.r, 5, v) }
+
+pub fn OffHeapDiskFPSet_1.init(this: OffHeapDiskFPSet_1, this_0: OffHeapDiskFPSet, val_id: i32, val_numThreads: i32, val_length: i64, vm: VM) {
+    this.this_0_set(this_0, vm)
+    this.val_id_set(val_id, vm)
+    this.val_numThreads_set(val_numThreads, vm)
+    this.val_length_set(val_length, vm)
+    return ()
+}
+pub fn OffHeapDiskFPSet_1.new(a0: OffHeapDiskFPSet, a1: i32, a2: i32, a3: i64, vm: VM, mut th: Th) -> OffHeapDiskFPSet_1 needs { Os } fails { Ex } {
+    let this = OffHeapDiskFPSet_1 { r: alloc(C_OffHeapDiskFPSet_1, 6, vm, mut th)? }
+    this.init(a0, a1, a2, a3, vm)
+    return this
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_1.call(this: OffHeapDiskFPSet_1, vm: VM, mut th: Th) -> Long needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let isLast: bool = this.val_id_(vm) == (this.val_numThreads_(vm) - 1)
+    let start: i64 = this.val_id_(vm).to_i64() * this.val_length_(vm)
+    // Partitions overlap in case the two fingerprints with
+    // minimum distance are in two adjacent partitions.
+    let end: i64 = (if isLast { LongArray.size(this.this_0_(vm).array_(vm).nn()?, vm) - 1i64 } else { start + this.val_length_(vm) }) + 1i64
+    let distance: i64 = Long.MAX_VALUE
+    // Reuse Iterator implementation which already handles the
+    // various cases related to the cyclic table layout. Pass it
+    // getTblCnt to make sure next does not keep going forever
+    // if the array is empty. Instead, check the itr's position.
+    let itr: OffHeapDiskFPSet_Iterator = OffHeapDiskFPSet_Iterator.new_LongArray_long_long_OffHeapDiskFPSet_Indexer_OffHeapDiskFPSet_Iterator_WRAP(this.this_0_(vm).array_(vm), DiskFPSet.getTblCnt(DiskFPSet { r: this.this_0_(vm).r }, vm, mut th)?, start, this.this_0_(vm).indexer_(vm), if isLast && (this.val_id_(vm) != 0) { OffHeapDiskFPSet_Iterator_WRAP.FORBIDDEN_(OffHeapDiskFPSet_Iterator_WRAP.on(vm, mut th)?) } else { OffHeapDiskFPSet_Iterator_WRAP.ALLOWED_(OffHeapDiskFPSet_Iterator_WRAP.on(vm, mut th)?) }, vm, mut th)?.keep(sf, vm)
+    try {
+        // If the partition is empty, next throws a NSEE.
+        let x: i64 = OffHeapDiskFPSet_Iterator.next(itr.nn()?, vm, mut th)?
+        let y: i64 = 0i64
+        while (({ y = OffHeapDiskFPSet_Iterator.next_long(itr.nn()?, end, vm, mut th)?; y }) != OffHeapDiskFPSet.EMPTY) {
+            let d: i64 = y - x
+            // d < 0 indicates that the array is not sorted.
+            // d == 0 indicates two identical elements in the
+            // fingerprint set. Iff this is the last partition,
+            // itr.next might have returned the first element of the
+            // first partition.
+            if !vm.noAssert && !((d > 0i64) != (((d < 0i64) && (OffHeapDiskFPSet_Iterator.getPos(itr.nn()?, vm) > end)) && isLast)) && vm.asserts(C_OffHeapDiskFPSet_1) {
+                fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+            }
+            distance = Math.min_long_long(distance, d)
+            x = y
+        }
+        return leave(Long.valueOf_long(distance, Long.on(vm, mut th)?, mut th)?, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 2
+        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if NoSuchElementException.is(xx2.r, vm) {
+            let e: NoSuchElementException = NoSuchElementException { r: xx2.r }
+            return leave(Long.valueOf_long(distance, Long.on(vm, mut th)?, mut th)?, sf, mut th)
+        } else { fail ee1 }
+    } }
+    return Long.null
+}
+
+pub fn OffHeapDiskFPSet_1.call_(this: OffHeapDiskFPSet_1, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Object { r: OffHeapDiskFPSet_1.call(this, vm, mut th)?.r }, sf, mut th)
+}
+
+// class tlc2.tool.fp.OffHeapDiskFPSet$2 implements java.util.Comparator
+@derive(Copy, Eq) pub struct OffHeapDiskFPSet_2 { pub r: u32 }
+pub const OffHeapDiskFPSet_2.null: OffHeapDiskFPSet_2 = OffHeapDiskFPSet_2 { r: 0 }
+@inline(always) pub fn OffHeapDiskFPSet_2.nn(this: OffHeapDiskFPSet_2) -> OffHeapDiskFPSet_2 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OffHeapDiskFPSet_2.keep(this: OffHeapDiskFPSet_2, at: u32, vm: VM) -> OffHeapDiskFPSet_2 { vm.st(at, this.r); this }
+@inline(always) pub fn OffHeapDiskFPSet_2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OffHeapDiskFPSet_2 }
+@inline(always) pub fn OffHeapDiskFPSet_2.cast(o: u32, vm: VM) -> OffHeapDiskFPSet_2 fails { Ex } { if o != 0 && !OffHeapDiskFPSet_2.is(o, vm) { fail badCast(o, C_OffHeapDiskFPSet_2, vm) }; OffHeapDiskFPSet_2 { r: o } }
+
+pub fn OffHeapDiskFPSet_2.init(this: OffHeapDiskFPSet_2, this_0: OffHeapDiskFPSet) {
+    return ()
+}
+pub fn OffHeapDiskFPSet_2.new(a0: OffHeapDiskFPSet, vm: VM, mut th: Th) -> OffHeapDiskFPSet_2 needs { Os } fails { Ex } {
+    let this = OffHeapDiskFPSet_2 { r: alloc(C_OffHeapDiskFPSet_2, 1, vm, mut th)? }
+    this.init(a0)
+    return this
+}
+
+pub fn OffHeapDiskFPSet_2.compare_Future_Future(this: OffHeapDiskFPSet_2, o1: Future, o2: Future, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    try {
+        return leave({ let t1: i64 = Long.longValue(Long.cast(Future.get_v(o1, vm, mut th)?.r, vm)?.nn()?, vm); let t2: i64 = Long.longValue(Long.cast(Future.get_v(o2, vm, mut th)?.r, vm)?.nn()?, vm); let _ = Long.on(vm, mut th)?; Long.compare(t1, t2) }, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 2
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if InterruptedException.is(xx2.r, vm) {
+            let e: InterruptedException = InterruptedException { r: xx2.r }.keep(sf + 1, vm)
+            Thread.interrupt(Thread.currentThread(vm, mut th).nn()?, vm, mut th)
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; OffHeapDiskFPSet_OffHeapRuntimeException.new(Exception { r: e.r }, vm, mut th)? }).r)
+        } else if ExecutionException.is(xx2.r, vm) {
+            let e: ExecutionException = ExecutionException { r: xx2.r }.keep(sf + 1, vm)
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; OffHeapDiskFPSet_OffHeapRuntimeException.new(Exception { r: e.r }, vm, mut th)? }).r)
+        } else { fail ee1 }
+    } }
+    return 0
+}
+
+pub fn OffHeapDiskFPSet_2.compare_Object_Object(this: OffHeapDiskFPSet_2, o1: Object, o2: Object, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(OffHeapDiskFPSet_2.compare_Future_Future(this, Future.cast(o1.r, vm)?, Future.cast(o2.r, vm)?, vm, mut th)?, sf, mut th)
+}
+
+// **************************** Indexer ****************************//
+// interface tlc2.tool.fp.OffHeapDiskFPSet$Indexer
+@derive(Copy, Eq) pub struct OffHeapDiskFPSet_Indexer { pub r: u32 }
+pub const OffHeapDiskFPSet_Indexer.null: OffHeapDiskFPSet_Indexer = OffHeapDiskFPSet_Indexer { r: 0 }
+@inline(always) pub fn OffHeapDiskFPSet_Indexer.nn(this: OffHeapDiskFPSet_Indexer) -> OffHeapDiskFPSet_Indexer fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OffHeapDiskFPSet_Indexer.keep(this: OffHeapDiskFPSet_Indexer, at: u32, vm: VM) -> OffHeapDiskFPSet_Indexer { vm.st(at, this.r); this }
+@inline(always) pub fn OffHeapDiskFPSet_Indexer.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == 2011 || (k >= 2017 && k <= 2018) || k == 2020 }
+@inline(always) pub fn OffHeapDiskFPSet_Indexer.cast(o: u32, vm: VM) -> OffHeapDiskFPSet_Indexer fails { Ex } { if o != 0 && !OffHeapDiskFPSet_Indexer.is(o, vm) { fail badCast(o, C_OffHeapDiskFPSet_Indexer, vm) }; OffHeapDiskFPSet_Indexer { r: o } }
+
+// abstract getIdx(J)J
+
+// abstract getIdx(JI)J
+
+// The use of infinite precision comes with a significant trade-off, resulting
+// in an approximate 100-fold reduction in performance.
+// class tlc2.tool.fp.OffHeapDiskFPSet$InfinitePrecisionIndexer implements tlc2.tool.fp.OffHeapDiskFPSet$Indexer
+@derive(Copy, Eq) pub struct OffHeapDiskFPSet_InfinitePrecisionIndexer { pub r: u32 }
+pub const OffHeapDiskFPSet_InfinitePrecisionIndexer.null: OffHeapDiskFPSet_InfinitePrecisionIndexer = OffHeapDiskFPSet_InfinitePrecisionIndexer { r: 0 }
+@inline(always) pub fn OffHeapDiskFPSet_InfinitePrecisionIndexer.nn(this: OffHeapDiskFPSet_InfinitePrecisionIndexer) -> OffHeapDiskFPSet_InfinitePrecisionIndexer fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OffHeapDiskFPSet_InfinitePrecisionIndexer.keep(this: OffHeapDiskFPSet_InfinitePrecisionIndexer, at: u32, vm: VM) -> OffHeapDiskFPSet_InfinitePrecisionIndexer { vm.st(at, this.r); this }
+@inline(always) pub fn OffHeapDiskFPSet_InfinitePrecisionIndexer.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OffHeapDiskFPSet_InfinitePrecisionIndexer }
+@inline(always) pub fn OffHeapDiskFPSet_InfinitePrecisionIndexer.cast(o: u32, vm: VM) -> OffHeapDiskFPSet_InfinitePrecisionIndexer fails { Ex } { if o != 0 && !OffHeapDiskFPSet_InfinitePrecisionIndexer.is(o, vm) { fail badCast(o, C_OffHeapDiskFPSet_InfinitePrecisionIndexer, vm) }; OffHeapDiskFPSet_InfinitePrecisionIndexer { r: o } }
+@inline(always) pub fn OffHeapDiskFPSet_InfinitePrecisionIndexer.factor_(this: OffHeapDiskFPSet_InfinitePrecisionIndexer, vm: VM) -> BigDecimal { BigDecimal { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn OffHeapDiskFPSet_InfinitePrecisionIndexer.factor_set(this: OffHeapDiskFPSet_InfinitePrecisionIndexer, v: BigDecimal, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn OffHeapDiskFPSet_InfinitePrecisionIndexer.positions_(this: OffHeapDiskFPSet_InfinitePrecisionIndexer, vm: VM) -> BigDecimal { BigDecimal { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn OffHeapDiskFPSet_InfinitePrecisionIndexer.positions_set(this: OffHeapDiskFPSet_InfinitePrecisionIndexer, v: BigDecimal, vm: VM) { vm.putL(this.r, 2, v.r) }
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_InfinitePrecisionIndexer.init_long_int(this: OffHeapDiskFPSet_InfinitePrecisionIndexer, positions: i64, fpBits: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    if !vm.noAssert && !(((positions >= 0i64) && (fpBits > 0)) && (fpBits < 64)) && vm.asserts(C_OffHeapDiskFPSet_InfinitePrecisionIndexer) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    this.positions_set(BigDecimal.valueOf_long(positions, BigDecimal.on(vm, mut th)?, mut th)?, vm)
+    // We intentionally deviate from the standard mathematical approach by not
+    // subtracting the minimum fingerprint from the maximum fingerprint. This
+    // ensures that the divisor is always a power of two. Additionally, since the
+    // number of positions is a multiple of 1 gig, the factor remains representable.
+    // However, this approach has a drawback: the indexer's input lower bound for
+    // its index range is 0, which corresponds to a fingerprint that will never
+    // actually be stored in the fingerprint set. We accept this trade-off.
+    let divisor: BigDecimal = ({ let _ = BigDecimal.on(vm, mut th)?; BigDecimal.new_BigInteger(BigInteger.shiftLeft(BigInteger.valueOf(1i64, BigInteger.on(vm, mut th)?, mut th)?.keep(sf, vm).nn()?, 64 - fpBits, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).keep(sf, vm)
+    this.factor_set(BigDecimal.divide_BigDecimal(BigDecimal.valueOf_long(positions, BigDecimal.on(vm, mut th)?, mut th)?.keep(sf + 1, vm).nn()?, divisor, vm, mut th)?, vm)
+    th.sp = sf; return ()
+}
+pub fn OffHeapDiskFPSet_InfinitePrecisionIndexer.new_long_int(a0: i64, a1: i32, vm: VM, mut th: Th) -> OffHeapDiskFPSet_InfinitePrecisionIndexer needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = OffHeapDiskFPSet_InfinitePrecisionIndexer { r: alloc(C_OffHeapDiskFPSet_InfinitePrecisionIndexer, 3, vm, mut th)? }.keep(sf, vm)
+    this.init_long_int(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn OffHeapDiskFPSet_InfinitePrecisionIndexer.init_long_int_long(this: OffHeapDiskFPSet_InfinitePrecisionIndexer, positions: i64, fpBits: i32, maxFingerprint: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    if !vm.noAssert && !(((positions >= 0i64) && (fpBits > 0)) && (fpBits < 64)) && vm.asserts(C_OffHeapDiskFPSet_InfinitePrecisionIndexer) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    this.positions_set(BigDecimal.valueOf_long(positions, BigDecimal.on(vm, mut th)?, mut th)?, vm)
+    this.factor_set({ let t1: BigDecimal = BigDecimal.valueOf_long(positions, BigDecimal.on(vm, mut th)?, mut th)?.keep(sf + 1, vm); let t2: BigDecimal = BigDecimal.valueOf_long(maxFingerprint, BigDecimal.on(vm, mut th)?, mut th)?.keep(sf, vm); BigDecimal.divide_BigDecimal(t1.nn()?, t2, vm, mut th)? }, vm)
+    th.sp = sf; return ()
+}
+pub fn OffHeapDiskFPSet_InfinitePrecisionIndexer.new_long_int_long(a0: i64, a1: i32, a2: i64, vm: VM, mut th: Th) -> OffHeapDiskFPSet_InfinitePrecisionIndexer needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = OffHeapDiskFPSet_InfinitePrecisionIndexer { r: alloc(C_OffHeapDiskFPSet_InfinitePrecisionIndexer, 3, vm, mut th)? }.keep(sf, vm)
+    this.init_long_int_long(a0, a1, a2, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn OffHeapDiskFPSet_InfinitePrecisionIndexer.getIdx_long(this: OffHeapDiskFPSet_InfinitePrecisionIndexer, fp: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(OffHeapDiskFPSet_InfinitePrecisionIndexer.getIdx_long_int(this, fp, 0, vm, mut th)?, sf, mut th)
+}
+
+pub fn OffHeapDiskFPSet_InfinitePrecisionIndexer.getIdx_long_int(this: OffHeapDiskFPSet_InfinitePrecisionIndexer, fp: i64, probe: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let scaled: BigDecimal = BigDecimal.remainder(({ let t1: BigDecimal = BigDecimal.multiply_BigDecimal(BigDecimal.valueOf_long(fp, BigDecimal.on(vm, mut th)?, mut th)?.keep(sf, vm).nn()?, this.factor_(vm), vm, mut th)?.keep(sf + 2, vm); let t2: BigDecimal = BigDecimal.valueOf_long(probe.to_i64(), BigDecimal.on(vm, mut th)?, mut th)?.keep(sf + 1, vm); BigDecimal.add_BigDecimal(t1.nn()?, t2, vm, mut th)? }).keep(sf + 3, vm).nn()?, this.positions_(vm), vm, mut th)?.keep(sf, vm)
+    if !vm.noAssert && !((0i64 <= BigDecimal.longValue(scaled.nn()?, vm, mut th)?) && (BigDecimal.longValue(scaled.nn()?, vm, mut th)? < BigDecimal.longValue(this.positions_(vm).nn()?, vm, mut th)?)) && vm.asserts(C_OffHeapDiskFPSet_InfinitePrecisionIndexer) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    return leave(BigDecimal.longValue(scaled.nn()?, vm, mut th)?, sf, mut th)
+}
+
+// class tlc2.tool.fp.OffHeapDiskFPSet$InfinitePrecisionMult1024Indexer implements tlc2.tool.fp.OffHeapDiskFPSet$Indexer
+@derive(Copy, Eq) pub struct OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer { pub r: u32 }
+pub const OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer.null: OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer = OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer { r: 0 }
+@inline(always) pub fn OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer.nn(this: OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer) -> OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer.keep(this: OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer, at: u32, vm: VM) -> OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer { vm.st(at, this.r); this }
+@inline(always) pub fn OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer }
+@inline(always) pub fn OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer.cast(o: u32, vm: VM) -> OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer fails { Ex } { if o != 0 && !OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer.is(o, vm) { fail badCast(o, C_OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer, vm) }; OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer { r: o } }
+@inline(always) pub fn OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer.positions_(this: OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer, vm: VM) -> i64 { vm.getJ(this.r, 1) }
+@inline(always) pub fn OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer.positions_set(this: OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer, v: i64, vm: VM) { vm.putJ(this.r, 1, v) }
+@inline(always) pub fn OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer.shift_(this: OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer.shift_set(this: OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+@inline(always) pub fn OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer.multiplier_(this: OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer, vm: VM) -> BigInteger { BigInteger { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer.multiplier_set(this: OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer, v: BigInteger, vm: VM) { vm.putL(this.r, 4, v.r) }
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer.isSupported(positions: i64) -> bool {
+    return ((positions << 3i64) % 1073741824i64) == 0i64
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer.init(this: OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer, positions: i64, fpBits: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    if !vm.noAssert && !((fpBits > 0) && (fpBits < 64)) && vm.asserts(C_OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    if !vm.noAssert && !OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer.isSupported(positions) && vm.asserts(C_OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_positions_8_is_not_a_multiple_of_1024M.r }, vm, mut th)? }).r)
+    }
+    if !vm.noAssert && !((positions >= 0i64) && (Long.numberOfTrailingZeros(positions, Long.on(vm, mut th)?, mut th)? > fpBits)) && vm.asserts(C_OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_fingerprint_space_is_smaller_than_numb.r }, vm, mut th)? }).r)
+    }
+    // Ensuring that `(positions * 8L)` is a multiple of 1024MB guarantees that the
+    // calculation is well behaved—specifically, that `positions` and `max` share a
+    // large GCD that is also a power of two. This allows us to simplify both values
+    // by dividing them by their GCD. Since `max / gcd` remains a power of two, we
+    // can replace division with bit shifting when computing the index, improving
+    // efficiency.
+    this.positions_set(positions, vm)
+    let max: BigInteger = BigInteger.shiftLeft(BigInteger.ONE_(BigInteger.on(vm, mut th)?).nn()?, 64 - fpBits, vm, mut th)?.keep(sf, vm)
+    let bPos: BigInteger = BigInteger.valueOf(positions, BigInteger.on(vm, mut th)?, mut th)?.keep(sf + 1, vm)
+    let gcd: BigInteger = BigInteger.gcd(max.nn()?, bPos, vm, mut th)?.keep(sf + 2, vm)
+    this.multiplier_set(BigInteger.divide(bPos.nn()?, gcd, vm, mut th)?, vm)
+    let rMax: BigInteger = BigInteger.divide(max.nn()?, gcd, vm, mut th)?.keep(sf + 3, vm)
+    if !vm.noAssert && !(BigInteger.bitCount(rMax.nn()?, vm, mut th)? == 1) && vm.asserts(C_OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    this.shift_set(BigInteger.getLowestSetBit(rMax.nn()?, vm, mut th)?, vm)
+    th.sp = sf; return ()
+}
+pub fn OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer.new(a0: i64, a1: i32, vm: VM, mut th: Th) -> OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer { r: alloc(C_OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer, 5, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer.getIdx_long(this: OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer, fp: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    // Use BigInteger because multiplying the largest fingerprint by multiplier
+    // would certainly overflow.
+    let idx: i64 = BigInteger.longValue(BigInteger.shiftRight(BigInteger.multiply(BigInteger.valueOf(fp, BigInteger.on(vm, mut th)?, mut th)?.keep(sf, vm).nn()?, this.multiplier_(vm), vm, mut th)?.keep(sf + 1, vm).nn()?, this.shift_(vm), vm, mut th)?.nn()?, vm)?
+    idx = lrem(idx, this.positions_(vm))?
+    if !vm.noAssert && !((0i64 <= idx) && (idx < this.positions_(vm))) && vm.asserts(C_OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    return leave(idx, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer.getIdx_long_int(this: OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer, fp: i64, probe: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let idx: i64 = BigInteger.longValue(BigInteger.shiftRight(BigInteger.multiply(BigInteger.valueOf(fp, BigInteger.on(vm, mut th)?, mut th)?.keep(sf, vm).nn()?, this.multiplier_(vm), vm, mut th)?.keep(sf + 1, vm).nn()?, this.shift_(vm), vm, mut th)?.nn()?, vm)?
+    idx = lrem(idx, this.positions_(vm))?
+    idx = idx + probe.to_i64()
+    if !vm.noAssert && !((0i64 <= idx) && (idx < this.positions_(vm))) && vm.asserts(C_OffHeapDiskFPSet_InfinitePrecisionMult1024Indexer) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    return leave(lrem(idx, this.positions_(vm))?, sf, mut th)
+}
+
+// class tlc2.tool.fp.OffHeapDiskFPSet$Mult1024Indexer implements tlc2.tool.fp.OffHeapDiskFPSet$Indexer
+@derive(Copy, Eq) pub struct OffHeapDiskFPSet_Mult1024Indexer { pub r: u32 }
+pub const OffHeapDiskFPSet_Mult1024Indexer.null: OffHeapDiskFPSet_Mult1024Indexer = OffHeapDiskFPSet_Mult1024Indexer { r: 0 }
+@inline(always) pub fn OffHeapDiskFPSet_Mult1024Indexer.nn(this: OffHeapDiskFPSet_Mult1024Indexer) -> OffHeapDiskFPSet_Mult1024Indexer fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OffHeapDiskFPSet_Mult1024Indexer.keep(this: OffHeapDiskFPSet_Mult1024Indexer, at: u32, vm: VM) -> OffHeapDiskFPSet_Mult1024Indexer { vm.st(at, this.r); this }
+@inline(always) pub fn OffHeapDiskFPSet_Mult1024Indexer.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OffHeapDiskFPSet_Mult1024Indexer }
+@inline(always) pub fn OffHeapDiskFPSet_Mult1024Indexer.cast(o: u32, vm: VM) -> OffHeapDiskFPSet_Mult1024Indexer fails { Ex } { if o != 0 && !OffHeapDiskFPSet_Mult1024Indexer.is(o, vm) { fail badCast(o, C_OffHeapDiskFPSet_Mult1024Indexer, vm) }; OffHeapDiskFPSet_Mult1024Indexer { r: o } }
+@inline(always) pub fn OffHeapDiskFPSet_Mult1024Indexer.positions_(this: OffHeapDiskFPSet_Mult1024Indexer, vm: VM) -> i64 { vm.getJ(this.r, 1) }
+@inline(always) pub fn OffHeapDiskFPSet_Mult1024Indexer.positions_set(this: OffHeapDiskFPSet_Mult1024Indexer, v: i64, vm: VM) { vm.putJ(this.r, 1, v) }
+@inline(always) pub fn OffHeapDiskFPSet_Mult1024Indexer.shift_(this: OffHeapDiskFPSet_Mult1024Indexer, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn OffHeapDiskFPSet_Mult1024Indexer.shift_set(this: OffHeapDiskFPSet_Mult1024Indexer, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+@inline(always) pub fn OffHeapDiskFPSet_Mult1024Indexer.multiplier_(this: OffHeapDiskFPSet_Mult1024Indexer, vm: VM) -> i64 { vm.getJ(this.r, 4) }
+@inline(always) pub fn OffHeapDiskFPSet_Mult1024Indexer.multiplier_set(this: OffHeapDiskFPSet_Mult1024Indexer, v: i64, vm: VM) { vm.putJ(this.r, 4, v) }
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_Mult1024Indexer.isSupported(positions: i64) -> bool {
+    return ((positions << 3i64) % 1073741824i64) == 0i64
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_Mult1024Indexer.init(this: OffHeapDiskFPSet_Mult1024Indexer, positions: i64, fpBits: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    if !vm.noAssert && !((fpBits > 0) && (fpBits < 64)) && vm.asserts(C_OffHeapDiskFPSet_Mult1024Indexer) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    if !vm.noAssert && !OffHeapDiskFPSet_Mult1024Indexer.isSupported(positions) && vm.asserts(C_OffHeapDiskFPSet_Mult1024Indexer) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_positions_8_is_not_a_multiple_of_1024M.r }, vm, mut th)? }).r)
+    }
+    if !vm.noAssert && !((positions >= 0i64) && (Long.numberOfTrailingZeros(positions, Long.on(vm, mut th)?, mut th)? > fpBits)) && vm.asserts(C_OffHeapDiskFPSet_Mult1024Indexer) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_fingerprint_space_is_smaller_than_numb.r }, vm, mut th)? }).r)
+    }
+    // Ensuring that `(positions * 8L)` is a multiple of 1024MB guarantees that the
+    // calculation is well behaved—specifically, that `positions` and `max` share a
+    // large GCD that is also a power of two. This allows us to simplify both values
+    // by dividing them by their GCD. Since `max / gcd` remains a power of two, we
+    // can replace division with bit shifting when computing the index, improving
+    // efficiency.
+    this.positions_set(positions, vm)
+    let max: BigInteger = BigInteger.shiftLeft(BigInteger.ONE_(BigInteger.on(vm, mut th)?).nn()?, 64 - fpBits, vm, mut th)?.keep(sf, vm)
+    let bPos: BigInteger = BigInteger.valueOf(positions, BigInteger.on(vm, mut th)?, mut th)?.keep(sf + 1, vm)
+    let gcd: BigInteger = BigInteger.gcd(max.nn()?, bPos, vm, mut th)?.keep(sf + 2, vm)
+    if !vm.noAssert && !(BigInteger.bitCount(gcd.nn()?, vm, mut th)? == 1) && vm.asserts(C_OffHeapDiskFPSet_Mult1024Indexer) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    this.multiplier_set(BigInteger.longValueExact(BigInteger.divide(bPos.nn()?, gcd, vm, mut th)?.keep(sf + 3, vm).nn()?, vm, mut th)?, vm)
+    let rMax: BigInteger = BigInteger.divide(max.nn()?, gcd, vm, mut th)?.keep(sf + 3, vm)
+    if !vm.noAssert && !(BigInteger.bitCount(rMax.nn()?, vm, mut th)? == 1) && vm.asserts(C_OffHeapDiskFPSet_Mult1024Indexer) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    this.shift_set(BigInteger.getLowestSetBit(rMax.nn()?, vm, mut th)?, vm)
+    if !vm.noAssert && !((this.shift_(vm) >= 0) && (this.shift_(vm) < 64)) && vm.asserts(C_OffHeapDiskFPSet_Mult1024Indexer) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_Shift_value_must_be_valid_0_to_63.r }, vm, mut th)? }).r)
+    }
+    th.sp = sf; return ()
+}
+pub fn OffHeapDiskFPSet_Mult1024Indexer.new(a0: i64, a1: i32, vm: VM, mut th: Th) -> OffHeapDiskFPSet_Mult1024Indexer needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = OffHeapDiskFPSet_Mult1024Indexer { r: alloc(C_OffHeapDiskFPSet_Mult1024Indexer, 6, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_Mult1024Indexer.getIdx_long(this: OffHeapDiskFPSet_Mult1024Indexer, fp: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if !vm.noAssert && !(fp >= 0i64) && vm.asserts(C_OffHeapDiskFPSet_Mult1024Indexer) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    let h: i64 = Math.multiplyHigh(fp, this.multiplier_(vm))
+    let l: i64 = fp * this.multiplier_(vm)
+    let idx: i64 = (h << (64 - this.shift_(vm)).to_i64()) | (l.to_u64() >> this.shift_(vm).to_i64().to_u64()).to_i64()
+    if !vm.noAssert && !((0i64 <= idx) && (idx < this.positions_(vm))) && vm.asserts(C_OffHeapDiskFPSet_Mult1024Indexer) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    return leave(idx, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_Mult1024Indexer.getIdx_long_int(this: OffHeapDiskFPSet_Mult1024Indexer, fp: i64, probe: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(lrem(OffHeapDiskFPSet_Mult1024Indexer.getIdx_long(this, fp, vm, mut th)? + probe.to_i64(), this.positions_(vm))?, sf, mut th)
+}
+
+// class tlc2.tool.fp.OffHeapDiskFPSet$BitshiftingIndexer implements tlc2.tool.fp.OffHeapDiskFPSet$Indexer
+@derive(Copy, Eq) pub struct OffHeapDiskFPSet_BitshiftingIndexer { pub r: u32 }
+pub const OffHeapDiskFPSet_BitshiftingIndexer.null: OffHeapDiskFPSet_BitshiftingIndexer = OffHeapDiskFPSet_BitshiftingIndexer { r: 0 }
+@inline(always) pub fn OffHeapDiskFPSet_BitshiftingIndexer.nn(this: OffHeapDiskFPSet_BitshiftingIndexer) -> OffHeapDiskFPSet_BitshiftingIndexer fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OffHeapDiskFPSet_BitshiftingIndexer.keep(this: OffHeapDiskFPSet_BitshiftingIndexer, at: u32, vm: VM) -> OffHeapDiskFPSet_BitshiftingIndexer { vm.st(at, this.r); this }
+@inline(always) pub fn OffHeapDiskFPSet_BitshiftingIndexer.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OffHeapDiskFPSet_BitshiftingIndexer }
+@inline(always) pub fn OffHeapDiskFPSet_BitshiftingIndexer.cast(o: u32, vm: VM) -> OffHeapDiskFPSet_BitshiftingIndexer fails { Ex } { if o != 0 && !OffHeapDiskFPSet_BitshiftingIndexer.is(o, vm) { fail badCast(o, C_OffHeapDiskFPSet_BitshiftingIndexer, vm) }; OffHeapDiskFPSet_BitshiftingIndexer { r: o } }
+@inline(always) pub fn OffHeapDiskFPSet_BitshiftingIndexer.prefixMask_(this: OffHeapDiskFPSet_BitshiftingIndexer, vm: VM) -> i64 { vm.getJ(this.r, 1) }
+@inline(always) pub fn OffHeapDiskFPSet_BitshiftingIndexer.prefixMask_set(this: OffHeapDiskFPSet_BitshiftingIndexer, v: i64, vm: VM) { vm.putJ(this.r, 1, v) }
+@inline(always) pub fn OffHeapDiskFPSet_BitshiftingIndexer.rShift_(this: OffHeapDiskFPSet_BitshiftingIndexer, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn OffHeapDiskFPSet_BitshiftingIndexer.rShift_set(this: OffHeapDiskFPSet_BitshiftingIndexer, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+@inline(always) pub fn OffHeapDiskFPSet_BitshiftingIndexer.positions_(this: OffHeapDiskFPSet_BitshiftingIndexer, vm: VM) -> i64 { vm.getJ(this.r, 4) }
+@inline(always) pub fn OffHeapDiskFPSet_BitshiftingIndexer.positions_set(this: OffHeapDiskFPSet_BitshiftingIndexer, v: i64, vm: VM) { vm.putJ(this.r, 4, v) }
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_BitshiftingIndexer.init(this: OffHeapDiskFPSet_BitshiftingIndexer, positions: i64, fpBits: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !vm.noAssert && !(((positions >= 0i64) && (fpBits > 0)) && (fpBits < 64)) && vm.asserts(C_OffHeapDiskFPSet_BitshiftingIndexer) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    this.positions_set(positions, vm)
+    this.prefixMask_set(((-1i64).to_u64() >> fpBits.to_i64().to_u64()).to_i64(), vm)
+    if !vm.noAssert && !(this.prefixMask_(vm) > positions) && vm.asserts(C_OffHeapDiskFPSet_BitshiftingIndexer) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_fingerprint_equals_index_if_positions_e.r }, vm, mut th)? }).r)
+    }
+    let n: i64 = ((-1i64).to_u64() >> fpBits.to_i64().to_u64()).to_i64() - (positions - 1i64)
+    let moveBy: i32 = 0
+    while n >= positions {
+        moveBy = moveBy + 1
+        n = (n.to_u64() >> 1i64.to_u64()).to_i64()
+        // == (n/2)
+    }
+    this.rShift_set(moveBy, vm)
+    return ()
+}
+pub fn OffHeapDiskFPSet_BitshiftingIndexer.new(a0: i64, a1: i32, vm: VM, mut th: Th) -> OffHeapDiskFPSet_BitshiftingIndexer needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = OffHeapDiskFPSet_BitshiftingIndexer { r: alloc(C_OffHeapDiskFPSet_BitshiftingIndexer, 6, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_BitshiftingIndexer.getIdx_long(this: OffHeapDiskFPSet_BitshiftingIndexer, fp: i64, vm: VM) -> i64 {
+    return ((fp & this.prefixMask_(vm)).to_u64() >> this.rShift_(vm).to_i64().to_u64()).to_i64()
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_BitshiftingIndexer.getIdx_long_int(this: OffHeapDiskFPSet_BitshiftingIndexer, fp: i64, probe: i32, vm: VM) -> i64 fails { Ex } {
+    // Have to mod positions because probe might cause us to overshoot.
+    return lrem(((fp & this.prefixMask_(vm)).to_u64() >> this.rShift_(vm).to_i64().to_u64()).to_i64() + probe.to_i64(), this.positions_(vm))?
+}
+
+// class tlc2.tool.fp.OffHeapDiskFPSet$3 extends tlc2.tool.fp.LongArrays$LongComparator
+@derive(Copy, Eq) pub struct OffHeapDiskFPSet_3 { pub r: u32 }
+pub const OffHeapDiskFPSet_3.null: OffHeapDiskFPSet_3 = OffHeapDiskFPSet_3 { r: 0 }
+@inline(always) pub fn OffHeapDiskFPSet_3.nn(this: OffHeapDiskFPSet_3) -> OffHeapDiskFPSet_3 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OffHeapDiskFPSet_3.keep(this: OffHeapDiskFPSet_3, at: u32, vm: VM) -> OffHeapDiskFPSet_3 { vm.st(at, this.r); this }
+@inline(always) pub fn OffHeapDiskFPSet_3.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OffHeapDiskFPSet_3 }
+@inline(always) pub fn OffHeapDiskFPSet_3.cast(o: u32, vm: VM) -> OffHeapDiskFPSet_3 fails { Ex } { if o != 0 && !OffHeapDiskFPSet_3.is(o, vm) { fail badCast(o, C_OffHeapDiskFPSet_3, vm) }; OffHeapDiskFPSet_3 { r: o } }
+@inline(always) pub fn OffHeapDiskFPSet_3.this_0_(this: OffHeapDiskFPSet_3, vm: VM) -> OffHeapDiskFPSet { OffHeapDiskFPSet { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn OffHeapDiskFPSet_3.this_0_set(this: OffHeapDiskFPSet_3, v: OffHeapDiskFPSet, vm: VM) { vm.putL(this.r, 1, v.r) }
+
+pub fn OffHeapDiskFPSet_3.init(this: OffHeapDiskFPSet_3, this_0: OffHeapDiskFPSet, vm: VM) {
+    this.this_0_set(this_0, vm)
+    LongArrays_LongComparator.init(LongArrays_LongComparator { r: this.r })
+    return ()
+}
+pub fn OffHeapDiskFPSet_3.new(a0: OffHeapDiskFPSet, vm: VM, mut th: Th) -> OffHeapDiskFPSet_3 needs { Os } fails { Ex } {
+    let this = OffHeapDiskFPSet_3 { r: alloc(C_OffHeapDiskFPSet_3, 2, vm, mut th)? }
+    this.init(a0, vm)
+    return this
+}
+
+pub fn OffHeapDiskFPSet_3.compare(this: OffHeapDiskFPSet_3, fpA: i64, posA: i64, fpB: i64, posB: i64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // Elements not in Nat \ {0} remain at their current
+    // position.
+    if (fpA <= OffHeapDiskFPSet.EMPTY) || (fpB <= OffHeapDiskFPSet.EMPTY) {
+        return leave(0, sf, mut th)
+    }
+    let wrappedA: bool = OffHeapDiskFPSet_Indexer.getIdx_long_v(this.this_0_(vm).indexer_(vm), fpA, vm, mut th)? > posA
+    let wrappedB: bool = OffHeapDiskFPSet_Indexer.getIdx_long_v(this.this_0_(vm).indexer_(vm), fpB, vm, mut th)? > posB
+    if (wrappedA == wrappedB) && (posA > posB) {
+        return leave(if fpA < fpB { -1i32 } else { 1 }, sf, mut th)
+    } else if wrappedA != wrappedB {
+        if (posA < posB) && (fpA < fpB) {
+            return leave(-1, sf, mut th)
+        }
+        if (posA > posB) && (fpA > fpB) {
+            return leave(-1, sf, mut th)
+        }
+    }
+    return leave(0, sf, mut th)
+}
+
+// class tlc2.tool.fp.OffHeapDiskFPSet$ConcurrentOffHeapMSBFlusher extends tlc2.tool.fp.OffHeapDiskFPSet$OffHeapMSBFlusher
+@derive(Copy, Eq) pub struct OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher { pub r: u32 }
+pub const OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.null: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher = OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher { r: 0 }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.nn(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.keep(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, at: u32, vm: VM) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher { vm.st(at, this.r); this }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.cast(o: u32, vm: VM) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher fails { Ex } { if o != 0 && !OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.is(o, vm) { fail badCast(o, C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, vm) }; OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher { r: o } }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.this_0_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, vm: VM) -> OffHeapDiskFPSet { OffHeapDiskFPSet { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.this_0_set(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, v: OffHeapDiskFPSet, vm: VM) { vm.putL(this.r, 4, v.r) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.numThreads_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, vm: VM) -> i32 { vm.getI(this.r, 5) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.numThreads_set(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, v: i32, vm: VM) { vm.putI(this.r, 5, v) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.executorService_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, vm: VM) -> ExecutorService { ExecutorService { r: vm.getL(this.r, 6) } }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.executorService_set(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, v: ExecutorService, vm: VM) { vm.putL(this.r, 6, v.r) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.r_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, vm: VM) -> i32 { vm.getI(this.r, 7) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.r_set(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, v: i32, vm: VM) { vm.putI(this.r, 7, v) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.insertions_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, vm: VM) -> i64 { vm.getJ(this.r, 8) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.insertions_set(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, v: i64, vm: VM) { vm.putJ(this.r, 8, v) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.length_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, vm: VM) -> i64 { vm.getJ(this.r, 10) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.length_set(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, v: i64, vm: VM) { vm.putJ(this.r, 10, v) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.offsets_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, vm: VM) -> List_java { List_java { r: vm.getL(this.r, 12) } }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.offsets_set(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, v: List_java, vm: VM) { vm.putL(this.r, 12, v.r) }
+
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.access_001(x0: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, x1: BufferedRandomAccessFile, x2: RandomAccessFile_java, x3: OffHeapDiskFPSet_Iterator, x4: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    OffHeapDiskFPSet_OffHeapMSBFlusher.mergeNewEntries_BufferedRandomAccessFile_RandomAccessFile_java_OffHeapDiskFPSet_Iterator_long(OffHeapDiskFPSet_OffHeapMSBFlusher { r: x0.r }.nn()?, x1, x2, x3, x4, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.init(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, this_0: OffHeapDiskFPSet, array: LongArray, r: i32, numThreads: i32, insertions: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    this.this_0_set(this_0, vm)
+    OffHeapDiskFPSet_OffHeapMSBFlusher.init(OffHeapDiskFPSet_OffHeapMSBFlusher { r: this.r }, this_0, array, vm)
+    this.r_set(r, vm)
+    this.numThreads_set(numThreads, vm)
+    this.insertions_set(insertions, vm)
+    this.length_set(Math.floor(LongArray.size(OffHeapDiskFPSet_OffHeapMSBFlusher { r: this.r }.a_(vm).nn()?, vm).to_f64() / numThreads.to_f64()).to_i64(), vm)
+    this.executorService_set(Executors.newFixedThreadPool_int(numThreads, Executors.on(vm, mut th)?, mut th)?, vm)
+    th.sp = sf; return ()
+}
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.new(a0: OffHeapDiskFPSet, a1: LongArray, a2: i32, a3: i32, a4: i64, vm: VM, mut th: Th) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher { r: alloc(C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, 13, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, a2, a3, a4, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.shutdown(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    // The constructor starts the executor and only mergeNewEntries shuts
+    // it down. Any use that does not reach mergeNewEntries (prepareTable
+    // alone, flushTable on an empty table, an exception before the merge)
+    // must call shutdown, or the executor's non-daemon threads stay alive
+    // until the JVM exits. Calling shutdown after mergeNewEntries is safe:
+    // shutting down an executor that is already shut down has no effect.
+    ThreadPoolExecutor.shutdown(ThreadPoolExecutor { r: this.executorService_(vm).r }.nn()?, vm, mut th)?
+    return ()
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.prepareTable(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(7, vm)?
+    let now: i64 = System.currentTimeMillis(System.on(vm, mut th)?, mut th)
+    let phase: CyclicBarrier = CyclicBarrier.new_int(this.numThreads_(vm), vm, mut th)?.keep(sf, vm)
+    let tasks: Collection = Collection { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_int(this.numThreads_(vm), vm, mut th)? }).r }.keep(sf + 1, vm)
+    {
+        let i: i32 = 0
+        while i < this.numThreads_(vm) {
+            let id: i32 = i
+            let _ = Collection.add_v(tasks, Object { r: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1.new(this, id, phase, vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?
+            // Sort partition p_n. We have exclusive access.
+            // Wait for the other threads sorting p_n+1 to be done
+            // before we stitch together p_n and p_n+1.
+            // Sort the range between partition p_n and
+            // p_n+1 bounded by reprobe.
+            // Wait for table to be fully sorted before we calculate
+            // the offsets. Offsets can only be correctly calculated
+            // on a sorted table.
+            // Count the occupied positions for this
+            // partition. Occupied positions are those which
+            // get evicted (written to disk).
+            // This could be done as part of (insertion) sort
+            // above at the price of higher complexity. Thus,
+            // it's done here until it becomes a bottleneck.
+            // No index, no need to calculate a disk offset.
+            // Determine number of elements in the old/current file.
+            i = i + 1
+        }
+    }
+    try {
+        this.offsets_set(OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.futuresToResults(this, ThreadPoolExecutor.invokeAll(ThreadPoolExecutor { r: this.executorService_(vm).r }.nn()?, tasks, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?, vm)
+    } catch { ee1 => {
+        th.sp = sf + 7
+        let xx2: Throwable = caught(ee1, sf + 2, vm, mut th)
+        if InterruptedException.is(xx2.r, vm) {
+            let ie: InterruptedException = InterruptedException { r: xx2.r }.keep(sf + 3, vm)
+            Thread.interrupt(Thread.currentThread(vm, mut th).nn()?, vm, mut th)
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; OffHeapDiskFPSet_OffHeapRuntimeException.new(Exception { r: ie.r }, vm, mut th)? }).r)
+        } else if ExecutionException.is(xx2.r, vm) {
+            let notExpectedToHappen: ExecutionException = ExecutionException { r: xx2.r }.keep(sf + 3, vm)
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; OffHeapDiskFPSet_OffHeapRuntimeException.new(Exception { r: notExpectedToHappen.r }, vm, mut th)? }).r)
+        } else { fail ee1 }
+    } }
+    if (!vm.noAssert && !(OffHeapDiskFPSet.checkSorted_LongArray_OffHeapDiskFPSet_Indexer_int(OffHeapDiskFPSet_OffHeapMSBFlusher { r: this.r }.a_(vm), this.this_0_(vm).indexer_(vm), this.r_(vm), OffHeapDiskFPSet.on(vm, mut th)?, mut th)? == (-1i64))) && vm.asserts(C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: Str.format_Str_Objects(S_Array_s_not_fully_sorted_at_index_s_an__c40f, Arr.from([Object { r: LongArray.toString(OffHeapDiskFPSet_OffHeapMSBFlusher { r: this.r }.a_(vm).nn()?, vm, mut th)?.r }.keep(sf + 4, vm).r, Object { r: Long.valueOf_long(OffHeapDiskFPSet.checkSorted_LongArray_OffHeapDiskFPSet_Indexer_int(this.this_0_(vm).array_(vm), this.this_0_(vm).indexer_(vm), this.r_(vm), OffHeapDiskFPSet.on(vm, mut th)?, mut th)?, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 3, vm).r, Object { r: Integer.valueOf_int(this.r_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm).r], C_Object, vm, mut th)?.keep(sf + 5, vm), Str.on(vm, mut th)?, mut th)?.r }.keep(sf + 6, vm), vm, mut th)? }).r)
+    }
+    { let t1: Logger = DiskFPSet.LOGGER_(DiskFPSet.on(vm, mut th)?); let t2: Level = Level.FINE_(Level.on(vm, mut th)?); let t3: Arr = Arr.from([Object { r: Integer.valueOf_int(this.numThreads_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 4, vm).r, Object { r: Integer.valueOf_int(this.r_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 3, vm).r, Object { r: Long.valueOf_long(System.currentTimeMillis(System.on(vm, mut th)?, mut th) - now, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm).r], C_Object, vm, mut th)?.keep(sf + 5, vm); Logger.log_Level_Str_Objects(t1.nn()?, t2, S_Sorted_in_memory_table_with_0_workers_a, t3, vm, mut th)? }
+    th.sp = sf; return ()
+}
+
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.futuresToResults(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, futures: List_java, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let res: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_int(Collection.size_v(Collection { r: futures.r }, vm, mut th)?, vm, mut th)? }).r }.keep(sf, vm)
+    {
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: futures.r }, vm, mut th)?.keep(sf + 1, vm)
+        while Iterator.hasNext_v(i_, vm, mut th)? {
+            let future: Future = Future.cast(Iterator.next_v(i_, vm, mut th)?.r, vm)?
+            {
+                let _ = List_java.add_Object_v(res, Object { r: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.cast(Future.get_v(future.keep(sf + 2, vm), vm, mut th)?.r, vm)?.r }.keep(sf + 3, vm), vm, mut th)?
+            }
+        }
+    }
+    return leave(res, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.mergeNewEntries(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, inRAFs: Arr, outRAF: BufferedRandomAccessFile, ignored: OffHeapDiskFPSet_Iterator, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    let now: i64 = System.currentTimeMillis(System.on(vm, mut th)?, mut th)
+    if (!vm.noAssert && !(LongStream.sum(({ let t1: Stream = Collection.stream(Collection { r: this.offsets_(vm).r }.keep(sf, vm).nn()?, vm, mut th)?.keep(sf + 2, vm); let t2: ToLongFunction = ToLongFunction { r: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2.new(this, vm, mut th)?.r }.keep(sf + 1, vm); Stream.mapToLong(t1.nn()?, t2, vm, mut th)? }).keep(sf + 3, vm).nn()?, vm, mut th)? == this.insertions_(vm))) && vm.asserts(C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_Missing_inserted_elements_during_evict.r }, vm, mut th)? }).r)
+    }
+    if (!vm.noAssert && !(LongStream.sum(({ let t3: Stream = Collection.stream(Collection { r: this.offsets_(vm).r }.keep(sf, vm).nn()?, vm, mut th)?.keep(sf + 2, vm); let t4: ToLongFunction = ToLongFunction { r: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3.new(this, vm, mut th)?.r }.keep(sf + 1, vm); Stream.mapToLong(t3.nn()?, t4, vm, mut th)? }).keep(sf + 3, vm).nn()?, vm, mut th)? == DiskFPSet { r: this.this_0_(vm).r }.fileCnt_(vm))) && vm.asserts(C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_Missing_disk_elements_during_eviction.r }, vm, mut th)? }).r)
+    }
+    // Calculate offsets for in and the out file, i.e. sum up the
+    // combined number of elements in lower partitions.
+    {
+        let id: i32 = 1
+        while id < this.numThreads_(vm) {
+            let prev: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result = OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.cast(List_java.get_v(this.offsets_(vm).keep(sf, vm), id - 1, vm, mut th)?.r, vm)?.keep(sf, vm)
+            let result: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result = OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.cast(List_java.get_v(this.offsets_(vm).keep(sf + 1, vm), id, vm, mut th)?.r, vm)?
+            { let t5: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result = result; let t6: i64 = OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.getInOffset(prev.nn()?, vm) + OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.getDisk(prev.nn()?, vm); OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.setInOffset(t5.nn()?, t6, vm) }
+            { let t7: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result = result; let t8: i64 = OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.getOutOffset(prev.nn()?, vm) + OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.getTotal(prev.nn()?, vm); OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.setOutOffSet(t7.nn()?, t8, vm) }
+            id = id + 1
+        }
+    }
+    let outLength: i64 = BufferedRandomAccessFile.length(outRAF.nn()?, vm, mut th)?
+    let tasks: Collection = Collection { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_int(this.numThreads_(vm), vm, mut th)? }).r }.keep(sf, vm)
+    let tmpRAFs: Arr = Arr.new(this.numThreads_(vm), C_BufferedRandomAccessFile, vm, mut th)?.keep(sf + 1, vm)
+    {
+        let i: i32 = 0
+        while i < this.numThreads_(vm) {
+            let id: i32 = i
+            // Create a new RAF instance. The outRAF instance is
+            // otherwise shared by multiple writers leading to race
+            // conditions and inconsistent fingerprint set files.
+            tmpRAFs.set(id, ({ let _ = BufferedRandomAccessFile.on(vm, mut th)?; BufferedRandomAccessFile.new_File_Str(({ let _ = File.on(vm, mut th)?; File.new_Str(DiskFPSet { r: this.this_0_(vm).r }.tmpFilename_(vm).keep(sf + 2, vm), vm, mut th)? }).keep(sf + 3, vm), S_rw, vm, mut th)? }).r, vm)?
+            BufferedRandomAccessFile.setLength(BufferedRandomAccessFile { r: tmpRAFs.at(id, vm)? }.keep(sf + 2, vm).nn()?, outLength, vm, mut th)?
+            // Set offsets into the out (tmp) file.
+            let result: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result = OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.cast(List_java.get_v(this.offsets_(vm).keep(sf + 2, vm), id, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+            { let t9: BufferedRandomAccessFile = BufferedRandomAccessFile { r: tmpRAFs.at(id, vm)? }.keep(sf + 3, vm); let t10: i64 = OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.getOutOffset(result.nn()?, vm) * FPSet.LongSize; BufferedRandomAccessFile.seekAndMark(t9.nn()?, t10, vm, mut th)? }
+            // Set offset and the number of elements the
+            // iterator is supposed to return.
+            let itr: OffHeapDiskFPSet_Iterator = OffHeapDiskFPSet_Iterator.new_LongArray_long_long_OffHeapDiskFPSet_Indexer_OffHeapDiskFPSet_Iterator_WRAP(OffHeapDiskFPSet_OffHeapMSBFlusher { r: this.r }.a_(vm), OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.getTable(result.nn()?, vm), id.to_i64() * this.length_(vm), this.this_0_(vm).indexer_(vm), if id == 0 { OffHeapDiskFPSet_Iterator_WRAP.ALLOWED_(OffHeapDiskFPSet_Iterator_WRAP.on(vm, mut th)?) } else { OffHeapDiskFPSet_Iterator_WRAP.FORBIDDEN_(OffHeapDiskFPSet_Iterator_WRAP.on(vm, mut th)?) }, vm, mut th)?.keep(sf + 3, vm)
+            let inRAF: BufferedRandomAccessFile = BufferedRandomAccessFile { r: inRAFs.at(id, vm)? }.keep(sf + 4, vm)
+            if !vm.noAssert && !(((OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.getInOffset(result.nn()?, vm) + OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.getDisk(result.nn()?, vm)) * FPSet.LongSize) <= BufferedRandomAccessFile.length(inRAF.nn()?, vm, mut th)?) && vm.asserts(C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher) {
+                fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+            }
+            { let t11: BufferedRandomAccessFile = inRAF; let t12: i64 = OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.getInOffset(result.nn()?, vm) * FPSet.LongSize; BufferedRandomAccessFile.seekAndMark(t11.nn()?, t12, vm, mut th)? }
+            // Stop reading after diskReads elements (after
+            // which the next thread continues) except for the
+            // last thread which reads until EOF. Pass 0 when
+            // nothing can be read from disk.
+            let diskReads: i64 = if id == (this.numThreads_(vm) - 1) { DiskFPSet { r: this.this_0_(vm).r }.fileCnt_(vm) - OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.getInOffset(result.nn()?, vm) } else { OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.getDisk(result.nn()?, vm) }
+            let _ = Collection.add_v(tasks, Object { r: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.new(this, inRAF, tmpRAFs, id, itr, diskReads, result, vm, mut th)?.r }.keep(sf + 5, vm), vm, mut th)?
+            i = i + 1
+        }
+    }
+    // Combine the callable results.
+    try {
+        try {
+            let _ = ThreadPoolExecutor.invokeAll(ThreadPoolExecutor { r: this.executorService_(vm).r }.nn()?, tasks, vm, mut th)?
+            ThreadPoolExecutor.shutdown(ThreadPoolExecutor { r: this.executorService_(vm).r }.nn()?, vm, mut th)?
+            let _ = { let t13: TimeUnit = TimeUnit.MILLISECONDS_(TimeUnit.on(vm, mut th)?); ThreadPoolExecutor.awaitTermination(ThreadPoolExecutor { r: this.executorService_(vm).r }.nn()?, Long.MAX_VALUE, t13, vm, mut th)? }
+            if !vm.noAssert && !OffHeapDiskFPSet.checkRAFs(tmpRAFs, OffHeapDiskFPSet.on(vm, mut th)?, mut th)? && vm.asserts(C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher) {
+                fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+            }
+        } catch { ee2 => {
+            th.sp = sf + 6
+            let xx3: Throwable = caught(ee2, sf + 2, vm, mut th)
+            if InterruptedException.is(xx3.r, vm) {
+                let ie: InterruptedException = InterruptedException { r: xx3.r }.keep(sf + 3, vm)
+                Thread.interrupt(Thread.currentThread(vm, mut th).nn()?, vm, mut th)
+                fail thrown(({ let _ = Throwable.on(vm, mut th)?; OffHeapDiskFPSet_OffHeapRuntimeException.new(Exception { r: ie.r }, vm, mut th)? }).r)
+            } else { fail ee2 }
+        } }
+    } catch { ee4 => {
+        th.sp = sf + 6
+        vm.st(sf + 2, ee4.ref())
+        {
+            ThreadPoolExecutor.shutdown(ThreadPoolExecutor { r: this.executorService_(vm).r }.nn()?, vm, mut th)?
+        }
+        fail ee4
+    } }
+    {
+        ThreadPoolExecutor.shutdown(ThreadPoolExecutor { r: this.executorService_(vm).r }.nn()?, vm, mut th)?
+    }
+    // Finally close the out rafs after all tasks have finished. On
+    // Linux, closing an instance of the tmpRAFs appears to be racy when
+    // other tasks still execute.
+    {
+        let i: i32 = 0
+        while i < tmpRAFs.len(vm)? {
+            BufferedRandomAccessFile.close(BufferedRandomAccessFile { r: tmpRAFs.at(i, vm)? }.keep(sf + 2, vm).nn()?, vm, mut th)?
+            i = i + 1
+        }
+    }
+    // We wrote some data to the underlying file through different file descriptors (the tmpRAF objects).  To
+    // read that data back, we need to ensure that outRAF is not holding on to any cached bytes.
+    BufferedRandomAccessFile.invalidateBufferedData(outRAF.nn()?, vm, mut th)?
+    if !vm.noAssert && !OffHeapDiskFPSet.checkRAFs(inRAFs, OffHeapDiskFPSet.on(vm, mut th)?, mut th)? && vm.asserts(C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    if (!vm.noAssert && !OffHeapDiskFPSet.checkTable(OffHeapDiskFPSet_OffHeapMSBFlusher { r: this.r }.a_(vm), OffHeapDiskFPSet.on(vm, mut th)?, mut th)?) && vm.asserts(C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_Missed_element_during_eviction.r }, vm, mut th)? }).r)
+    }
+    { let t14: Logger = DiskFPSet.LOGGER_(DiskFPSet.on(vm, mut th)?); let t15: Level = Level.FINE_(Level.on(vm, mut th)?); let t16: Arr = Arr.from([Object { r: Integer.valueOf_int(this.numThreads_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 3, vm).r, Object { r: Long.valueOf_long(System.currentTimeMillis(System.on(vm, mut th)?, mut th) - now, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm).r], C_Object, vm, mut th)?.keep(sf + 4, vm); Logger.log_Level_Str_Objects(t14.nn()?, t15, S_Wrote_table_to_disk_with_0_workers_in_1, t16, vm, mut th)? }
+    th.sp = sf; return ()
+}
+
+// class tlc2.tool.fp.OffHeapDiskFPSet$ConcurrentOffHeapMSBFlusher$1 implements java.util.concurrent.Callable
+@derive(Copy, Eq) pub struct OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1 { pub r: u32 }
+pub const OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1.null: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1 = OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1 { r: 0 }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1.nn(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1.keep(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1, at: u32, vm: VM) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1 { vm.st(at, this.r); this }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1 }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1.cast(o: u32, vm: VM) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1 fails { Ex } { if o != 0 && !OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1.is(o, vm) { fail badCast(o, C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1, vm) }; OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1 { r: o } }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1.this_1_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1, vm: VM) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher { OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1.this_1_set(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1, v: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1.val_phase_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1, vm: VM) -> CyclicBarrier { CyclicBarrier { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1.val_phase_set(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1, v: CyclicBarrier, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1.val_id_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1.val_id_set(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1.init(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1, this_1: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, val_id: i32, val_phase: CyclicBarrier, vm: VM) {
+    this.this_1_set(this_1, vm)
+    this.val_id_set(val_id, vm)
+    this.val_phase_set(val_phase, vm)
+    return ()
+}
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1.new(a0: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, a1: i32, a2: CyclicBarrier, vm: VM, mut th: Th) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1 needs { Os } fails { Ex } {
+    let this = OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1 { r: alloc(C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1, 4, vm, mut th)? }
+    this.init(a0, a1, a2, vm)
+    return this
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1.call(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1, vm: VM, mut th: Th) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result needs { Os } fails { Ex } {
+    let sf = th.enter(7, vm)?
+    let isFirst: bool = this.val_id_(vm) == 0
+    let isLast: bool = this.val_id_(vm) == (this.this_1_(vm).numThreads_(vm) - 1)
+    let start: i64 = this.val_id_(vm).to_i64() * this.this_1_(vm).length_(vm)
+    let end: i64 = if isLast { LongArray.size(OffHeapDiskFPSet_OffHeapMSBFlusher { r: this.this_1_(vm).r }.a_(vm).nn()?, vm) - 1i64 } else { start + this.this_1_(vm).length_(vm) }
+    // Sort partition p_n. We have exclusive access.
+    LongArrays.sort_LongArray_long_long_LongArrays_LongComparator(OffHeapDiskFPSet_OffHeapMSBFlusher { r: this.this_1_(vm).r }.a_(vm), if isFirst { 0i64 } else { start + 1i64 }, end, OffHeapDiskFPSet.getLongComparator(this.this_1_(vm).this_0_(vm), vm, mut th)?.keep(sf, vm), vm, mut th)?
+    if (!vm.noAssert && !(OffHeapDiskFPSet.checkSorted_LongArray_OffHeapDiskFPSet_Indexer_int_long_long(OffHeapDiskFPSet_OffHeapMSBFlusher { r: this.this_1_(vm).r }.a_(vm), this.this_1_(vm).this_0_(vm).indexer_(vm), this.this_1_(vm).r_(vm), if isFirst { 0i64 } else { start + 1i64 }, end, OffHeapDiskFPSet.on(vm, mut th)?, mut th)? == (-1i64))) && vm.asserts(C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: Str.format_Str_Objects(S_Array_s_not_fully_sorted_at_index_s_an__a738, Arr.from([Object { r: LongArray.toString(OffHeapDiskFPSet_OffHeapMSBFlusher { r: this.this_1_(vm).r }.a_(vm).nn()?, vm, mut th)?.r }.keep(sf + 4, vm).r, Object { r: Long.valueOf_long(OffHeapDiskFPSet.checkSorted_LongArray_OffHeapDiskFPSet_Indexer_int_long_long(this.this_1_(vm).this_0_(vm).array_(vm), this.this_1_(vm).this_0_(vm).indexer_(vm), this.this_1_(vm).r_(vm), start, end, OffHeapDiskFPSet.on(vm, mut th)?, mut th)?, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 3, vm).r, Object { r: Integer.valueOf_int(this.this_1_(vm).r_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm).r, Object { r: Long.valueOf_long(start, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm).r, Object { r: Long.valueOf_long(end, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 5, vm), Str.on(vm, mut th)?, mut th)?.r }.keep(sf + 6, vm), vm, mut th)? }).r)
+    }
+    // Wait for the other threads sorting p_n+1 to be done
+    // before we stitch together p_n and p_n+1.
+    let _ = CyclicBarrier.await(this.val_phase_(vm).nn()?, vm, mut th)?
+    // Sort the range between partition p_n and
+    // p_n+1 bounded by reprobe.
+    LongArrays.sort_LongArray_long_long_LongArrays_LongComparator(OffHeapDiskFPSet_OffHeapMSBFlusher { r: this.this_1_(vm).r }.a_(vm), (end - this.this_1_(vm).r_(vm).to_i64()) + 1i64, (end + this.this_1_(vm).r_(vm).to_i64()) + 1i64, OffHeapDiskFPSet.getLongComparator(this.this_1_(vm).this_0_(vm), vm, mut th)?.keep(sf, vm), vm, mut th)?
+    // Wait for table to be fully sorted before we calculate
+    // the offsets. Offsets can only be correctly calculated
+    // on a sorted table.
+    let _ = CyclicBarrier.await(this.val_phase_(vm).nn()?, vm, mut th)?
+    // Count the occupied positions for this
+    // partition. Occupied positions are those which
+    // get evicted (written to disk).
+    // This could be done as part of (insertion) sort
+    // above at the price of higher complexity. Thus,
+    // it's done here until it becomes a bottleneck.
+    let limit: i64 = if isLast { LongArray.size(OffHeapDiskFPSet_OffHeapMSBFlusher { r: this.this_1_(vm).r }.a_(vm).nn()?, vm) + this.this_1_(vm).r_(vm).to_i64() } else { end }
+    let occupied: i64 = OffHeapDiskFPSet.getTableOffset(this.this_1_(vm).this_0_(vm), OffHeapDiskFPSet_OffHeapMSBFlusher { r: this.this_1_(vm).r }.a_(vm), this.this_1_(vm).r_(vm).to_i64(), this.this_1_(vm).this_0_(vm).indexer_(vm), start, limit, vm, mut th)?
+    if !vm.noAssert && !(occupied <= (limit - start)) && vm.asserts(C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    if (DiskFPSet { r: this.this_1_(vm).this_0_(vm).r }.index_(vm).r == 0) {
+        // No index, no need to calculate a disk offset.
+        return leave(OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.new(this.this_1_(vm), occupied, 0i64, vm, mut th)?, sf, mut th)
+    }
+    // Determine number of elements in the old/current file.
+    if isFirst && isLast {
+        return leave(OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.new(this.this_1_(vm), occupied, DiskFPSet { r: this.this_1_(vm).this_0_(vm).r }.fileCnt_(vm), vm, mut th)?, sf, mut th)
+    } else if isFirst {
+        return leave(OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.new(this.this_1_(vm), occupied, OffHeapDiskFPSet.getDiskOffset(this.this_1_(vm).this_0_(vm), this.val_id_(vm), OffHeapDiskFPSet.getNextLower(this.this_1_(vm).this_0_(vm), end, vm, mut th)?, vm, mut th)?, vm, mut th)?, sf, mut th)
+    } else if isLast {
+        return leave(OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.new(this.this_1_(vm), occupied, DiskFPSet { r: this.this_1_(vm).this_0_(vm).r }.fileCnt_(vm) - OffHeapDiskFPSet.getDiskOffset(this.this_1_(vm).this_0_(vm), this.val_id_(vm), OffHeapDiskFPSet.getNextLower(this.this_1_(vm).this_0_(vm), start, vm, mut th)?, vm, mut th)?, vm, mut th)?, sf, mut th)
+    } else {
+        return leave(OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.new(this.this_1_(vm), occupied, OffHeapDiskFPSet.getDiskOffset(this.this_1_(vm).this_0_(vm), this.val_id_(vm), OffHeapDiskFPSet.getNextLower(this.this_1_(vm).this_0_(vm), end, vm, mut th)?, vm, mut th)? - OffHeapDiskFPSet.getDiskOffset(this.this_1_(vm).this_0_(vm), this.val_id_(vm), OffHeapDiskFPSet.getNextLower(this.this_1_(vm).this_0_(vm), start, vm, mut th)?, vm, mut th)?, vm, mut th)?, sf, mut th)
+    }
+}
+
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1.call_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Object { r: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_1.call(this, vm, mut th)?.r }, sf, mut th)
+}
+
+// class tlc2.tool.fp.OffHeapDiskFPSet$ConcurrentOffHeapMSBFlusher$2 implements java.util.function.ToLongFunction
+@derive(Copy, Eq) pub struct OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2 { pub r: u32 }
+pub const OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2.null: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2 = OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2 { r: 0 }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2.nn(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2.keep(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2, at: u32, vm: VM) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2 { vm.st(at, this.r); this }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2 }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2.cast(o: u32, vm: VM) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2 fails { Ex } { if o != 0 && !OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2.is(o, vm) { fail badCast(o, C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2, vm) }; OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2 { r: o } }
+
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2.init(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2, this_1: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher) {
+    return ()
+}
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2.new(a0: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, vm: VM, mut th: Th) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2 needs { Os } fails { Ex } {
+    let this = OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2 { r: alloc(C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2, 1, vm, mut th)? }
+    this.init(a0)
+    return this
+}
+
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2.applyAsLong_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2, result: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, vm: VM) -> i64 fails { Ex } {
+    return OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.getTable(result.nn()?, vm)
+}
+
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2.applyAsLong_Object(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2, result: Object, vm: VM) -> i64 fails { Ex } {
+    return OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_2.applyAsLong_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result(this, OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.cast(result.r, vm)?, vm)?
+}
+
+// class tlc2.tool.fp.OffHeapDiskFPSet$ConcurrentOffHeapMSBFlusher$3 implements java.util.function.ToLongFunction
+@derive(Copy, Eq) pub struct OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3 { pub r: u32 }
+pub const OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3.null: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3 = OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3 { r: 0 }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3.nn(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3.keep(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3, at: u32, vm: VM) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3 { vm.st(at, this.r); this }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3 }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3.cast(o: u32, vm: VM) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3 fails { Ex } { if o != 0 && !OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3.is(o, vm) { fail badCast(o, C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3, vm) }; OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3 { r: o } }
+
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3.init(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3, this_1: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher) {
+    return ()
+}
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3.new(a0: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, vm: VM, mut th: Th) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3 needs { Os } fails { Ex } {
+    let this = OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3 { r: alloc(C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3, 1, vm, mut th)? }
+    this.init(a0)
+    return this
+}
+
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3.applyAsLong_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3, result: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, vm: VM) -> i64 fails { Ex } {
+    return OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.getDisk(result.nn()?, vm)
+}
+
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3.applyAsLong_Object(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3, result: Object, vm: VM) -> i64 fails { Ex } {
+    return OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_3.applyAsLong_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result(this, OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.cast(result.r, vm)?, vm)?
+}
+
+// class tlc2.tool.fp.OffHeapDiskFPSet$ConcurrentOffHeapMSBFlusher$4 implements java.util.concurrent.Callable
+@derive(Copy, Eq) pub struct OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4 { pub r: u32 }
+pub const OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.null: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4 = OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4 { r: 0 }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.nn(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.keep(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4, at: u32, vm: VM) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4 { vm.st(at, this.r); this }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4 }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.cast(o: u32, vm: VM) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4 fails { Ex } { if o != 0 && !OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.is(o, vm) { fail badCast(o, C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4, vm) }; OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4 { r: o } }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.this_1_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4, vm: VM) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher { OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.this_1_set(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4, v: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.val_result_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4, vm: VM) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result { OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.val_result_set(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4, v: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.val_diskReads_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4, vm: VM) -> i64 { vm.getJ(this.r, 3) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.val_diskReads_set(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4, v: i64, vm: VM) { vm.putJ(this.r, 3, v) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.val_itr_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4, vm: VM) -> OffHeapDiskFPSet_Iterator { OffHeapDiskFPSet_Iterator { r: vm.getL(this.r, 5) } }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.val_itr_set(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4, v: OffHeapDiskFPSet_Iterator, vm: VM) { vm.putL(this.r, 5, v.r) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.val_id_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4, vm: VM) -> i32 { vm.getI(this.r, 6) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.val_id_set(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4, v: i32, vm: VM) { vm.putI(this.r, 6, v) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.val_tmpRAFs_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 7) } }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.val_tmpRAFs_set(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4, v: Arr, vm: VM) { vm.putL(this.r, 7, v.r) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.val_inRAF_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4, vm: VM) -> BufferedRandomAccessFile { BufferedRandomAccessFile { r: vm.getL(this.r, 8) } }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.val_inRAF_set(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4, v: BufferedRandomAccessFile, vm: VM) { vm.putL(this.r, 8, v.r) }
+
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.init(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4, this_1: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, val_inRAF: BufferedRandomAccessFile, val_tmpRAFs: Arr, val_id: i32, val_itr: OffHeapDiskFPSet_Iterator, val_diskReads: i64, val_result: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, vm: VM) {
+    this.this_1_set(this_1, vm)
+    this.val_inRAF_set(val_inRAF, vm)
+    this.val_tmpRAFs_set(val_tmpRAFs, vm)
+    this.val_id_set(val_id, vm)
+    this.val_itr_set(val_itr, vm)
+    this.val_diskReads_set(val_diskReads, vm)
+    this.val_result_set(val_result, vm)
+    return ()
+}
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.new(a0: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, a1: BufferedRandomAccessFile, a2: Arr, a3: i32, a4: OffHeapDiskFPSet_Iterator, a5: i64, a6: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, vm: VM, mut th: Th) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4 needs { Os } fails { Ex } {
+    let this = OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4 { r: alloc(C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4, 9, vm, mut th)? }
+    this.init(a0, a1, a2, a3, a4, a5, a6, vm)
+    return this
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.call(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4, vm: VM, mut th: Th) -> Void needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher.access_001(this.this_1_(vm), this.val_inRAF_(vm), RandomAccessFile_java { r: BufferedRandomAccessFile { r: this.val_tmpRAFs_(vm).at(this.val_id_(vm), vm)? }.r }.keep(sf, vm), this.val_itr_(vm), this.val_diskReads_(vm), vm, mut th)?
+    if (!vm.noAssert && !(BufferedRandomAccessFile.getFilePointer(BufferedRandomAccessFile { r: this.val_tmpRAFs_(vm).at(this.val_id_(vm), vm)? }.keep(sf, vm).nn()?, vm, mut th)? == ((OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.getOutOffset(this.val_result_(vm).nn()?, vm) + OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.getTotal(this.val_result_(vm).nn()?, vm)) * FPSet.LongSize))) && vm.asserts(C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: cat2(Str.valueOf_int(this.val_id_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_writer_did_not_write_expected_amount_o, vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)? }).r)
+    }
+    return leave(Void.null, sf, mut th)
+}
+
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.call_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Object { r: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_4.call(this, vm, mut th)?.r }, sf, mut th)
+}
+
+// class tlc2.tool.fp.OffHeapDiskFPSet$ConcurrentOffHeapMSBFlusher$Result
+@derive(Copy, Eq) pub struct OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result { pub r: u32 }
+pub const OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.null: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result = OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result { r: 0 }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.nn(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.keep(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, at: u32, vm: VM) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result { vm.st(at, this.r); this }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.cast(o: u32, vm: VM) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result fails { Ex } { if o != 0 && !OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.is(o, vm) { fail badCast(o, C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, vm) }; OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result { r: o } }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.occupiedTable_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, vm: VM) -> i64 { vm.getJ(this.r, 1) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.occupiedTable_set(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, v: i64, vm: VM) { vm.putJ(this.r, 1, v) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.occupiedDisk_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, vm: VM) -> i64 { vm.getJ(this.r, 3) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.occupiedDisk_set(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, v: i64, vm: VM) { vm.putJ(this.r, 3, v) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.outOffset_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, vm: VM) -> i64 { vm.getJ(this.r, 5) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.outOffset_set(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, v: i64, vm: VM) { vm.putJ(this.r, 5, v) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.inOffset_(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, vm: VM) -> i64 { vm.getJ(this.r, 7) }
+@inline(always) pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.inOffset_set(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, v: i64, vm: VM) { vm.putJ(this.r, 7, v) }
+
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.init(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, this_1: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, occupiedTable: i64, occupiedDisk: i64, vm: VM) {
+    this.occupiedTable_set(occupiedTable, vm)
+    this.occupiedDisk_set(occupiedDisk, vm)
+    return ()
+}
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.new(a0: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher, a1: i64, a2: i64, vm: VM, mut th: Th) -> OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result needs { Os } fails { Ex } {
+    let this = OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result { r: alloc(C_OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, 9, vm, mut th)? }
+    this.init(a0, a1, a2, vm)
+    return this
+}
+
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.getDisk(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, vm: VM) -> i64 {
+    return this.occupiedDisk_(vm)
+}
+
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.getTable(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, vm: VM) -> i64 {
+    return this.occupiedTable_(vm)
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.getTotal(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, vm: VM) -> i64 {
+    return this.occupiedDisk_(vm) + this.occupiedTable_(vm)
+}
+
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.setOutOffSet(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, offset: i64, vm: VM) {
+    this.outOffset_set(offset, vm)
+    return ()
+}
+
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.setInOffset(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, offset: i64, vm: VM) {
+    this.inOffset_set(offset, vm)
+    return ()
+}
+
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.getInOffset(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, vm: VM) -> i64 {
+    return this.inOffset_(vm)
+}
+
+pub fn OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result.getOutOffset(this: OffHeapDiskFPSet_ConcurrentOffHeapMSBFlusher_Result, vm: VM) -> i64 {
+    return this.outOffset_(vm)
+}
+
+// class tlc2.tool.fp.OffHeapDiskFPSet$OffHeapMSBFlusher extends tlc2.tool.fp.DiskFPSet$Flusher
+@derive(Copy, Eq) pub struct OffHeapDiskFPSet_OffHeapMSBFlusher { pub r: u32 }
+pub const OffHeapDiskFPSet_OffHeapMSBFlusher.null: OffHeapDiskFPSet_OffHeapMSBFlusher = OffHeapDiskFPSet_OffHeapMSBFlusher { r: 0 }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapMSBFlusher.nn(this: OffHeapDiskFPSet_OffHeapMSBFlusher) -> OffHeapDiskFPSet_OffHeapMSBFlusher fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapMSBFlusher.keep(this: OffHeapDiskFPSet_OffHeapMSBFlusher, at: u32, vm: VM) -> OffHeapDiskFPSet_OffHeapMSBFlusher { vm.st(at, this.r); this }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapMSBFlusher.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_OffHeapDiskFPSet_OffHeapMSBFlusher && k <= 1978 }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapMSBFlusher.cast(o: u32, vm: VM) -> OffHeapDiskFPSet_OffHeapMSBFlusher fails { Ex } { if o != 0 && !OffHeapDiskFPSet_OffHeapMSBFlusher.is(o, vm) { fail badCast(o, C_OffHeapDiskFPSet_OffHeapMSBFlusher, vm) }; OffHeapDiskFPSet_OffHeapMSBFlusher { r: o } }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapMSBFlusher.this_0_(this: OffHeapDiskFPSet_OffHeapMSBFlusher, vm: VM) -> OffHeapDiskFPSet { OffHeapDiskFPSet { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapMSBFlusher.this_0_set(this: OffHeapDiskFPSet_OffHeapMSBFlusher, v: OffHeapDiskFPSet, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapMSBFlusher.a_(this: OffHeapDiskFPSet_OffHeapMSBFlusher, vm: VM) -> LongArray { LongArray { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapMSBFlusher.a_set(this: OffHeapDiskFPSet_OffHeapMSBFlusher, v: LongArray, vm: VM) { vm.putL(this.r, 3, v.r) }
+
+pub fn OffHeapDiskFPSet_OffHeapMSBFlusher.init(this: OffHeapDiskFPSet_OffHeapMSBFlusher, this_0: OffHeapDiskFPSet, array: LongArray, vm: VM) {
+    this.this_0_set(this_0, vm)
+    DiskFPSet_Flusher.init(DiskFPSet_Flusher { r: this.r }, DiskFPSet { r: this_0.r }, vm)
+    this.a_set(array, vm)
+    return ()
+}
+pub fn OffHeapDiskFPSet_OffHeapMSBFlusher.new(a0: OffHeapDiskFPSet, a1: LongArray, vm: VM, mut th: Th) -> OffHeapDiskFPSet_OffHeapMSBFlusher needs { Os } fails { Ex } {
+    let this = OffHeapDiskFPSet_OffHeapMSBFlusher { r: alloc(C_OffHeapDiskFPSet_OffHeapMSBFlusher, 4, vm, mut th)? }
+    this.init(a0, a1, vm)
+    return this
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_OffHeapMSBFlusher.prepareTable(this: OffHeapDiskFPSet_OffHeapMSBFlusher, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    DiskFPSet_Flusher.prepareTable(DiskFPSet_Flusher { r: this.r })
+    let r: i32 = OffHeapDiskFPSet.PROBE_LIMIT_(OffHeapDiskFPSet.on(vm, mut th)?)
+    if !vm.noAssert && !OffHeapDiskFPSet.checkInput(this.this_0_(vm).array_(vm), this.this_0_(vm).indexer_(vm), r, OffHeapDiskFPSet.on(vm, mut th)?, mut th)? && vm.asserts(C_OffHeapDiskFPSet_OffHeapMSBFlusher) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_Table_violates_invariants_prior_to_evi__b632.r }, vm, mut th)? }).r)
+    }
+    // Sort with a single thread.
+    LongArrays.sort_LongArray_long_long_LongArrays_LongComparator(this.a_(vm), 0i64, (LongArray.size(this.a_(vm).nn()?, vm) - 1i64) + r.to_i64(), OffHeapDiskFPSet.getLongComparator(this.this_0_(vm), vm, mut th)?.keep(sf, vm), vm, mut th)?
+    if !vm.noAssert && !(OffHeapDiskFPSet.checkSorted_LongArray_OffHeapDiskFPSet_Indexer_int(this.a_(vm), this.this_0_(vm).indexer_(vm), r, OffHeapDiskFPSet.on(vm, mut th)?, mut th)? == (-1i64)) && vm.asserts(C_OffHeapDiskFPSet_OffHeapMSBFlusher) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: Str.format_Str_Objects(S_Array_s_not_fully_sorted_at_index_s_an__c40f, Arr.from([Object { r: LongArray.toString(this.a_(vm).nn()?, vm, mut th)?.r }.keep(sf + 2, vm).r, Object { r: Long.valueOf_long(OffHeapDiskFPSet.checkSorted_LongArray_OffHeapDiskFPSet_Indexer_int(this.this_0_(vm).array_(vm), this.this_0_(vm).indexer_(vm), r, OffHeapDiskFPSet.on(vm, mut th)?, mut th)?, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm).r, Object { r: Integer.valueOf_int(r, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 3, vm), Str.on(vm, mut th)?, mut th)?.r }.keep(sf + 4, vm), vm, mut th)? }).r)
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_OffHeapMSBFlusher.mergeNewEntries_BufferedRandomAccessFiles_BufferedRandomAccessFile(this: OffHeapDiskFPSet_OffHeapMSBFlusher, inRAFs: Arr, outRAF: BufferedRandomAccessFile, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let buffLen: i64 = LongAdder.sum(DiskFPSet { r: this.this_0_(vm).r }.tblCnt_(vm).nn()?, vm, mut th)?
+    let itr: OffHeapDiskFPSet_Iterator = OffHeapDiskFPSet_Iterator.new_LongArray_long_OffHeapDiskFPSet_Indexer(this.this_0_(vm).array_(vm), buffLen, this.this_0_(vm).indexer_(vm), vm, mut th)?.keep(sf, vm)
+    let indexLen: i32 = OffHeapDiskFPSet.calculateIndexLen(this.this_0_(vm), buffLen, vm, mut th)?
+    DiskFPSet { r: this.this_0_(vm).r }.index_set(LongArr.new(indexLen, vm, mut th)?, vm)
+    OffHeapDiskFPSet_OffHeapMSBFlusher.mergeNewEntries_BufferedRandomAccessFiles_BufferedRandomAccessFile_OffHeapDiskFPSet_Iterator_v(this, inRAFs, outRAF, itr, vm, mut th)?
+    let length: i64 = (BufferedRandomAccessFile.length(outRAF.nn()?, vm, mut th)? / FPSet.LongSize) - 1i64
+    OffHeapDiskFPSet.writeIndex(this.this_0_(vm), DiskFPSet { r: this.this_0_(vm).r }.index_(vm).keep(sf + 1, vm), RandomAccessFile_java { r: outRAF.r }, length, vm, mut th)?
+    if (!vm.noAssert && !OffHeapDiskFPSet.checkIndex_longs(DiskFPSet { r: this.this_0_(vm).r }.index_(vm).keep(sf + 1, vm), OffHeapDiskFPSet.on(vm, mut th)?)?) && vm.asserts(C_OffHeapDiskFPSet_OffHeapMSBFlusher) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_Broken_disk_index.r }, vm, mut th)? }).r)
+    }
+    if (!vm.noAssert && !OffHeapDiskFPSet.checkIndex_longs_RandomAccessFile_java_long(DiskFPSet { r: this.this_0_(vm).r }.index_(vm).keep(sf + 1, vm), RandomAccessFile_java { r: outRAF.r }, length, OffHeapDiskFPSet.on(vm, mut th)?, mut th)?) && vm.asserts(C_OffHeapDiskFPSet_OffHeapMSBFlusher) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_Misaligned_disk_index.r }, vm, mut th)? }).r)
+    }
+    // maintain object invariants
+    let t1: DiskFPSet = DiskFPSet { r: this.this_0_(vm).r }; t1.fileCnt_set(t1.fileCnt_(vm) + buffLen, vm)
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_OffHeapMSBFlusher.mergeNewEntries_BufferedRandomAccessFiles_BufferedRandomAccessFile_OffHeapDiskFPSet_Iterator(this: OffHeapDiskFPSet_OffHeapMSBFlusher, inRAFs: Arr, outRAF: BufferedRandomAccessFile, itr: OffHeapDiskFPSet_Iterator, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    BufferedRandomAccessFile.seek(BufferedRandomAccessFile { r: inRAFs.at(0, vm)? }.keep(sf, vm).nn()?, 0i64, vm, mut th)?
+    OffHeapDiskFPSet_OffHeapMSBFlusher.mergeNewEntries_BufferedRandomAccessFile_RandomAccessFile_java_OffHeapDiskFPSet_Iterator_long(this, BufferedRandomAccessFile { r: inRAFs.at(0, vm)? }.keep(sf + 1, vm), RandomAccessFile_java { r: outRAF.r }, itr, BufferedRandomAccessFile.length(BufferedRandomAccessFile { r: inRAFs.at(0, vm)? }.keep(sf, vm).nn()?, vm, mut th)? / FPSet.LongSize, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_OffHeapMSBFlusher.mergeNewEntries_BufferedRandomAccessFile_RandomAccessFile_java_OffHeapDiskFPSet_Iterator_long(this: OffHeapDiskFPSet_OffHeapMSBFlusher, inRAF: BufferedRandomAccessFile, outRAF: RandomAccessFile_java, itr: OffHeapDiskFPSet_Iterator, diskReads: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let diskReads: i64 = diskReads
+    // Disk might be empty.
+    let value: i64 = 0i64
+    if diskReads > 0i64 {
+        value = RandomAccessFile_java.readLong(RandomAccessFile_java { r: inRAF.r }.nn()?, vm, mut th)?
+    } else {
+        if (!vm.noAssert && !(DiskFPSet { r: this.this_0_(vm).r }.fileCnt_(vm) == 0i64)) && vm.asserts(C_OffHeapDiskFPSet_OffHeapMSBFlusher) {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        }
+    }
+    let tableReads: i64 = itr.nn()?.elements_(vm)
+    let fp: i64 = OffHeapDiskFPSet_Iterator.markNext(itr.nn()?, vm, mut th)?
+    loop {
+        if value == fp {
+            // A data corruption (either in memory or on disk) or a bug in the fingerprint
+            // set implementation caused a fingerprints stored on disk to match one in
+            // memory. Despite this issue, model checking can continue without any
+            // compromise to the soundness or completeness of the safety checks. At worst,
+            // TLC ends up checking the same state multiple times due to the duplicate
+            // fingerprints.
+            MP.printWarning_int_Str(EC.TLC_FP_VALUE_ALREADY_ON_DISK, Str.valueOf_long(value, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), MP.on(vm, mut th)?, mut th)?
+            // Contrary to the two if blocks below, this writes to disk once but decrements
+            // both counters.
+            tableReads = tableReads - 1i64
+            diskReads = diskReads - 1i64
+            RandomAccessFile_java.writeLong(outRAF.nn()?, fp, vm, mut th)?
+            LongAdder.increment(DiskFPSet { r: this.this_0_(vm).r }.diskWriteCnt_(vm).nn()?, vm, mut th)?
+            if tableReads > 0i64 {
+                let nextFP: i64 = OffHeapDiskFPSet_Iterator.markNext(itr.nn()?, vm, mut th)?
+                if !vm.noAssert && !(nextFP > fp) && vm.asserts(C_OffHeapDiskFPSet_OffHeapMSBFlusher) {
+                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: cat7(Str.valueOf_long(nextFP, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S__6b69, Str.valueOf_long(fp, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_from_table_at_pos, Str.valueOf_long(itr.nn()?.pos_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__c6ef, ({ let t1: i64 = itr.nn()?.pos_(vm) - 10i64; let t2: i64 = itr.nn()?.pos_(vm) + 10i64; LongArray.toString_long_long(this.a_(vm).nn()?, t1, t2, vm, mut th)? }).keep(sf, vm), vm, mut th)?.r }.keep(sf + 4, vm), vm, mut th)? }).r)
+                }
+                fp = nextFP
+            }
+            if diskReads > 0i64 {
+                let nextValue: i64 = RandomAccessFile_java.readLong(RandomAccessFile_java { r: inRAF.r }.nn()?, vm, mut th)?
+                if !vm.noAssert && !(value < nextValue) && vm.asserts(C_OffHeapDiskFPSet_OffHeapMSBFlusher) {
+                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+                }
+                value = nextValue
+            }
+        }
+        if !vm.noAssert && !(fp > OffHeapDiskFPSet.EMPTY) && vm.asserts(C_OffHeapDiskFPSet_OffHeapMSBFlusher) {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_Wrote_an_invalid_fingerprint_to_disk.r }, vm, mut th)? }).r)
+        }
+        // From memory/table
+        if (tableReads > 0i64) && ((fp < value) || (diskReads == 0i64)) {
+            RandomAccessFile_java.writeLong(outRAF.nn()?, fp, vm, mut th)?
+            tableReads = tableReads - 1i64
+            LongAdder.increment(DiskFPSet { r: this.this_0_(vm).r }.diskWriteCnt_(vm).nn()?, vm, mut th)?
+            // Read next value if any.
+            if tableReads > 0i64 {
+                let nextFP: i64 = OffHeapDiskFPSet_Iterator.markNext(itr.nn()?, vm, mut th)?
+                if !vm.noAssert && !(nextFP > fp) && vm.asserts(C_OffHeapDiskFPSet_OffHeapMSBFlusher) {
+                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: cat7(Str.valueOf_long(nextFP, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S__6b69, Str.valueOf_long(fp, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_from_table_at_pos, Str.valueOf_long(itr.nn()?.pos_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__c6ef, ({ let t3: i64 = itr.nn()?.pos_(vm) - 10i64; let t4: i64 = itr.nn()?.pos_(vm) + 10i64; LongArray.toString_long_long(this.a_(vm).nn()?, t3, t4, vm, mut th)? }).keep(sf, vm), vm, mut th)?.r }.keep(sf + 4, vm), vm, mut th)? }).r)
+                }
+                fp = nextFP
+            }
+        }
+        // From file/disk
+        if (diskReads > 0i64) && ((value < fp) || (tableReads == 0i64)) {
+            RandomAccessFile_java.writeLong(outRAF.nn()?, value, vm, mut th)?
+            diskReads = diskReads - 1i64
+            LongAdder.increment(DiskFPSet { r: this.this_0_(vm).r }.diskWriteCnt_(vm).nn()?, vm, mut th)?
+            // Read next value if any.
+            if diskReads > 0i64 {
+                let nextValue: i64 = RandomAccessFile_java.readLong(RandomAccessFile_java { r: inRAF.r }.nn()?, vm, mut th)?
+                if !vm.noAssert && !(value < nextValue) && vm.asserts(C_OffHeapDiskFPSet_OffHeapMSBFlusher) {
+                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+                }
+                value = nextValue
+            }
+        }
+        if !((diskReads > 0i64) || (tableReads > 0i64)) { break }
+    }
+    // both sets used up completely
+    Assert_util.check_boolean_int((diskReads == 0i64) && (tableReads == 0i64), EC.GENERAL, vm, mut th)?
+    if !vm.noAssert && !!OffHeapDiskFPSet_Iterator.hasNext(itr.nn()?, vm) && vm.asserts(C_OffHeapDiskFPSet_OffHeapMSBFlusher) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    th.sp = sf; return ()
+}
+
+// A non-thread safe Iterator whose next method returns the next largest
+// element.
+// class tlc2.tool.fp.OffHeapDiskFPSet$Iterator
+@derive(Copy, Eq) pub struct OffHeapDiskFPSet_Iterator { pub r: u32 }
+pub const OffHeapDiskFPSet_Iterator.null: OffHeapDiskFPSet_Iterator = OffHeapDiskFPSet_Iterator { r: 0 }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator.nn(this: OffHeapDiskFPSet_Iterator) -> OffHeapDiskFPSet_Iterator fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator.keep(this: OffHeapDiskFPSet_Iterator, at: u32, vm: VM) -> OffHeapDiskFPSet_Iterator { vm.st(at, this.r); this }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OffHeapDiskFPSet_Iterator }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator.cast(o: u32, vm: VM) -> OffHeapDiskFPSet_Iterator fails { Ex } { if o != 0 && !OffHeapDiskFPSet_Iterator.is(o, vm) { fail badCast(o, C_OffHeapDiskFPSet_Iterator, vm) }; OffHeapDiskFPSet_Iterator { r: o } }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator.elements_(this: OffHeapDiskFPSet_Iterator, vm: VM) -> i64 { vm.getJ(this.r, 1) }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator.elements_set(this: OffHeapDiskFPSet_Iterator, v: i64, vm: VM) { vm.putJ(this.r, 1, v) }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator.array_(this: OffHeapDiskFPSet_Iterator, vm: VM) -> LongArray { LongArray { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator.array_set(this: OffHeapDiskFPSet_Iterator, v: LongArray, vm: VM) { vm.putL(this.r, 3, v.r) }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator.indexer_(this: OffHeapDiskFPSet_Iterator, vm: VM) -> OffHeapDiskFPSet_Indexer { OffHeapDiskFPSet_Indexer { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator.indexer_set(this: OffHeapDiskFPSet_Iterator, v: OffHeapDiskFPSet_Indexer, vm: VM) { vm.putL(this.r, 4, v.r) }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator.canWrap_(this: OffHeapDiskFPSet_Iterator, vm: VM) -> OffHeapDiskFPSet_Iterator_WRAP { OffHeapDiskFPSet_Iterator_WRAP { r: vm.getL(this.r, 5) } }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator.canWrap_set(this: OffHeapDiskFPSet_Iterator, v: OffHeapDiskFPSet_Iterator_WRAP, vm: VM) { vm.putL(this.r, 5, v.r) }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator.pos_(this: OffHeapDiskFPSet_Iterator, vm: VM) -> i64 { vm.getJ(this.r, 6) }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator.pos_set(this: OffHeapDiskFPSet_Iterator, v: i64, vm: VM) { vm.putJ(this.r, 6, v) }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator.elementsRead_(this: OffHeapDiskFPSet_Iterator, vm: VM) -> i64 { vm.getJ(this.r, 8) }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator.elementsRead_set(this: OffHeapDiskFPSet_Iterator, v: i64, vm: VM) { vm.putJ(this.r, 8, v) }
+
+pub fn OffHeapDiskFPSet_Iterator.init_LongArray_long_OffHeapDiskFPSet_Indexer(this: OffHeapDiskFPSet_Iterator, array: LongArray, elements: i64, indexer: OffHeapDiskFPSet_Indexer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    OffHeapDiskFPSet_Iterator.init_LongArray_long_long_OffHeapDiskFPSet_Indexer_OffHeapDiskFPSet_Iterator_WRAP(this, array, elements, 0i64, indexer, OffHeapDiskFPSet_Iterator_WRAP.ALLOWED_(OffHeapDiskFPSet_Iterator_WRAP.on(vm, mut th)?), vm)
+    return ()
+}
+pub fn OffHeapDiskFPSet_Iterator.new_LongArray_long_OffHeapDiskFPSet_Indexer(a0: LongArray, a1: i64, a2: OffHeapDiskFPSet_Indexer, vm: VM, mut th: Th) -> OffHeapDiskFPSet_Iterator needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = OffHeapDiskFPSet_Iterator { r: alloc(C_OffHeapDiskFPSet_Iterator, 10, vm, mut th)? }.keep(sf, vm)
+    this.init_LongArray_long_OffHeapDiskFPSet_Indexer(a0, a1, a2, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn OffHeapDiskFPSet_Iterator.init_LongArray_long_long_OffHeapDiskFPSet_Indexer(this: OffHeapDiskFPSet_Iterator, array: LongArray, elements: i64, start: i64, indexer: OffHeapDiskFPSet_Indexer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    OffHeapDiskFPSet_Iterator.init_LongArray_long_long_OffHeapDiskFPSet_Indexer_OffHeapDiskFPSet_Iterator_WRAP(this, array, elements, start, indexer, OffHeapDiskFPSet_Iterator_WRAP.FORBIDDEN_(OffHeapDiskFPSet_Iterator_WRAP.on(vm, mut th)?), vm)
+    return ()
+}
+pub fn OffHeapDiskFPSet_Iterator.new_LongArray_long_long_OffHeapDiskFPSet_Indexer(a0: LongArray, a1: i64, a2: i64, a3: OffHeapDiskFPSet_Indexer, vm: VM, mut th: Th) -> OffHeapDiskFPSet_Iterator needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = OffHeapDiskFPSet_Iterator { r: alloc(C_OffHeapDiskFPSet_Iterator, 10, vm, mut th)? }.keep(sf, vm)
+    this.init_LongArray_long_long_OffHeapDiskFPSet_Indexer(a0, a1, a2, a3, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn OffHeapDiskFPSet_Iterator.init_LongArray_long_long_OffHeapDiskFPSet_Indexer_OffHeapDiskFPSet_Iterator_WRAP(this: OffHeapDiskFPSet_Iterator, array: LongArray, elements: i64, start: i64, indexer: OffHeapDiskFPSet_Indexer, canWrap: OffHeapDiskFPSet_Iterator_WRAP, vm: VM) {
+    this.pos_set(0i64, vm)
+    this.elementsRead_set(0i64, vm)
+    this.array_set(array, vm)
+    this.elements_set(elements, vm)
+    this.indexer_set(indexer, vm)
+    this.pos_set(start, vm)
+    this.canWrap_set(canWrap, vm)
+    return ()
+}
+pub fn OffHeapDiskFPSet_Iterator.new_LongArray_long_long_OffHeapDiskFPSet_Indexer_OffHeapDiskFPSet_Iterator_WRAP(a0: LongArray, a1: i64, a2: i64, a3: OffHeapDiskFPSet_Indexer, a4: OffHeapDiskFPSet_Iterator_WRAP, vm: VM, mut th: Th) -> OffHeapDiskFPSet_Iterator needs { Os } fails { Ex } {
+    let this = OffHeapDiskFPSet_Iterator { r: alloc(C_OffHeapDiskFPSet_Iterator, 10, vm, mut th)? }
+    this.init_LongArray_long_long_OffHeapDiskFPSet_Indexer_OffHeapDiskFPSet_Iterator_WRAP(a0, a1, a2, a3, a4, vm)
+    return this
+}
+
+pub fn OffHeapDiskFPSet_Iterator.getPos(this: OffHeapDiskFPSet_Iterator, vm: VM) -> i64 {
+    return this.pos_(vm)
+}
+
+pub fn OffHeapDiskFPSet_Iterator.next(this: OffHeapDiskFPSet_Iterator, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(OffHeapDiskFPSet_Iterator.next0(this, false, Long.MAX_VALUE, vm, mut th)?, sf, mut th)
+}
+
+pub fn OffHeapDiskFPSet_Iterator.next_long(this: OffHeapDiskFPSet_Iterator, maxPos: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if this.pos_(vm) >= maxPos {
+        return leave(OffHeapDiskFPSet.EMPTY, sf, mut th)
+    }
+    return leave(OffHeapDiskFPSet_Iterator.next0(this, false, maxPos, vm, mut th)?, sf, mut th)
+}
+
+pub fn OffHeapDiskFPSet_Iterator.markNext(this: OffHeapDiskFPSet_Iterator, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(OffHeapDiskFPSet_Iterator.next0(this, true, Long.MAX_VALUE, vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn OffHeapDiskFPSet_Iterator.next0(this: OffHeapDiskFPSet_Iterator, mark: bool, maxPos: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let elem: i64 = 0
+    let gogo1: bool = true
+    while gogo1 || OffHeapDiskFPSet_Iterator.hasNext(this, vm) && (this.pos_(vm) < maxPos) {
+        gogo1 = false
+        let position: i64 = lrem(this.pos_(vm), LongArray.size(this.array_(vm).nn()?, vm))?
+        elem = LongArray.get(this.array_(vm).nn()?, position, vm, mut th)?
+        if elem == OffHeapDiskFPSet.EMPTY {
+            this.pos_set(this.pos_(vm) + 1i64, vm)
+            continue
+        }
+        if elem < OffHeapDiskFPSet.EMPTY {
+            this.pos_set(this.pos_(vm) + 1i64, vm)
+            continue
+        }
+        let baseIdx: i64 = OffHeapDiskFPSet_Indexer.getIdx_long_v(this.indexer_(vm), elem, vm, mut th)?
+        if baseIdx > this.pos_(vm) {
+            // This branch should only be active for thread with id 0.
+            if !vm.noAssert && !(this.canWrap_(vm).r == OffHeapDiskFPSet_Iterator_WRAP.ALLOWED_(OffHeapDiskFPSet_Iterator_WRAP.on(vm, mut th)?).r) && vm.asserts(C_OffHeapDiskFPSet_Iterator) {
+                fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+            }
+            this.pos_set(this.pos_(vm) + 1i64, vm)
+            continue
+        }
+        this.pos_set(this.pos_(vm) + 1i64, vm)
+        // mark elem in array as being evicted.
+        if mark {
+            LongArray.set(this.array_(vm).nn()?, position, elem | DiskFPSet.MARK_FLUSHED, vm, mut th)?
+        }
+        this.elementsRead_set(this.elementsRead_(vm) + 1i64, vm)
+        return leave(elem, sf, mut th)
+    }
+    if this.pos_(vm) >= maxPos {
+        return leave(OffHeapDiskFPSet.EMPTY, sf, mut th)
+    }
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
+}
+
+pub fn OffHeapDiskFPSet_Iterator.hasNext(this: OffHeapDiskFPSet_Iterator, vm: VM) -> bool {
+    return this.elementsRead_(vm) < this.elements_(vm)
+}
+
+// enum tlc2.tool.fp.OffHeapDiskFPSet$Iterator$WRAP extends java.lang.Enum
+@derive(Copy, Eq) pub struct OffHeapDiskFPSet_Iterator_WRAP { pub r: u32 }
+pub const OffHeapDiskFPSet_Iterator_WRAP.null: OffHeapDiskFPSet_Iterator_WRAP = OffHeapDiskFPSet_Iterator_WRAP { r: 0 }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator_WRAP.nn(this: OffHeapDiskFPSet_Iterator_WRAP) -> OffHeapDiskFPSet_Iterator_WRAP fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator_WRAP.keep(this: OffHeapDiskFPSet_Iterator_WRAP, at: u32, vm: VM) -> OffHeapDiskFPSet_Iterator_WRAP { vm.st(at, this.r); this }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator_WRAP.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OffHeapDiskFPSet_Iterator_WRAP }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator_WRAP.cast(o: u32, vm: VM) -> OffHeapDiskFPSet_Iterator_WRAP fails { Ex } { if o != 0 && !OffHeapDiskFPSet_Iterator_WRAP.is(o, vm) { fail badCast(o, C_OffHeapDiskFPSet_Iterator_WRAP, vm) }; OffHeapDiskFPSet_Iterator_WRAP { r: o } }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator_WRAP.ALLOWED_(vm: VM) -> OffHeapDiskFPSet_Iterator_WRAP { OffHeapDiskFPSet_Iterator_WRAP { r: vm.getL(1745, 0) } }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator_WRAP.ALLOWED_set(v: OffHeapDiskFPSet_Iterator_WRAP, vm: VM) { vm.putL(1745, 0, v.r) }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator_WRAP.FORBIDDEN_(vm: VM) -> OffHeapDiskFPSet_Iterator_WRAP { OffHeapDiskFPSet_Iterator_WRAP { r: vm.getL(1746, 0) } }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator_WRAP.FORBIDDEN_set(v: OffHeapDiskFPSet_Iterator_WRAP, vm: VM) { vm.putL(1746, 0, v.r) }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator_WRAP._VALUES_(vm: VM) -> Arr { Arr { r: vm.getL(1747, 0) } }
+@inline(always) pub fn OffHeapDiskFPSet_Iterator_WRAP._VALUES_set(v: Arr, vm: VM) { vm.putL(1747, 0, v.r) }
+
+pub fn OffHeapDiskFPSet_Iterator_WRAP._values(vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    return Arr.from([OffHeapDiskFPSet_Iterator_WRAP.ALLOWED_(vm).r, OffHeapDiskFPSet_Iterator_WRAP.FORBIDDEN_(vm).r], C_OffHeapDiskFPSet_Iterator_WRAP, vm, mut th)?
+}
+
+pub fn OffHeapDiskFPSet_Iterator_WRAP.values(vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    return Arr.cast(Object { r: OffHeapDiskFPSet_Iterator_WRAP._VALUES_(vm).clone_(vm, mut th)?.r }.r, C_OffHeapDiskFPSet_Iterator_WRAP, vm)?
+}
+
+pub fn OffHeapDiskFPSet_Iterator_WRAP.valueOf(name: Str, vm: VM, mut th: Th) -> OffHeapDiskFPSet_Iterator_WRAP needs { Os } fails { Ex } {
+    return OffHeapDiskFPSet_Iterator_WRAP.cast(Enum.valueOf(classOf(C_OffHeapDiskFPSet_Iterator_WRAP), name, vm, mut th)?.r, vm)?
+}
+
+pub fn OffHeapDiskFPSet_Iterator_WRAP.init(this: OffHeapDiskFPSet_Iterator_WRAP, v__enum_name: Str, v__enum_ordinal: i32, vm: VM) {
+    Enum.init(Enum { r: this.r }, v__enum_name, v__enum_ordinal, vm)
+    return ()
+}
+pub fn OffHeapDiskFPSet_Iterator_WRAP.new(a0: Str, a1: i32, vm: VM, mut th: Th) -> OffHeapDiskFPSet_Iterator_WRAP needs { Os } fails { Ex } {
+    let this = OffHeapDiskFPSet_Iterator_WRAP { r: alloc(C_OffHeapDiskFPSet_Iterator_WRAP, 3, vm, mut th)? }
+    this.init(a0, a1, vm)
+    return this
+}
+
+// Static initializers
+pub fn OffHeapDiskFPSet_Iterator_WRAP.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    OffHeapDiskFPSet_Iterator_WRAP.ALLOWED_set(OffHeapDiskFPSet_Iterator_WRAP.new(S_ALLOWED, 0, vm, mut th)?, vm)
+    OffHeapDiskFPSet_Iterator_WRAP.FORBIDDEN_set(OffHeapDiskFPSet_Iterator_WRAP.new(S_FORBIDDEN, 1, vm, mut th)?, vm)
+    OffHeapDiskFPSet_Iterator_WRAP._VALUES_set(OffHeapDiskFPSet_Iterator_WRAP._values(vm, mut th)?, vm)
+    return ()
+}
+@inline(always) pub fn OffHeapDiskFPSet_Iterator_WRAP.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(1744) { return vm }; OffHeapDiskFPSet_Iterator_WRAP.start(vm, mut th)?; vm }
+@cold pub fn OffHeapDiskFPSet_Iterator_WRAP.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(1744, C_OffHeapDiskFPSet_Iterator_WRAP, vm, mut th)? { return () }
+    try {
+        OffHeapDiskFPSet_Iterator_WRAP.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(1744, C_OffHeapDiskFPSet_Iterator_WRAP, e, vm, mut th) } }
+    initEnd(1744, vm)
+}
+
+// class tlc2.tool.fp.OffHeapDiskFPSet$OffHeapRuntimeException extends java.lang.RuntimeException
+@derive(Copy, Eq) pub struct OffHeapDiskFPSet_OffHeapRuntimeException { pub r: u32 }
+pub const OffHeapDiskFPSet_OffHeapRuntimeException.null: OffHeapDiskFPSet_OffHeapRuntimeException = OffHeapDiskFPSet_OffHeapRuntimeException { r: 0 }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapRuntimeException.nn(this: OffHeapDiskFPSet_OffHeapRuntimeException) -> OffHeapDiskFPSet_OffHeapRuntimeException fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapRuntimeException.keep(this: OffHeapDiskFPSet_OffHeapRuntimeException, at: u32, vm: VM) -> OffHeapDiskFPSet_OffHeapRuntimeException { vm.st(at, this.r); this }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapRuntimeException.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OffHeapDiskFPSet_OffHeapRuntimeException }
+@inline(always) pub fn OffHeapDiskFPSet_OffHeapRuntimeException.cast(o: u32, vm: VM) -> OffHeapDiskFPSet_OffHeapRuntimeException fails { Ex } { if o != 0 && !OffHeapDiskFPSet_OffHeapRuntimeException.is(o, vm) { fail badCast(o, C_OffHeapDiskFPSet_OffHeapRuntimeException, vm) }; OffHeapDiskFPSet_OffHeapRuntimeException { r: o } }
+
+pub fn OffHeapDiskFPSet_OffHeapRuntimeException.init(this: OffHeapDiskFPSet_OffHeapRuntimeException, ie: Exception, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    RuntimeException.init_Throwable(RuntimeException { r: this.r }, Throwable { r: ie.r }, vm, mut th)?
+    th.sp = sf; return ()
+}
+pub fn OffHeapDiskFPSet_OffHeapRuntimeException.new(a0: Exception, vm: VM, mut th: Th) -> OffHeapDiskFPSet_OffHeapRuntimeException needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = OffHeapDiskFPSet_OffHeapRuntimeException { r: alloc(C_OffHeapDiskFPSet_OffHeapRuntimeException, 5, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}

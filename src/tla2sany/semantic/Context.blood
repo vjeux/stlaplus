@@ -1,0 +1,637 @@
+namespace stla
+
+// Translated from tla2sany/semantic/Context.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Tue 15 May 2007 at  9:35:56 PST by lamport
+// 2 Mar 2007: enum <- Enum                                                 *
+// A context contains def/declNodes only.
+// Implements a simple context for symbol decls and defs. Also
+// supports the initial (or global) context of built-in operators.
+// The pair construct is used to maintain a linked list of
+// definitions.  This in turn will allow the extraction of a full
+// context from anywhere in the tree, from the englobing definition.
+// Merging: different forms of merging should be offered, depending
+// what is being merged.  We always start with a clone of the
+// initialContext.  Afterwards, we can Extend or Instantiate.  In one
+// case, we import defs and decls; in the other, only defs; but we
+// need to keep track of substitutions.
+// A Context is an assignment of meanings to module names and to
+// symbol names, where a meaning is a SemNode.  At the moment, there
+// seems to be no need to provide methods to manipulate or do anything
+// with contexts except pass them to the Front End.
+// class tla2sany.semantic.Context implements tla2sany.explorer.ExploreNode
+@derive(Copy, Eq) pub struct Context_semantic { pub r: u32 }
+pub const Context_semantic.null: Context_semantic = Context_semantic { r: 0 }
+@inline(always) pub fn Context_semantic.nn(this: Context_semantic) -> Context_semantic fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn Context_semantic.keep(this: Context_semantic, at: u32, vm: VM) -> Context_semantic { vm.st(at, this.r); this }
+@inline(always) pub fn Context_semantic.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Context_semantic }
+@inline(always) pub fn Context_semantic.cast(o: u32, vm: VM) -> Context_semantic fails { Ex } { if o != 0 && !Context_semantic.is(o, vm) { fail badCast(o, C_Context_semantic, vm) }; Context_semantic { r: o } }
+@inline(always) pub fn Context_semantic.initialContext_(vm: VM) -> Context_semantic { Context_semantic { r: vm.getL(1214, 0) } }
+@inline(always) pub fn Context_semantic.initialContext_set(v: Context_semantic, vm: VM) { vm.putL(1214, 0, v.r) }
+@inline(always) pub fn Context_semantic.exMT_(this: Context_semantic, vm: VM) -> ExternalModuleTable { ExternalModuleTable { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn Context_semantic.exMT_set(this: Context_semantic, v: ExternalModuleTable, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn Context_semantic.table_(this: Context_semantic, vm: VM) -> Hashtable { Hashtable { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn Context_semantic.table_set(this: Context_semantic, v: Hashtable, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn Context_semantic.lastPair_(this: Context_semantic, vm: VM) -> Context_Pair { Context_Pair { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn Context_semantic.lastPair_set(this: Context_semantic, v: Context_Pair, vm: VM) { vm.putL(this.r, 3, v.r) }
+
+// Note: Does not set lastPair
+// Note: Does set lastPair
+// For a Pair node pr, let List(pr) be the sequence of
+// Pair nodes of length n defined by
+//
+//   List(pr)[1] = pr
+//   List(pr)[n].link = null
+//   \A i \in 1..(n-1) : List(pr)[i+1] = List(pr)[i].link
+//
+// Then reversePairList() is a Pair node such that
+// List(reversePairList()) has the same length n as
+// List(this), and whose elements are new Pair nodes such
+// that
+//
+//   \A i \in 1..n : List(reversePairList())[i].info =
+//                      List(this)[n-i+1].info
+// public Element export(Document doc) {
+//      Element ret = doc.createElement("context");
+//      while (hasMoreElements()) {
+//        SymbolNode sn = nextElement();
+//        Element en = doc.createElement("entry");
+//        Element nm = doc.createElement("uniquename");
+//        nm.appendChild(doc.createTextNode(sn.getName().toString()));
+//        en.appendChild(nm);
+//        en.appendChild(sn.exportDefinition(doc));
+//        ret.appendChild(en);
+//      }
+//      return ret;
+//    }
+// the one, static unique Context with builtin operators
+// null ModuleTable arg because this is shared by all modules
+// The external ModuleTable that this context's SymbolTable
+// belongs to is null for global context shared by all modules.
+// Mapping from symbol name to Pair's that include SymbolNode's
+// Pair added last to the this.table
+/// exMT is the ExternalModuleTable containing the module whose
+/// SymbolTable this Context is part of (or null).
+pub fn Context_semantic.init(this: Context_semantic, mt: ExternalModuleTable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    this.table_set(Hashtable.new(vm, mut th)?, vm)
+    this.exMT_set(mt, vm)
+    this.lastPair_set(Context_Pair.null, vm)
+    th.sp = sf; return ()
+}
+pub fn Context_semantic.new(a0: ExternalModuleTable, vm: VM, mut th: Th) -> Context_semantic needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = Context_semantic { r: alloc(C_Context_semantic, 4, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// Reinitialize the initialContext module so that a new spec file
+// can be parsed; must be called at the beginning of each root file
+// of a spec.
+pub fn Context_semantic.reInit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    Context_semantic.initialContext_set(Context_semantic.new(ExternalModuleTable.null, vm, mut th)?, vm)
+    // null because outside of any module
+    Context_semantic.initialize(vm, mut th)?
+    th.sp = sf; return ()
+}
+
+/// This method returns a copy of the context that contains
+/// declarations only of the built-in operators of TLA+.  This
+/// context assigns no meanings to module names.
+pub fn Context_semantic.getGlobalContext(vm: VM) -> Context_semantic {
+    return Context_semantic.initialContext_(vm)
+}
+
+pub fn Context_semantic.isBuiltIn(exploreNode: ExploreNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let pairs: Collection = Hashtable.values_v(Context_semantic.initialContext_(vm).nn()?.table_(vm).keep(sf, vm), vm, mut th)?
+    {
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: pairs.r }.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+        while Iterator.hasNext_v(i_, vm, mut th)? {
+            let p: Context_Pair = Context_Pair.cast(Iterator.next_v(i_, vm, mut th)?.r, vm)?
+            {
+                if exploreNode.r == p.nn()?.info_(vm).r {
+                    return leave(true, sf, mut th)
+                }
+            }
+        }
+    }
+    return leave(false, sf, mut th)
+}
+
+/// Adds a symbol to the initial context.
+///
+/// @param name The name of the operator.
+/// @param sn Various operator properties.
+/// @throws RuntimeException if symbol has already been defined, but since
+///         this is only ever called from static initialization code that
+///         should never happen.
+pub fn Context_semantic.addGlobalSymbol(name: UniqueString, sn: SymbolNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    if (Context_semantic.occurSymbol(Context_semantic.initialContext_(vm).keep(sf, vm).nn()?, Object { r: name.r }, vm, mut th)?) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Str(cat4(S_Error_building_initial_context_Multipl, Str.valueOf_Object(Object { r: name.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_at__b7aa, Str.valueOf_Object(Object { r: sn.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+    } else {
+        Context_semantic.addSymbolToContext(Context_semantic.initialContext_(vm).keep(sf + 1, vm).nn()?, Object { r: name.r }, sn, vm, mut th)?
+        th.sp = sf; return ()
+    }
+}
+
+/// Returns symbol node associated with "name" in this Context, if
+/// one exists; else returns null
+pub fn Context_semantic.getSymbol(this: Context_semantic, name: Object, vm: VM, mut th: Th) -> SymbolNode needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let r: Context_Pair = Context_Pair.cast(Hashtable.get_v(this.table_(vm), name, vm, mut th)?.r, vm)?
+    if r.r != 0 {
+        return leave(r.nn()?.info_(vm), sf, mut th)
+    }
+    return leave(SymbolNode.null, sf, mut th)
+}
+
+/// Adds a (UniqueString, SymbolNode) pair to this context; no-op if
+/// already present
+/// @param name the UniqueString representing the string, see {@link UniqueString#uniqueStringOf(String)}
+/// @param s the symbol node to be put in
+pub fn Context_semantic.addSymbolToContext(this: Context_semantic, name: Object, s: SymbolNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let _ = Hashtable.put_v(this.table_(vm), name, Object { r: Context_Pair.new_Context_semantic_SymbolNode(this, s, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?
+    // Links to & updates lastPair
+    th.sp = sf; return ()
+}
+
+/// Tests whether a name is present in this context
+/// @param name the UniqueString representing the string, see {@link UniqueString#uniqueStringOf(String)}
+/// @return true iff the UniqueString provided occurs as a key in the symbol table
+pub fn Context_semantic.occurSymbol(this: Context_semantic, name: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Hashtable.containsKey_v(this.table_(vm), name, vm, mut th)?, sf, mut th)
+}
+
+/// Returns Enumeration of the elements of the Hashtable "Table",
+/// which are pair of the form (Pair link, SymbolNode sn)
+pub fn Context_semantic.content(this: Context_semantic, vm: VM, mut th: Th) -> Enumeration needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Hashtable.elements_v(this.table_(vm), vm, mut th)?, sf, mut th)
+}
+
+/// Returns a new ContextSymbolEnumeration object, which enumerates
+/// the SymbolNodes of THIS context
+pub fn Context_semantic.getContextSymbolEnumeration(this: Context_semantic, vm: VM, mut th: Th) -> Context_ContextSymbolEnumeration needs { Os } fails { Ex } {
+    return Context_ContextSymbolEnumeration.new(this, vm, mut th)?
+}
+
+/// Returns a Vector of those SymbolNodes in this Context that are
+/// instances of class "template" (or one of its subclasses)
+pub fn Context_semantic.getByClass(this: Context_semantic, template: Class, vm: VM, mut th: Th) -> Vector_utilities needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let result: Vector_utilities = ({ let _ = ArrayList.on(vm, mut th)?; Vector_utilities.new(vm, mut th)? }).keep(sf, vm)
+    let list: Enumeration = Hashtable.elements_v(this.table_(vm), vm, mut th)?.keep(sf + 1, vm)
+    while Enumeration.hasMoreElements_v(list, vm, mut th)? {
+        let elt: Context_Pair = Context_Pair.cast(Enumeration.nextElement_v(list, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+        if ({ let t1: Class = template; let t2: Object = Object { r: elt.nn()?.info_(vm).r }; Class.isInstance(t1.nn()?, t2, vm, mut th)? }) {
+            { let t5: Vector_utilities = result; let t6: Object = ({ let t3: Class = template; let t4: Object = Object { r: elt.nn()?.info_(vm).r }; Class.cast_(t3.nn()?, t4, vm, mut th)? }).keep(sf + 3, vm); Vector_utilities.addElement(t5.nn()?, t6, vm, mut th)? }
+        }
+    }
+    return leave(result, sf, mut th)
+}
+
+/// Returns a Vector of those SymbolNodes in this Context that are
+/// instances of class OpDefNode and that are NOT of kind BuiltInKind
+/// or ModuleInstanceKind
+pub fn Context_semantic.getOpDefs(this: Context_semantic, vm: VM, mut th: Th) -> Vector_utilities needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    // SZ Apr 21, 2009: not used instance
+    // Class template = OpDefNode.class;
+    let nextPair: Context_Pair = this.lastPair_(vm).keep(sf, vm)
+    let result: Vector_utilities = ({ let _ = ArrayList.on(vm, mut th)?; Vector_utilities.new(vm, mut th)? }).keep(sf + 1, vm)
+    while nextPair.r != 0 {
+        if ((OpDefNode.is(nextPair.nn()?.info_(vm).r, vm) && (SemanticNode.getKind(SemanticNode { r: OpDefNode.cast(nextPair.nn()?.info_(vm).r, vm)?.r }.nn()?, vm) != ASTConstants.ModuleInstanceKind)) && (SemanticNode.getKind(SemanticNode { r: OpDefNode.cast(nextPair.nn()?.info_(vm).r, vm)?.r }.nn()?, vm) != ASTConstants.BuiltInKind)) {
+            // true for superclasses too.
+            { let t1: Vector_utilities = result; let t2: Object = Object { r: OpDefNode.cast(nextPair.nn()?.info_(vm).r, vm)?.r }; Vector_utilities.addElement(t1.nn()?, t2, vm, mut th)? }
+        }
+        nextPair = nextPair.nn()?.link_(vm).keep(sf, vm)
+    }
+    return leave(result, sf, mut th)
+}
+
+/// Returns a Vector of those SymbolNodes in this Context that are         *
+/// instances of class ThmOrAssumpDefNode or ModuleInstanceKind            *
+/// Code copied from getOpDefs().                                          *
+pub fn Context_semantic.getThmOrAssDefs(this: Context_semantic, vm: VM, mut th: Th) -> Vector_utilities needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    // SZ Apr 21, 2009: not used instance
+    // Class template = ThmOrAssumpDefNode.class;
+    let nextPair: Context_Pair = this.lastPair_(vm).keep(sf, vm)
+    let result: Vector_utilities = ({ let _ = ArrayList.on(vm, mut th)?; Vector_utilities.new(vm, mut th)? }).keep(sf + 1, vm)
+    while nextPair.r != 0 {
+        if ThmOrAssumpDefNode.is(nextPair.nn()?.info_(vm).r, vm) {
+            { let t1: Vector_utilities = result; let t2: Object = Object { r: ThmOrAssumpDefNode.cast(nextPair.nn()?.info_(vm).r, vm)?.r }; Vector_utilities.addElement(t1.nn()?, t2, vm, mut th)? }
+        }
+        nextPair = nextPair.nn()?.link_(vm).keep(sf, vm)
+    }
+    return leave(result, sf, mut th)
+}
+
+/// Returns vector of OpDeclNodes that represent CONSTANT declarations
+pub fn Context_semantic.getConstantDecls(this: Context_semantic, vm: VM, mut th: Th) -> Vector_utilities needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let templateClass: Class = classOf(C_OpDeclNode).keep(sf, vm)
+    let list: Enumeration = Hashtable.elements_v(this.table_(vm), vm, mut th)?.keep(sf + 1, vm)
+    let result: Vector_utilities = ({ let _ = ArrayList.on(vm, mut th)?; Vector_utilities.new(vm, mut th)? }).keep(sf + 2, vm)
+    while Enumeration.hasMoreElements_v(list, vm, mut th)? {
+        let elt: Context_Pair = Context_Pair.cast(Enumeration.nextElement_v(list, vm, mut th)?.r, vm)?.keep(sf + 3, vm)
+        if (({ let t1: Class = templateClass; let t2: Object = Object { r: elt.nn()?.info_(vm).r }; Class.isInstance(t1.nn()?, t2, vm, mut th)? }) && (SemanticNode.getKind(SemanticNode { r: OpDeclNode.cast(elt.nn()?.info_(vm).r, vm)?.r }.nn()?, vm) == ASTConstants.ConstantDeclKind)) {
+            // true for superclasses too.
+            { let t3: Vector_utilities = result; let t4: Object = Object { r: OpDeclNode.cast(elt.nn()?.info_(vm).r, vm)?.r }; Vector_utilities.addElement(t3.nn()?, t4, vm, mut th)? }
+        }
+    }
+    return leave(result, sf, mut th)
+}
+
+// Returns vector of OpDeclNodes that represent VARIABLE declarations
+pub fn Context_semantic.getVariableDecls(this: Context_semantic, vm: VM, mut th: Th) -> Vector_utilities needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let templateClass: Class = classOf(C_OpDeclNode).keep(sf, vm)
+    let list: Enumeration = Hashtable.elements_v(this.table_(vm), vm, mut th)?.keep(sf + 1, vm)
+    let result: Vector_utilities = ({ let _ = ArrayList.on(vm, mut th)?; Vector_utilities.new(vm, mut th)? }).keep(sf + 2, vm)
+    while Enumeration.hasMoreElements_v(list, vm, mut th)? {
+        let elt: Context_Pair = Context_Pair.cast(Enumeration.nextElement_v(list, vm, mut th)?.r, vm)?.keep(sf + 3, vm)
+        if (({ let t1: Class = templateClass; let t2: Object = Object { r: elt.nn()?.info_(vm).r }; Class.isInstance(t1.nn()?, t2, vm, mut th)? }) && (SemanticNode.getKind(SemanticNode { r: OpDeclNode.cast(elt.nn()?.info_(vm).r, vm)?.r }.nn()?, vm) == ASTConstants.VariableDeclKind)) {
+            // true for superclasses too.
+            { let t3: Vector_utilities = result; let t4: Object = Object { r: OpDeclNode.cast(elt.nn()?.info_(vm).r, vm)?.r }; Vector_utilities.addElement(t3.nn()?, t4, vm, mut th)? }
+        }
+    }
+    return leave(result, sf, mut th)
+}
+
+/// Returns a Vector {@link ModuleNode} instances in this context.
+pub fn Context_semantic.getModDefs(this: Context_semantic, vm: VM, mut th: Th) -> Vector_utilities needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let template: Class = classOf(C_ModuleNode).keep(sf, vm)
+    let list: Enumeration = Hashtable.elements_v(this.table_(vm), vm, mut th)?.keep(sf + 1, vm)
+    let result: Vector_utilities = ({ let _ = ArrayList.on(vm, mut th)?; Vector_utilities.new(vm, mut th)? }).keep(sf + 2, vm)
+    while Enumeration.hasMoreElements_v(list, vm, mut th)? {
+        let elt: Context_Pair = Context_Pair.cast(Enumeration.nextElement_v(list, vm, mut th)?.r, vm)?.keep(sf + 3, vm)
+        if ({ let t1: Class = template; let t2: Object = Object { r: elt.nn()?.info_(vm).r }; Class.isInstance(t1.nn()?, t2, vm, mut th)? }) {
+            // true for superclasses too.
+            { let t3: Vector_utilities = result; let t4: Object = Object { r: ModuleNode.cast(elt.nn()?.info_(vm).r, vm)?.r }; Vector_utilities.addElement(t3.nn()?, t4, vm, mut th)? }
+        }
+    }
+    return leave(result, sf, mut th)
+}
+
+// The following is a revised version of mergeExendContext that
+// fixes an apparent bug in the original in which elements of
+// Context ct are added to this context in the inverse order.
+// Corrected version written by LL on 12 Mar 2013
+/// Restricted Context merge.  Invoked once in Generator class.
+/// Merges Context "ct" into THIS Context, except for local symbols
+/// in "ct" Two symbols clash if they have the same name AND a different
+/// class; that is an error.  If they have the same name and class, they
+/// are considered to be two inheritances of the same (or at least
+/// compatible) declarations, and there is only a warning.  Returns
+/// true if there is no error or there are only warnings; returns
+/// false if there is an error.
+///
+/// The original implementation added the elements of Context ct to
+/// this context in the inverse order as they appear in ct.  It was
+/// changed on 12 Mar 2013 by LL to add them in the same order.
+///
+/// Note that the return value is never used in our code base. (2020.03.06)
+pub fn Context_semantic.mergeExtendContext(this: Context_semantic, ct: Context_semantic, errors: Errors, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(13, vm)?
+    if ct.nn()?.lastPair_(vm).r == 0 {
+        // If the context represents an inner module that defines no EXTENDS, ct.lastPair will be null
+        return leave(true, sf, mut th)
+    }
+    let erc: bool = true
+    // check locality, and multiplicity
+    // the .reversePairList was added to the following statement
+    // by LL on 12 Mar 2013
+    let p: Context_Pair = Context_Pair.reversePairList(ct.nn()?.lastPair_(vm).keep(sf, vm).nn()?, vm, mut th)?.keep(sf, vm)
+    while p.r != 0 {
+        // Walk back along the list of pairs added to Context "ct"
+        let sn: SymbolNode = p.nn()?.info_(vm).keep(sf + 1, vm)
+        // Ignore local symbols in Context "ct"
+        if !SymbolNode.isLocal_v(sn, vm)? {
+            let sName: Object = Object.null
+            if ModuleNode.is(sn.r, vm) {
+                sName = Object { r: SymbolTable_ModuleName.new(SymbolNode.getName(sn.nn()?, vm).keep(sf + 3, vm), vm, mut th)?.r }.keep(sf + 2, vm)
+            } else {
+                sName = Object { r: SymbolNode.getName(sn.nn()?, vm).r }.keep(sf + 2, vm)
+            }
+            if !Hashtable.containsKey_v(this.table_(vm), sName, vm, mut th)? {
+                // If this context DOES NOT contain this name, add it:
+                let _ = Hashtable.put_v(this.table_(vm), sName, Object { r: Context_Pair.new_Context_semantic_SymbolNode(this, sn, vm, mut th)?.r }.keep(sf + 3, vm), vm, mut th)?
+            } else {
+                // If this Context DOES contain this name
+                let symbol: SymbolNode = Context_Pair.cast(Hashtable.get_v(this.table_(vm), sName, vm, mut th)?.r, vm)?.nn()?.info_(vm).keep(sf + 3, vm)
+                if symbol.r != sn.r {
+                    // if the two SymbolNodes with the same name are distinct nodes,
+                    // We issue a warning or do nothing if they are instances of the same Java
+                    // class--i.e. FormalParamNode, OpDeclNode, OpDefNode, or ModuleNode--doing
+                    // nothing if they are both definitions coming from the same module.
+                    // otherwise, it is considered to be an error.
+                    // Option of doing nothing if from same module added by LL on 31 Oct 2012 to
+                    // fix problem caused by the same module being both EXTENDed and imported with
+                    // a LOCAL INSTANCE. Previously, it always added the warning.
+                    if (Object.getClass(Object { r: symbol.r }.nn()?, vm, mut th)?.keep(sf + 4, vm).r == Object.getClass(Object { r: sn.r }.nn()?, vm, mut th)?.r) {
+                        if !SymbolNode.sameOriginallyDefinedInModule(symbol.nn()?, sn, vm, mut th)? {
+                            let _ = { let t1: Errors = errors; let t2: ErrorCode = ErrorCode.EXTENDED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY_(ErrorCode.on(vm, mut th)?); let t3: Location = SyntaxTreeNode.getLocation(SyntaxTreeNode { r: SemanticNode.getTreeNode(SemanticNode { r: sn.r }.nn()?, vm).r }.keep(sf + 5, vm).nn()?, vm, mut th)?.keep(sf + 12, vm); let t4: Arr = Arr.from([Object { r: Context_semantic.kindOfNode(symbol, vm).r }.keep(sf + 10, vm).r, Object { r: Object.toString_v(sName, vm, mut th)?.r }.keep(sf + 9, vm).r, Object { r: Context_semantic.kindOfNode(symbol, vm).r }.keep(sf + 8, vm).r, Object { r: SyntaxTreeNode.getLocation(SyntaxTreeNode { r: SemanticNode.getTreeNode(SemanticNode { r: symbol.r }.nn()?, vm).r }.keep(sf + 6, vm).nn()?, vm, mut th)?.r }.keep(sf + 7, vm).r], C_Object, vm, mut th)?.keep(sf + 11, vm); Errors.addMessage(t1.nn()?, t2, t3, S_Warning_the_s_of_s_conflicts_with_its_s, t4, vm, mut th)? }
+                        }
+                    } else {
+                        let _ = { let t5: Errors = errors; let t6: ErrorCode = ErrorCode.EXTENDED_MODULES_SYMBOL_UNIFICATION_CONFLICT_(ErrorCode.on(vm, mut th)?); let t7: Location = SyntaxTreeNode.getLocation(SyntaxTreeNode { r: SemanticNode.getTreeNode(SemanticNode { r: sn.r }.nn()?, vm).r }.keep(sf + 5, vm).nn()?, vm, mut th)?.keep(sf + 12, vm); let t8: Arr = Arr.from([Object { r: Context_semantic.kindOfNode(sn, vm).r }.keep(sf + 10, vm).r, Object { r: Object.toString_v(sName, vm, mut th)?.r }.keep(sf + 9, vm).r, Object { r: Context_semantic.kindOfNode(symbol, vm).r }.keep(sf + 8, vm).r, Object { r: SyntaxTreeNode.getLocation(SyntaxTreeNode { r: SemanticNode.getTreeNode(SemanticNode { r: symbol.r }.nn()?, vm).r }.keep(sf + 6, vm).nn()?, vm, mut th)?.r }.keep(sf + 7, vm).r], C_Object, vm, mut th)?.keep(sf + 11, vm); Errors.addMessage(t5.nn()?, t6, t7, S_The_s_of_s_conflicts_with_its_s_at_s, t8, vm, mut th)? }
+                        //                               "Incompatible multiple definitions of symbol '" +
+                        //                               sName.toString() +
+                        //                               "'; \nthe conflicting declaration is at " +
+                        //                               symbol.getTreeNode().getLocation()+ ".");
+                        erc = false
+                    }
+                    // end else
+                }
+                // end if
+            }
+            // end else
+        }
+        p = p.nn()?.link_(vm).keep(sf, vm)
+    }
+    return leave(erc, sf, mut th)
+}
+
+pub fn Context_semantic.kindOfNode(symbol: SymbolNode, vm: VM) -> Str {
+    if OpDefNode.is(symbol.r, vm) {
+        return S_definition__bae7
+    }
+    if FormalParamNode.is(symbol.r, vm) {
+        return S_definition__bae7
+    }
+    return S_declaration
+}
+
+/// Returns a duplicate of this Context.  Called once from
+/// SymbolTable class.  The tricky part is duplicating the
+/// linked-list of Pairs starting from this.lastpair.
+pub fn Context_semantic.duplicate(this: Context_semantic, exMT: ExternalModuleTable, vm: VM, mut th: Th) -> Context_semantic needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    // Added argument exMT (DRJ)
+    let dup: Context_semantic = Context_semantic.new(exMT, vm, mut th)?.keep(sf, vm)
+    let p: Context_Pair = this.lastPair_(vm).keep(sf + 1, vm)
+    let current: Context_Pair = Context_Pair.null.keep(sf + 2, vm)
+    let firstTime: bool = true
+    while p.r != 0 {
+        if firstTime {
+            current = Context_Pair.new_Context_semantic_Context_Pair_SymbolNode(this, Context_Pair.null, p.nn()?.info_(vm), vm, mut th)?.keep(sf + 2, vm)
+            // Does NOT link to or update this.lastPair
+            dup.nn()?.lastPair_set(current, vm)
+            firstTime = false
+        } else {
+            let t1: Context_Pair = current; let t2: Context_Pair = Context_Pair.new_Context_semantic_Context_Pair_SymbolNode(this, Context_Pair.null, p.nn()?.info_(vm), vm, mut th)?; t1.nn()?.link_set(t2, vm)
+            // Note: causes sharing of reference in link.info
+            current = current.nn()?.link_(vm).keep(sf + 2, vm)
+        }
+        let _ = Hashtable.put_v(dup.nn()?.table_(vm), Object { r: SymbolNode.getName(current.nn()?.info_(vm).nn()?, vm).r }.keep(sf + 3, vm), Object { r: current.r }, vm, mut th)?
+        p = p.nn()?.link_(vm).keep(sf + 1, vm)
+    }
+    return leave(dup, sf, mut th)
+}
+
+/// toString, levelDataToString, and walkGraph methods to implement
+/// ExploreNode interface
+pub fn Context_semantic.levelDataToString(this: Context_semantic) -> Str {
+    return S_Dummy_level_string
+}
+
+pub fn Context_semantic.toString(this: Context_semantic, depth: i32, errors: Errors) -> Str {
+    return S_Please_use_Context_getContextEntryStri
+}
+
+// Returns a vector of strings
+/// When trying to use SANY's -d (debug) option, this method throws a      *
+/// NullPointerException if the spec has an inner module.  See the         *
+/// comment in the walkGraph method of this file for a bit more            *
+/// information.
+@overflow(wrap)
+pub fn Context_semantic.getContextEntryStringVector(this: Context_semantic, depth: i32, b: bool, errors: Errors, vm: VM, mut th: Th) -> Vector_utilities needs { Os } fails { Ex } {
+    let sf = th.enter(11, vm)?
+    let ctxtEntries: Vector_utilities = ({ let _ = ArrayList.on(vm, mut th)?; Vector_utilities.new_int(100, vm, mut th)? }).keep(sf, vm)
+    let naturalsContext: Context_semantic = ({ let t1: UniqueString = UniqueString.uniqueStringOf(S_Naturals, UniqueString.on(vm, mut th)?, mut th)?.keep(sf + 1, vm); ExternalModuleTable.getContext(this.exMT_(vm).nn()?, t1, vm, mut th)? }).keep(sf + 1, vm)
+    if depth <= 0 {
+        return leave(ctxtEntries, sf, mut th)
+    }
+    let p: Context_Pair = this.lastPair_(vm).keep(sf + 2, vm)
+    while p.r != 0 {
+        let key: UniqueString = SymbolNode.getName(p.nn()?.info_(vm).nn()?, vm).keep(sf + 3, vm)
+        // If b is false, don't bother printing the initialContext--too long--
+        // and, don't bother printing elements of the Naturals module either
+        if (b || (!Hashtable.containsKey_v(Context_semantic.initialContext_(vm).nn()?.table_(vm).keep(sf + 4, vm), Object { r: key.r }, vm, mut th)? && ((naturalsContext.r == 0) || !Hashtable.containsKey_v(naturalsContext.nn()?.table_(vm), Object { r: key.r }, vm, mut th)?))) {
+            let symbNode: SymbolNode = Context_Pair.cast(Hashtable.get_v(this.table_(vm), Object { r: key.r }, vm, mut th)?.r, vm)?.nn()?.info_(vm).keep(sf + 5, vm)
+            { let t2: Vector_utilities = ctxtEntries; let t3: Object = Object { r: cat6(S_Context_Entry, UniqueString.toString(key.nn()?, vm).keep(sf + 9, vm), S__dde6, Str.toString(Str.valueOf_int(SemanticNode { r: symbNode.r }.nn()?.myUID_(vm), Str.on(vm, mut th)?, mut th)?.nn()?).keep(sf + 8, vm), S__c6ef, Strings_utilities.indentSB(2, SemanticNode.toString_int_Errors_v(SemanticNode { r: symbNode.r }, depth - 1, errors, vm, mut th)?.keep(sf + 6, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 7, vm), vm, mut th)?.r }.keep(sf + 10, vm); Vector_utilities.addElement(t2.nn()?, t3, vm, mut th)? }
+        }
+        p = p.nn()?.link_(vm).keep(sf + 2, vm)
+    }
+    // Reverse the order of elements in the vector so they print properly
+    let obj: Str = Str.null
+    let n: i32 = ArrayList.size(ArrayList { r: ctxtEntries.r }.nn()?, vm)
+    {
+        let i: i32 = 0
+        while i < (n / 2) {
+            obj = Str.cast(Vector_utilities.elementAt(ctxtEntries.nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 3, vm)
+            { let t4: Vector_utilities = ctxtEntries; let t5: Object = Object { r: Str.cast(Vector_utilities.elementAt(ctxtEntries.nn()?, (n - 1) - i, vm, mut th)?.r, vm)?.r }.keep(sf + 4, vm); let t6: i32 = i; Vector_utilities.setElementAt(t4.nn()?, t5, t6, vm, mut th)? }
+            Vector_utilities.setElementAt(ctxtEntries.nn()?, Object { r: obj.r }, (n - 1) - i, vm, mut th)?
+            i = i + 1
+        }
+    }
+    return leave(ctxtEntries, sf, mut th)
+}
+
+pub fn Context_semantic.walkGraph(this: Context_semantic, semNodesTable: Hashtable, visitor: ExplorerVisitor, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    ExplorerVisitor.preVisit_v(visitor, ExploreNode { r: this.r }, vm, mut th)?
+    let key: UniqueString = UniqueString.null
+    let e: Enumeration = Hashtable.keys_v(this.table_(vm), vm, mut th)?.keep(sf + 1, vm)
+    while Enumeration.hasMoreElements_v(e, vm, mut th)? {
+        // Bug fix attempted by LL on 19 Apr 2007.                            *
+        //                                                                    *
+        // The original code expected Enum.nextElement() to be a              *
+        // UniqueString.  However, it can also be a SymbolTable.ModuleName    *
+        // for an inner module.  I attempted to fix that by just getting key  *
+        // from the right place in the object.  However, that caused a        *
+        // NullPointerException because table.get(key) equaled null.  So, I   *
+        // just had the code print a warning and ignore the entry for the     *
+        // inner module.  However, this caused a NullPointerException in      *
+        // getContextEntryStringVector later on.  I decided to stop wasting   *
+        // time on this.                                                      *
+        let next: Object = Enumeration.nextElement_v(e, vm, mut th)?.keep(sf + 2, vm)
+        if SymbolTable_ModuleName.is(next.r, vm) {
+            key = SymbolTable_ModuleName.cast(next.r, vm)?.nn()?.name_(vm).keep(sf, vm)
+            PrintStream.println_Str_v(System.out_(System.on(vm, mut th)?).keep(sf + 5, vm), cat2(S_Bug_in_debugging_caused_by_inner_modul, UniqueString.toString(key.nn()?, vm).keep(sf + 3, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)?
+            PrintStream.println_Str_v(System.out_(System.on(vm, mut th)?).keep(sf + 3, vm), S_SANY_will_throw_a_null_pointer_excepti, vm, mut th)?
+        } else {
+            key = UniqueString.cast(next.r, vm)?.keep(sf, vm)
+            SemanticNode.walkGraph_v(SemanticNode { r: Context_Pair.cast(Hashtable.get_v(this.table_(vm), Object { r: key.r }, vm, mut th)?.r, vm)?.nn()?.info_(vm).r }.keep(sf + 3, vm), semNodesTable, visitor, vm, mut th)?
+        }
+        ExplorerVisitor.postVisit_v(visitor, ExploreNode { r: this.r }, vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+
+// public Element export(Document doc) {
+//    return getContextSymbolEnumeration().export(doc);
+//  }
+/// Load all built-in operators into the initial context.
+@overflow(wrap)
+pub fn Context_semantic.initialize(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    {
+        let arr_: Arr = BuiltInOperators.Properties_(BuiltInOperators.on(vm, mut th)?).keep(sf, vm)
+        let len_: i32 = arr_.len(vm)?
+        let i_: i32 = 0
+        while i_ < len_ {
+            let op: BuiltInOperators_BuiltInOperator = BuiltInOperators_BuiltInOperator { r: arr_.at(i_, vm)? }.keep(sf + 1, vm)
+            {
+                Context_semantic.addGlobalSymbol(op.nn()?.Name_(vm), SymbolNode { r: ({ let _ = SemanticNode.on(vm, mut th)?; OpDefNode.new_BuiltInOperators_BuiltInOperator(op, vm, mut th)? }).r }.keep(sf + 2, vm), vm, mut th)?
+            }
+            i_ = i_ + 1
+        }
+    }
+    th.sp = sf; return ()
+}
+
+// Static initializers
+pub fn Context_semantic.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    Context_semantic.initialContext_set(Context_semantic.new(ExternalModuleTable.null, vm, mut th)?, vm)
+    {
+        Context_semantic.initialize(vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+@inline(always) pub fn Context_semantic.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(1213) { return vm }; Context_semantic.start(vm, mut th)?; vm }
+@cold pub fn Context_semantic.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(1213, C_Context_semantic, vm, mut th)? { return () }
+    try {
+        Context_semantic.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(1213, C_Context_semantic, e, vm, mut th) } }
+    initEnd(1213, vm)
+}
+
+// class tla2sany.semantic.Context$Pair
+@derive(Copy, Eq) pub struct Context_Pair { pub r: u32 }
+pub const Context_Pair.null: Context_Pair = Context_Pair { r: 0 }
+@inline(always) pub fn Context_Pair.nn(this: Context_Pair) -> Context_Pair fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn Context_Pair.keep(this: Context_Pair, at: u32, vm: VM) -> Context_Pair { vm.st(at, this.r); this }
+@inline(always) pub fn Context_Pair.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Context_Pair }
+@inline(always) pub fn Context_Pair.cast(o: u32, vm: VM) -> Context_Pair fails { Ex } { if o != 0 && !Context_Pair.is(o, vm) { fail badCast(o, C_Context_Pair, vm) }; Context_Pair { r: o } }
+@inline(always) pub fn Context_Pair.this_0_(this: Context_Pair, vm: VM) -> Context_semantic { Context_semantic { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn Context_Pair.this_0_set(this: Context_Pair, v: Context_semantic, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn Context_Pair.link_(this: Context_Pair, vm: VM) -> Context_Pair { Context_Pair { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn Context_Pair.link_set(this: Context_Pair, v: Context_Pair, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn Context_Pair.info_(this: Context_Pair, vm: VM) -> SymbolNode { SymbolNode { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn Context_Pair.info_set(this: Context_Pair, v: SymbolNode, vm: VM) { vm.putL(this.r, 3, v.r) }
+
+pub fn Context_Pair.init_Context_semantic_Context_Pair_SymbolNode(this: Context_Pair, this_0: Context_semantic, lnk: Context_Pair, inf: SymbolNode, vm: VM) {
+    this.this_0_set(this_0, vm)
+    this.link_set(lnk, vm)
+    this.info_set(inf, vm)
+    return ()
+}
+pub fn Context_Pair.new_Context_semantic_Context_Pair_SymbolNode(a0: Context_semantic, a1: Context_Pair, a2: SymbolNode, vm: VM, mut th: Th) -> Context_Pair needs { Os } fails { Ex } {
+    let this = Context_Pair { r: alloc(C_Context_Pair, 4, vm, mut th)? }
+    this.init_Context_semantic_Context_Pair_SymbolNode(a0, a1, a2, vm)
+    return this
+}
+
+pub fn Context_Pair.init_Context_semantic_SymbolNode(this: Context_Pair, this_0: Context_semantic, inf: SymbolNode, vm: VM) fails { Ex } {
+    this.this_0_set(this_0, vm)
+    this.link_set(this_0.nn()?.lastPair_(vm), vm)
+    this.info_set(inf, vm)
+    this_0.nn()?.lastPair_set(this, vm)
+    return ()
+}
+pub fn Context_Pair.new_Context_semantic_SymbolNode(a0: Context_semantic, a1: SymbolNode, vm: VM, mut th: Th) -> Context_Pair needs { Os } fails { Ex } {
+    let this = Context_Pair { r: alloc(C_Context_Pair, 4, vm, mut th)? }
+    this.init_Context_semantic_SymbolNode(a0, a1, vm)?
+    return this
+}
+
+pub fn Context_Pair.getSymbol(this: Context_Pair, vm: VM) -> SymbolNode {
+    return this.info_(vm)
+}
+
+pub fn Context_Pair.reversePairList(this: Context_Pair, vm: VM, mut th: Th) -> Context_Pair needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let curResult: Context_Pair = Context_Pair.new_Context_semantic_Context_Pair_SymbolNode(this.this_0_(vm), Context_Pair.null, this.info_(vm), vm, mut th)?.keep(sf, vm)
+    let nextOriginal: Context_Pair = this.link_(vm).keep(sf + 1, vm)
+    while nextOriginal.r != 0 {
+        curResult = Context_Pair.new_Context_semantic_Context_Pair_SymbolNode(this.this_0_(vm), curResult, nextOriginal.nn()?.info_(vm), vm, mut th)?.keep(sf, vm)
+        nextOriginal = nextOriginal.nn()?.link_(vm).keep(sf + 1, vm)
+    }
+    return leave(curResult, sf, mut th)
+}
+
+// class Pair
+// class tla2sany.semantic.Context$InitialSymbolEnumeration
+@derive(Copy, Eq) pub struct Context_InitialSymbolEnumeration { pub r: u32 }
+pub const Context_InitialSymbolEnumeration.null: Context_InitialSymbolEnumeration = Context_InitialSymbolEnumeration { r: 0 }
+@inline(always) pub fn Context_InitialSymbolEnumeration.nn(this: Context_InitialSymbolEnumeration) -> Context_InitialSymbolEnumeration fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn Context_InitialSymbolEnumeration.keep(this: Context_InitialSymbolEnumeration, at: u32, vm: VM) -> Context_InitialSymbolEnumeration { vm.st(at, this.r); this }
+@inline(always) pub fn Context_InitialSymbolEnumeration.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Context_InitialSymbolEnumeration }
+@inline(always) pub fn Context_InitialSymbolEnumeration.cast(o: u32, vm: VM) -> Context_InitialSymbolEnumeration fails { Ex } { if o != 0 && !Context_InitialSymbolEnumeration.is(o, vm) { fail badCast(o, C_Context_InitialSymbolEnumeration, vm) }; Context_InitialSymbolEnumeration { r: o } }
+@inline(always) pub fn Context_InitialSymbolEnumeration.e_(this: Context_InitialSymbolEnumeration, vm: VM) -> Enumeration { Enumeration { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn Context_InitialSymbolEnumeration.e_set(this: Context_InitialSymbolEnumeration, v: Enumeration, vm: VM) { vm.putL(this.r, 1, v.r) }
+
+pub fn Context_InitialSymbolEnumeration.init(this: Context_InitialSymbolEnumeration, this_0: Context_semantic, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    this.e_set(Context_semantic.content(Context_semantic.initialContext_(Context_semantic.on(vm, mut th)?).keep(sf, vm).nn()?, vm, mut th)?, vm)
+    th.sp = sf; return ()
+}
+pub fn Context_InitialSymbolEnumeration.new(a0: Context_semantic, vm: VM, mut th: Th) -> Context_InitialSymbolEnumeration needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = Context_InitialSymbolEnumeration { r: alloc(C_Context_InitialSymbolEnumeration, 2, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn Context_InitialSymbolEnumeration.hasMoreElements(this: Context_InitialSymbolEnumeration, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return Enumeration.hasMoreElements_v(this.e_(vm), vm, mut th)?
+}
+
+pub fn Context_InitialSymbolEnumeration.nextElement(this: Context_InitialSymbolEnumeration, vm: VM, mut th: Th) -> SymbolNode needs { Os } fails { Ex } {
+    return Context_Pair.getSymbol(Context_Pair.cast(Enumeration.nextElement_v(this.e_(vm), vm, mut th)?.r, vm)?.nn()?, vm)
+}
+
+// class tla2sany.semantic.Context$ContextSymbolEnumeration
+@derive(Copy, Eq) pub struct Context_ContextSymbolEnumeration { pub r: u32 }
+pub const Context_ContextSymbolEnumeration.null: Context_ContextSymbolEnumeration = Context_ContextSymbolEnumeration { r: 0 }
+@inline(always) pub fn Context_ContextSymbolEnumeration.nn(this: Context_ContextSymbolEnumeration) -> Context_ContextSymbolEnumeration fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn Context_ContextSymbolEnumeration.keep(this: Context_ContextSymbolEnumeration, at: u32, vm: VM) -> Context_ContextSymbolEnumeration { vm.st(at, this.r); this }
+@inline(always) pub fn Context_ContextSymbolEnumeration.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Context_ContextSymbolEnumeration }
+@inline(always) pub fn Context_ContextSymbolEnumeration.cast(o: u32, vm: VM) -> Context_ContextSymbolEnumeration fails { Ex } { if o != 0 && !Context_ContextSymbolEnumeration.is(o, vm) { fail badCast(o, C_Context_ContextSymbolEnumeration, vm) }; Context_ContextSymbolEnumeration { r: o } }
+@inline(always) pub fn Context_ContextSymbolEnumeration.this_0_(this: Context_ContextSymbolEnumeration, vm: VM) -> Context_semantic { Context_semantic { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn Context_ContextSymbolEnumeration.this_0_set(this: Context_ContextSymbolEnumeration, v: Context_semantic, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn Context_ContextSymbolEnumeration.e_(this: Context_ContextSymbolEnumeration, vm: VM) -> Enumeration { Enumeration { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn Context_ContextSymbolEnumeration.e_set(this: Context_ContextSymbolEnumeration, v: Enumeration, vm: VM) { vm.putL(this.r, 2, v.r) }
+
+pub fn Context_ContextSymbolEnumeration.init(this: Context_ContextSymbolEnumeration, this_0: Context_semantic, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    this.this_0_set(this_0, vm)
+    this.e_set(Context_semantic.content(this.this_0_(vm).keep(sf, vm), vm, mut th)?, vm)
+    th.sp = sf; return ()
+}
+pub fn Context_ContextSymbolEnumeration.new(a0: Context_semantic, vm: VM, mut th: Th) -> Context_ContextSymbolEnumeration needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = Context_ContextSymbolEnumeration { r: alloc(C_Context_ContextSymbolEnumeration, 3, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn Context_ContextSymbolEnumeration.hasMoreElements(this: Context_ContextSymbolEnumeration, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return Enumeration.hasMoreElements_v(this.e_(vm), vm, mut th)?
+}
+
+pub fn Context_ContextSymbolEnumeration.nextElement(this: Context_ContextSymbolEnumeration, vm: VM, mut th: Th) -> SymbolNode needs { Os } fails { Ex } {
+    return Context_Pair.getSymbol(Context_Pair.cast(Enumeration.nextElement_v(this.e_(vm), vm, mut th)?.r, vm)?.nn()?, vm)
+}

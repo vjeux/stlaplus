@@ -1,0 +1,1636 @@
+namespace stla
+
+// Translated from tla2sany/semantic/OpDefNode.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// last modified on Sat 28 June 2008 at  0:45:44 PST by lamport
+// The OpDefNode constructor is invoked only in semantic/Generator.java     *
+// and configuration/Configuration.java.  The latter invokes it only to     *
+// construct OpDefNode objects to represent the built-in TLA+ operators,    *
+// which are put in the initial context.  (I don't remember why these were  *
+// represented as OpDefNode objects rather than OpDecl objects in the       *
+// spec.)                                                                   *
+// For a recursive operator definition, the OpDefNode is created when the   *
+// RECURSIVE statement is processed.  The syntax tree node returned by      *
+// getTreeNode() is the one for the symbol's declaration in the RECURSIVE   *
+// statement.  Only after processing the actual definition is the syntax    *
+// tree node changed to the N_OperatorDefinition node.                      *
+// To minimize the number of changes that must be made to the existing      *
+// code, a lambda expression is represented as an OpDefNode of kind         *
+// UserDefinedOpKind with name "LAMBDA".  To avoid putting this name in     *
+// any symbol table, the constructor should be called for a lambda          *
+// expression with the SymbolTable argument equal to null.                  *
+// An OpDefNode can have one of the following kinds:
+//
+//     ModuleInstanceKind
+//        Represents a module instantiation name, such as the M
+//        in  M(a, b) == INSTANCE ...
+//
+//     UserDefinedOpKind
+//        Represents a user definition, for example the definition
+//        of the symbol Foo in  Foo(A, B) == expr.
+//
+//     BuiltInKind
+//        An imaginary declaration for a built-in operator of TLA+
+//        such as \cup.
+//
+//     NumberedProofStepKind
+//        Represents a numbered proof step that is not an assertion
+//        (so it doesn't get represented as a theorem).  It seems
+//        useful to keep those step numbers in the appropriate
+//        symbol tables in case the user refers to them even
+//        where inappropriate, if only to generate better error
+//        messages.  Currently, the only legal reference to a proof
+//        number of such a step is to a definition step in
+//        the DEF clause of a USE or HIDE step or a BY proof.
+//
+// All TLA+ constructs such as record constructors that produce an
+// expression are represented as OppApplNodes for special operators.
+// There is an OpDefNode of kind BuiltInKind for each of these special
+// operators.  The special operators are:
+//
+//     $FcnApply
+//        f[x] is represented as $FcnApply(f, x), and f[x,y]
+//        is represented as $FcnApply(f, <<x, y>>).
+//
+//     $RcdSelect
+//        r.c is represented as $RcdSelect(r, "c").  Note that,
+//        semantically, $RcdSelect(r, "c") is equivalent to
+//        $FcnApply(r, "c").  But, a tool might want to handle
+//        records differently from other functions for efficiency.
+//
+//     $NonRecursiveFcnSpec
+//        The definition  f[x \in S] == exp  is represented as
+//        $NonRecursiveFcnSpec(x, S, exp) if f does not appear in exp.
+//
+//     $RecursiveFcnSpec
+//        Similar to $NonRecursiveFcnSpec, except for recursive
+//        function definitions.
+//
+//     $Pair
+//     $RcdConstructor
+//        We represent [L1 |-> e1, L2 |-> e2] as
+//        $RcdConstructor($Pair("L1", e1), $Pair("L2", e2))
+//
+//     $SetOfRcds
+//        Used to represent [L1 : e1, L2 : e2] much like
+//        $RcdConstructor.
+//
+//     $Except
+//     $Seq
+//        We represent [f EXCEPT ![a].b[q] = c, ![d,u][v] = e]
+//        as $Except(f, $Pair( $Seq(a, "b", q), c ),
+//                      $Pair( $Seq(<<d,u>>, v), e )).
+//        We are representing the equivalent expressions
+//        [r EXCEPT !["a"] = b] and [r EXCEPT !.a = b] the same, even
+//        though we represent r["a"] and r.a differently.  This
+//        inconsistency resulted from a compromise between supporting
+//        efficient implementation and keeping the api simple.  If
+//        consistency is desired, we should probably eliminate
+//        $RcdSelect.
+//
+//     $Tuple
+//        We represent <<a, b, c>> as $Tuple(a, b, c).
+//
+//     $CartesianProd
+//        Represents  A \X B \X C  as  $CartesianProd(A, B, C)
+//
+//     $BoundedChoose
+//        Represents CHOOSE x \in S : P
+//
+//     $UnboundedChoose
+//        Represents CHOOSE x : P.
+//
+//     $BoundedForall
+//        Represents \A x \in S : P.
+//
+//     $UnboundedForall
+//        Represents \A x : P.
+//
+//     $BoundedExists
+//        Represents \E x \in S : P.
+//
+//     $UnboundedExists
+//        Represents \E x : P.
+//
+//     $SetEnumerate
+//        Represents {a, b, c}.
+//
+//     $SubsetOf
+//        Represents {x \in S : p}.
+//
+//     $SetOfAll
+//        Represents {e : x \in S}.
+//
+//     $FcnConstructor
+//        Represents [x \in S |-> e].
+//
+//     $SetOfFcns
+//        Represents [S -> T].
+//
+//     $IfThenElse
+//     $ConjList
+//     $DisjList
+//         These are fairly obvious.
+//
+//     $Case
+//        We represent CASE p1 -> e1 [] p2 -> e2 as
+//        $Case( $Pair(p1, e1), $Pair(p2, e2) ) and we represent
+//        CASE p1 -> e1 [] p2 -> e2 [] OTHER -> e3  as
+//        $Case( $Pair(p1, e1), $Pair(p2, e2), $Pair(null, e3))
+//
+//     $SquareAct
+//        We represent [A]_e as $SquareAct(A, e).
+//
+//     $AngleAct
+//        We represent <<A>>_e as $AngleAct(A, e).
+//
+//     $WF(e, A)
+//     $SF(e, A)
+//        We represent WF_e(A) as $WF(e, A), etc.
+//
+//     $TemporalExists
+//     $TemporalForall
+//        Represent \EE and \AA.
+//
+//  On 24 Oct 2012, LL added the AnyDefNode interface and made the OpDefNode
+//  class implement it.  He also added the getIsLeibnizArg method.  See
+//  the comments in AnyDefNode.java for an explanation.
+// class tla2sany.semantic.OpDefNode extends tla2sany.semantic.OpDefOrDeclNode implements tla2sany.semantic.OpDefOrLabelNode, tla2sany.semantic.AnyDefNode
+@derive(Copy, Eq) pub struct OpDefNode { pub r: u32 }
+pub const OpDefNode.null: OpDefNode = OpDefNode { r: 0 }
+@inline(always) pub fn OpDefNode.nn(this: OpDefNode) -> OpDefNode fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OpDefNode.keep(this: OpDefNode, at: u32, vm: VM) -> OpDefNode { vm.st(at, this.r); this }
+@inline(always) pub fn OpDefNode.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OpDefNode }
+@inline(always) pub fn OpDefNode.cast(o: u32, vm: VM) -> OpDefNode fails { Ex } { if o != 0 && !OpDefNode.is(o, vm) { fail badCast(o, C_OpDefNode, vm) }; OpDefNode { r: o } }
+@inline(always) pub fn OpDefNode.local_(this: OpDefNode, vm: VM) -> bool { vm.getZ(this.r, 18) }
+@inline(always) pub fn OpDefNode.local_set(this: OpDefNode, v: bool, vm: VM) { vm.putZ(this.r, 18, v) }
+@inline(always) pub fn OpDefNode.body_(this: OpDefNode, vm: VM) -> ExprNode { ExprNode { r: vm.getL(this.r, 19) } }
+@inline(always) pub fn OpDefNode.body_set(this: OpDefNode, v: ExprNode, vm: VM) { vm.putL(this.r, 19, v.r) }
+@inline(always) pub fn OpDefNode.params_(this: OpDefNode, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 20) } }
+@inline(always) pub fn OpDefNode.params_set(this: OpDefNode, v: Arr, vm: VM) { vm.putL(this.r, 20, v.r) }
+@inline(always) pub fn OpDefNode.stepNode_(this: OpDefNode, vm: VM) -> LevelNode { LevelNode { r: vm.getL(this.r, 21) } }
+@inline(always) pub fn OpDefNode.stepNode_set(this: OpDefNode, v: LevelNode, vm: VM) { vm.putL(this.r, 21, v.r) }
+@inline(always) pub fn OpDefNode.letInLevel_(this: OpDefNode, vm: VM) -> i32 { vm.getI(this.r, 22) }
+@inline(always) pub fn OpDefNode.letInLevel_set(this: OpDefNode, v: i32, vm: VM) { vm.putI(this.r, 22, v) }
+@inline(always) pub fn OpDefNode.inRecursive_(this: OpDefNode, vm: VM) -> bool { vm.getZ(this.r, 23) }
+@inline(always) pub fn OpDefNode.inRecursive_set(this: OpDefNode, v: bool, vm: VM) { vm.putZ(this.r, 23, v) }
+@inline(always) pub fn OpDefNode.inRecursiveSection_(this: OpDefNode, vm: VM) -> bool { vm.getZ(this.r, 24) }
+@inline(always) pub fn OpDefNode.inRecursiveSection_set(this: OpDefNode, v: bool, vm: VM) { vm.putZ(this.r, 24, v) }
+@inline(always) pub fn OpDefNode.recursiveSection_(this: OpDefNode, vm: VM) -> i32 { vm.getI(this.r, 25) }
+@inline(always) pub fn OpDefNode.recursiveSection_set(this: OpDefNode, v: i32, vm: VM) { vm.putI(this.r, 25, v) }
+@inline(always) pub fn OpDefNode.isDefined_(this: OpDefNode, vm: VM) -> bool { vm.getZ(this.r, 26) }
+@inline(always) pub fn OpDefNode.isDefined_set(this: OpDefNode, v: bool, vm: VM) { vm.putZ(this.r, 26, v) }
+@inline(always) pub fn OpDefNode.labels_(this: OpDefNode, vm: VM) -> Hashtable { Hashtable { r: vm.getL(this.r, 27) } }
+@inline(always) pub fn OpDefNode.labels_set(this: OpDefNode, v: Hashtable, vm: VM) { vm.putL(this.r, 27, v.r) }
+@inline(always) pub fn OpDefNode.source_(this: OpDefNode, vm: VM) -> OpDefNode { OpDefNode { r: vm.getL(this.r, 28) } }
+@inline(always) pub fn OpDefNode.source_set(this: OpDefNode, v: OpDefNode, vm: VM) { vm.putL(this.r, 28, v.r) }
+@inline(always) pub fn OpDefNode.compoundID_(this: OpDefNode, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 29) } }
+@inline(always) pub fn OpDefNode.compoundID_set(this: OpDefNode, v: Arr, vm: VM) { vm.putL(this.r, 29, v.r) }
+@inline(always) pub fn OpDefNode.maxLevels_(this: OpDefNode, vm: VM) -> IntArr { IntArr { r: vm.getL(this.r, 30) } }
+@inline(always) pub fn OpDefNode.maxLevels_set(this: OpDefNode, v: IntArr, vm: VM) { vm.putL(this.r, 30, v.r) }
+@inline(always) pub fn OpDefNode.weights_(this: OpDefNode, vm: VM) -> IntArr { IntArr { r: vm.getL(this.r, 31) } }
+@inline(always) pub fn OpDefNode.weights_set(this: OpDefNode, v: IntArr, vm: VM) { vm.putL(this.r, 31, v.r) }
+@inline(always) pub fn OpDefNode.minMaxLevel_(this: OpDefNode, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 32) } }
+@inline(always) pub fn OpDefNode.minMaxLevel_set(this: OpDefNode, v: Arr, vm: VM) { vm.putL(this.r, 32, v.r) }
+@inline(always) pub fn OpDefNode.isLeibnizArg_(this: OpDefNode, vm: VM) -> BoolArr { BoolArr { r: vm.getL(this.r, 33) } }
+@inline(always) pub fn OpDefNode.isLeibnizArg_set(this: OpDefNode, v: BoolArr, vm: VM) { vm.putL(this.r, 33, v.r) }
+@inline(always) pub fn OpDefNode.isLeibniz_(this: OpDefNode, vm: VM) -> bool { vm.getZ(this.r, 34) }
+@inline(always) pub fn OpDefNode.isLeibniz_set(this: OpDefNode, v: bool, vm: VM) { vm.putZ(this.r, 34, v) }
+@inline(always) pub fn OpDefNode.opLevelCond_(this: OpDefNode, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 35) } }
+@inline(always) pub fn OpDefNode.opLevelCond_set(this: OpDefNode, v: Arr, vm: VM) { vm.putL(this.r, 35, v.r) }
+
+// The fields.                                                            *
+// Is this definition local to the module?
+// the expression that is the def'n of the operator
+// Array of FormalParamNodes that this operator takes
+// For a NumberedProofStepKind, this is the step node it's numbering.   *
+// It can be a DefStepNode, UseOrHideNode, or InstanceNode.  Otherwise, *
+// it is null.                                                          *
+// This is the module from which this definition is ultimately obtained.
+// The field originallyDefinedInModule purports to be that, but when the
+// definition is instantiated, this can create a new OpDefNode whose
+// originallyDefinedInModule field is the instantiating module.  In that
+// case, the sourceModule field is the same as that of the OpDefNode of
+// the instantiated definition.  Hence, this really is the module containing
+// the ultimate source of the definition.
+//
+// This field added by LL on 1 Nov 2012 to fix a bug in which the exact
+// same definition imported by two different routes generated a warning.
+// (This warning was originally harmless, but it became a problem when
+// it was decided that the Toolbox would regard warnings as errors.)
+//  private ModuleNode sourceModule = null ;
+//
+//  public ModuleNode getSourceModule() {
+//      return sourceModule ;
+//  }
+// The following fields state if an operator is recursively defined, and  *
+// give some potentially useful information having to do with recursive   *
+// operator definitions.                                                  *
+// The let/in level of a node is 0 if it does not occur within a        *
+// LET/IN statement, and it has level i > 0 if it occurs directly       *
+// within a LET/IN statement that occurs at level i-1.                  *
+/// True iff this node's operator appears in a RECURSIVE statement.      *
+pub fn OpDefNode.getInRecursive(this: OpDefNode, vm: VM) -> bool {
+    return this.inRecursive_(vm)
+}
+
+// XXXXX The uses of "recursive section" in the names of the next two       *
+// fields do not have the same meaning.  Hence, one of these names should   *
+// be changed.                                                              *
+// This field is set true iff this node's operator appears in a         *
+// RECURSIVE statement, or if the definition represented by this OpDef  *
+// node comes between a RECURSIVE statement at the same let/in level    *
+// and the definition of some operator declared in that recursive       *
+// statement.                                                           *
+// A recursive section is any maximal region of the spec within which   *
+// some operator has been declared in a RECURSIVE statement but not     *
+// yet defined.  This field is positive iff the object represents a     *
+// definition that occurs within a recursive section.  (This can be     *
+// true iff inRecursiveSection = false because the definition can       *
+// occur in a LET that is within a recursive section but contains no    *
+// RECURSIVE statement.)  Two OpDefNode objects with the same           *
+// non-negative recursiveSection value appeared in the same recursive   *
+// section.                                                             *
+// The following fields (except for isDefined) were removed by LL on 7 Apr
+// 2007 (after being added by LL).  They were to be used for computing and
+// displaying the connected components in the dependency graph, as
+// explained in the comments.  They may be added back later if those
+// dependencies are ever computed.
+//  OpDefNode nextDependency = null ;
+// When the complete semantic tree has been constructed this field has  *
+// the following property.                                              *
+//                                                                      *
+// For OpDefNode objects n1 and n2, we say that n1 depends on n2,       *
+// written n1 -> n2, iff the operator defined by n2 occurs in the       *
+// definition of b1, some operator with OpDefNode n3 such that either   *
+// n1=n3 or n1 -> n3.                                                   *
+//                                                                      *
+// Define the dependency graph to be the graph with nodes all           *
+// OpDefNode objects and with edges defined by ->.                      *
+//                                                                      *
+// Define a dependency component C to be a strongly connected           *
+// component of the dependency graph, except that C consists of a       *
+// single node n only if n -> n.  Thus, a node belongs to a dependency  *
+// component iff it is contained in some cycle in the dependency        *
+// graph.                                                               *
+//                                                                      *
+// If a node n occurs in a dependency component then all nodes in that  *
+// component can be found by following nextDependency pointers.  In     *
+// otherwords, the nodes in any dependency component can be ordered to  *
+// form a sequence <<s[1], ...  , s[k]>> such that s[i].nextDependency  *
+// = s[i+1] for 1 \leq i < k and s[k].nextDependency = s[1].            *
+//                                                                      *
+// A node n does not occur in a dependency cycle iff n.nextDependency   *
+// = null.                                                              *
+// The following fields are used in constructing the semantic tree.  They *
+// are of no use when the tree has been constructed, but we don't bother  *
+// getting rid of them.  They're not private because they're used by      *
+// methods in semantic/Generator.java.                                    *
+//                                                                        *
+// The first field is used to check that an operator that is defined in   *
+// a RECURSIVE statement is defined exactly once.                         *
+// If the operator is declared in a RECURSIVE statement, then the       *
+// OpDefNode is created when the RECURSIVE statement is processed and   *
+// this field is set false.  It is set true when processing the         *
+// operator's actual definition.                                        *
+//                                                                      *
+// This is used in the obvious way to detect duplicate definitions of   *
+// the operator.  It is used as follows to detect if the operator was   *
+// declared in a RECURSIVE statement but never defined.  A stack of     *
+// counts of not-yet defined operators at different levels is kept so   *
+// that, upon finishing the processing of a LET/IN or of the entire     *
+// module, we can detect that some operator has been declared but not   *
+// defined.  We can then use the data structure described by the        *
+// fields below constructed to compute dependency components to find    *
+// the undefined operator(s).                                           *
+// The following fields are used to implement a version of Tarjan's       *
+// algorithm for computing connected-components that computes the         *
+// dependency components (and sets the nextDependency fields of the       *
+// nodes).  See the file semantic/Generator.java for a description of     *
+// this algorithm.                                                        *
+//  boolean participating = false ;
+// True iff the node is participating in the current dependency         *
+// component computation.  An OpDefNode can appear in a connected       *
+// component only if it is represents a definition that appears in a    *
+// region where some operator has been declared in a RECURSIVE          *
+// statement but not yet defined.  This field is set to true if the     *
+// OpDefNode is constructed when this is the case.  The dependency      *
+// component computation is then run on all participating objects,      *
+// setting their participating fields false.                            *
+// The remaining fields are meaningful, and have the indicated meaning,   *
+// only when participating = true.                                        *
+//  Vector nbrs = null ;
+// This is a vector of OpDefNode objects containing all the OpDefNode   *
+// objects whose operators occur in the definition of this node's       *
+// operator.  The same object may appear multiple times.  Tarjan's      *
+// algorithm works with multiple copies (they're equivalent to          *
+// multiple arcs between the same two nodes), and it's easier and       *
+// faster to just add nodes to nbrs without checking if they're         *
+// already there.                                                       *
+//  int lowlink      = -1 ;
+//  int dfs          = -1 ;
+//  boolean examined = false;
+// These fields are used in Tarjan's algorithm.  See the file           *
+// Tarjan.tla for a +Cal version of the algorithm and an explanation    *
+// of what these fields are used for.                                   *
+// The following field is used to implement the OpDefOrLabel interface. *
+// It is a hashtable of OpDefNode objects representing labels within    *
+// the body that are not within the scope of an inner label or LET      *
+// definition.                                                          *
+/// If this OpDefNode was created through a chain of INSTANCEs, then   *
+/// this field points to the original OpDefNode object from where it   *
+/// came.  Otherwise, it equals null.  It is accessed with             *
+/// getSource().                                                       *
+/// The constructors.                                                        *
+// Used only for creating nullODN
+pub fn OpDefNode.init_UniqueString(this: OpDefNode, us: UniqueString, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    OpDefOrDeclNode.init(OpDefOrDeclNode { r: this.r }, us, 0, -2, ModuleNode.null, SymbolTable.null, TreeNode { r: SyntaxTreeNode.nullSTN_(SyntaxTreeNode.on(vm, mut th)?).r }, vm, mut th)?
+    this.local_set(false, vm)
+    this.body_set(ExprNode.null, vm)
+    this.params_set(Arr.null, vm)
+    this.stepNode_set(LevelNode.null, vm)
+    this.letInLevel_set(-1, vm)
+    this.inRecursive_set(false, vm)
+    this.inRecursiveSection_set(false, vm)
+    this.recursiveSection_set(-1, vm)
+    this.isDefined_set(false, vm)
+    this.labels_set(Hashtable.null, vm)
+    this.source_set(OpDefNode.null, vm)
+    this.compoundID_set(Arr.null, vm)
+    if (OpDefOrDeclNode { r: this.r }.st_(vm).r != 0) {
+        let _ = SymbolTable.addSymbol(OpDefOrDeclNode { r: this.r }.st_(vm).keep(sf, vm).nn()?, us, SymbolNode { r: this.r }, vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+pub fn OpDefNode.new_UniqueString(a0: UniqueString, vm: VM, mut th: Th) -> OpDefNode needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = OpDefNode { r: alloc(C_OpDefNode, 36, vm, mut th)? }.keep(sf, vm)
+    this.init_UniqueString(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+/// Initializes a new instance of the OpDefNode class. Invoked in
+/// Context.initialize to define built-in operators.
+///
+/// @param op Details about the built-in operator.
+@overflow(wrap)
+pub fn OpDefNode.init_BuiltInOperators_BuiltInOperator(this: OpDefNode, op: BuiltInOperators_BuiltInOperator, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    OpDefOrDeclNode.init(OpDefOrDeclNode { r: this.r }, op.nn()?.Name_(vm).keep(sf + 2, vm), ASTConstants.BuiltInKind, op.nn()?.Arity_(vm), ModuleNode.null, SymbolTable.null, TreeNode { r: ({ let _ = SyntaxTreeNode.on(vm, mut th)?; SyntaxTreeNode.new_UniqueString(op.nn()?.Name_(vm).keep(sf, vm), vm, mut th)? }).r }.keep(sf + 1, vm), vm, mut th)?
+    this.local_set(false, vm)
+    this.body_set(ExprNode.null, vm)
+    this.params_set(Arr.null, vm)
+    this.stepNode_set(LevelNode.null, vm)
+    this.letInLevel_set(-1, vm)
+    this.inRecursive_set(false, vm)
+    this.inRecursiveSection_set(false, vm)
+    this.recursiveSection_set(-1, vm)
+    this.isDefined_set(false, vm)
+    this.labels_set(Hashtable.null, vm)
+    this.source_set(OpDefNode.null, vm)
+    this.compoundID_set(Arr.null, vm)
+    // Create phony FormalParamNodes for built-in operators
+    if (OpDefOrDeclNode { r: this.r }.arity_(vm) >= 0) {
+        this.params_set(Arr.new(OpDefOrDeclNode { r: this.r }.arity_(vm), C_FormalParamNode, vm, mut th)?, vm)
+        {
+            let i: i32 = 0
+            while i < this.params_(vm).len(vm)? {
+                this.params_(vm).keep(sf + 3, vm).set(i, FormalParamNode.new(UniqueString.uniqueStringOf(cat2(S_Formal, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), UniqueString.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), 0, TreeNode.null, SymbolTable.null, ModuleNode.null, vm, mut th)?.r, vm)?
+                i = i + 1
+            }
+        }
+    }
+    if (OpDefOrDeclNode { r: this.r }.st_(vm).r != 0) {
+        let _ = { let t1: UniqueString = op.nn()?.Name_(vm).keep(sf, vm); SymbolTable.addSymbol(OpDefOrDeclNode { r: this.r }.st_(vm).keep(sf + 1, vm).nn()?, t1, SymbolNode { r: this.r }, vm, mut th)? }
+    }
+    this.isDefined_set(true, vm)
+    // All built-in operators are obviously defined.                      *
+    // Not all built-in ops have their levels defined; see
+    // https://github.com/tlaplus/tlaplus/issues/1008
+    if (op.nn()?.ArgMaxLevels_(vm).r != 0) && (op.nn()?.ArgWeights_(vm).r != 0) {
+        OpDefNode.setBuiltInLevel(this, op, vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+pub fn OpDefNode.new_BuiltInOperators_BuiltInOperator(a0: BuiltInOperators_BuiltInOperator, vm: VM, mut th: Th) -> OpDefNode needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = OpDefNode { r: alloc(C_OpDefNode, 36, vm, mut th)? }.keep(sf, vm)
+    this.init_BuiltInOperators_BuiltInOperator(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// Invoked by ordinary operator definition.
+/// This constructor is invoked only in semantic/Generator, by            *
+/// the following methods:                                                *
+///                                                                       *
+///    processOperator (by call to startOpDefNode)                        *
+///       To produce a node for an operator definition, either at module  *
+///       level or in a LET/IN                                            *
+///                                                                       *
+///    processFunction                                                    *
+///       To produce a node for a function definition, either at module   *
+///       level or in a LET/IN                                            *
+///                                                                       *
+///    generateLambda                                                     *
+///       To produce a lambda expression                                  *
+///                                                                       *
+///    processModuleDefinition                                            *
+///       Twice to construct a clone of a node from the instantiated      *
+///       module.  (It also has another call to a differerent             *
+///       constructor--see below.)                                        *
+///                                                                       *
+///    generateInstance -                                                 *
+///       Three times, both times to construct a clone of a node from     *
+///       the instantiated module                                         *
+///                                                                       *
+/// Note: the defined argument sets the isDefined field.  It is used      *
+/// when the OpDefNode is being created before it is actually defined.    *
+/// See semantic/Generator.java/startOpDefNode, and its uses.  This       *
+/// argument was added by LL on 7 Apr 2007.                               *
+@overflow(wrap)
+pub fn OpDefNode.init_10_UniqueString(this: OpDefNode, us: UniqueString, k: i32, parms: Arr, localness: bool, exp: ExprNode, oModNode: ModuleNode, symbolTable: SymbolTable, stn: TreeNode, defined: bool, src: OpDefNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    OpDefOrDeclNode.init(OpDefOrDeclNode { r: this.r }, us, k, if parms.r != 0 { parms.len(vm)? } else { 0 }, oModNode, symbolTable, stn, vm, mut th)?
+    this.local_set(false, vm)
+    this.body_set(ExprNode.null, vm)
+    this.params_set(Arr.null, vm)
+    this.stepNode_set(LevelNode.null, vm)
+    this.letInLevel_set(-1, vm)
+    this.inRecursive_set(false, vm)
+    this.inRecursiveSection_set(false, vm)
+    this.recursiveSection_set(-1, vm)
+    this.isDefined_set(false, vm)
+    this.labels_set(Hashtable.null, vm)
+    this.source_set(OpDefNode.null, vm)
+    this.compoundID_set(Arr.null, vm)
+    this.local_set(localness, vm)
+    this.params_set(if parms.r != 0 { parms } else { Arr.new(0, C_FormalParamNode, vm, mut th)? }, vm)
+    this.body_set(exp, vm)
+    this.isDefined_set(defined, vm)
+    this.source_set(src, vm)
+    // Initialize maxLevels to the least restrictive value and weights to   *
+    // 0; initialize isLeibniz and all isLeibniz[i] to true.                *
+    this.maxLevels_set(IntArr.new(this.params_(vm).len(vm)?, vm, mut th)?, vm)
+    this.weights_set(IntArr.new(this.params_(vm).len(vm)?, vm, mut th)?, vm)
+    this.isLeibniz_set(true, vm)
+    this.isLeibnizArg_set(BoolArr.new(this.params_(vm).len(vm)?, vm, mut th)?, vm)
+    {
+        let i: i32 = 0
+        while i < this.params_(vm).len(vm)? {
+            this.maxLevels_(vm).set(i, LevelConstants.MaxLevel, vm)?
+            this.weights_(vm).set(i, 0, vm)?
+            this.isLeibnizArg_(vm).set(i, true, vm)?
+            i = i + 1
+        }
+    }
+    if (OpDefOrDeclNode { r: this.r }.st_(vm).r != 0) {
+        let _ = SymbolTable.addSymbol(OpDefOrDeclNode { r: this.r }.st_(vm).keep(sf, vm).nn()?, us, SymbolNode { r: this.r }, vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+pub fn OpDefNode.new_10_UniqueString(a0: UniqueString, a1: i32, a2: Arr, a3: bool, a4: ExprNode, a5: ModuleNode, a6: SymbolTable, a7: TreeNode, a8: bool, a9: OpDefNode, vm: VM, mut th: Th) -> OpDefNode needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = OpDefNode { r: alloc(C_OpDefNode, 36, vm, mut th)? }.keep(sf, vm)
+    this.init_10_UniqueString(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// The kind
+// The body
+// Originally defining module.
+// The source
+pub fn OpDefNode.init_11_UniqueString(this: OpDefNode, us: UniqueString, k: i32, parms: Arr, localness: bool, exp: ExprNode, oModNode: ModuleNode, symbolTable: SymbolTable, stn: TreeNode, defined: bool, src: OpDefNode, compoundID: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    OpDefNode.init_10_UniqueString(this, us, k, parms, localness, exp, oModNode, symbolTable, stn, defined, src, vm, mut th)?
+    this.compoundID_set(compoundID, vm)
+    th.sp = sf; return ()
+}
+pub fn OpDefNode.new_11_UniqueString(a0: UniqueString, a1: i32, a2: Arr, a3: bool, a4: ExprNode, a5: ModuleNode, a6: SymbolTable, a7: TreeNode, a8: bool, a9: OpDefNode, a10: Arr, vm: VM, mut th: Th) -> OpDefNode needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = OpDefNode { r: alloc(C_OpDefNode, 36, vm, mut th)? }.keep(sf, vm)
+    this.init_11_UniqueString(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// The kind
+// The body
+// Originally defining module.
+// The source
+pub fn OpDefNode.getCompoundId(this: OpDefNode, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if this.compoundID_(vm).r != 0 {
+        return leave(this.compoundID_(vm), sf, mut th)
+    }
+    return leave(Arr.from([SymbolNode.getName(SymbolNode { r: this.r }, vm).keep(sf, vm).r], C_UniqueString, vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn OpDefNode.getLocalName(this: OpDefNode, vm: VM) -> UniqueString fails { Ex } {
+    if this.compoundID_(vm).r != 0 {
+        return UniqueString { r: this.compoundID_(vm).at(this.compoundID_(vm).len(vm)? - 1, vm)? }
+    }
+    return SymbolNode.getName(SymbolNode { r: this.r }, vm)
+}
+
+pub fn OpDefNode.hasPath(this: OpDefNode, vm: VM) -> bool fails { Ex } {
+    if this.compoundID_(vm).r != 0 {
+        return this.compoundID_(vm).len(vm)? > 1
+    }
+    return false
+}
+
+@overflow(wrap)
+pub fn OpDefNode.getPathName(this: OpDefNode, vm: VM, mut th: Th) -> UniqueString needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if this.compoundID_(vm).r != 0 {
+        // drop last segment.
+        return leave(UniqueString.join_Str_int_UniqueStrings(S__6526, this.compoundID_(vm).len(vm)? - 1, this.compoundID_(vm), UniqueString.on(vm, mut th)?, mut th)?, sf, mut th)
+    }
+    return leave(UniqueString.of(S__00000, UniqueString.on(vm, mut th)?, mut th)?, sf, mut th)
+}
+
+// Used for ModuleInstance names
+/// This constructor is missing the following parameters that are present  *
+/// in the preceding constructor:                                          *
+///    kind    - always ModuleInstanceKind,                                *
+///    body    - there is none                                             *
+///    defined - always true because it can't be declared RECURSIVE.       *
+pub fn OpDefNode.init_UniqueString_FormalParamNodes_boolean_ModuleNode_SymbolTable_TreeNode_OpDefNode(this: OpDefNode, us: UniqueString, parms: Arr, localness: bool, oModNode: ModuleNode, symbolTable: SymbolTable, stn: TreeNode, src: OpDefNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    OpDefOrDeclNode.init(OpDefOrDeclNode { r: this.r }, us, ASTConstants.ModuleInstanceKind, if parms.r == 0 { -1 } else { parms.len(vm)? }, oModNode, symbolTable, stn, vm, mut th)?
+    this.local_set(false, vm)
+    this.body_set(ExprNode.null, vm)
+    this.params_set(Arr.null, vm)
+    this.stepNode_set(LevelNode.null, vm)
+    this.letInLevel_set(-1, vm)
+    this.inRecursive_set(false, vm)
+    this.inRecursiveSection_set(false, vm)
+    this.recursiveSection_set(-1, vm)
+    this.isDefined_set(false, vm)
+    this.labels_set(Hashtable.null, vm)
+    this.source_set(OpDefNode.null, vm)
+    this.compoundID_set(Arr.null, vm)
+    this.params_set(parms, vm)
+    this.local_set(localness, vm)
+    this.source_set(src, vm)
+    if (OpDefOrDeclNode { r: this.r }.st_(vm).r != 0) {
+        let _ = SymbolTable.addSymbol(OpDefOrDeclNode { r: this.r }.st_(vm).keep(sf, vm).nn()?, us, SymbolNode { r: this.r }, vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+pub fn OpDefNode.new_UniqueString_FormalParamNodes_boolean_ModuleNode_SymbolTable_TreeNode_OpDefNode(a0: UniqueString, a1: Arr, a2: bool, a3: ModuleNode, a4: SymbolTable, a5: TreeNode, a6: OpDefNode, vm: VM, mut th: Th) -> OpDefNode needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = OpDefNode { r: alloc(C_OpDefNode, 36, vm, mut th)? }.keep(sf, vm)
+    this.init_UniqueString_FormalParamNodes_boolean_ModuleNode_SymbolTable_TreeNode_OpDefNode(a0, a1, a2, a3, a4, a5, a6, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// the source
+/// Constructor for NumberedProofStepKind nodes.  It should never be       *
+/// called with symbolTable null.                                          *
+pub fn OpDefNode.init_UniqueString_LevelNode_ModuleNode_SymbolTable_TreeNode(this: OpDefNode, us: UniqueString, step: LevelNode, oModNode: ModuleNode, symbolTable: SymbolTable, stn: TreeNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    OpDefOrDeclNode.init(OpDefOrDeclNode { r: this.r }, us, ASTConstants.NumberedProofStepKind, 0, oModNode, symbolTable, stn, vm, mut th)?
+    this.local_set(false, vm)
+    this.body_set(ExprNode.null, vm)
+    this.params_set(Arr.null, vm)
+    this.stepNode_set(LevelNode.null, vm)
+    this.letInLevel_set(-1, vm)
+    this.inRecursive_set(false, vm)
+    this.inRecursiveSection_set(false, vm)
+    this.recursiveSection_set(-1, vm)
+    this.isDefined_set(false, vm)
+    this.labels_set(Hashtable.null, vm)
+    this.source_set(OpDefNode.null, vm)
+    this.compoundID_set(Arr.null, vm)
+    this.stepNode_set(step, vm)
+    let _ = SymbolTable.addSymbol(OpDefOrDeclNode { r: this.r }.st_(vm).keep(sf, vm).nn()?, us, SymbolNode { r: this.r }, vm, mut th)?
+    th.sp = sf; return ()
+}
+pub fn OpDefNode.new_UniqueString_LevelNode_ModuleNode_SymbolTable_TreeNode(a0: UniqueString, a1: LevelNode, a2: ModuleNode, a3: SymbolTable, a4: TreeNode, vm: VM, mut th: Th) -> OpDefNode needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = OpDefNode { r: alloc(C_OpDefNode, 36, vm, mut th)? }.keep(sf, vm)
+    this.init_UniqueString_LevelNode_ModuleNode_SymbolTable_TreeNode(a0, a1, a2, a3, a4, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+/// The methods that return or check properties of the node.               *
+/// When applied to a user-defined op node or a built-in op
+/// with a fixed number of params, returns an array of the formal
+/// parameter nodes associated with this operator.  For example,
+/// with
+///
+///   F(A(_,_), b, c) == A(b,c)
+///
+/// it returns an array of length 3.
+///
+/// When applied to a module instance node, returns (new) parameter
+/// nodes introduced by that module instance. For example, with
+///
+///   D(x,y) == INSTANCE FooMod WITH c <- +
+///
+/// it returns an array of length 2.
+///
+/// When applied to a builtin op with a variable number of args, returns null.
+pub fn OpDefNode.getParams(this: OpDefNode, vm: VM) -> Arr {
+    return this.params_(vm)
+}
+
+/// The setParams method is invoked in semantic/Generator.java to set the  *
+/// params field for a node that was originally constructed with a dummy   *
+/// field when processing a RECURSIVE declaration.                         *
+pub fn OpDefNode.setParams(this: OpDefNode, pms: Arr, vm: VM) {
+    this.params_set(pms, vm)
+    return ()
+}
+
+/// For a UserDefinedOp node, the getBody() method returns the
+/// definition.  For other kinds of OpDefNodes, the method is
+/// meaningless and should return null.  For example, if nOp is the
+/// UserDefinedOp node for the operator Op defined by
+///
+///    Op(a, b) == expr
+///
+/// then nOp.getBody() is a ref to the ExprNode for expr.
+///
+/// A tool can use the setBody method to change the definition of a
+/// user-defined operator.  For example, TLC can implement the
+/// replacement A <- B by setting the Body of A's UserDefinedOp node
+/// to equal the Body of B's UserDefinedOp node.
+///
+/// The setBody method checks that body.getParent() equals the
+/// current node, and raises an exception if it doesn't.
+pub fn OpDefNode.getBody(this: OpDefNode, vm: VM) -> ExprNode {
+    return this.body_(vm)
+}
+
+/// Sets the body of this definition to the expression in body.  See
+/// documentation for getBody();
+/// setBody() is also used by semantic/Generator.endOpDefNode.             *
+pub fn OpDefNode.setBody(this: OpDefNode, body: ExprNode, vm: VM) {
+    this.body_set(body, vm)
+    return ()
+}
+
+/// Return the source node--the original OpDefNode from which this one     *
+/// came.  It is different from this node iff the node was created by a    *
+/// chain of instantiations.                                               *
+pub fn OpDefNode.getSource(this: OpDefNode, vm: VM) -> OpDefNode {
+    return if this.source_(vm).r == 0 { this } else { this.source_(vm) }
+}
+
+pub fn OpDefNode.hasSource(this: OpDefNode, vm: VM) -> bool {
+    return this.source_(vm).r != 0
+}
+
+/// Returns true iff this definition is declared LOCAL; definitions
+/// that are in fact local, e.g. in LETs or inner modules, but that do not
+/// get declared so using the LOCAL modifier are NOT
+/// local for this purpose.
+pub fn OpDefNode.isLocal(this: OpDefNode, vm: VM) -> bool {
+    return this.local_(vm)
+}
+
+/// Returns the arity of this operator, or -1 in the case of an operator
+/// that takes a variable number of args.
+pub fn OpDefNode.getArity(this: OpDefNode, vm: VM) -> i32 {
+    return OpDefOrDeclNode { r: this.r }.arity_(vm)
+}
+
+pub fn OpDefNode.getStepNode(this: OpDefNode, vm: VM) -> LevelNode {
+    return this.stepNode_(vm)
+}
+
+/// This method tests whether an operand is a legal instance of an
+/// operator being passed as argument to another operator.
+///
+/// Bug discovered in July 2017: This method was testing if the
+/// arg is an operator argument that may be used as parameter
+/// number i of the operator described by this OpDefNode.  For example,
+/// if
+///
+///     D(Op(_)) == Op(42)
+///
+/// then the argument of D must be an operator that takes a single
+/// expression as an argument.  However, this method returned true
+/// if the argument is an operator like D, that takes a single
+/// OPERATOR as an argument.  LL rewrote the code on 22 July 2017
+/// to catch this case.
+///
+/// @see IllegalOperatorTest
+@overflow(wrap)
+pub fn OpDefNode.matchingOpArgOperand(this: OpDefNode, arg: ExprOrOpArgNode, i: i32, vm: VM) -> bool fails { Ex } {
+    // Set result to true iff arg is an operator argument of the
+    // correct arity.
+    let result: bool = OpArgNode.is(arg.r, vm) && (FormalParamNode.getArity(FormalParamNode { r: this.params_(vm).at(i, vm)? }.nn()?, vm) == OpArgNode.getArity(OpArgNode.cast(arg.r, vm)?.nn()?, vm))
+    // We now must check that arg does not expect an operator as any
+    // of its arguments.  The comments in OpArgNode.java state that
+    // OpArgNode.op is an OpDefNode, OpDeclNode, or FormalParamNode.  Of
+    // those, only an OpDefNode represents an operator that can have
+    // an argument that is an operator.  Note that an argument j of an
+    // OpDefNode is an operator iff its arity is  0.
+    if result {
+        let argOpArg: OpArgNode = OpArgNode.cast(arg.r, vm)?
+        if OpDefNode.is(OpArgNode.getOp(argOpArg.nn()?, vm).r, vm) {
+            let opdefArg: OpDefNode = OpDefNode.cast(OpArgNode.getOp(argOpArg.nn()?, vm).r, vm)?
+            {
+                let j: i32 = 0
+                while j < OpDefNode.getArity(opdefArg.nn()?, vm) {
+                    if (FormalParamNode.getArity(FormalParamNode { r: OpDefNode.getParams(opdefArg.nn()?, vm).at(j, vm)? }.nn()?, vm) > 0) {
+                        result = false
+                    }
+                    j = j + 1
+                }
+            }
+        }
+    }
+    return result
+    // Code before 22 July 2017 change.
+    //    return ((arg instanceof OpArgNode) &&
+    //              params[i].getArity() == ((OpArgNode)arg).getArity());
+}
+
+/// This method is called at the end of OpApplNode constructors to
+/// make sure the OpApplNode is correct by "matching" the argument
+/// expressions against the parameter list requirements.
+///
+/// The OpApplNode must have the same number of args as parameters,
+/// unless the operator takes a variable number of parameters.  Also,
+/// FormalParamNodes that specify operators of arity > 0 must be
+/// matched by arguments that OpArgNodes of the appropriate arity.
+///
+/// Constructor argument oan is an OpApplNode having THIS OpDefNode
+/// as its operator part.  This method decides whether the arguments
+/// to oan (i.e args[]) match the argument pattern required by THIS
+/// OpDefNode in terms of arity, etc.
+@overflow(wrap)
+pub fn OpDefNode.match_(this: OpDefNode, oanParent: OpApplNode, mn: ModuleNode, errors: Errors, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    let args: Arr = OpApplNode.getArgs(oanParent.nn()?, vm).keep(sf, vm)
+    // arg expr's that THIS operator is being applied to
+    let result: bool = true
+    // Remains true unless an error is detected
+    let tempResult: bool = true
+    let loc: Location = (if (SemanticNode.getTreeNode(SemanticNode { r: oanParent.r }.nn()?, vm).r != 0) { SyntaxTreeNode.getLocation(SyntaxTreeNode { r: SemanticNode.getTreeNode(SemanticNode { r: oanParent.r }.nn()?, vm).r }.keep(sf + 1, vm).nn()?, vm, mut th)? } else { Location.null }).keep(sf + 1, vm)
+    // If THIS OpDefNode defines a module instance, then something is clearly wrong
+    //   since a module instance node should not be under an OpApplNode
+    if (SemanticNode.getKind(SemanticNode { r: this.r }, vm) == ASTConstants.ModuleInstanceKind) {
+        // Would have already been caught by "incomplete name" error.
+        let _ = { let t1: Errors = errors; let t2: ErrorCode = ErrorCode.SUSPECTED_UNREACHABLE_CHECK_(ErrorCode.on(vm, mut th)?); let t3: Location = loc; let t4: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf + 2, vm); Errors.addMessage(t1.nn()?, t2, t3, S_Module_instance_identifier_where_opera, t4, vm, mut th)? }
+        result = false
+    } else if (OpDefOrDeclNode { r: this.r }.arity_(vm) == (-1)) {
+        // if THIS OpDefNode is for an operator that takes a variable number of args ...
+        if args.r != 0 {
+            // args vector may have length zero, but should not be null
+            {
+                let i: i32 = 0
+                while i < args.len(vm)? {
+                    if (OpArgNode.is(ExprOrOpArgNode { r: args.at(i, vm)? }.r, vm)) {
+                        // Another duplicate arity check.
+                        let _ = { let t5: Errors = errors; let t6: ErrorCode = ErrorCode.SUSPECTED_UNREACHABLE_CHECK_(ErrorCode.on(vm, mut th)?); let t7: Location = loc; let t8: Arr = Arr.from([Object { r: Integer.valueOf_int(i + 1, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 3, vm).r, Object { r: SymbolNode.getName(SymbolNode { r: this.r }, vm).r }.keep(sf + 2, vm).r], C_Object, vm, mut th)?.keep(sf + 4, vm); Errors.addMessage(t5.nn()?, t6, t7, S_Illegal_expression_used_as_argument_s_t, t8, vm, mut th)? }
+                        result = false
+                    }
+                    i = i + 1
+                }
+            }
+        } else {
+            // null arg vector; supposedly cannot happen
+            fail thrown(({ let t9: Errors = errors; let t10: ErrorCode = ErrorCode.INTERNAL_ERROR_(ErrorCode.on(vm, mut th)?); let t11: Location = loc; let t12: Arr = Arr.from([Object { r: SymbolNode.getName(SymbolNode { r: this.r }, vm).r }.keep(sf + 2, vm).r], C_Object, vm, mut th)?.keep(sf + 3, vm); Errors.addMessage(t9.nn()?, t10, t11, S_Internal_error_null_args_vector_for_op, t12, vm, mut th)? }).nn()?.r)
+        }
+    } else if bor(args.r == 0, this.params_(vm).r == 0) {
+        // It is an operator with a fixed number of params (possibly zero)
+        // args vector should never be null
+        fail thrown(({ let t13: Errors = errors; let t14: ErrorCode = ErrorCode.INTERNAL_ERROR_(ErrorCode.on(vm, mut th)?); let t15: Location = loc; let t16: Arr = Arr.from([Object { r: SymbolNode.getName(SymbolNode { r: this.r }, vm).r }.keep(sf + 2, vm).r], C_Object, vm, mut th)?.keep(sf + 3, vm); Errors.addMessage(t13.nn()?, t14, t15, S_Internal_error_Null_args_or_params_vec, t16, vm, mut th)? }).nn()?.r)
+    } else if this.params_(vm).len(vm)? != args.len(vm)? {
+        // Normal case: params != null & args != null
+        // if the number of args does not match the number of params
+        // Another duplicate arity check.
+        let _ = { let t17: Errors = errors; let t18: ErrorCode = ErrorCode.SUSPECTED_UNREACHABLE_CHECK_(ErrorCode.on(vm, mut th)?); let t19: Location = loc; let t20: Arr = Arr.from([Object { r: Integer.valueOf_int(args.len(vm)?, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 4, vm).r, Object { r: SymbolNode.getName(SymbolNode { r: this.r }, vm).r }.keep(sf + 3, vm).r, Object { r: Integer.valueOf_int(this.params_(vm).len(vm)?, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm).r], C_Object, vm, mut th)?.keep(sf + 5, vm); Errors.addMessage(t17.nn()?, t18, t19, S_Wrong_number_of_arguments_s_given_to_o, t20, vm, mut th)? }
+        result = false
+    } else if (SemanticNode.getKind(SemanticNode { r: this.r }, vm) == ASTConstants.BuiltInKind) {
+        // we have the correct number of args
+        // if the operator is a built-in op... (We separate out the logic for the builtin ops
+        // because there are no FormalParamNodes in the semantic tree to describe their arguments
+        // for each arg, check that an expression, not an operator, is used as argument,
+        // since no built-in operators take operators as arguments
+        {
+            let i: i32 = 0
+            while i < this.params_(vm).len(vm)? {
+                if (OpArgNode.is(ExprOrOpArgNode { r: args.at(i, vm)? }.r, vm)) {
+                    // Another duplicate arity check.
+                    let _ = { let t21: Errors = errors; let t22: ErrorCode = ErrorCode.SUSPECTED_UNREACHABLE_CHECK_(ErrorCode.on(vm, mut th)?); let t23: Location = loc; let t24: Arr = Arr.from([Object { r: Integer.valueOf_int(i + 1, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 3, vm).r, Object { r: SymbolNode.getName(SymbolNode { r: this.r }, vm).r }.keep(sf + 2, vm).r], C_Object, vm, mut th)?.keep(sf + 4, vm); Errors.addMessage(t21.nn()?, t22, t23, S_Non_expression_used_as_argument_number, t24, vm, mut th)? }
+                    result = false
+                }
+                i = i + 1
+            }
+        }
+    } else if (SemanticNode.getKind(SemanticNode { r: this.r }, vm) == ASTConstants.UserDefinedOpKind) {
+        // for each formal parameter to THIS OpDef
+        {
+            let i: i32 = 0
+            while i < this.params_(vm).len(vm)? {
+                // if i'th FormalParamNode shows arity == 0, then an expression is expected as argument
+                if (FormalParamNode.getArity(FormalParamNode { r: this.params_(vm).at(i, vm)? }.nn()?, vm) == 0) {
+                    if (OpArgNode.is(ExprOrOpArgNode { r: args.at(i, vm)? }.r, vm)) {
+                        // Another duplicate arity check.
+                        let _ = { let t25: Errors = errors; let t26: ErrorCode = ErrorCode.SUSPECTED_UNREACHABLE_CHECK_(ErrorCode.on(vm, mut th)?); let t27: Location = loc; let t28: Arr = Arr.from([Object { r: Integer.valueOf_int(i + 1, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm).r], C_Object, vm, mut th)?.keep(sf + 3, vm); Errors.addMessage(t25.nn()?, t26, t27, S_Operator_used_in_argument_number_s_has, t28, vm, mut th)? }
+                        result = false
+                    }
+                } else if (FormalParamNode.getArity(FormalParamNode { r: this.params_(vm).at(i, vm)? }.nn()?, vm) > 0) {
+                    // OpArgNode of correct arity must be passed in this arg position
+                    if (!OpDefNode.matchingOpArgOperand(this, ExprOrOpArgNode { r: args.at(i, vm)? }, i, vm)?) {
+                        let _ = { let t29: Errors = errors; let t30: ErrorCode = ErrorCode.HIGHER_ORDER_OPERATOR_ARGUMENT_HAS_INCORRECT_ARITY_(ErrorCode.on(vm, mut th)?); let t31: Location = loc; let t32: Arr = Arr.from([Object { r: Integer.valueOf_int(i + 1, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 4, vm).r, Object { r: SymbolNode.getName(SymbolNode { r: this.r }, vm).r }.keep(sf + 3, vm).r, Object { r: Integer.valueOf_int(FormalParamNode.getArity(FormalParamNode { r: this.params_(vm).at(i, vm)? }.nn()?, vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm).r], C_Object, vm, mut th)?.keep(sf + 5, vm); Errors.addMessage(t29.nn()?, t30, t31, S_Argument_number_s_to_operator_s_should, t32, vm, mut th)? }
+                        result = false
+                    }
+                } else {
+                    // if params[i].getArity() < 0
+                    let _ = { let t33: Errors = errors; let t34: ErrorCode = ErrorCode.INTERNAL_ERROR_(ErrorCode.on(vm, mut th)?); let t35: Location = loc; let t36: Arr = Arr.from([Object { r: SymbolNode.getName(SymbolNode { r: this.r }, vm).r }.keep(sf + 2, vm).r], C_Object, vm, mut th)?.keep(sf + 3, vm); Errors.addMessage(t33.nn()?, t34, t35, S_Internal_error_Operator_s_indicates_th, t36, vm, mut th)? }
+                }
+                i = i + 1
+            }
+        }
+        // end for
+    } else {
+        fail thrown(({ let t37: Errors = errors; let t38: ErrorCode = ErrorCode.INTERNAL_ERROR_(ErrorCode.on(vm, mut th)?); let t39: Location = Location.nullLoc_(Location.on(vm, mut th)?); let t40: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf + 2, vm); Errors.addMessage(t37.nn()?, t38, t39, S_Internal_error_operator_neither_BuiltI, t40, vm, mut th)? }).nn()?.r)
+    }
+    // end "normal case"
+    // end "arity != -1" case
+    return leave(result, sf, mut th)
+}
+
+// end match()
+/// The following methods implement the OpDefOrLabel interface.            *
+///                                                                        *
+/// These are the same as the other classes that implement the interface.  *
+/// There doesn't seem to be any easy way to write these methods only      *
+/// once.                                                                  *
+pub fn OpDefNode.setLabels(this: OpDefNode, ht: Hashtable, vm: VM) {
+    this.labels_set(ht, vm)
+    return ()
+}
+
+/// Sets the set of labels.                                              *
+pub fn OpDefNode.getLabel(this: OpDefNode, us: UniqueString, vm: VM, mut th: Th) -> LabelNode needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // If the hashtable `labels' contains a LabelNode with name `us',       *
+    // then that LabelNode is returned; otherwise null is returned.         *
+    if this.labels_(vm).r == 0 {
+        return leave(LabelNode.null, sf, mut th)
+    }
+    return leave(LabelNode.cast(Hashtable.get_v(this.labels_(vm).keep(sf, vm), Object { r: us.r }, vm, mut th)?.r, vm)?, sf, mut th)
+}
+
+pub fn OpDefNode.addLabel(this: OpDefNode, odn: LabelNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    // If the hashtable `labels' contains no OpDefNode with the same name   *
+    // as odn, then odn is added to the set and true is return; else the    *
+    // set is unchanged and false is returned.                              *
+    if this.labels_(vm).r == 0 {
+        this.labels_set(Hashtable.new(vm, mut th)?, vm)
+    }
+    if (Hashtable.containsKey_v(this.labels_(vm).keep(sf + 1, vm), Object { r: LabelNode.getName(odn.nn()?, vm).r }.keep(sf, vm), vm, mut th)?) {
+        return leave(false, sf, mut th)
+    }
+    let _ = Hashtable.put_v(this.labels_(vm).keep(sf + 1, vm), Object { r: LabelNode.getName(odn.nn()?, vm).r }.keep(sf, vm), Object { r: odn.r }, vm, mut th)?
+    return leave(true, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn OpDefNode.getLabels(this: OpDefNode, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    // Returns an array containing the Label objects in the hashtable       *
+    // `labels'.                                                            *
+    if this.labels_(vm).r == 0 {
+        return leave(Arr.new(0, C_LabelNode, vm, mut th)?, sf, mut th)
+    }
+    let v: Vector_utilities = ({ let _ = ArrayList.on(vm, mut th)?; Vector_utilities.new(vm, mut th)? }).keep(sf, vm)
+    let e: Enumeration = Hashtable.elements_v(this.labels_(vm).keep(sf + 1, vm), vm, mut th)?.keep(sf + 1, vm)
+    while Enumeration.hasMoreElements_v(e, vm, mut th)? {
+        { let t1: Vector_utilities = v; let t2: Object = Object { r: LabelNode.cast(Enumeration.nextElement_v(e, vm, mut th)?.r, vm)?.r }.keep(sf + 2, vm); Vector_utilities.addElement(t1.nn()?, t2, vm, mut th)? }
+    }
+    let retVal: Arr = Arr.new(ArrayList.size(ArrayList { r: v.r }.nn()?, vm), C_LabelNode, vm, mut th)?.keep(sf + 2, vm)
+    {
+        let i: i32 = 0
+        while (i < ArrayList.size(ArrayList { r: v.r }.nn()?, vm)) {
+            retVal.set(i, LabelNode.cast(Vector_utilities.elementAt(v.nn()?, i, vm, mut th)?.r, vm)?.r, vm)?
+            i = i + 1
+        }
+    }
+    return leave(retVal, sf, mut th)
+}
+
+pub fn OpDefNode.getLabelsHT(this: OpDefNode, vm: VM) -> Hashtable {
+    // Return the labels field.  Used to "clone" an OpDefNode for module    *
+    // instantiation.                                                       *
+    return this.labels_(vm)
+}
+
+// The fields used for level checking.                                    *
+// These fields are now present in all LevelNode subclasses
+//  private boolean levelCorrect;
+//  private int level;
+//  private HashSet levelParams;
+//  private SetOfLevelConstraints levelConstraints;
+//  private SetOfArgLevelConstraints argLevelConstraints;
+//  private HashSet argLevelParams;
+// According to LevelSpec.tla, if this is the OpDefNode for the         *
+// definition of op, then op.minMaxLevel[i][k] is the minimum value of  *
+// oparg.maxLevels[k] for the i-th argument of Op.  Thus,               *
+// op.minMaxLevels[i] is a sequence whose length is the number of       *
+// arguments taken by the i-th argument of Op.  (It equals 0 if the     *
+// i-th argument of Op is not an operator argument.)                    *
+/// If this is the OpDefNode for the definition of op, then              *
+/// isLeibnizArg[i] is true iff the i-th argument of op is Leibniz, and  *
+/// isLeibniz = \A i : isLeibnizArg[i]                                   *
+/// This "getters" for isLeibnizArg and isLeibniz were added by LL on 24 Oct 2012.
+///  See the comments in AnyDefNode.java for an explanation of why.
+pub fn OpDefNode.getIsLeibnizArg(this: OpDefNode, vm: VM) -> BoolArr {
+    return this.isLeibnizArg_(vm)
+}
+
+pub fn OpDefNode.getIsLeibniz(this: OpDefNode, vm: VM) -> bool {
+    return this.isLeibniz_(vm)
+}
+
+/// According to LevelSpec.tla, if this is the OpDefNode for the         *
+/// definition of op, then op.opLevelCond[i][j][k] is true iff           *
+/// the i-th argument of op is an operator argument opArg, and the       *
+/// definition of op contains an expression in which the j-th formal     *
+/// parameter of the definition of op appears within the k-th argument   *
+/// of opArg.                                                            *
+/// Set the level information for the given built-in operator.
+///
+/// @param op Details about the built-in operator.
+@overflow(wrap)
+pub fn OpDefNode.setBuiltInLevel(this: OpDefNode, op: BuiltInOperators_BuiltInOperator, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if (OpDefOrDeclNode { r: this.r }.arity_(vm) == (-1)) {
+        if op.nn()?.ArgMaxLevels_(vm).len(vm)? > 0 {
+            // This test added on 3 Aug 2007 because the newly-introduced       *
+            // $Witness builtin operator has arity -1 but no arguments.         *
+            this.maxLevels_set(IntArr.new(1, vm, mut th)?, vm)
+            this.maxLevels_(vm).set(0, op.nn()?.ArgMaxLevels_(vm).at(0, vm)?, vm)?
+            this.weights_set(IntArr.new(1, vm, mut th)?, vm)
+            this.weights_(vm).set(0, op.nn()?.ArgWeights_(vm).at(0, vm)?, vm)?
+        } else {
+            this.maxLevels_set(IntArr.new(0, vm, mut th)?, vm)
+            this.weights_set(IntArr.new(0, vm, mut th)?, vm)
+        }
+    } else {
+        this.maxLevels_set(op.nn()?.ArgMaxLevels_(vm), vm)
+        this.weights_set(op.nn()?.ArgWeights_(vm), vm)
+    }
+    // Set Leibniz fields.                                                  *
+    this.isLeibniz_set(true, vm)
+    this.isLeibnizArg_set(BoolArr.new(op.nn()?.ArgWeights_(vm).len(vm)?, vm, mut th)?, vm)
+    {
+        let i: i32 = 0
+        while i < op.nn()?.ArgWeights_(vm).len(vm)? {
+            this.isLeibnizArg_(vm).set(i, op.nn()?.ArgWeights_(vm).at(i, vm)? > 0, vm)?
+            this.isLeibniz_set(this.isLeibniz_(vm) && this.isLeibnizArg_(vm).at(i, vm)?, vm)
+            i = i + 1
+        }
+    }
+    LevelNode { r: this.r }.level_set(op.nn()?.OpLevel_(vm), vm)
+    LevelNode { r: this.r }.levelChecked_set(99, vm)
+    // Never need to level-check a built-in operator.                     *
+    // These are now the default values
+    //    this.levelCorrect        = true;
+    //    this.levelParams         = EmptySet;
+    //    this.levelConstraints    = EmptyLC;
+    //    this.argLevelConstraints = EmptyALC;
+    //    this.argLevelParams      = EmptySet;
+    return ()
+}
+
+@overflow(wrap)
+pub fn OpDefNode.levelCheck(this: OpDefNode, itr: i32, errors: Errors, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(7, vm)?
+    if ((LevelNode { r: this.r }.levelChecked_(vm) >= itr) || (!this.inRecursiveSection_(vm) && (LevelNode { r: this.r }.levelChecked_(vm) > 0))) {
+        return leave(LevelNode { r: this.r }.levelCorrect_(vm), sf, mut th)
+    }
+    // Need only level-check the definition once if not in a recursive    *
+    // section.                                                           *
+    LevelNode { r: this.r }.levelChecked_set(itr, vm)
+    if (SemanticNode.getKind(SemanticNode { r: this.r }, vm) == ASTConstants.NumberedProofStepKind) {
+        // We should never have to level check a NumberedProofStepKind node,  *
+        // but just in case some reorganization of things causes it to        *
+        // happen...                                                          *
+        let subs: Arr = Arr.new(1, C_LevelNode, vm, mut th)?.keep(sf, vm)
+        subs.set(0, this.stepNode_(vm).r, vm)?
+        LevelNode { r: this.r }.levelCorrect_set(LevelNode.levelCheck_int_Errors_v(this.stepNode_(vm), itr, errors, vm, mut th)?, vm)
+        return leave(LevelNode.levelCheckSubnodes(LevelNode { r: this.r }, itr, subs, errors, vm, mut th)?, sf, mut th)
+    }
+    // Level check the body:
+    LevelNode { r: this.r }.levelCorrect_set(LevelNode.levelCheck_int_Errors_v(LevelNode { r: this.body_(vm).r }.keep(sf, vm), itr, errors, vm, mut th)?, vm)
+    // Modified for recursive checking so the level never decreases with    *
+    // repeated computation.                                                *
+    // Calculate level information:
+    LevelNode { r: this.r }.level_set(Math.max_int_int(LevelNode { r: this.r }.level_(vm), LevelNode.getLevel_v(LevelNode { r: this.body_(vm).r }.keep(sf, vm), vm, mut th)?), vm)
+    let lcSet: SetOfLevelConstraints = LevelNode.getLevelConstraints_v(LevelNode { r: this.body_(vm).r }.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while i < this.params_(vm).len(vm)? {
+            // Modified to never increase maxLevels[i].                           *
+            let plevel: Object = { let t1: HashMap = HashMap { r: lcSet.r }; let t2: Object = Object { r: FormalParamNode { r: this.params_(vm).at(i, vm)? }.r }.keep(sf + 1, vm); HashMap.get(t1.nn()?, t2, vm, mut th)? }
+            if plevel.r != 0 {
+                this.maxLevels_(vm).set(i, Math.min_int_int(this.maxLevels_(vm).at(i, vm)?, Integer.intValue(Integer.cast(plevel.r, vm)?.nn()?, vm)), vm)?
+            }
+            i = i + 1
+        }
+    }
+    // For handling of recursive level checking, we now modify the           *
+    // computation of weights so they never get decreased.  (This is         *
+    // probably not necessary.)                                              *
+    //    this.weights = new int[this.params.length];
+    {
+        let i: i32 = 0
+        while i < this.params_(vm).len(vm)? {
+            if ({ let t3: HashSet = LevelNode.getLevelParams_v(LevelNode { r: this.body_(vm).r }.keep(sf + 1, vm), vm, mut th)?.keep(sf + 3, vm); let t4: Object = Object { r: FormalParamNode { r: this.params_(vm).at(i, vm)? }.r }.keep(sf + 2, vm); HashSet.contains(t3.nn()?, t4, vm, mut th)? }) {
+                this.weights_(vm).set(i, Math.max_int_int(this.weights_(vm).at(i, vm)?, 1), vm)?
+            }
+            i = i + 1
+        }
+    }
+    this.minMaxLevel_set(Arr.new(this.params_(vm).len(vm)?, 1, vm, mut th)?, vm)
+    let alcSet: SetOfArgLevelConstraints = LevelNode.getArgLevelConstraints_v(LevelNode { r: this.body_(vm).r }.keep(sf + 1, vm), vm, mut th)?.keep(sf + 1, vm)
+    {
+        let i: i32 = 0
+        while i < this.params_(vm).len(vm)? {
+            let alen: i32 = FormalParamNode.getArity(FormalParamNode { r: this.params_(vm).at(i, vm)? }.nn()?, vm)
+            this.minMaxLevel_(vm).keep(sf + 2, vm).set(i, IntArr.new(alen, vm, mut th)?.r, vm)?
+            {
+                let j: i32 = 0
+                while j < alen {
+                    let alevel: Object = { let t5: HashMap = HashMap { r: alcSet.r }; let t6: Object = Object { r: ParamAndPosition.new(SymbolNode { r: FormalParamNode { r: this.params_(vm).at(i, vm)? }.r }.keep(sf + 2, vm), j, vm, mut th)?.r }.keep(sf + 3, vm); HashMap.get(t5.nn()?, t6, vm, mut th)? }
+                    if alevel.r == 0 {
+                        IntArr { r: this.minMaxLevel_(vm).at(i, vm)? }.set(j, LevelConstants.MinLevel, vm)?
+                    } else {
+                        IntArr { r: this.minMaxLevel_(vm).at(i, vm)? }.set(j, Integer.intValue(Integer.cast(alevel.r, vm)?.nn()?, vm), vm)?
+                    }
+                    j = j + 1
+                }
+            }
+            i = i + 1
+        }
+    }
+    this.opLevelCond_set(newMulti([this.params_(vm).len(vm)?, this.params_(vm).len(vm)?], 6 + 65536, 9, vm, mut th)?, vm)
+    let alpSet: HashSet = LevelNode.getArgLevelParams_v(LevelNode { r: this.body_(vm).r }.keep(sf + 2, vm), vm, mut th)?.keep(sf + 2, vm)
+    {
+        let i: i32 = 0
+        while i < this.params_(vm).len(vm)? {
+            {
+                let j: i32 = 0
+                while j < this.params_(vm).len(vm)? {
+                    Arr { r: this.opLevelCond_(vm).at(i, vm)? }.keep(sf + 3, vm).set(j, BoolArr.new(FormalParamNode.getArity(FormalParamNode { r: this.params_(vm).at(i, vm)? }.nn()?, vm), vm, mut th)?.r, vm)?
+                    {
+                        let k: i32 = 0
+                        while (k < FormalParamNode.getArity(FormalParamNode { r: this.params_(vm).at(i, vm)? }.nn()?, vm)) {
+                            let alp: ArgLevelParam = ArgLevelParam.new(SymbolNode { r: FormalParamNode { r: this.params_(vm).at(i, vm)? }.r }.keep(sf + 4, vm), k, SymbolNode { r: FormalParamNode { r: this.params_(vm).at(j, vm)? }.r }.keep(sf + 3, vm), vm, mut th)?
+                            BoolArr { r: Arr { r: this.opLevelCond_(vm).at(i, vm)? }.at(j, vm)? }.keep(sf + 4, vm).set(k, HashSet.contains(alpSet.nn()?, Object { r: alp.r }.keep(sf + 3, vm), vm, mut th)?, vm)?
+                            k = k + 1
+                        }
+                    }
+                    j = j + 1
+                }
+            }
+            i = i + 1
+        }
+    }
+    // Modified for recursive definition handling so levelParams increases  *
+    // monotonically with multiple computations.                            *
+    //                                                                      *
+    // allParams and nonLeibnizParams are also handled in the same way.     *
+    let _ = AbstractCollection.addAll_v(AbstractCollection { r: LevelNode { r: this.r }.levelParams_(vm).r }.keep(sf + 5, vm), Collection { r: LevelNode.getLevelParams_v(LevelNode { r: this.body_(vm).r }.keep(sf + 3, vm), vm, mut th)?.r }.keep(sf + 4, vm), vm, mut th)?
+    let _ = AbstractCollection.addAll_v(AbstractCollection { r: LevelNode { r: this.r }.allParams_(vm).r }.keep(sf + 5, vm), Collection { r: LevelNode.getAllParams_v(LevelNode { r: this.body_(vm).r }.keep(sf + 3, vm), vm, mut th)?.r }.keep(sf + 4, vm), vm, mut th)?
+    let _ = AbstractCollection.addAll_v(AbstractCollection { r: LevelNode { r: this.r }.nonLeibnizParams_(vm).r }.keep(sf + 5, vm), Collection { r: LevelNode.getNonLeibnizParams(LevelNode { r: this.body_(vm).r }.keep(sf + 3, vm).nn()?, vm, mut th)?.r }.keep(sf + 4, vm), vm, mut th)?
+    {
+        let i: i32 = 0
+        while i < this.params_(vm).len(vm)? {
+            let _ = { let t7: Object = Object { r: FormalParamNode { r: this.params_(vm).at(i, vm)? }.r }.keep(sf + 3, vm); HashSet.remove(LevelNode { r: this.r }.levelParams_(vm).keep(sf + 4, vm).nn()?, t7, vm, mut th)? }
+            let _ = { let t8: Object = Object { r: FormalParamNode { r: this.params_(vm).at(i, vm)? }.r }.keep(sf + 3, vm); HashSet.remove(LevelNode { r: this.r }.allParams_(vm).keep(sf + 4, vm).nn()?, t8, vm, mut th)? }
+            if ({ let t9: Object = Object { r: FormalParamNode { r: this.params_(vm).at(i, vm)? }.r }.keep(sf + 3, vm); HashSet.contains(LevelNode { r: this.r }.nonLeibnizParams_(vm).keep(sf + 4, vm).nn()?, t9, vm, mut th)? }) {
+                // The i-th argument is non-Leibniz if this.params[i] is in the     *
+                // body's nonLeibnizParams hashset (and hence now in this node's    *
+                // nonLeibnizParams hashset.                                        *
+                let _ = { let t10: Object = Object { r: FormalParamNode { r: this.params_(vm).at(i, vm)? }.r }.keep(sf + 5, vm); HashSet.remove(LevelNode { r: this.r }.nonLeibnizParams_(vm).keep(sf + 6, vm).nn()?, t10, vm, mut th)? }
+                this.isLeibnizArg_(vm).set(i, false, vm)?
+                this.isLeibniz_set(false, vm)
+            }
+            i = i + 1
+        }
+    }
+    LevelNode { r: this.r }.levelConstraints_set(SetOfLevelConstraints.new_Map(Map { r: lcSet.r }, vm, mut th)?, vm)
+    {
+        let i: i32 = 0
+        while i < this.params_(vm).len(vm)? {
+            let _ = { let t11: Object = Object { r: FormalParamNode { r: this.params_(vm).at(i, vm)? }.r }.keep(sf + 3, vm); HashMap.remove_Object(HashMap { r: LevelNode { r: this.r }.levelConstraints_(vm).r }.keep(sf + 4, vm).nn()?, t11, vm, mut th)? }
+            i = i + 1
+        }
+    }
+    LevelNode { r: this.r }.argLevelConstraints_set(SetOfArgLevelConstraints.new_Map(Map { r: alcSet.r }, vm, mut th)?, vm)
+    {
+        let i: i32 = 0
+        while i < this.params_(vm).len(vm)? {
+            let alen: i32 = FormalParamNode.getArity(FormalParamNode { r: this.params_(vm).at(i, vm)? }.nn()?, vm)
+            {
+                let j: i32 = 0
+                while j < alen {
+                    let _ = { let t12: Object = Object { r: ParamAndPosition.new(SymbolNode { r: FormalParamNode { r: this.params_(vm).at(i, vm)? }.r }.keep(sf + 3, vm), j, vm, mut th)?.r }.keep(sf + 4, vm); HashMap.remove_Object(HashMap { r: LevelNode { r: this.r }.argLevelConstraints_(vm).r }.keep(sf + 5, vm).nn()?, t12, vm, mut th)? }
+                    j = j + 1
+                }
+            }
+            i = i + 1
+        }
+    }
+    //    this.argLevelParams = new HashSet();
+    let iter: Iterator = HashSet.iterator(alpSet.nn()?, vm, mut th)?.keep(sf + 3, vm)
+    while Iterator.hasNext_v(iter, vm, mut th)? {
+        let alp: ArgLevelParam = ArgLevelParam.cast(Iterator.next_v(iter, vm, mut th)?.r, vm)?
+        if !SymbolNode.occur(alp.nn()?.op_(vm).nn()?, this.params_(vm), vm)? || !SymbolNode.occur(alp.nn()?.param_(vm).nn()?, this.params_(vm), vm)? {
+            let _ = HashSet.add(LevelNode { r: this.r }.argLevelParams_(vm).keep(sf + 5, vm).nn()?, Object { r: alp.r }.keep(sf + 4, vm), vm, mut th)?
+        }
+    }
+    return leave(LevelNode { r: this.r }.levelCorrect_(vm), sf, mut th)
+}
+
+// These get... methods now use the default ones defined in
+// the superclass LevelNode
+//
+//  public final int getLevel() {
+//    this.levelCheck();
+//    return this.level;
+//  }
+//
+//  public final HashSet getLevelParams() {
+//    this.levelCheck();
+//    return this.levelParams;
+//  }
+//
+//  public final SetOfLevelConstraints getLevelConstraints() {
+//    this.levelCheck();
+//    return this.levelConstraints;
+//  }
+//
+//  public final SetOfArgLevelConstraints getArgLevelConstraints() {
+//    this.levelCheck();
+//    return this.argLevelConstraints;
+//  }
+//
+//  public final HashSet getArgLevelParams() {
+//    this.levelCheck();
+//    return this.argLevelParams;
+//  }
+/// The following Asserts can be removed after debugging.                    *
+pub fn OpDefNode.getMaxLevel(this: OpDefNode, i: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if (LevelNode { r: this.r }.levelChecked_(vm) == 0) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_getMaxLevel_called_before_levelCheck, vm, mut th)? }).r)
+    }
+    let idx: i32 = if OpDefNode.getArity(this, vm) == (-1) { 0 } else { i }
+    return leave(this.maxLevels_(vm).at(idx, vm)?, sf, mut th)
+}
+
+pub fn OpDefNode.getWeight(this: OpDefNode, i: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if (LevelNode { r: this.r }.levelChecked_(vm) == 0) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_getWeight_called_before_levelCheck, vm, mut th)? }).r)
+    }
+    let idx: i32 = if OpDefNode.getArity(this, vm) == (-1) { 0 } else { i }
+    return leave(this.weights_(vm).at(idx, vm)?, sf, mut th)
+}
+
+pub fn OpDefNode.getMinMaxLevel(this: OpDefNode, i: i32, j: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if (LevelNode { r: this.r }.levelChecked_(vm) == 0) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_getMinMaxLevel_called_before_levelChec, vm, mut th)? }).r)
+    }
+    if this.minMaxLevel_(vm).r == 0 {
+        return leave(LevelConstants.ConstantLevel, sf, mut th)
+    }
+    return leave(IntArr { r: this.minMaxLevel_(vm).at(i, vm)? }.at(j, vm)?, sf, mut th)
+}
+
+pub fn OpDefNode.getOpLevelCond(this: OpDefNode, i: i32, j: i32, k: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if (LevelNode { r: this.r }.levelChecked_(vm) == 0) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_getOpLevelCond_called_before_levelChec, vm, mut th)? }).r)
+    }
+    if this.opLevelCond_(vm).r == 0 {
+        return leave(false, sf, mut th)
+    }
+    return leave(BoolArr { r: Arr { r: this.opLevelCond_(vm).at(i, vm)? }.at(j, vm)? }.at(k, vm)?, sf, mut th)
+}
+
+/// Returns an array giving the maximum levels of the parameters to this
+/// operator, or null if no such information is available. The array is a
+/// copy of the internal data to ensure external modification is ignored.
+///
+/// @return The maximum arg levels.
+pub fn OpDefNode.getArgMaxLevels(this: OpDefNode, vm: VM, mut th: Th) -> IntArr needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(if this.maxLevels_(vm).r == 0 { IntArr.null } else { Arrays.copyOf_ints_int(this.maxLevels_(vm).keep(sf, vm), this.maxLevels_(vm).len(vm)?, vm, mut th)? }, sf, mut th)
+}
+
+/// Returns an array giving the weights of the parameters to this operator,
+/// or null if no such information is available. The array is a copy of the
+/// internal data to ensure external modification is ignored.
+///
+/// @return The arg weights.
+pub fn OpDefNode.getArgWeights(this: OpDefNode, vm: VM, mut th: Th) -> IntArr needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(if this.weights_(vm).r == 0 { IntArr.null } else { Arrays.copyOf_ints_int(this.weights_(vm).keep(sf, vm), this.weights_(vm).len(vm)?, vm, mut th)? }, sf, mut th)
+}
+
+/// toString, levelDataToString, and walkGraph methods to implement
+/// ExploreNode interface
+@overflow(wrap)
+pub fn OpDefNode.levelDataToString(this: OpDefNode, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(21, vm)?
+    if ((SemanticNode.getKind(SemanticNode { r: this.r }, vm) == ASTConstants.ModuleInstanceKind) || (SemanticNode.getKind(SemanticNode { r: this.r }, vm) == ASTConstants.NumberedProofStepKind)) {
+        return leave(S__00000, sf, mut th)
+    }
+    // A ModuleInstanceKind node is never level checked, and I don't    *
+    // think a NumberedProofStepKind is either.                         *
+    if (OpDefOrDeclNode { r: this.r }.arity_(vm) < 0) {
+        return leave(cat7(S_Arity, Str.valueOf_int(OpDefOrDeclNode { r: this.r }.arity_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_Level__a1f2, Str.valueOf_int(LevelNode.getLevel_v(LevelNode { r: this.r }, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_MaxLevel, Str.valueOf_int(this.maxLevels_(vm).at(0, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S__2e2a, vm, mut th)?, sf, mut th)
+    } else {
+        // Modified by LL on 24 Mar 2007 to print the maxLevels array         *
+        // properly.                                                          *
+        let maxLevelStr: Str = S__00000.keep(sf, vm)
+        {
+            let i: i32 = 0
+            while i < this.maxLevels_(vm).len(vm)? {
+                if i > 0 {
+                    maxLevelStr = cat2(maxLevelStr, S__c683, vm, mut th)?.keep(sf, vm)
+                }
+                maxLevelStr = cat2(maxLevelStr, Str.valueOf_int(this.maxLevels_(vm).at(i, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf, vm)
+                i = i + 1
+            }
+        }
+        let isLeibnizArgStr: Str = S__00000.keep(sf + 1, vm)
+        {
+            let i: i32 = 0
+            while i < this.isLeibnizArg_(vm).len(vm)? {
+                if i > 0 {
+                    isLeibnizArgStr = cat2(isLeibnizArgStr, S__c683, vm, mut th)?.keep(sf + 1, vm)
+                }
+                isLeibnizArgStr = cat2(isLeibnizArgStr, ({ let t1: bool = this.isLeibnizArg_(vm).at(i, vm)?; let _ = Str.on(vm, mut th)?; Str.valueOf_boolean(t1) }).keep(sf + 2, vm), vm, mut th)?.keep(sf + 1, vm)
+                i = i + 1
+            }
+        }
+        let opLevelCondStr: Str = S__00000.keep(sf + 2, vm)
+        if this.opLevelCond_(vm).r != 0 {
+            opLevelCondStr = S__3db8.keep(sf + 2, vm)
+            {
+                let i: i32 = 0
+                while i < this.opLevelCond_(vm).len(vm)? {
+                    opLevelCondStr = cat2(opLevelCondStr, S__54af, vm, mut th)?.keep(sf + 2, vm)
+                    {
+                        let j: i32 = 0
+                        while (j < Arr { r: this.opLevelCond_(vm).at(i, vm)? }.len(vm)?) {
+                            opLevelCondStr = cat2(opLevelCondStr, S__54af, vm, mut th)?.keep(sf + 2, vm)
+                            {
+                                let k: i32 = 0
+                                while (k < BoolArr { r: Arr { r: this.opLevelCond_(vm).at(i, vm)? }.at(j, vm)? }.len(vm)?) {
+                                    let foo: Str = S__c6ef
+                                    if k == 0 {
+                                        foo = S__00000
+                                    }
+                                    opLevelCondStr = cat3(opLevelCondStr, foo.keep(sf + 4, vm), ({ let t2: bool = BoolArr { r: Arr { r: this.opLevelCond_(vm).at(i, vm)? }.at(j, vm)? }.at(k, vm)?; let _ = Str.on(vm, mut th)?; Str.valueOf_boolean(t2) }).keep(sf + 3, vm), vm, mut th)?.keep(sf + 2, vm)
+                                    k = k + 1
+                                }
+                            }
+                            // for k
+                            opLevelCondStr = cat2(opLevelCondStr, S__7a27, vm, mut th)?.keep(sf + 2, vm)
+                            j = j + 1
+                        }
+                    }
+                    // for j
+                    opLevelCondStr = cat2(opLevelCondStr, S__7a27, vm, mut th)?.keep(sf + 2, vm)
+                    i = i + 1
+                }
+            }
+            // for i
+            opLevelCondStr = cat2(opLevelCondStr, S__7a27, vm, mut th)?.keep(sf + 2, vm)
+        }
+        // if (opLevelCond != null)
+        return leave(cat4(cat8(cat8(cat8(S_Arity, Str.valueOf_int(OpDefOrDeclNode { r: this.r }.arity_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 12, vm), S_Level__a1f2, Str.valueOf_int(LevelNode.getLevel_v(LevelNode { r: this.r }, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 11, vm), S_LevelParams__7580, Str.valueOf_Object(Object { r: LevelNode.getLevelParams_v(LevelNode { r: this.r }, vm, mut th)?.r }.keep(sf + 3, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 10, vm), S_LevelConstraints__5745, Str.valueOf_Object(Object { r: LevelNode.getLevelConstraints_v(LevelNode { r: this.r }, vm, mut th)?.r }.keep(sf + 4, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 9, vm), vm, mut th)?.keep(sf + 15, vm), S_ArgLevelConstraints, Str.valueOf_Object(Object { r: LevelNode.getArgLevelConstraints_v(LevelNode { r: this.r }, vm, mut th)?.r }.keep(sf + 5, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 14, vm), S_ArgLevelParams, LevelNode.ALPHashSetToString(LevelNode.getArgLevelParams_v(LevelNode { r: this.r }, vm, mut th)?.keep(sf + 6, vm), vm, mut th)?.keep(sf + 13, vm), S_MaxLevel, maxLevelStr, S_opLevelCond, vm, mut th)?.keep(sf + 19, vm), opLevelCondStr, S_AllParams, LevelNode.HashSetToString(LevelNode.getAllParams_v(LevelNode { r: this.r }, vm, mut th)?.keep(sf + 7, vm), vm, mut th)?.keep(sf + 18, vm), S_NonLeibnizParams, LevelNode.HashSetToString(LevelNode.getNonLeibnizParams(LevelNode { r: this.r }, vm, mut th)?.keep(sf + 8, vm), vm, mut th)?.keep(sf + 17, vm), S_IsLeibniz, ({ let _ = Str.on(vm, mut th)?; Str.valueOf_boolean(this.isLeibniz_(vm)) }).keep(sf + 16, vm), vm, mut th)?.keep(sf + 20, vm), S_isLeibnizArg, isLeibnizArgStr, S__2e2a, vm, mut th)?, sf, mut th)
+    }
+}
+
+pub fn OpDefNode.hasOpcode(this: OpDefNode, opCode: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(opCode == BuiltInOPs.getOpCode_UniqueString(SymbolNode.getName(SymbolNode { r: this.r }, vm).keep(sf, vm), BuiltInOPs.on(vm, mut th)?)?, sf, mut th)
+}
+
+/// The body is the node's only child.
+pub fn OpDefNode.getChildren(this: OpDefNode, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Arr.from([SemanticNode { r: this.body_(vm).r }.keep(sf, vm).r], C_SemanticNode, vm, mut th)?, sf, mut th)
+}
+
+/// walkGraph finds all reachable nodes in the semantic graph
+/// and inserts them in the Hashtable semNodesTable for use by
+/// the Explorer tool.
+@overflow(wrap)
+pub fn OpDefNode.walkGraph(this: OpDefNode, semNodesTable: Hashtable, visitor: ExplorerVisitor, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let uid: Integer = Integer.valueOf_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    if (Hashtable.get_v(semNodesTable, Object { r: uid.r }, vm, mut th)?.r != 0) {
+        th.sp = sf; return ()
+    }
+    let _ = Hashtable.put_v(semNodesTable, Object { r: uid.r }, Object { r: this.r }, vm, mut th)?
+    ExplorerVisitor.preVisit_v(visitor, ExploreNode { r: this.r }, vm, mut th)?
+    if (this.params_(vm).r != 0) && (this.params_(vm).len(vm)? > 0) {
+        {
+            let i: i32 = 0
+            while i < this.params_(vm).len(vm)? {
+                if (FormalParamNode { r: this.params_(vm).at(i, vm)? }.r != 0) {
+                    FormalParamNode.walkGraph(FormalParamNode { r: this.params_(vm).at(i, vm)? }.keep(sf + 1, vm).nn()?, semNodesTable, visitor, vm, mut th)?
+                }
+                i = i + 1
+            }
+        }
+    }
+    if this.body_(vm).r != 0 {
+        SemanticNode.walkGraph_v(SemanticNode { r: this.body_(vm).r }.keep(sf + 1, vm), semNodesTable, visitor, vm, mut th)?
+    }
+    if this.stepNode_(vm).r != 0 {
+        SemanticNode.walkGraph_v(SemanticNode { r: this.stepNode_(vm).r }, semNodesTable, visitor, vm, mut th)?
+    }
+    ExplorerVisitor.postVisit_v(visitor, ExploreNode { r: this.r }, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn OpDefNode.getSignature(this: OpDefNode, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let buf_: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    let _ = { let t1: StringBuffer = buf_; let t2: Str = UniqueString.toString(SymbolNode.getName(SymbolNode { r: this.r }, vm).nn()?, vm).keep(sf + 1, vm); StringBuffer.append_Str(t1.nn()?, t2, vm, mut th)? }
+    if ((OpDefNode.getArity(this, vm) > 0) && (SemanticNode.getKind(SemanticNode { r: this.r }, vm) != ASTConstants.BuiltInKind)) {
+        let _ = StringBuffer.append_Str(buf_.nn()?, S__b8ab, vm, mut th)?
+        // TODO This hack doesn't work for infix operators
+        let params: Arr = OpDefNode.getParams(this, vm).keep(sf + 1, vm)
+        {
+            let i: i32 = 0
+            while i < (params.len(vm)? - 1) {
+                let formalParamNode: FormalParamNode = FormalParamNode { r: params.at(i, vm)? }
+                if (SemanticNode.getTreeNode(SemanticNode { r: formalParamNode.r }.nn()?, vm).r != 0) {
+                    let treeNode: SyntaxTreeNode = SyntaxTreeNode.cast(SemanticNode.getTreeNode(SemanticNode { r: formalParamNode.r }.nn()?, vm).r, vm)?
+                    let _ = { let t3: StringBuffer = buf_; let t4: Str = SyntaxTreeNode.getHumanReadableImage(treeNode.keep(sf + 2, vm).nn()?, vm, mut th)?.keep(sf + 3, vm); StringBuffer.append_Str(t3.nn()?, t4, vm, mut th)? }
+                    let _ = StringBuffer.append_Str(buf_.nn()?, S__c683, vm, mut th)?
+                }
+                i = i + 1
+            }
+        }
+        if (SemanticNode.getTreeNode(SemanticNode { r: FormalParamNode { r: params.at(params.len(vm)? - 1, vm)? }.r }.nn()?, vm).r != 0) {
+            let treeNode: TreeNode = SemanticNode.getTreeNode(SemanticNode { r: FormalParamNode { r: params.at(params.len(vm)? - 1, vm)? }.r }.nn()?, vm)
+            let _ = { let t5: StringBuffer = buf_; let t6: Str = SyntaxTreeNode.getHumanReadableImage(SyntaxTreeNode { r: treeNode.r }.keep(sf + 2, vm).nn()?, vm, mut th)?.keep(sf + 3, vm); StringBuffer.append_Str(t5.nn()?, t6, vm, mut th)? }
+        }
+        let _ = StringBuffer.append_Str(buf_.nn()?, S__56e2, vm, mut th)?
+    }
+    return leave(StringBuffer.toString(buf_.nn()?, vm, mut th)?, sf, mut th)
+}
+
+/// Displays this node as a String, implementing ExploreNode
+/// interface; depth parameter is a bound on the depth of the portion
+/// of the tree that is displayed.
+@overflow(wrap)
+pub fn OpDefNode.toString(this: OpDefNode, depth: i32, errors: Errors, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(19, vm)?
+    if depth <= 0 {
+        return leave(S__00000, sf, mut th)
+    }
+    let ret: Str = cat7(cat8(cat8(S_OpDefNode, UniqueString.toString(SymbolNode.getName(SymbolNode { r: this.r }, vm).nn()?, vm).keep(sf + 9, vm), S__2c64, OpDefOrDeclNode.toString(OpDefOrDeclNode { r: this.r }, depth, errors, vm, mut th)?.keep(sf + 8, vm), S_local__d2c6, ({ let _ = Str.on(vm, mut th)?; Str.valueOf_boolean(this.local_(vm)) }).keep(sf + 7, vm), S_letInLevel, Str.valueOf_int(this.letInLevel_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 6, vm), vm, mut th)?.keep(sf + 13, vm), S_inRecursive, ({ let _ = Str.on(vm, mut th)?; Str.valueOf_boolean(this.inRecursive_(vm)) }).keep(sf + 12, vm), S_inRecursiveSection, ({ let _ = Str.on(vm, mut th)?; Str.valueOf_boolean(this.inRecursiveSection_(vm)) }).keep(sf + 11, vm), S_recursiveSection__76b9, Str.valueOf_int(this.recursiveSection_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 10, vm), S_local__d2c6, vm, mut th)?.keep(sf + 18, vm), ({ let _ = Str.on(vm, mut th)?; Str.valueOf_boolean(this.local_(vm)) }).keep(sf + 17, vm), S_source__a599, (if this.source_(vm).r == 0 { S_this__38a7 } else { cat4(UniqueString.toString(SymbolNode.getName(SymbolNode { r: this.source_(vm).r }.nn()?, vm).nn()?, vm).keep(sf + 1, vm), S_uid__1eb0, Str.valueOf_int(SemanticNode { r: this.source_(vm).r }.nn()?.myUID_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S__56e2, vm, mut th)? }).keep(sf + 16, vm), S_originallyDefinedInModule__572f, (if (OpDefOrDeclNode { r: this.r }.originallyDefinedInModule_(vm).r == 0) { S_null__5e29 } else { cat4(UniqueString.toString(SymbolNode.getName(SymbolNode { r: OpDefOrDeclNode { r: this.r }.originallyDefinedInModule_(vm).r }.nn()?, vm).nn()?, vm).keep(sf + 3, vm), S_uid__1eb0, Str.valueOf_int(SemanticNode { r: OpDefOrDeclNode { r: this.r }.originallyDefinedInModule_(vm).r }.nn()?.myUID_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S__56e2, vm, mut th)? }).keep(sf + 15, vm), (if this.stepNode_(vm).r == 0 { S__00000 } else { cat2(S_stepNode, Strings_utilities.indent(4, SemanticNode.toString_int_Errors_v(SemanticNode { r: this.stepNode_(vm).r }, depth - 3, errors, vm, mut th)?.keep(sf + 4, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), vm, mut th)? }).keep(sf + 14, vm), vm, mut th)?.keep(sf, vm)
+    //  nextDependency has been removed.
+    //                + "\n  nextDependency: " ;
+    //    if(nextDependency == null) {ret = ret + "null";}
+    //     else {ret = ret + nextDependency.getName().toString();} ;
+    if this.params_(vm).r != 0 {
+        let tempString: Str = cat2(S_Formal_params__09a7, Str.valueOf_int(this.params_(vm).len(vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 1, vm)
+        {
+            let i: i32 = 0
+            while i < this.params_(vm).len(vm)? {
+                tempString = cat2(tempString, Strings_utilities.indent(4, (if (FormalParamNode { r: this.params_(vm).at(i, vm)? }.r != 0) { FormalParamNode.toString(FormalParamNode { r: this.params_(vm).at(i, vm)? }.keep(sf + 2, vm).nn()?, depth - 1, errors, vm, mut th)? } else { S_null__05d5 }).keep(sf + 3, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf + 1, vm)
+                i = i + 1
+            }
+        }
+        ret = cat2(ret, tempString, vm, mut th)?.keep(sf, vm)
+    } else {
+        ret = cat2(ret, Strings_utilities.indent(2, S_Formal_params_null, Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf, vm)
+    }
+    // Only print this stuff if user asks for a larger than necessary depth
+    if depth > 1 {
+        if (OpDefOrDeclNode { r: this.r }.st_(vm).r != 0) {
+            ret = cat2(ret, S_SymbolTable_non_null, vm, mut th)?.keep(sf, vm)
+        } else {
+            ret = cat2(ret, S_SymbolTable_null, vm, mut th)?.keep(sf, vm)
+        }
+    }
+    if this.body_(vm).r != 0 {
+        ret = cat2(ret, Strings_utilities.indent(2, cat2(S_Body, Strings_utilities.indent(2, SemanticNode.toString_int_Errors_v(SemanticNode { r: this.body_(vm).r }.keep(sf + 1, vm), depth - 1, errors, vm, mut th)?.keep(sf + 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 4, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), vm, mut th)?.keep(sf, vm)
+    } else {
+        ret = cat2(ret, Strings_utilities.indent(2, S_Body_null, Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf, vm)
+    }
+    // The following is the same for all classes that implement the         *
+    // OpDefOrLabelNode interface.                                          *
+    if this.labels_(vm).r != 0 {
+        ret = cat2(ret, S_Labels, vm, mut th)?.keep(sf, vm)
+        let list: Enumeration = Hashtable.keys_v(this.labels_(vm).keep(sf + 1, vm), vm, mut th)?.keep(sf + 1, vm)
+        while Enumeration.hasMoreElements_v(list, vm, mut th)? {
+            ret = cat2(ret, cat2(UniqueString.toString(UniqueString.cast(Enumeration.nextElement_v(list, vm, mut th)?.r, vm)?.nn()?, vm).keep(sf + 2, vm), S__dde6, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf, vm)
+        }
+    } else {
+        ret = cat2(ret, S_Labels_null, vm, mut th)?.keep(sf, vm)
+    }
+    return leave(ret, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn OpDefNode.getHumanReadableImage(this: OpDefNode, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    // This ony gets pre-comments (directly in front of the operator definition).
+    // In-line comments - e.g. found in the standard modules - are not pre-comments.
+    let comment: Str = OpDefOrDeclNode.getComment(OpDefOrDeclNode { r: this.r }, vm, mut th)?
+    let buf_: StringBuffer = StringBuffer.new_Str(comment.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    let _ = StringBuffer.append_Str(buf_.nn()?, S__2e2a, vm, mut th)?
+    let ones: Arr = SyntaxTreeNode.one(SyntaxTreeNode { r: SemanticNode.getTreeNode(SemanticNode { r: this.r }, vm).r }.nn()?, vm)
+    if ones.r != 0 {
+        {
+            let arr_: Arr = ones.keep(sf + 1, vm)
+            let len_: i32 = arr_.len(vm)?
+            let i_: i32 = 0
+            while i_ < len_ {
+                let treeNode: TreeNode = TreeNode { r: arr_.at(i_, vm)? }
+                {
+                    // TODO This omits all whitespaces from the definition and is thus hard to read.
+                    // I couldn't figure out a better way to obtain the original image though.
+                    let _ = { let t1: StringBuffer = buf_; let t2: Str = SyntaxTreeNode.getHumanReadableImage(SyntaxTreeNode { r: treeNode.r }.keep(sf + 2, vm).nn()?, vm, mut th)?.keep(sf + 3, vm); StringBuffer.append_Str(t1.nn()?, t2, vm, mut th)? }
+                    let _ = StringBuffer.append_Str(buf_.nn()?, S__c6ef, vm, mut th)?
+                }
+                i_ = i_ + 1
+            }
+        }
+    } else {
+        // In most cases, toString will print the nodes location.
+        let _ = { let t3: StringBuffer = buf_; let t4: Str = SemanticNode.toString_v(SemanticNode { r: this.r }, vm, mut th)?.keep(sf + 1, vm); StringBuffer.append_Str(t3.nn()?, t4, vm, mut th)? }
+    }
+    return leave(Str.trim(StringBuffer.toString(buf_.nn()?, vm, mut th)?.keep(sf + 1, vm).nn()?, vm, mut th)?, sf, mut th)
+}
+
+pub fn OpDefNode.getNodeRef(this: OpDefNode, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    match (SemanticNode.getKind(SemanticNode { r: this.r }, vm)) {
+        ASTConstants.UserDefinedOpKind => {
+            return leave(S_UserDefinedOpKindRef, sf, mut th)
+        }
+        ASTConstants.BuiltInKind => {
+            return leave(S_BuiltInKindRef, sf, mut th)
+        }
+        ASTConstants.ModuleInstanceKind => {
+            return leave(S_ModuleInstanceKindRef, sf, mut th)
+        }
+        _ => {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat3(S_unsupported_kind, Str.valueOf_int(SemanticNode.getKind(SemanticNode { r: this.r }, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S_in_xml_export, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+        }
+    }
+    return Str.null
+}
+
+@overflow(wrap)
+pub fn OpDefNode.getSymbolElement(this: OpDefNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
+    let sf = th.enter(13, vm)?
+    let ret: Element = Element.null.keep(sf, vm)
+    match (SemanticNode.getKind(SemanticNode { r: this.r }, vm)) {
+        ASTConstants.UserDefinedOpKind => {
+            ret = Tree_Doc.createElement(Tree_Doc { r: doc.r }.nn()?, S_UserDefinedOpKind, vm, mut th)?.keep(sf, vm)
+            let _ = { let t1: Tree = Tree { r: ret.r }; let t2: Node_java = Node_java { r: SemanticNode.appendText(SemanticNode { r: this.r }, doc, S_uniquename, UniqueString.toString(SymbolNode.getName(SymbolNode { r: this.r }, vm).nn()?, vm).keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 2, vm); Tree.appendChild(t1.nn()?, t2, vm, mut th)? }
+            let _ = { let t3: Tree = Tree { r: ret.r }; let t4: Node_java = Node_java { r: SemanticNode.appendText(SemanticNode { r: this.r }, doc, S_arity__5caa, Integer.toString_int(OpDefNode.getArity(this, vm), Integer.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 2, vm); Tree.appendChild(t3.nn()?, t4, vm, mut th)? }
+            let _ = { let t5: Tree = Tree { r: ret.r }; let t6: Node_java = Node_java { r: SemanticNode.appendElement(SemanticNode { r: this.r }, doc, S_originalOperator, SymbolNode.export_v(SymbolNode { r: OpDefNode.getSource(this, vm).r }.keep(sf + 1, vm), doc, context, filter, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.r }.keep(sf + 3, vm); Tree.appendChild(t5.nn()?, t6, vm, mut th)? }
+            let _ = { let t7: Tree = Tree { r: ret.r }; let t8: Node_java = Node_java { r: SemanticNode.appendElement(SemanticNode { r: this.r }, doc, S_originallyDefinedInModule__f507, SymbolNode.export_v(SymbolNode { r: OpDefOrDeclNode.getOriginallyDefinedInModuleNode(OpDefOrDeclNode { r: this.r }, vm).r }.keep(sf + 1, vm), doc, context, filter, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.r }.keep(sf + 3, vm); Tree.appendChild(t7.nn()?, t8, vm, mut th)? }
+            let _ = { let t9: Tree = Tree { r: ret.r }; let t10: Node_java = Node_java { r: SemanticNode.appendElement(SemanticNode { r: this.r }, doc, S_body__5701, SemanticNode.export_v(SemanticNode { r: this.body_(vm).r }.keep(sf + 1, vm), doc, context, filter, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.r }.keep(sf + 3, vm); Tree.appendChild(t9.nn()?, t10, vm, mut th)? }
+            let arguments: Element = Tree_Doc.createElement(Tree_Doc { r: doc.r }.nn()?, S_params__19f0, vm, mut th)?.keep(sf + 1, vm)
+            let _ = Tree.appendChild(Tree { r: ret.r }.nn()?, Node_java { r: arguments.r }, vm, mut th)?
+            if this.params_(vm).r != 0 {
+                {
+                    let i: i32 = 0
+                    while i < this.params_(vm).len(vm)? {
+                        let lp: Element = Tree_Doc.createElement(Tree_Doc { r: doc.r }.nn()?, S_leibnizparam, vm, mut th)?.keep(sf + 2, vm)
+                        let _ = { let t11: Tree = Tree { r: lp.r }; let t12: Node_java = Node_java { r: SymbolNode.export_v(SymbolNode { r: FormalParamNode { r: this.params_(vm).at(i, vm)? }.r }.keep(sf + 3, vm), doc, context, filter, vm, mut th)?.r }.keep(sf + 4, vm); Tree.appendChild(t11.nn()?, t12, vm, mut th)? }
+                        if (this.isLeibnizArg_(vm).r != 0) && this.isLeibnizArg_(vm).at(i, vm)? {
+                            let _ = { let t13: Tree = Tree { r: lp.r }; let t14: Node_java = Node_java { r: Tree_Doc.createElement(Tree_Doc { r: doc.r }.nn()?, S_leibniz, vm, mut th)?.r }.keep(sf + 3, vm); Tree.appendChild(t13.nn()?, t14, vm, mut th)? }
+                        }
+                        let _ = Tree.appendChild(Tree { r: arguments.r }.nn()?, Node_java { r: lp.r }, vm, mut th)?
+                        i = i + 1
+                    }
+                }
+            }
+            if (SemanticNode.getPreComments(SemanticNode { r: this.r }, vm, mut th)?.len(vm)? > 0) {
+                let _ = { let t23: Tree = Tree { r: ret.r }; let t24: Node_java = Node_java { r: SemanticNode.appendCDATA(SemanticNode { r: this.r }, doc, S_pre_comments__9fb9, Str.cast(({ let t21: Stream = ({ let t19: Stream = ({ let t17: Stream = ({ let t15: Stream = Arrays.stream_Objects(SemanticNode.getPreComments(SemanticNode { r: this.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 4, vm); let t16: Predicate = Predicate { r: OpDefNode_L1.new(vm, mut th)?.r }.keep(sf + 3, vm); Stream.filter(t15.nn()?, t16, vm, mut th)? }).keep(sf + 6, vm); let t18: Function = Function { r: OpDefNode_L2.new(vm, mut th)?.r }.keep(sf + 5, vm); Stream.map(t17.nn()?, t18, vm, mut th)? }).keep(sf + 8, vm); let t20: Predicate = Predicate { r: OpDefNode_L3.new(vm, mut th)?.r }.keep(sf + 7, vm); Stream.filter(t19.nn()?, t20, vm, mut th)? }).keep(sf + 10, vm); let t22: Collector = Collectors.joining_CharSequence(CharSequence { r: S__2e2a.r }, vm, mut th)?.keep(sf + 9, vm); Stream.collect_Collector(t21.nn()?, t22, vm, mut th)? }).r, vm)?.keep(sf + 11, vm), vm, mut th)?.r }.keep(sf + 12, vm); Tree.appendChild(t23.nn()?, t24, vm, mut th)? }
+                // Do not trim to preserve indentation of comments.
+                // Use "\n" rather than System.lineSeparator(): XML 1.0 §2.11
+                // normalizes line endings to LF, so \r\n would not survive a
+                // round-trip through a conformant XML parser.
+            }
+            if this.inRecursive_(vm) {
+                let _ = { let t25: Tree = Tree { r: ret.r }; let t26: Node_java = Node_java { r: Tree_Doc.createElement(Tree_Doc { r: doc.r }.nn()?, S_recursive, vm, mut th)?.r }.keep(sf + 2, vm); Tree.appendChild(t25.nn()?, t26, vm, mut th)? }
+            }
+            if this.recursiveSection_(vm) >= 0 {
+                let _ = { let t27: Tree = Tree { r: ret.r }; let t28: Node_java = Node_java { r: SemanticNode.appendText(SemanticNode { r: this.r }, doc, S_recursiveSection__3e09, Integer.toString_int(this.recursiveSection_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.r }.keep(sf + 3, vm); Tree.appendChild(t27.nn()?, t28, vm, mut th)? }
+            }
+            if OpDefNode.isLocal(this, vm) {
+                let _ = { let t29: Tree = Tree { r: ret.r }; let t30: Node_java = Node_java { r: Tree_Doc.createElement(Tree_Doc { r: doc.r }.nn()?, S_local__30c6, vm, mut th)?.r }.keep(sf + 2, vm); Tree.appendChild(t29.nn()?, t30, vm, mut th)? }
+            }
+        }
+        ASTConstants.BuiltInKind => {
+            ret = Tree_Doc.createElement(Tree_Doc { r: doc.r }.nn()?, S_BuiltInKind, vm, mut th)?.keep(sf, vm)
+            let _ = { let t31: Tree = Tree { r: ret.r }; let t32: Node_java = Node_java { r: SemanticNode.appendText(SemanticNode { r: this.r }, doc, S_uniquename, UniqueString.toString(SymbolNode.getName(SymbolNode { r: this.r }, vm).nn()?, vm).keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 2, vm); Tree.appendChild(t31.nn()?, t32, vm, mut th)? }
+            let _ = { let t33: Tree = Tree { r: ret.r }; let t34: Node_java = Node_java { r: SemanticNode.appendText(SemanticNode { r: this.r }, doc, S_arity__5caa, Integer.toString_int(OpDefNode.getArity(this, vm), Integer.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 2, vm); Tree.appendChild(t33.nn()?, t34, vm, mut th)? }
+            let arguments2: Element = Tree_Doc.createElement(Tree_Doc { r: doc.r }.nn()?, S_params__19f0, vm, mut th)?.keep(sf + 1, vm)
+            if this.params_(vm).r != 0 {
+                {
+                    let i: i32 = 0
+                    while i < this.params_(vm).len(vm)? {
+                        let lp: Element = Tree_Doc.createElement(Tree_Doc { r: doc.r }.nn()?, S_leibnizparam, vm, mut th)?.keep(sf + 2, vm)
+                        let _ = { let t35: Tree = Tree { r: lp.r }; let t36: Node_java = Node_java { r: SymbolNode.export_v(SymbolNode { r: FormalParamNode { r: this.params_(vm).at(i, vm)? }.r }.keep(sf + 3, vm), doc, context, filter, vm, mut th)?.r }.keep(sf + 4, vm); Tree.appendChild(t35.nn()?, t36, vm, mut th)? }
+                        if (this.isLeibnizArg_(vm).r != 0) && this.isLeibnizArg_(vm).at(i, vm)? {
+                            let _ = { let t37: Tree = Tree { r: lp.r }; let t38: Node_java = Node_java { r: Tree_Doc.createElement(Tree_Doc { r: doc.r }.nn()?, S_leibniz, vm, mut th)?.r }.keep(sf + 3, vm); Tree.appendChild(t37.nn()?, t38, vm, mut th)? }
+                        }
+                        let _ = Tree.appendChild(Tree { r: arguments2.r }.nn()?, Node_java { r: lp.r }, vm, mut th)?
+                        i = i + 1
+                    }
+                }
+                let _ = Tree.appendChild(Tree { r: ret.r }.nn()?, Node_java { r: arguments2.r }, vm, mut th)?
+            }
+        }
+        ASTConstants.ModuleInstanceKind => {
+            ret = Tree_Doc.createElement(Tree_Doc { r: doc.r }.nn()?, S_ModuleInstanceKind, vm, mut th)?.keep(sf, vm)
+            let _ = { let t39: Tree = Tree { r: ret.r }; let t40: Node_java = Node_java { r: SemanticNode.appendText(SemanticNode { r: this.r }, doc, S_uniquename, UniqueString.toString(SymbolNode.getName(SymbolNode { r: this.r }, vm).nn()?, vm).keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 2, vm); Tree.appendChild(t39.nn()?, t40, vm, mut th)? }
+            if OpDefNode.isLocal(this, vm) {
+                let _ = { let t41: Tree = Tree { r: ret.r }; let t42: Node_java = Node_java { r: Tree_Doc.createElement(Tree_Doc { r: doc.r }.nn()?, S_local__30c6, vm, mut th)?.r }.keep(sf + 1, vm); Tree.appendChild(t41.nn()?, t42, vm, mut th)? }
+            }
+        }
+        _ => {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat3(S_unsupported_kind, Str.valueOf_int(SemanticNode.getKind(SemanticNode { r: this.r }, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_in_xml_export, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        }
+    }
+    return leave(ret, sf, mut th)
+}
+
+pub fn OpDefNode.getSource_(this: OpDefNode, vm: VM) -> AnyDefNode {
+    return AnyDefNode { r: OpDefNode.getSource(this, vm).r }
+}
+
+pub fn OpDefNode.lambda_getSymbolElement_0(s: Str, vm: VM) -> bool fails { Ex } {
+    return !Str.isEmpty(s.nn()?, vm)?
+}
+
+// java.util.function.Predicate for java.util.Objects.nonNull(Ljava.lang.Object;)Z
+@derive(Copy, Eq) pub struct OpDefNode_L1 { pub r: u32 }
+pub const OpDefNode_L1.null: OpDefNode_L1 = OpDefNode_L1 { r: 0 }
+@inline(always) pub fn OpDefNode_L1.nn(this: OpDefNode_L1) -> OpDefNode_L1 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OpDefNode_L1.keep(this: OpDefNode_L1, at: u32, vm: VM) -> OpDefNode_L1 { vm.st(at, this.r); this }
+@inline(always) pub fn OpDefNode_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OpDefNode_L1 }
+@inline(always) pub fn OpDefNode_L1.cast(o: u32, vm: VM) -> OpDefNode_L1 fails { Ex } { if o != 0 && !OpDefNode_L1.is(o, vm) { fail badCast(o, C_OpDefNode_L1, vm) }; OpDefNode_L1 { r: o } }
+pub fn OpDefNode_L1.new(vm: VM, mut th: Th) -> OpDefNode_L1 needs { Os } fails { Ex } {
+    let this = OpDefNode_L1 { r: alloc(C_OpDefNode_L1, 1, vm, mut th)? }
+    return this
+}
+pub fn OpDefNode_L1.test_(this: OpDefNode_L1, a0: Object, vm: VM) -> bool fails { Ex } {
+    return Objects.nonNull(Object { r: Str.cast(a0.r, vm)?.r })
+}
+
+// java.util.function.Function for java.lang.String.stripTrailing()Ljava.lang.String;
+@derive(Copy, Eq) pub struct OpDefNode_L2 { pub r: u32 }
+pub const OpDefNode_L2.null: OpDefNode_L2 = OpDefNode_L2 { r: 0 }
+@inline(always) pub fn OpDefNode_L2.nn(this: OpDefNode_L2) -> OpDefNode_L2 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OpDefNode_L2.keep(this: OpDefNode_L2, at: u32, vm: VM) -> OpDefNode_L2 { vm.st(at, this.r); this }
+@inline(always) pub fn OpDefNode_L2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OpDefNode_L2 }
+@inline(always) pub fn OpDefNode_L2.cast(o: u32, vm: VM) -> OpDefNode_L2 fails { Ex } { if o != 0 && !OpDefNode_L2.is(o, vm) { fail badCast(o, C_OpDefNode_L2, vm) }; OpDefNode_L2 { r: o } }
+pub fn OpDefNode_L2.new(vm: VM, mut th: Th) -> OpDefNode_L2 needs { Os } fails { Ex } {
+    let this = OpDefNode_L2 { r: alloc(C_OpDefNode_L2, 1, vm, mut th)? }
+    return this
+}
+pub fn OpDefNode_L2.apply(this: OpDefNode_L2, a0: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Object { r: Str.stripTrailing(Str.cast(a0.r, vm)?.nn()?, vm, mut th)?.r }, sf, mut th)
+}
+
+// java.util.function.Predicate for tla2sany.semantic.OpDefNode.lambda$getSymbolElement$0(Ljava.lang.String;)Z
+@derive(Copy, Eq) pub struct OpDefNode_L3 { pub r: u32 }
+pub const OpDefNode_L3.null: OpDefNode_L3 = OpDefNode_L3 { r: 0 }
+@inline(always) pub fn OpDefNode_L3.nn(this: OpDefNode_L3) -> OpDefNode_L3 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OpDefNode_L3.keep(this: OpDefNode_L3, at: u32, vm: VM) -> OpDefNode_L3 { vm.st(at, this.r); this }
+@inline(always) pub fn OpDefNode_L3.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OpDefNode_L3 }
+@inline(always) pub fn OpDefNode_L3.cast(o: u32, vm: VM) -> OpDefNode_L3 fails { Ex } { if o != 0 && !OpDefNode_L3.is(o, vm) { fail badCast(o, C_OpDefNode_L3, vm) }; OpDefNode_L3 { r: o } }
+pub fn OpDefNode_L3.new(vm: VM, mut th: Th) -> OpDefNode_L3 needs { Os } fails { Ex } {
+    let this = OpDefNode_L3 { r: alloc(C_OpDefNode_L3, 1, vm, mut th)? }
+    return this
+}
+pub fn OpDefNode_L3.test_(this: OpDefNode_L3, a0: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(OpDefNode.lambda_getSymbolElement_0(Str.cast(a0.r, vm)?, SemanticNode.on(vm, mut th)?)?, sf, mut th)
+}

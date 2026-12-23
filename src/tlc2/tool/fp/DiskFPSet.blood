@@ -1,0 +1,1335 @@
+namespace stla
+
+// Translated from tlc2/tool/fp/DiskFPSet.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2024, Oracle and/or its affiliates.
+// A <code>DiskFPSet</code> is a subtype of <code>FPSet</code> that uses a
+// bounded amount of memory. Any fingerprints that don't fit in memory are
+// written to backing disk files. As required by the <code>FPSet</code> class,
+// this class's methods are thread-safe.
+// <p>
+// This implementation uses a single sorted disk file on which interpolated
+// binary search is performed. It keeps a separate
+// <TT>BufferedRandomAccessFile</TT> object open on the disk file per worker
+// thread. Hence, a new <TT>BufferedRandomAccessFile</TT> object does not have
+// to be created and destroyed on each <TT>contains</TT> operation. Multiple
+// disk seeks and reads may be required on each lookup, but in practice, the
+// numbers are very close to one (we have measured 1.05 seek operations and 1.1
+// read operations per lookup).
+// <p>
+// The implementation uses smart synchronization (using the
+// <code>ReadersWriterLock</code> class) so lookups on disk can be performed in
+// parallel.
+// <p>
+// We use the MSB of a fingerprint to indicate if it has been flushed to disk.
+// By doing so, we lose one bit of the fingerprint. However, we will get this
+// bit back if using MultiFPSet.
+// TODO-MAK Overlap flushTable-to-disk with reads
+// TODO-MAK Flush asynchronously and with multiple threads (Exploit SSD support
+// for multiple concurrent readers)
+// abstract class tlc2.tool.fp.DiskFPSet extends tlc2.tool.fp.FPSet implements tlc2.tool.fp.FPSetStatistic
+@derive(Copy, Eq) pub struct DiskFPSet { pub r: u32 }
+pub const DiskFPSet.null: DiskFPSet = DiskFPSet { r: 0 }
+@inline(always) pub fn DiskFPSet.nn(this: DiskFPSet) -> DiskFPSet fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn DiskFPSet.keep(this: DiskFPSet, at: u32, vm: VM) -> DiskFPSet { vm.st(at, this.r); this }
+@inline(always) pub fn DiskFPSet.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_DiskFPSet && k <= 1985 }
+@inline(always) pub fn DiskFPSet.cast(o: u32, vm: VM) -> DiskFPSet fails { Ex } { if o != 0 && !DiskFPSet.is(o, vm) { fail badCast(o, C_DiskFPSet, vm) }; DiskFPSet { r: o } }
+@inline(always) pub fn DiskFPSet.LOGGER_(vm: VM) -> Logger { Logger { r: vm.getL(1736, 0) } }
+@inline(always) pub fn DiskFPSet.LOGGER_set(v: Logger, vm: VM) { vm.putL(1736, 0, v.r) }
+pub const DiskFPSet.MARK_FLUSHED: i64 = I64_MIN
+pub const DiskFPSet.FLUSHED_MASK: i64 = 9223372036854775807i64
+@inline(always) pub fn DiskFPSet.maxTblCnt_(this: DiskFPSet, vm: VM) -> i64 { vm.getJ(this.r, 4) }
+@inline(always) pub fn DiskFPSet.maxTblCnt_set(this: DiskFPSet, v: i64, vm: VM) { vm.putJ(this.r, 4, v) }
+@inline(always) pub fn DiskFPSet.metadir_(this: DiskFPSet, vm: VM) -> Str { Str { r: vm.getL(this.r, 6) } }
+@inline(always) pub fn DiskFPSet.metadir_set(this: DiskFPSet, v: Str, vm: VM) { vm.putL(this.r, 6, v.r) }
+@inline(always) pub fn DiskFPSet.fpFilename_(this: DiskFPSet, vm: VM) -> Str { Str { r: vm.getL(this.r, 7) } }
+@inline(always) pub fn DiskFPSet.fpFilename_set(this: DiskFPSet, v: Str, vm: VM) { vm.putL(this.r, 7, v.r) }
+@inline(always) pub fn DiskFPSet.tmpFilename_(this: DiskFPSet, vm: VM) -> Str { Str { r: vm.getL(this.r, 8) } }
+@inline(always) pub fn DiskFPSet.tmpFilename_set(this: DiskFPSet, v: Str, vm: VM) { vm.putL(this.r, 8, v.r) }
+@inline(always) pub fn DiskFPSet.fileCnt_(this: DiskFPSet, vm: VM) -> i64 { vm.getJ(this.r, 9) }
+@inline(always) pub fn DiskFPSet.fileCnt_set(this: DiskFPSet, v: i64, vm: VM) { vm.putJ(this.r, 9, v) }
+@inline(always) pub fn DiskFPSet.flusherChosen_(this: DiskFPSet, vm: VM) -> AtomicBoolean { AtomicBoolean { r: vm.getL(this.r, 11) } }
+@inline(always) pub fn DiskFPSet.flusherChosen_set(this: DiskFPSet, v: AtomicBoolean, vm: VM) { vm.putL(this.r, 11, v.r) }
+@inline(always) pub fn DiskFPSet.tblCnt_(this: DiskFPSet, vm: VM) -> LongAdder { LongAdder { r: vm.getL(this.r, 12) } }
+@inline(always) pub fn DiskFPSet.tblCnt_set(this: DiskFPSet, v: LongAdder, vm: VM) { vm.putL(this.r, 12, v.r) }
+@inline(always) pub fn DiskFPSet.tblLoad_(this: DiskFPSet, vm: VM) -> LongAdder { LongAdder { r: vm.getL(this.r, 13) } }
+@inline(always) pub fn DiskFPSet.tblLoad_set(this: DiskFPSet, v: LongAdder, vm: VM) { vm.putL(this.r, 13, v.r) }
+@inline(always) pub fn DiskFPSet.bucketsCapacity_(this: DiskFPSet, vm: VM) -> i64 { vm.getJ(this.r, 14) }
+@inline(always) pub fn DiskFPSet.bucketsCapacity_set(this: DiskFPSet, v: i64, vm: VM) { vm.putJ(this.r, 14, v) }
+@inline(always) pub fn DiskFPSet.braf_(this: DiskFPSet, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 16) } }
+@inline(always) pub fn DiskFPSet.braf_set(this: DiskFPSet, v: Arr, vm: VM) { vm.putL(this.r, 16, v.r) }
+@inline(always) pub fn DiskFPSet.brafPool_(this: DiskFPSet, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 17) } }
+@inline(always) pub fn DiskFPSet.brafPool_set(this: DiskFPSet, v: Arr, vm: VM) { vm.putL(this.r, 17, v.r) }
+@inline(always) pub fn DiskFPSet.poolIndex_(this: DiskFPSet, vm: VM) -> i32 { vm.getI(this.r, 18) }
+@inline(always) pub fn DiskFPSet.poolIndex_set(this: DiskFPSet, v: i32, vm: VM) { vm.putI(this.r, 18, v) }
+@inline(always) pub fn DiskFPSet.index_(this: DiskFPSet, vm: VM) -> LongArr { LongArr { r: vm.getL(this.r, 19) } }
+@inline(always) pub fn DiskFPSet.index_set(this: DiskFPSet, v: LongArr, vm: VM) { vm.putL(this.r, 19, v.r) }
+@inline(always) pub fn DiskFPSet.memHitCnt_(this: DiskFPSet, vm: VM) -> LongAdder { LongAdder { r: vm.getL(this.r, 20) } }
+@inline(always) pub fn DiskFPSet.memHitCnt_set(this: DiskFPSet, v: LongAdder, vm: VM) { vm.putL(this.r, 20, v.r) }
+@inline(always) pub fn DiskFPSet.diskHitCnt_(this: DiskFPSet, vm: VM) -> LongAdder { LongAdder { r: vm.getL(this.r, 21) } }
+@inline(always) pub fn DiskFPSet.diskHitCnt_set(this: DiskFPSet, v: LongAdder, vm: VM) { vm.putL(this.r, 21, v.r) }
+@inline(always) pub fn DiskFPSet.diskLookupCnt_(this: DiskFPSet, vm: VM) -> LongAdder { LongAdder { r: vm.getL(this.r, 22) } }
+@inline(always) pub fn DiskFPSet.diskLookupCnt_set(this: DiskFPSet, v: LongAdder, vm: VM) { vm.putL(this.r, 22, v.r) }
+@inline(always) pub fn DiskFPSet.diskWriteCnt_(this: DiskFPSet, vm: VM) -> LongAdder { LongAdder { r: vm.getL(this.r, 23) } }
+@inline(always) pub fn DiskFPSet.diskWriteCnt_set(this: DiskFPSet, v: LongAdder, vm: VM) { vm.putL(this.r, 23, v.r) }
+@inline(always) pub fn DiskFPSet.diskSeekCnt_(this: DiskFPSet, vm: VM) -> LongAdder { LongAdder { r: vm.getL(this.r, 24) } }
+@inline(always) pub fn DiskFPSet.diskSeekCnt_set(this: DiskFPSet, v: LongAdder, vm: VM) { vm.putL(this.r, 24, v.r) }
+@inline(always) pub fn DiskFPSet.diskSeekCache_(this: DiskFPSet, vm: VM) -> LongAdder { LongAdder { r: vm.getL(this.r, 25) } }
+@inline(always) pub fn DiskFPSet.diskSeekCache_set(this: DiskFPSet, v: LongAdder, vm: VM) { vm.putL(this.r, 25, v.r) }
+@inline(always) pub fn DiskFPSet.checkPointMark_(this: DiskFPSet, vm: VM) -> i32 { vm.getI(this.r, 26) }
+@inline(always) pub fn DiskFPSet.checkPointMark_set(this: DiskFPSet, v: i32, vm: VM) { vm.putI(this.r, 26, v) }
+@inline(always) pub fn DiskFPSet.growDiskMark_(this: DiskFPSet, vm: VM) -> i32 { vm.getI(this.r, 27) }
+@inline(always) pub fn DiskFPSet.growDiskMark_set(this: DiskFPSet, v: i32, vm: VM) { vm.putI(this.r, 27, v) }
+pub const DiskFPSet.LogMaxLoad: i32 = 4
+pub const DiskFPSet.InitialBucketCapacity: i32 = 16
+pub const DiskFPSet.NumEntriesPerPage: i32 = 1024
+@inline(always) pub fn DiskFPSet.diskFPSetMXWrapper_(this: DiskFPSet, vm: VM) -> TLCStandardMBean { TLCStandardMBean { r: vm.getL(this.r, 28) } }
+@inline(always) pub fn DiskFPSet.diskFPSetMXWrapper_set(this: DiskFPSet, v: TLCStandardMBean, vm: VM) { vm.putL(this.r, 28, v.r) }
+@inline(always) pub fn DiskFPSet.flushTime_(this: DiskFPSet, vm: VM) -> i64 { vm.getJ(this.r, 29) }
+@inline(always) pub fn DiskFPSet.flushTime_set(this: DiskFPSet, v: i64, vm: VM) { vm.putJ(this.r, 29, v) }
+@inline(always) pub fn DiskFPSet.flusher_(this: DiskFPSet, vm: VM) -> DiskFPSet_Flusher { DiskFPSet_Flusher { r: vm.getL(this.r, 31) } }
+@inline(always) pub fn DiskFPSet.flusher_set(this: DiskFPSet, v: DiskFPSet_Flusher, vm: VM) { vm.putL(this.r, 31, v.r) }
+@inline(always) pub fn DiskFPSet.forceFlush_(this: DiskFPSet, vm: VM) -> bool { vm.getZv(this.r, 32) }
+@inline(always) pub fn DiskFPSet.forceFlush_set(this: DiskFPSet, v: bool, vm: VM) { vm.putZv(this.r, 32, v) }
+@inline(always) pub fn DiskFPSet.currIndex_(this: DiskFPSet, vm: VM) -> i32 { vm.getI(this.r, 33) }
+@inline(always) pub fn DiskFPSet.currIndex_set(this: DiskFPSet, v: i32, vm: VM) { vm.putI(this.r, 33, v) }
+@inline(always) pub fn DiskFPSet.counter_(this: DiskFPSet, vm: VM) -> i32 { vm.getI(this.r, 34) }
+@inline(always) pub fn DiskFPSet.counter_set(this: DiskFPSet, v: i32, vm: VM) { vm.putI(this.r, 34, v) }
+
+// fields
+// upper bound on "tblCnt"
+// directory name for metadata
+// name of backing file
+// Number of entries on disk. This is equivalent to the current number of fingerprints stored on disk.
+// @see DiskFPSet#getFileCnt()
+// Has a flusher thread been selected?
+//
+// This is necessary because multiple threads can be in the second synchronized block
+// of the put(long) method. The first one is waiting to become the writer at rwLock.BeginWrite(),
+// a second has the this.rwLock monitor and possibly inserts a second fp into memory.
+// number of entries in "tbl". This is equivalent to the current number of fingerprints stored in in-memory cache/index.
+// @see DiskFPSet#getTblCnt()
+// http://concurrencyfreaks.blogspot.de/2013/09/longadder-is-not-sequentially-consistent.html
+// Number of used slots in tbl by a bucket
+// @see DiskFPSet#getTblLoad()
+// Number of allocated bucket slots across the complete index table. tblCnt will always <= bucketCnt;
+// @see DiskFPSet#getBucketCapacity()
+// one per worker thread
+// a pool of available brafs
+// index of first fp on each disk page
+// special case: last entry is last fp in file
+// if <code>null</code>, no disk file exists yet
+// statistics
+// indicate how many cp or disk grow in put(long) has occurred
+// The load factor and initial capacity for the hashtable.
+// Number of fingerprints per braf buffer.
+/// This is (assumed to be) the auxiliary storage for a fingerprint that need
+/// to be respected to not cause an OOM.
+/// @see DiskFPSet#flushTable()
+/// @see DiskFPSet#index
+pub fn DiskFPSet.getAuxiliaryStorageRequirement(this: DiskFPSet) -> f64 {
+    return 1.0f64
+}
+
+// Accumulated wall clock time it has taken to flush this {@link FPSet} to
+// disk
+//
+// JMX force flush
+/// Construct a new <code>DiskFPSet2</code> object whose internal memory
+/// buffer of new fingerprints can contain up to
+/// <code>DefaultMaxTblCnt</code> entries. When the buffer fills up, its
+/// entries are atomically flushed to the FPSet's backing disk file.
+///
+/// @throws RemoteException
+pub fn DiskFPSet.init(this: DiskFPSet, fpSetConfig: FPSetConfiguration, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    FPSet.init(FPSet { r: this.r }, fpSetConfig, vm)
+    this.memHitCnt_set({ let _ = LongAdder.on(vm, mut th)?; LongAdder.new(vm, mut th)? }, vm)
+    this.diskHitCnt_set({ let _ = LongAdder.on(vm, mut th)?; LongAdder.new(vm, mut th)? }, vm)
+    this.diskLookupCnt_set({ let _ = LongAdder.on(vm, mut th)?; LongAdder.new(vm, mut th)? }, vm)
+    this.diskWriteCnt_set({ let _ = LongAdder.on(vm, mut th)?; LongAdder.new(vm, mut th)? }, vm)
+    this.diskSeekCnt_set({ let _ = LongAdder.on(vm, mut th)?; LongAdder.new(vm, mut th)? }, vm)
+    this.diskSeekCache_set({ let _ = LongAdder.on(vm, mut th)?; LongAdder.new(vm, mut th)? }, vm)
+    this.flushTime_set(0i64, vm)
+    this.forceFlush_set(false, vm)
+    this.maxTblCnt_set(FPSetConfiguration.getMemoryInFingerprintCnt_v(fpSetConfig, vm, mut th)?, vm)
+    if this.maxTblCnt_(vm) <= 0i64 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Negative_or_zero_upper_storage_limit, vm, mut th)? }).r)
+    }
+    this.fileCnt_set(0i64, vm)
+    this.tblCnt_set({ let _ = LongAdder.on(vm, mut th)?; LongAdder.new(vm, mut th)? }, vm)
+    this.tblLoad_set({ let _ = LongAdder.on(vm, mut th)?; LongAdder.new(vm, mut th)? }, vm)
+    this.flusherChosen_set(AtomicBoolean.new_boolean(false, vm, mut th)?, vm)
+    this.index_set(LongArr.null, vm)
+    try {
+        this.diskFPSetMXWrapper_set(TLCStandardMBean { r: DiskFPSetMXWrapper.new(FPSetStatistic { r: this.r }, vm, mut th)?.r }, vm)
+    } catch { ee1 => {
+        th.sp = sf + 2
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if NotCompliantMBeanException.is(xx2.r, vm) {
+            let e: NotCompliantMBeanException = NotCompliantMBeanException { r: xx2.r }
+            // not expected to happen
+            // would cause JMX to be broken, hence just log and continue
+            MP.printWarning_int_Str_Throwable(EC.GENERAL, S_Failed_to_create_MBean_wrapper_for_Dis, Throwable { r: e.r }.keep(sf + 1, vm), MP.on(vm, mut th)?, mut th)?
+            this.diskFPSetMXWrapper_set(TLCStandardMBean.getNullTLCStandardMBean(vm, mut th)?, vm)
+        } else { fail ee1 }
+    } }
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.FPSet#init(int, java.lang.String, java.lang.String)
+@overflow(wrap)
+pub fn DiskFPSet.init_(this: DiskFPSet, numThreads: i32, aMetadir: Str, filename: Str, vm: VM, mut th: Th) -> FPSet needs { Os } fails { Ex } {
+    let sf = th.enter(8, vm)?
+    let aMetadir: Str = aMetadir.keep(sf, vm)
+    let filename: Str = filename.keep(sf + 1, vm)
+    // Make it possible to pass in alternative location for the .fp and
+    // .fp.tmp files. Per default they end up in the same location with the
+    // trace and disk based state queue. This is sub-optimal if node has > 1
+    // disk.
+    // This has to be an absolute path.
+    let propMetaDirPrefix: Str = System.getProperty_Str(cat2(Class.getName(classOf(C_DiskFPSet), vm, mut th)?.keep(sf + 2, vm), S_metadirPrefix, vm, mut th)?.keep(sf + 3, vm), System.on(vm, mut th)?, mut th)?.keep(sf + 2, vm)
+    if propMetaDirPrefix.r == 0 {
+        this.metadir_set(aMetadir, vm)
+    } else {
+        // If aMetadir is an absolute path name, we strip off the last part and append it to the prefix.
+        let file: File = { let _ = File.on(vm, mut th)?; File.new_Str(aMetadir, vm, mut th)? }
+        if File.isAbsolute(file.nn()?, vm)? {
+            aMetadir = File.getName(file.keep(sf + 3, vm).nn()?, vm, mut th)?.keep(sf, vm)
+        }
+        let folder: Str = cat3(propMetaDirPrefix, File.separator, aMetadir, vm, mut th)?.keep(sf + 3, vm)
+        let _ = File.mkdirs(({ let _ = File.on(vm, mut th)?; File.new_Str(folder, vm, mut th)? }).keep(sf + 4, vm), vm, mut th)?
+        this.metadir_set(folder, vm)
+    }
+    // set the filename
+    // concat here to not do it every time in mergeEntries
+    filename = cat3(this.metadir_(vm).keep(sf + 3, vm), FileUtil.separator_(FileUtil.on(vm, mut th)?), filename, vm, mut th)?.keep(sf + 1, vm)
+    this.tmpFilename_set(cat2(filename, S_tmp__a2e8, vm, mut th)?, vm)
+    this.fpFilename_set(cat2(filename, S_fp__40f1, vm, mut th)?, vm)
+    // allocate array of BufferedRAF objects (+1 for main thread)
+    this.braf_set(Arr.new(numThreads, C_BufferedRandomAccessFile, vm, mut th)?, vm)
+    this.brafPool_set(Arr.new(5, C_BufferedRandomAccessFile, vm, mut th)?, vm)
+    this.poolIndex_set(0, vm)
+    try {
+        // create/truncate backing file:
+        let f: FileOutputStream = FileOutputStream.new_Str(this.fpFilename_(vm).keep(sf + 3, vm), vm, mut th)?
+        FileOutputStream.close(f.nn()?, vm)?
+        // open all "this.braf" and "this.brafPool" objects on currName:
+        {
+            let i: i32 = 0
+            while i < numThreads {
+                this.braf_(vm).keep(sf + 4, vm).set(i, ({ let _ = BufferedRandomAccessFile.on(vm, mut th)?; BufferedRandomAccessFile.new_Str_Str(this.fpFilename_(vm).keep(sf + 3, vm), S_r__74b4, vm, mut th)? }).r, vm)?
+                i = i + 1
+            }
+        }
+        {
+            let i: i32 = 0
+            while i < this.brafPool_(vm).len(vm)? {
+                this.brafPool_(vm).keep(sf + 4, vm).set(i, ({ let _ = BufferedRandomAccessFile.on(vm, mut th)?; BufferedRandomAccessFile.new_Str_Str(this.fpFilename_(vm).keep(sf + 3, vm), S_r__74b4, vm, mut th)? }).r, vm)?
+                i = i + 1
+            }
+        }
+    } catch { ee1 => {
+        th.sp = sf + 8
+        let xx2: Throwable = caught(ee1, sf + 3, vm, mut th)
+        if IOException.is(xx2.r, vm) {
+            let e: IOException = IOException { r: xx2.r }
+            // fatal error -- print error message and exit
+            let message: Str = MP.getMessage_int_Strs(EC.SYSTEM_UNABLE_TO_OPEN_FILE, Arr.from([this.fpFilename_(vm).keep(sf + 6, vm).r, Throwable.getMessage_v(Throwable { r: e.r }.keep(sf + 4, vm), vm, mut th)?.keep(sf + 5, vm).r], C_Str, vm, mut th)?.keep(sf + 7, vm), MP.on(vm, mut th)?, mut th)?.keep(sf + 4, vm)
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(message, vm, mut th)? }).r)
+        } else { fail ee1 }
+    } }
+    return leave(FPSet { r: this.r }, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.FPSet#size()
+@overflow(wrap)
+pub fn DiskFPSet.size(this: DiskFPSet, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    return DiskFPSet.getTblCnt(this, vm, mut th)? + this.fileCnt_(vm)
+}
+
+// abstract sizeof()J
+
+// (non-Javadoc)
+// @see java.lang.Object#finalize()
+@overflow(wrap)
+pub fn DiskFPSet.finalize(this: DiskFPSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // Close any backing disk files in use by this object.
+    {
+        let i: i32 = 0
+        while i < this.braf_(vm).len(vm)? {
+            try {
+                BufferedRandomAccessFile.close(BufferedRandomAccessFile { r: this.braf_(vm).at(i, vm)? }.keep(sf, vm).nn()?, vm, mut th)?
+            } catch { ee1 => {
+                th.sp = sf + 1
+                let xx2: Throwable = caught(ee1, sf, vm, mut th)
+                if IOException.is(xx2.r, vm) {
+                    let e: IOException = IOException { r: xx2.r }
+                    // SKIP
+                } else { fail ee1 }
+            } }
+            i = i + 1
+        }
+    }
+    {
+        let i: i32 = 0
+        while i < this.brafPool_(vm).len(vm)? {
+            try {
+                BufferedRandomAccessFile.close(BufferedRandomAccessFile { r: this.brafPool_(vm).at(i, vm)? }.keep(sf, vm).nn()?, vm, mut th)?
+            } catch { ee3 => {
+                th.sp = sf + 1
+                let xx4: Throwable = caught(ee3, sf, vm, mut th)
+                if IOException.is(xx4.r, vm) {
+                    let e: IOException = IOException { r: xx4.r }
+                    // SKIP
+                } else { fail ee3 }
+            } }
+            i = i + 1
+        }
+    }
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.FPSet#addThread()
+@overflow(wrap)
+pub fn DiskFPSet.addThread(this: DiskFPSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let mm1: Object = Object { r: this.braf_(vm).r }.keep(sf, vm)
+    mm1.enter(vm, mut th)?
+    try {
+        {
+            let len: i32 = this.braf_(vm).len(vm)?
+            let nraf: Arr = Arr.new(len + 1, C_BufferedRandomAccessFile, vm, mut th)?.keep(sf + 1, vm)
+            {
+                let i: i32 = 0
+                while i < len {
+                    nraf.set(i, BufferedRandomAccessFile { r: this.braf_(vm).at(i, vm)? }.r, vm)?
+                    i = i + 1
+                }
+            }
+            nraf.set(len, ({ let _ = BufferedRandomAccessFile.on(vm, mut th)?; BufferedRandomAccessFile.new_Str_Str(this.fpFilename_(vm).keep(sf + 2, vm), S_r__74b4, vm, mut th)? }).r, vm)?
+            this.braf_set(nraf, vm)
+        }
+    } catch { ee3 => {
+        th.sp = sf + 3
+        vm.st(sf + 1, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}
+
+/// @return true iff the current in-memory buffer has to be flushed to disk
+///         to make room.
+pub fn DiskFPSet.needsDiskFlush(this: DiskFPSet, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    // TODO does not take the bucket load factor into account?
+    // Buckets can grow beyond VM heap size if:
+    // A) the FP distribution causes the index tbl to be unevenly populated.
+    // B) the FP distribution reassembles linear fill-up/down which
+    // causes tblCnt * buckets with initial load factor to be allocated.
+    return (DiskFPSet.getTblCnt(this, vm, mut th)? >= this.maxTblCnt_(vm)) || this.forceFlush_(vm)
+}
+
+/// Checks if the given fingerprint has a value that can be correctly stored
+/// by this FPSet
+///
+/// @param fp The fingerprint to check validity for.
+/// @return An alternative fingerprint value to map the invalid to.
+pub fn DiskFPSet.checkValid(this: DiskFPSet, fp: i64) -> i64 {
+    if fp == 0i64 {
+        // TODO Decide on strategy:
+        // - Throw exception
+        // - Raise warning (a 0L fp causes all subsequent states to be
+        // explored twice, unless cycle)
+        // - Map to a unused fp value
+        // - use a dedicated boolean class member to hold 0L
+    }
+    return fp
+}
+
+// @param fp The fingerprint to lookup in memory
+// @return true iff "fp" is in the hash table.
+// abstract memLookup(J)Z
+
+// Return "true" if "fp" is contained in the hash table; otherwise, insert
+// it and return "false". Precondition: msb(fp) = 0
+// @throws IOException
+// abstract memInsert(J)Z
+
+// Locks and unlocks tbl
+// abstract acquireTblWriteLock()V
+
+// abstract releaseTblWriteLock()V
+
+/// Look on disk for the fingerprint "fp". This method requires that
+/// "this.rwLock" has been acquired for reading by the caller.
+/// @param fp The fingerprint to lookup on disk
+/// @return true iff fp is on disk
+@overflow(wrap)
+pub fn DiskFPSet.diskLookup(this: DiskFPSet, fp: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if this.index_(vm).r == 0 {
+        return leave(false, sf, mut th)
+    }
+    // Increment disk lookup counter
+    LongAdder.increment(this.diskLookupCnt_(vm).nn()?, vm, mut th)?
+    // search in index for position to seek to
+    // do interpolated binary search
+    let indexLength: i32 = this.index_(vm).len(vm)?
+    let loPage: i32 = 0
+    let hiPage: i32 = indexLength - 1
+    let loVal: i64 = this.index_(vm).at(loPage, vm)?
+    let hiVal: i64 = this.index_(vm).at(hiPage, vm)?
+    // Test boundary cases (if not inside interval)
+    if (fp < loVal) || (fp > hiVal) {
+        return leave(false, sf, mut th)
+    }
+    if fp == hiVal {
+        // why not check loVal? memLookup would have found it already!
+        return leave(true, sf, mut th)
+    }
+    let dfp: f64 = fp.to_f64()
+    // a) find disk page that would potentially contain the fp. this.index contains
+    // the first fp of each disk page
+    while loPage < (hiPage - 1) {
+        // Invariant: If "fp" exists in the file, the (zero-based) page
+        // number within the file on which it occurs is in the half-open
+        // interval "[loPage, hiPage)".
+        //
+        // loVal <= fp < hiVal exists x: loPage < x < hiPage
+        let dhi: f64 = hiPage.to_f64()
+        let dlo: f64 = loPage.to_f64()
+        let dhiVal: f64 = hiVal.to_f64()
+        let dloVal: f64 = loVal.to_f64()
+        let midPage: i32 = (loPage + 1) + ((((dhi - dlo) - 1.0f64) * (dfp - dloVal)) / (dhiVal - dloVal)).to_i32()
+        if midPage == hiPage {
+            midPage = midPage - 1
+        }
+        // Needed due to limited precision of doubles
+        Assert_util.check_boolean_int((loPage < midPage) && (midPage < hiPage), EC.SYSTEM_INDEX_ERROR, vm, mut th)?
+        let v: i64 = this.index_(vm).at(midPage, vm)?
+        if fp < v {
+            hiPage = midPage
+            hiVal = v
+        } else if fp > v {
+            loPage = midPage
+            loVal = v
+        } else {
+            // given fp happens to be in index file
+            return leave(true, sf, mut th)
+        }
+    }
+    return leave(DiskFPSet.diskLookupBinarySearch(this, fp, indexLength, loPage, hiPage, loVal, hiVal, dfp, vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn DiskFPSet.diskLookupBinarySearch(this: DiskFPSet, fp: i64, indexLength: i32, loPage: i32, hiPage: i32, loVal: i64, hiVal: i64, dfp: f64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(12, vm)?
+    let loVal: i64 = loVal
+    let hiVal: i64 = hiVal
+    // no page is in between loPage and hiPage at this point
+    Assert_util.check_boolean_int(hiPage == (loPage + 1), EC.SYSTEM_INDEX_ERROR, vm, mut th)?
+    let diskHit: bool = false
+    let midEntry: i64 = -1i64
+    // lower bound for the interval search in
+    let loEntry: i64 = loPage.to_i64() * DiskFPSet.NumEntriesPerPage.to_i64()
+    // upper bound for the interval search in
+    let hiEntry: i64 = if loPage == (indexLength - 2) { this.fileCnt_(vm) - 1i64 } else { hiPage.to_i64() * DiskFPSet.NumEntriesPerPage.to_i64() }
+    try {
+        // b0) open file for reading that is associated with current thread
+        let raf: BufferedRandomAccessFile = BufferedRandomAccessFile.null
+        let id: i32 = IdThread.GetId_int(this.braf_(vm).len(vm)?, IdThread.on(vm, mut th)?, mut th)?
+        if id < this.braf_(vm).len(vm)? {
+            raf = BufferedRandomAccessFile { r: this.braf_(vm).at(id, vm)? }.keep(sf, vm)
+        } else {
+            raf = DiskFPSet.poolOpen(this, vm, mut th)?.keep(sf, vm)
+        }
+        // b1) do interpolated binary search on disk page determined by a)
+        while loEntry < hiEntry {
+            // Invariant: If "fp" exists in the file, its (zero-based)
+            // position within the file is in the half-open interval
+            // "[loEntry, hiEntry)".
+            midEntry = DiskFPSet.calculateMidEntry(this, loVal, hiVal, dfp, loEntry, hiEntry)
+            Assert_util.check_boolean_int((loEntry <= midEntry) && (midEntry < hiEntry), EC.SYSTEM_INDEX_ERROR, vm, mut th)?
+            // midEntry calculation done on logical indices,
+            // addressing done on bytes, thus convert to long-addressing (* LongSize)
+            if BufferedRandomAccessFile.seeek(raf.nn()?, midEntry * FPSet.LongSize, vm, mut th)? {
+                LongAdder.increment(this.diskSeekCnt_(vm).nn()?, vm, mut th)?
+            } else {
+                LongAdder.increment(this.diskSeekCache_(vm).nn()?, vm, mut th)?
+            }
+            let v: i64 = RandomAccessFile_java.readLong(RandomAccessFile_java { r: raf.r }.nn()?, vm, mut th)?
+            if fp < v {
+                hiEntry = midEntry
+                hiVal = v
+            } else if fp > v {
+                loEntry = midEntry + 1i64
+                loVal = v
+            } else {
+                diskHit = true
+                break
+            }
+        }
+        // b2) done doing disk search -> close file (finally candidate? => not really because if we exit with error, TLC exits)
+        if id >= this.braf_(vm).len(vm)? {
+            DiskFPSet.poolClose(this, raf, vm, mut th)?
+        }
+    } catch { ee1 => {
+        th.sp = sf + 12
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if IOException.is(xx2.r, vm) {
+            let e: IOException = IOException { r: xx2.r }.keep(sf + 1, vm)
+            if (midEntry * FPSet.LongSize) < 0i64 {
+                // LL modified error message on 7 April 2012
+                MP.printError_int_Strs_Throwable(EC.GENERAL, Arr.from([S_looking_up_a_fingerprint_and_midEntry_t.r, cat2(Long.toString_long(loEntry, Long.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S__c6ef, vm, mut th)?.keep(sf + 10, vm).r, cat2(Long.toString_long(midEntry, Long.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S__c6ef, vm, mut th)?.keep(sf + 9, vm).r, cat2(Long.toString_long(hiEntry, Long.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), S__c6ef, vm, mut th)?.keep(sf + 8, vm).r, cat2(Long.toString_long(loVal, Long.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), S__c6ef, vm, mut th)?.keep(sf + 7, vm).r, Long.toString_long(hiVal, Long.on(vm, mut th)?, mut th)?.keep(sf + 6, vm).r], C_Str, vm, mut th)?.keep(sf + 11, vm), Throwable { r: e.r }, MP.on(vm, mut th)?, mut th)?
+            }
+            let _ = MP.printError_int_Throwable(EC.SYSTEM_DISKGRAPH_ACCESS, Throwable { r: e.r }, MP.on(vm, mut th)?, mut th)?
+            fail thrown(e.nn()?.r)
+        } else { fail ee1 }
+    } }
+    return leave(diskHit, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn DiskFPSet.poolOpen(this: DiskFPSet, vm: VM, mut th: Th) -> BufferedRandomAccessFile needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let mm1: Object = Object { r: this.brafPool_(vm).r }.keep(sf, vm)
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        {
+            if this.poolIndex_(vm) < this.brafPool_(vm).len(vm)? {
+                let rr3: BufferedRandomAccessFile = BufferedRandomAccessFile { r: this.brafPool_(vm).at({ let t1: i32 = this.poolIndex_(vm); this.poolIndex_set(t1 + 1, vm); t1 }, vm)? }.keep(sf + 1, vm)
+                ff2 = true
+                mm1.exit(vm, mut th)
+                return leave(rr3, sf, mut th)
+            } else {
+                let rr4: BufferedRandomAccessFile = ({ let _ = BufferedRandomAccessFile.on(vm, mut th)?; BufferedRandomAccessFile.new_Str_Str(this.fpFilename_(vm).keep(sf + 1, vm), S_r__74b4, vm, mut th)? }).keep(sf + 2, vm)
+                ff2 = true
+                mm1.exit(vm, mut th)
+                return leave(rr4, sf, mut th)
+            }
+        }
+    } catch { ee5 => {
+        if ff2 { fail ee5 }
+        th.sp = sf + 3
+        vm.st(sf + 1, ee5.ref())
+        mm1.exit(vm, mut th)
+        fail ee5
+    } }
+    return BufferedRandomAccessFile.null
+}
+
+@overflow(wrap)
+pub fn DiskFPSet.poolClose(this: DiskFPSet, raf: BufferedRandomAccessFile, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let mm1: Object = Object { r: this.brafPool_(vm).r }.keep(sf, vm)
+    mm1.enter(vm, mut th)?
+    try {
+        {
+            if this.poolIndex_(vm) > 0 {
+                this.brafPool_(vm).set({ let t1: i32 = this.poolIndex_(vm) - 1; this.poolIndex_set(t1, vm); t1 }, raf.r, vm)?
+            } else {
+                BufferedRandomAccessFile.close(raf.nn()?, vm, mut th)?
+            }
+        }
+    } catch { ee3 => {
+        th.sp = sf + 2
+        vm.st(sf + 1, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}
+
+/// Calculates a mid entry where to divide the interval
+///
+/// @param loVal Smallest fingerprint in this interval {@link Long#MIN_VALUE} to {@link Long#MAX_VALUE}
+/// @param hiVal Biggest fingerprint in this interval {@link Long#MIN_VALUE} to {@link Long#MAX_VALUE}
+/// @param fp The fingerprint we are searching for {@link Long#MIN_VALUE} to {@link Long#MAX_VALUE}
+/// @param loEntry low position/bound index  0 to {@link Long#MAX_VALUE}
+/// @param hiEntry high position/bound index loEntry to {@link Long#MAX_VALUE}
+///
+/// @return A mid entry where to divide the interval
+@overflow(wrap)
+pub fn DiskFPSet.calculateMidEntry(this: DiskFPSet, loVal: i64, hiVal: i64, dfp: f64, loEntry: i64, hiEntry: i64) -> i64 {
+    let dhi: f64 = hiEntry.to_f64()
+    let dlo: f64 = loEntry.to_f64()
+    let dhiVal: f64 = hiVal.to_f64()
+    let dloVal: f64 = loVal.to_f64()
+    let midEntry: i64 = loEntry + (((dhi - dlo) * (dfp - dloVal)) / (dhiVal - dloVal)).to_i64()
+    if midEntry == hiEntry {
+        midEntry = midEntry - 1i64
+    }
+    return midEntry
+}
+
+@overflow(wrap)
+pub fn DiskFPSet.writeFP(this: DiskFPSet, outRAF: RandomAccessFile_java, fp: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    RandomAccessFile_java.writeLong(outRAF.nn()?, fp, vm, mut th)?
+    LongAdder.increment(this.diskWriteCnt_(vm).nn()?, vm, mut th)?
+    // update in-memory index file
+    if this.counter_(vm) == 0 {
+        this.index_(vm).set({ let t1: i32 = this.currIndex_(vm); this.currIndex_set(t1 + 1, vm); t1 }, fp, vm)?
+        this.counter_set(DiskFPSet.NumEntriesPerPage, vm)
+    }
+    this.counter_set(this.counter_(vm) - 1, vm)
+    th.sp = sf; return ()
+}
+
+/// @param buffLen The current {@link DiskFPSet#tbl} length
+/// @return The new required length for the {@link DiskFPSet#index}
+@overflow(wrap)
+pub fn DiskFPSet.calculateIndexLen(this: DiskFPSet, buffLen: i64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // +2L because we always need the lo and hi bounds for the index.
+    let indexLen: i64 = (((this.fileCnt_(vm) + buffLen) - 1i64) / 1024i64) + 2i64
+    // TODO this can cause a NegativeArraySizeException if fileCnt becomes sufficiently large
+    Assert_util.check_boolean_int(indexLen > 0i64, EC.GENERAL, vm, mut th)?
+    return leave(indexLen.to_i32(), sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.FPSet#close()
+@overflow(wrap)
+pub fn DiskFPSet.close(this: DiskFPSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // close JMX stats
+    let _ = TLCStandardMBean.unregister_v(this.diskFPSetMXWrapper_(vm), vm, mut th)?
+    {
+        let i: i32 = 0
+        while i < this.braf_(vm).len(vm)? {
+            try {
+                BufferedRandomAccessFile.close(BufferedRandomAccessFile { r: this.braf_(vm).at(i, vm)? }.keep(sf, vm).nn()?, vm, mut th)?
+            } catch { ee1 => {
+                th.sp = sf + 1
+                let xx2: Throwable = caught(ee1, sf, vm, mut th)
+                if IOException.is(xx2.r, vm) {
+                    let e: IOException = IOException { r: xx2.r }
+                    // SKIP
+                } else { fail ee1 }
+            } }
+            i = i + 1
+        }
+    }
+    {
+        let i: i32 = 0
+        while i < this.brafPool_(vm).len(vm)? {
+            try {
+                BufferedRandomAccessFile.close(BufferedRandomAccessFile { r: this.brafPool_(vm).at(i, vm)? }.keep(sf, vm).nn()?, vm, mut th)?
+            } catch { ee3 => {
+                th.sp = sf + 1
+                let xx4: Throwable = caught(ee3, sf, vm, mut th)
+                if IOException.is(xx4.r, vm) {
+                    let e: IOException = IOException { r: xx4.r }
+                    // SKIP
+                } else { fail ee3 }
+            } }
+            i = i + 1
+        }
+    }
+    this.poolIndex_set(0, vm)
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.FPSet#exit(boolean)
+pub fn DiskFPSet.exit_(this: DiskFPSet, cleanup: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    FPSet.exit_(FPSet { r: this.r }, cleanup, vm, mut th)?
+    if cleanup {
+        // Delete the metadata directory:
+        let _ = FileUtil.deleteDir_Str_boolean(this.metadir_(vm).keep(sf, vm), true, FileUtil.on(vm, mut th)?, mut th)?
+    }
+    let hostname: Str = InetAddress.getHostName(InetAddress.getLocalHost(vm, mut th)?.keep(sf, vm).nn()?, vm, mut th)?
+    MP.printMessage_int_Str(EC.TLC_FP_COMPLETED, hostname.keep(sf, vm), MP.on(vm, mut th)?, mut th)?
+    System.exit_(0, System.on(vm, mut th)?, mut th)?
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.FPSet#checkFPs()
+@overflow(wrap)
+pub fn DiskFPSet.checkFPs(this: DiskFPSet, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // It seems pointless to acquire the locks when checkFPs is only
+    // executed after model checking has finished. Lock the disk
+    // fingerprint sets though. Acquiring the locks is cheap.
+    DiskFPSet.acquireTblWriteLock_v(this, vm, mut th)?
+    DiskFPSet_Flusher.flushTable(this.flusher_(vm).keep(sf, vm).nn()?, vm, mut th)?
+    DiskFPSet.releaseTblWriteLock_v(this, vm, mut th)?
+    let braf: RandomAccessFile_java = RandomAccessFile_java { r: ({ let _ = BufferedRandomAccessFile.on(vm, mut th)?; BufferedRandomAccessFile.new_Str_Str(this.fpFilename_(vm).keep(sf, vm), S_r__74b4, vm, mut th)? }).r }.keep(sf, vm)
+    let fileLen: i64 = RandomAccessFile_java.length_v(braf, vm, mut th)?
+    let dis: i64 = Long.MAX_VALUE
+    if fileLen > 0i64 {
+        let x: i64 = RandomAccessFile_java.readLong(braf.nn()?, vm, mut th)?
+        while RandomAccessFile_java.getFilePointer_v(braf, vm, mut th)? < fileLen {
+            let y: i64 = RandomAccessFile_java.readLong(braf.nn()?, vm, mut th)?
+            let dis1: i64 = y - x
+            if dis1 >= 0i64 {
+                dis = Math.min_long_long(dis, dis1)
+            }
+            x = y
+        }
+    }
+    RandomAccessFile_java.close_v(braf, vm, mut th)?
+    return leave(dis, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.FPSet#beginChkpt(java.lang.String)
+@overflow(wrap)
+pub fn DiskFPSet.beginChkpt_Str(this: DiskFPSet, fname: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    AtomicBoolean.set(this.flusherChosen_(vm).nn()?, true, vm)?
+    DiskFPSet.acquireTblWriteLock_v(this, vm, mut th)?
+    DiskFPSet_Flusher.flushTable(this.flusher_(vm).keep(sf, vm).nn()?, vm, mut th)?
+    FileUtil.copyFile_Str_Str(this.fpFilename_(vm).keep(sf + 1, vm), DiskFPSet.getChkptName(this, fname, S_tmp__836b, vm, mut th)?.keep(sf, vm), FileUtil.on(vm, mut th)?, mut th)?
+    this.checkPointMark_set(this.checkPointMark_(vm) + 1, vm)
+    DiskFPSet.releaseTblWriteLock_v(this, vm, mut th)?
+    AtomicBoolean.set(this.flusherChosen_(vm).nn()?, false, vm)?
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.FPSet#commitChkpt(java.lang.String)
+pub fn DiskFPSet.commitChkpt_Str(this: DiskFPSet, fname: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let oldChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(DiskFPSet.getChkptName(this, fname, S_chkpt__b910, vm, mut th)?.keep(sf, vm), vm, mut th)? }).keep(sf, vm)
+    let newChkpt: File = { let _ = File.on(vm, mut th)?; File.new_Str(DiskFPSet.getChkptName(this, fname, S_tmp__836b, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }
+    if !File.renameTo(newChkpt.keep(sf + 1, vm).nn()?, oldChkpt, vm, mut th)? {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(cat2(S_DiskFPSet_commitChkpt_cannot_delete, Str.valueOf_Object(Object { r: oldChkpt.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+    }
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.FPSet#recover(java.lang.String)
+@overflow(wrap)
+pub fn DiskFPSet.recover_Str(this: DiskFPSet, fname: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let chkptRAF: RandomAccessFile_java = RandomAccessFile_java { r: ({ let _ = BufferedRandomAccessFile.on(vm, mut th)?; BufferedRandomAccessFile.new_Str_Str(DiskFPSet.getChkptName(this, fname, S_chkpt__b910, vm, mut th)?.keep(sf, vm), S_r__74b4, vm, mut th)? }).r }.keep(sf, vm)
+    let currRAF: RandomAccessFile_java = RandomAccessFile_java { r: ({ let _ = BufferedRandomAccessFile.on(vm, mut th)?; BufferedRandomAccessFile.new_Str_Str(this.fpFilename_(vm).keep(sf + 1, vm), S_rw, vm, mut th)? }).r }.keep(sf + 1, vm)
+    this.fileCnt_set(RandomAccessFile_java.length_v(chkptRAF, vm, mut th)? / FPSet.LongSize, vm)
+    let indexLen: i32 = ((this.fileCnt_(vm) - 1i64) / DiskFPSet.NumEntriesPerPage.to_i64()).to_i32() + 2
+    this.index_set(LongArr.new(indexLen, vm, mut th)?, vm)
+    this.currIndex_set(0, vm)
+    this.counter_set(0, vm)
+    let fp: i64 = 0i64
+    try {
+        let predecessor: i64 = Long.MIN_VALUE
+        while true {
+            fp = RandomAccessFile_java.readLong(chkptRAF.nn()?, vm, mut th)?
+            DiskFPSet.writeFP(this, currRAF, fp, vm, mut th)?
+            // check invariant
+            Assert_util.check_boolean_int(predecessor < fp, EC.SYSTEM_INDEX_ERROR, vm, mut th)?
+            predecessor = fp
+        }
+    } catch { ee1 => {
+        th.sp = sf + 4
+        let xx2: Throwable = caught(ee1, sf + 2, vm, mut th)
+        if EOFException.is(xx2.r, vm) {
+            let e: EOFException = EOFException { r: xx2.r }
+            Assert_util.check_boolean_int(this.currIndex_(vm) == (indexLen - 1), EC.SYSTEM_INDEX_ERROR, vm, mut th)?
+            this.index_(vm).set(indexLen - 1, fp, vm)?
+        } else { fail ee1 }
+    } }
+    RandomAccessFile_java.close_v(chkptRAF, vm, mut th)?
+    RandomAccessFile_java.close_v(currRAF, vm, mut th)?
+    // reopen a BufferedRAF for each thread
+    {
+        let i: i32 = 0
+        while i < this.braf_(vm).len(vm)? {
+            // Better way would be to provide method BRAF.open
+            // close and reopen
+            BufferedRandomAccessFile.close(BufferedRandomAccessFile { r: this.braf_(vm).at(i, vm)? }.keep(sf + 2, vm).nn()?, vm, mut th)?
+            this.braf_(vm).keep(sf + 3, vm).set(i, ({ let _ = BufferedRandomAccessFile.on(vm, mut th)?; BufferedRandomAccessFile.new_Str_Str(this.fpFilename_(vm).keep(sf + 2, vm), S_r__74b4, vm, mut th)? }).r, vm)?
+            i = i + 1
+        }
+    }
+    {
+        let i: i32 = 0
+        while i < this.brafPool_(vm).len(vm)? {
+            // Better way would be to provide method BRAF.open
+            // close and reopen
+            BufferedRandomAccessFile.close(BufferedRandomAccessFile { r: this.brafPool_(vm).at(i, vm)? }.keep(sf + 2, vm).nn()?, vm, mut th)?
+            this.brafPool_(vm).keep(sf + 3, vm).set(i, ({ let _ = BufferedRandomAccessFile.on(vm, mut th)?; BufferedRandomAccessFile.new_Str_Str(this.fpFilename_(vm).keep(sf + 2, vm), S_r__74b4, vm, mut th)? }).r, vm)?
+            i = i + 1
+        }
+    }
+    this.poolIndex_set(0, vm)
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.FPSet#beginChkpt()
+pub fn DiskFPSet.beginChkpt(this: DiskFPSet) {
+    // @see tlc2.tool.fp.DiskFPSet.commitChkpt()
+    return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.FPSet#commitChkpt()
+pub fn DiskFPSet.commitChkpt(this: DiskFPSet) {
+    // SKIP
+    // DiskFPSet checkpointing is a no-op, because DiskFPSet recreates
+    // the fingerprints from the TLCTrace file. Not from its own .fp file.
+    return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.FPSet#recoverFP(long)
+@overflow(wrap)
+pub fn DiskFPSet.recoverFP(this: DiskFPSet, fp: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    // This implementation used to group n fingerprints into a sorted
+    // in-memory page. Pages were subsequently merged on-disk directly,
+    // creating the on-disk storage file for DiskFPSets.
+    //
+    // The new algorithm simply "replays" the fingerprints found in the
+    // trace file. It's biggest disadvantage is a performance penalty it
+    // pays because it doesn't group fingerprints. On the other hand, it has
+    // advantages over the old algorithm:
+    //
+    // - Simplified logic/code
+    // - No need for a long[] recovery buffer
+    // - TLC runs with a warm in-memory fingerprint cache
+    // - With large amounts of available fingerprint set memory, the .fp
+    // file might actually never be written. This means that the FPSet never
+    // has to go to disk during contains/put which yields a better overall
+    // runtime performance.
+    //
+    // TODO Use original on-disk merge if it is known that the fingerprints
+    // won't fit into memory anyway.
+    // The code below is put(long) stripped from synchronization and
+    // statistics code to speed up recovery. Thus, recovery relys on
+    // exclusive access to the fingerprint set, which it has during
+    // recovery.
+    let fp0: i64 = fp & DiskFPSet.FLUSHED_MASK
+    let unique: bool = !DiskFPSet.memInsert_v(this, fp0, vm, mut th)?
+    if !unique {
+        if !Boolean.getBoolean(cat2(Class.getName(classOf(C_DiskFPSet), vm, mut th)?.keep(sf, vm), S_error2warning, vm, mut th)?.keep(sf + 1, vm), Boolean.on(vm, mut th)?, mut th)? {
+            Assert_util.fail__int_Str(EC.SYSTEM_CHECKPOINT_RECOVERY_CORRUPT, S__00000, vm, mut th)?
+        }
+        // Report the duplicate fingerprint but continue recovery because fingerprint
+        // duplication doesn't affect soundness and completeness of safety checking.
+        MP.printWarning_int_Str(EC.SYSTEM_CHECKPOINT_RECOVERY_CORRUPT, Str.format_Str_Objects(S_Encountered_duplicate_fingerprint_valu, Arr.from([Object { r: Long.toString_long(fp0, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), MP.on(vm, mut th)?, mut th)?
+    }
+    if DiskFPSet.needsDiskFlush_v(this, vm, mut th)? {
+        DiskFPSet_Flusher.flushTable(this.flusher_(vm).keep(sf, vm).nn()?, vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.FPSet#recover()
+pub fn DiskFPSet.recover_TLCTrace(this: DiskFPSet, trace: TLCTrace, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let elements: TLCTrace_Enumerator = TLCTrace.elements_v(trace, vm, mut th)?.keep(sf, vm)
+    while TLCTrace_Enumerator.nextPos_v(elements, vm, mut th)? != (-1i64) {
+        let fp: i64 = TLCTrace_Enumerator.nextFP_v(elements, vm, mut th)?
+        DiskFPSet.recoverFP(this, fp, vm, mut th)?
+    }
+    TLCTrace_Enumerator.close_v(elements, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn DiskFPSet.getChkptName(this: DiskFPSet, fname: Str, name: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(cat5(this.metadir_(vm).keep(sf, vm), FileUtil.separator_(FileUtil.on(vm, mut th)?), fname, S_fp__4b44, name, vm, mut th)?, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.FPSet#checkInvariant()
+pub fn DiskFPSet.checkInvariant(this: DiskFPSet, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    DiskFPSet.acquireTblWriteLock_v(this, vm, mut th)?
+    DiskFPSet_Flusher.flushTable(this.flusher_(vm).keep(sf, vm).nn()?, vm, mut th)?
+    // No need for any lock here
+    let braf: RandomAccessFile_java = RandomAccessFile_java { r: ({ let _ = BufferedRandomAccessFile.on(vm, mut th)?; BufferedRandomAccessFile.new_Str_Str(this.fpFilename_(vm).keep(sf, vm), S_r__74b4, vm, mut th)? }).r }.keep(sf, vm)
+    let ff1: bool = false
+    try {
+        {
+            let fileLen: i64 = RandomAccessFile_java.length_v(braf, vm, mut th)?
+            let predecessor: i64 = Long.MIN_VALUE
+            if fileLen > 0i64 {
+                while RandomAccessFile_java.getFilePointer_v(braf, vm, mut th)? < fileLen {
+                    let l: i64 = RandomAccessFile_java.readLong(braf.nn()?, vm, mut th)?
+                    if predecessor >= l {
+                        ff1 = true
+                        {
+                            RandomAccessFile_java.close_v(braf, vm, mut th)?
+                            DiskFPSet.releaseTblWriteLock_v(this, vm, mut th)?
+                        }
+                        return leave(false, sf, mut th)
+                    }
+                    predecessor = l
+                }
+            }
+        }
+    } catch { ee2 => {
+        if ff1 { fail ee2 }
+        th.sp = sf + 2
+        vm.st(sf + 1, ee2.ref())
+        {
+            RandomAccessFile_java.close_v(braf, vm, mut th)?
+            DiskFPSet.releaseTblWriteLock_v(this, vm, mut th)?
+        }
+        fail ee2
+    } }
+    {
+        RandomAccessFile_java.close_v(braf, vm, mut th)?
+        DiskFPSet.releaseTblWriteLock_v(this, vm, mut th)?
+    }
+    return leave(true, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.FPSet#checkInvariant(long)
+pub fn DiskFPSet.checkInvariant_long(this: DiskFPSet, expectedFPCnt: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return DiskFPSet.checkInvariant(this, vm, mut th)? && (DiskFPSet.size(this, vm, mut th)? == expectedFPCnt)
+}
+
+/// @return the bucketsCapacity counting all allocated (used and unused) fp slots in the in-memory storage.
+pub fn DiskFPSet.getBucketCapacity(this: DiskFPSet, vm: VM) -> i64 {
+    return this.bucketsCapacity_(vm)
+}
+
+/// @return The allocated (used and unused) array length of the first level in-memory storage.
+pub fn DiskFPSet.getTblCapacity(this: DiskFPSet) -> i64 {
+    return -1i64
+}
+
+/// @return the index.length
+pub fn DiskFPSet.getIndexCapacity(this: DiskFPSet, vm: VM) -> i64 fails { Ex } {
+    if this.index_(vm).r == 0 {
+        return 0i64
+    }
+    return this.index_(vm).len(vm)?.to_i64()
+}
+
+/// @return {@link DiskFPSet#getBucketCapacity()} + {@link DiskFPSet#getTblCapacity()} + {@link DiskFPSet#getIndexCapacity()}.
+@overflow(wrap)
+pub fn DiskFPSet.getOverallCapacity(this: DiskFPSet, vm: VM) -> i64 fails { Ex } {
+    return (DiskFPSet.getBucketCapacity_v(this, vm)? + DiskFPSet.getTblCapacity_v(this, vm)?) + DiskFPSet.getIndexCapacity(this, vm)?
+}
+
+/// @return    Number of used slots in tbl by a bucket
+/// {@link DiskFPSet#getTblLoad()} <= {@link DiskFPSet#getTblCnt()}
+pub fn DiskFPSet.getTblLoad(this: DiskFPSet, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    return LongAdder.sum(this.tblLoad_(vm).nn()?, vm, mut th)?
+}
+
+/// @return the amount of fingerprints stored in memory. This is less or equal to {@link DiskFPSet#getTblCnt()} depending on if there collision buckets exist.
+pub fn DiskFPSet.getTblCnt(this: DiskFPSet, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    return LongAdder.sum(this.tblCnt_(vm).nn()?, vm, mut th)?
+}
+
+/// @return the maximal amount of fingerprints stored in memory.
+pub fn DiskFPSet.getMaxTblCnt(this: DiskFPSet, vm: VM) -> i64 {
+    return this.maxTblCnt_(vm)
+}
+
+/// @return the amount of fingerprints stored on disk
+pub fn DiskFPSet.getFileCnt(this: DiskFPSet, vm: VM) -> i64 {
+    return this.fileCnt_(vm)
+}
+
+/// @return the diskLookupCnt
+pub fn DiskFPSet.getDiskLookupCnt(this: DiskFPSet, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    return LongAdder.sum(this.diskLookupCnt_(vm).nn()?, vm, mut th)?
+}
+
+/// @return the diskHitCnt
+pub fn DiskFPSet.getMemHitCnt(this: DiskFPSet, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    return LongAdder.sum(this.memHitCnt_(vm).nn()?, vm, mut th)?
+}
+
+/// @return the diskHitCnt
+pub fn DiskFPSet.getDiskHitCnt(this: DiskFPSet, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    return LongAdder.sum(this.diskHitCnt_(vm).nn()?, vm, mut th)?
+}
+
+/// @return the diskWriteCnt
+pub fn DiskFPSet.getDiskWriteCnt(this: DiskFPSet, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    return LongAdder.sum(this.diskWriteCnt_(vm).nn()?, vm, mut th)?
+}
+
+/// @return the diskSeekCnt
+pub fn DiskFPSet.getDiskSeekCnt(this: DiskFPSet, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    return LongAdder.sum(this.diskSeekCnt_(vm).nn()?, vm, mut th)?
+}
+
+/// @return the diskSeekCache
+pub fn DiskFPSet.getDiskSeekCache(this: DiskFPSet, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    return LongAdder.sum(this.diskSeekCache_(vm).nn()?, vm, mut th)?
+}
+
+/// @return the growDiskMark
+pub fn DiskFPSet.getGrowDiskMark(this: DiskFPSet, vm: VM) -> i32 {
+    return this.growDiskMark_(vm)
+}
+
+/// @return the checkPointMark
+pub fn DiskFPSet.getCheckPointMark(this: DiskFPSet, vm: VM) -> i32 {
+    return this.checkPointMark_(vm)
+}
+
+/// @see DiskFPSet#flushTime
+pub fn DiskFPSet.getFlushTime(this: DiskFPSet, vm: VM) -> i64 {
+    return this.flushTime_(vm)
+}
+
+pub fn DiskFPSet.forceFlush(this: DiskFPSet, vm: VM) {
+    this.forceFlush_set(true, vm)
+    return ()
+}
+
+/// @return The (static) number of locks used to guard the set.
+pub fn DiskFPSet.getLockCnt(this: DiskFPSet) -> i32 {
+    return 0
+}
+
+/// @return The technical maximum of readers/writers this {@link DiskFPSet}
+///         can handle. It doesn't show the actual numbers of active clients.
+///         This value is equivalent to the amount of
+///         {@link BufferedRandomAccessFile} instances.
+@overflow(wrap)
+pub fn DiskFPSet.getReaderWriterCnt(this: DiskFPSet, vm: VM) -> i32 fails { Ex } {
+    return this.braf_(vm).len(vm)? + this.brafPool_(vm).len(vm)?
+}
+
+/// The load factor is a measure of how full the (primary) in-memory hash
+/// table is.
+///
+/// @return The primary in-memory table's current load factor in the domain
+///         [0, 1]. If the {@link DiskFPSet} implementation doesn't support a
+///         load factor, <code>-1d</code> is returned.
+@overflow(wrap)
+pub fn DiskFPSet.getLoadFactor(this: DiskFPSet, vm: VM, mut th: Th) -> f64 needs { Os } fails { Ex } {
+    return DiskFPSet.getTblCnt(this, vm, mut th)?.to_f64() / this.maxTblCnt_(vm).to_f64()
+}
+
+// no-op
+// subclasses may override
+// Release the resources held by this flusher.
+// no-op
+// subclasses may override
+// Flush the contents of in-memory "this.tbl" to the backing disk file, and update
+// "this.index". This method requires that "this.rwLock" has been acquired
+// for writing by the caller, and that the mutex "this.rwLock" is also held.
+//            // reset statistic counters
+//            this.memHitCnt = 0;
+//
+//            this.diskHitCnt = 0;
+//            this.diskWriteCnt = 0;
+//            this.diskSeekCnt = 0;
+//            this.diskLookupCnt = 0;
+// merge array with disk file
+// Merge the values in "buff" into this FPSet's backing disk file. The
+// values in "buff" are required to be in sorted order, and the write lock
+// associated with "this.rwLock" must be held, as must the mutex
+// "this.rwLock" itself.
+// Implementation Note: Unfortunately, because the RandomAccessFile
+// class (and hence, the BufferedRandomAccessFile class) does not
+// provide a way to re-use an existing RandomAccessFile object on
+// a different file, this implementation must close all existing
+// files and re-allocate new BufferedRandomAccessFile objects.
+// Seek readers to zero position.
+// create temporary file
+// merge
+// clean up
+// close existing files (except brafPool[0])
+// reopen a BufferedRAF for each thread
+// Better way would be to provide method BRAF.open
+// Better way would be to provide method BRAF.open
+// Verify disk file is sorted.
+@overflow(wrap)
+pub fn DiskFPSet.checkFile(braf: BufferedRandomAccessFile, index: LongArr, elements: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let fileLen: i64 = BufferedRandomAccessFile.length(braf.nn()?, vm, mut th)?
+    if (fileLen / FPSet.LongSize) != elements {
+        return leave(false, sf, mut th)
+    }
+    let ptr: i64 = BufferedRandomAccessFile.getFilePointer(braf.nn()?, vm, mut th)?
+    let predecessor: i64 = Long.MIN_VALUE
+    if fileLen > 0i64 {
+        predecessor = RandomAccessFile_java.readLong(RandomAccessFile_java { r: braf.r }.nn()?, vm, mut th)?
+        if predecessor != index.at(0, vm)? {
+            return leave(false, sf, mut th)
+        }
+        while BufferedRandomAccessFile.getFilePointer(braf.nn()?, vm, mut th)? < fileLen {
+            let l: i64 = RandomAccessFile_java.readLong(RandomAccessFile_java { r: braf.r }.nn()?, vm, mut th)?
+            if predecessor >= l {
+                return leave(false, sf, mut th)
+            }
+            predecessor = l
+        }
+    }
+    BufferedRandomAccessFile.seek(braf.nn()?, ptr, vm, mut th)?
+    return leave(predecessor == index.at(index.len(vm)? - 1, vm)?, sf, mut th)
+}
+
+// Helper to read a fingerprint file (.fp) front to end and check for inconsistencies.
+@overflow(wrap)
+pub fn DiskFPSet.main_(args: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(10, vm)?
+    let jmp: i32 = 0
+    if ((args.len(vm)? == 1) && !Str.equals(Str { r: args.at(0, vm)? }.keep(sf, vm).nn()?, Object { r: S__00000.r }, vm, mut th)?) {
+        let braf: BufferedRandomAccessFile = ({ let _ = BufferedRandomAccessFile.on(vm, mut th)?; BufferedRandomAccessFile.new_File_Str(({ let _ = File.on(vm, mut th)?; File.new_Str(Str { r: args.at(0, vm)? }.keep(sf + 1, vm), vm, mut th)? }).keep(sf + 2, vm), S_r__74b4, vm, mut th)? }).keep(sf + 1, vm)
+        let elements: i64 = BufferedRandomAccessFile.length(braf.nn()?, vm, mut th)? / FPSet.LongSize
+        let df: DecimalFormat = DecimalFormat.new_Str(S__ba7a, vm, mut th)?.keep(sf + 2, vm)
+        PrintStream.println_Str_v(System.out_(System.on(vm, mut th)?).keep(sf + 6, vm), Str.format_Str_Objects(S_About_to_scan_s_elements, Arr.from([Object { r: NumberFormat.format_long(NumberFormat { r: df.r }.nn()?, elements, vm, mut th)?.r }.keep(sf + 3, vm).r], C_Object, vm, mut th)?.keep(sf + 4, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), vm, mut th)?
+        let elem: i64 = 0i64
+        {
+            let i: i64 = 0i64
+            while i < elements {
+                let l: i64 = RandomAccessFile_java.readLong(RandomAccessFile_java { r: braf.r }.nn()?, vm, mut th)?
+                if l < elem {
+                    PrintStream.println_Str_v(System.err_(System.on(vm, mut th)?).keep(sf + 9, vm), Str.format_Str_Objects(S_Inconsistent_elements_s_at_pos_s_s_at_p, Arr.from([Object { r: Long.valueOf_long(elem, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 6, vm).r, Object { r: Long.valueOf_long(i - 1i64, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 5, vm).r, Object { r: Long.valueOf_long(l, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 4, vm).r, Object { r: Long.valueOf_long(i, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 3, vm).r], C_Object, vm, mut th)?.keep(sf + 7, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 8, vm), vm, mut th)?
+                }
+                elem = l
+                if (i > 0i64) && ((i % 100000000i64) == 0i64) {
+                    PrintStream.println_Str_v(System.out_(System.on(vm, mut th)?).keep(sf + 6, vm), Str.format_Str_Objects(S_Scanned_s_elements, Arr.from([Object { r: NumberFormat.format_long(NumberFormat { r: df.r }.nn()?, i, vm, mut th)?.r }.keep(sf + 3, vm).r], C_Object, vm, mut th)?.keep(sf + 4, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), vm, mut th)?
+                }
+                i = i + 1i64
+            }
+        }
+    } else if (((args.len(vm)? == 2) && !Str.equals(Str { r: args.at(0, vm)? }.keep(sf + 1, vm).nn()?, Object { r: S__00000.r }, vm, mut th)?) && !Str.equals(Str { r: args.at(1, vm)? }.keep(sf + 2, vm).nn()?, Object { r: S__00000.r }, vm, mut th)?) {
+        let superset: BufferedRandomAccessFile = ({ let _ = BufferedRandomAccessFile.on(vm, mut th)?; BufferedRandomAccessFile.new_File_Str(({ let _ = File.on(vm, mut th)?; File.new_Str(Str { r: args.at(0, vm)? }.keep(sf + 3, vm), vm, mut th)? }).keep(sf + 4, vm), S_r__74b4, vm, mut th)? }).keep(sf + 3, vm)
+        let subset: BufferedRandomAccessFile = ({ let _ = BufferedRandomAccessFile.on(vm, mut th)?; BufferedRandomAccessFile.new_File_Str(({ let _ = File.on(vm, mut th)?; File.new_Str(Str { r: args.at(1, vm)? }.keep(sf + 4, vm), vm, mut th)? }).keep(sf + 5, vm), S_r__74b4, vm, mut th)? }).keep(sf + 4, vm)
+        let elements: i64 = BufferedRandomAccessFile.length(subset.nn()?, vm, mut th)? / FPSet.LongSize
+        let fileLen: i64 = BufferedRandomAccessFile.length(superset.nn()?, vm, mut th)?
+        {
+            let i: i64 = 0i64
+            while i < elements {
+                let l: i64 = RandomAccessFile_java.readLong(RandomAccessFile_java { r: subset.r }.nn()?, vm, mut th)?
+                while BufferedRandomAccessFile.getFilePointer(superset.nn()?, vm, mut th)? < fileLen {
+                    let m: i64 = RandomAccessFile_java.readLong(RandomAccessFile_java { r: superset.r }.nn()?, vm, mut th)?
+                    if l == m {
+                        jmp = 1
+                        break
+                    } else if m > l {
+                        PrintStream.println_Str_v(System.err_(System.on(vm, mut th)?).keep(sf + 9, vm), Str.format_Str_Objects(S_Inconsistent_element_in_superset_s_not, Arr.from([Object { r: Long.valueOf_long(m, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 6, vm).r, Object { r: Long.valueOf_long(BufferedRandomAccessFile.getFilePointer(superset.nn()?, vm, mut th)?, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 5, vm).r], C_Object, vm, mut th)?.keep(sf + 7, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 8, vm), vm, mut th)?
+                    }
+                }
+                if jmp == 1 {
+                    jmp = 0
+                    i = i + 1i64
+                    continue
+                }
+                PrintStream.println_Str_v(System.err_(System.on(vm, mut th)?).keep(sf + 9, vm), Str.format_Str_Objects(S_Element_in_subset_s_not_in_superset_at, Arr.from([Object { r: Long.valueOf_long(l, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 6, vm).r, Object { r: Long.valueOf_long(BufferedRandomAccessFile.getFilePointer(subset.nn()?, vm, mut th)?, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 5, vm).r], C_Object, vm, mut th)?.keep(sf + 7, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 8, vm), vm, mut th)?
+                i = i + 1i64
+            }
+        }
+        PrintStream.println_Str_v(System.out_(System.on(vm, mut th)?).keep(sf + 5, vm), S_Finished_scanning_files, vm, mut th)?
+    } else {
+        PrintStream.println_Str_v(System.err_(System.on(vm, mut th)?).keep(sf + 3, vm), S_Usage_DiskFPSet_file_fp_OR_superset_fp, vm, mut th)?
+        System.exit_(1, System.on(vm, mut th)?, mut th)?
+    }
+    th.sp = sf; return ()
+}
+
+// Static initializers
+pub fn DiskFPSet.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    DiskFPSet.LOGGER_set(Logger.getLogger(Class.getName(classOf(C_DiskFPSet), vm, mut th)?.keep(sf, vm), Logger.on(vm, mut th)?, mut th)?, vm)
+    th.sp = sf; return ()
+}
+@inline(always) pub fn DiskFPSet.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(1735) { return vm }; DiskFPSet.start(vm, mut th)?; vm }
+@cold pub fn DiskFPSet.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(1735, C_DiskFPSet, vm, mut th)? { return () }
+    try {
+        DiskFPSet.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(1735, C_DiskFPSet, e, vm, mut th) } }
+    initEnd(1735, vm)
+}
+
+// **
+// *
+// */
+// private final void mergeBuff(long[] buff, int len, File fpFile)
+// throws IOException {
+// File tmpFile = new File(this.filename + ".tmp");
+// tmpFile.delete();
+// BufferedRandomAccessFile fpRAF = new BufferedRandomAccessFile(fpFile,
+// "rw");
+// BufferedRandomAccessFile tmpRAF = new BufferedRandomAccessFile(tmpFile,
+// "rw");
+// int i = 0;
+// long value = 0L;
+// try {
+// value = fpRAF.readLong();
+// while (i < len) {
+// if (value < buff[i]) {
+// tmpRAF.writeLong(value);
+// value = fpRAF.readLong();
+// }
+// else {
+// tmpRAF.writeLong(buff[i++]);
+// }
+// }
+// } catch (EOFException e) { /*SKIP*/ }
+//
+// if (i < len) {
+// for (int j = i; j < len; j++) {
+// tmpRAF.writeLong(buff[j]);
+// }
+// }
+// else {
+// try {
+// do {
+// tmpRAF.writeLong(value);
+// value = fpRAF.readLong();
+// } while (true);
+// } catch (EOFException e) { /*SKIP*/ }
+// }
+//
+// fpRAF.close();
+// tmpRAF.close();
+// fpFile.delete();
+// tmpFile.renameTo(fpFile);
+// }
+// abstract class tlc2.tool.fp.DiskFPSet$Flusher
+@derive(Copy, Eq) pub struct DiskFPSet_Flusher { pub r: u32 }
+pub const DiskFPSet_Flusher.null: DiskFPSet_Flusher = DiskFPSet_Flusher { r: 0 }
+@inline(always) pub fn DiskFPSet_Flusher.nn(this: DiskFPSet_Flusher) -> DiskFPSet_Flusher fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn DiskFPSet_Flusher.keep(this: DiskFPSet_Flusher, at: u32, vm: VM) -> DiskFPSet_Flusher { vm.st(at, this.r); this }
+@inline(always) pub fn DiskFPSet_Flusher.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_DiskFPSet_Flusher && k <= 1978 }
+@inline(always) pub fn DiskFPSet_Flusher.cast(o: u32, vm: VM) -> DiskFPSet_Flusher fails { Ex } { if o != 0 && !DiskFPSet_Flusher.is(o, vm) { fail badCast(o, C_DiskFPSet_Flusher, vm) }; DiskFPSet_Flusher { r: o } }
+@inline(always) pub fn DiskFPSet_Flusher.this_0_(this: DiskFPSet_Flusher, vm: VM) -> DiskFPSet { DiskFPSet { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn DiskFPSet_Flusher.this_0_set(this: DiskFPSet_Flusher, v: DiskFPSet, vm: VM) { vm.putL(this.r, 1, v.r) }
+
+pub fn DiskFPSet_Flusher.init(this: DiskFPSet_Flusher, this_0: DiskFPSet, vm: VM) {
+    this.this_0_set(this_0, vm)
+    return ()
+}
+
+pub fn DiskFPSet_Flusher.prepareTable(this: DiskFPSet_Flusher) {
+    // no-op
+    // subclasses may override
+    return ()
+}
+
+pub fn DiskFPSet_Flusher.shutdown(this: DiskFPSet_Flusher) {
+    // no-op
+    // subclasses may override
+    return ()
+}
+
+pub fn DiskFPSet_Flusher.flushTable(this: DiskFPSet_Flusher, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    if DiskFPSet.getTblCnt(this.this_0_(vm), vm, mut th)? == 0i64 {
+        th.sp = sf; return ()
+    }
+    DiskFPSet_Flusher.prepareTable_v(this, vm, mut th)?
+    //            // reset statistic counters
+    //            this.memHitCnt = 0;
+    //
+    //            this.diskHitCnt = 0;
+    //            this.diskWriteCnt = 0;
+    //            this.diskSeekCnt = 0;
+    //            this.diskLookupCnt = 0;
+    // merge array with disk file
+    try {
+        DiskFPSet_Flusher.mergeNewEntries(this, vm, mut th)?
+    } catch { ee1 => {
+        th.sp = sf + 4
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if IOException.is(xx2.r, vm) {
+            let e: IOException = IOException { r: xx2.r }
+            let msg: Str = cat4(S_Error_merging_entries_into_file, this.this_0_(vm).fpFilename_(vm).keep(sf + 3, vm), S__dde6, Str.valueOf_Object(Object { r: e.r }.keep(sf + 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 1, vm)
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(msg, vm, mut th)? }).r)
+        } else { fail ee1 }
+    } }
+    LongAdder.reset(this.this_0_(vm).tblCnt_(vm).nn()?, vm, mut th)?
+    this.this_0_(vm).bucketsCapacity_set(0i64, vm)
+    LongAdder.reset(this.this_0_(vm).tblLoad_(vm).nn()?, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn DiskFPSet_Flusher.mergeNewEntries(this: DiskFPSet_Flusher, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    // Implementation Note: Unfortunately, because the RandomAccessFile
+    // class (and hence, the BufferedRandomAccessFile class) does not
+    // provide a way to re-use an existing RandomAccessFile object on
+    // a different file, this implementation must close all existing
+    // files and re-allocate new BufferedRandomAccessFile objects.
+    {
+        let i: i32 = 0
+        while i < this.this_0_(vm).braf_(vm).len(vm)? {
+            // Seek readers to zero position.
+            BufferedRandomAccessFile.seek(BufferedRandomAccessFile { r: this.this_0_(vm).braf_(vm).at(i, vm)? }.keep(sf, vm).nn()?, 0i64, vm, mut th)?
+            i = i + 1
+        }
+    }
+    {
+        let i: i32 = 0
+        while i < this.this_0_(vm).brafPool_(vm).len(vm)? {
+            BufferedRandomAccessFile.close(BufferedRandomAccessFile { r: this.this_0_(vm).brafPool_(vm).at(i, vm)? }.keep(sf, vm).nn()?, vm, mut th)?
+            i = i + 1
+        }
+    }
+    // create temporary file
+    let tmpFile: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(this.this_0_(vm).tmpFilename_(vm).keep(sf, vm), vm, mut th)? }).keep(sf, vm)
+    let _ = File.delete(tmpFile.nn()?, vm, mut th)?
+    let tmpRAF: BufferedRandomAccessFile = ({ let _ = BufferedRandomAccessFile.on(vm, mut th)?; BufferedRandomAccessFile.new_File_Str(tmpFile, S_rw, vm, mut th)? }).keep(sf + 1, vm)
+    { let t1: BufferedRandomAccessFile = tmpRAF; let t2: i64 = (DiskFPSet.getTblCnt(this.this_0_(vm), vm, mut th)? + this.this_0_(vm).fileCnt_(vm)) * FPSet.LongSize; BufferedRandomAccessFile.setLength(t1.nn()?, t2, vm, mut th)? }
+    // merge
+    DiskFPSet_Flusher.mergeNewEntries_BufferedRandomAccessFiles_BufferedRandomAccessFile_v(this, this.this_0_(vm).braf_(vm).keep(sf + 2, vm), tmpRAF, vm, mut th)?
+    // clean up
+    {
+        let i: i32 = 0
+        while i < this.this_0_(vm).braf_(vm).len(vm)? {
+            // close existing files (except brafPool[0])
+            BufferedRandomAccessFile.close(BufferedRandomAccessFile { r: this.this_0_(vm).braf_(vm).at(i, vm)? }.keep(sf + 2, vm).nn()?, vm, mut th)?
+            i = i + 1
+        }
+    }
+    BufferedRandomAccessFile.close(tmpRAF.nn()?, vm, mut th)?
+    try {
+        FileUtil.replaceFile(this.this_0_(vm).tmpFilename_(vm).keep(sf + 3, vm), this.this_0_(vm).fpFilename_(vm).keep(sf + 2, vm), FileUtil.on(vm, mut th)?, mut th)?
+    } catch { ee1 => {
+        th.sp = sf + 4
+        let xx2: Throwable = caught(ee1, sf + 2, vm, mut th)
+        if IOException.is(xx2.r, vm) {
+            let e: IOException = IOException { r: xx2.r }
+            Assert_util.fail__int_Throwable(EC.SYSTEM_UNABLE_NOT_RENAME_FILE, Throwable { r: e.r }.keep(sf + 3, vm), vm, mut th)?
+        } else { fail ee1 }
+    } }
+    // reopen a BufferedRAF for each thread
+    {
+        let i: i32 = 0
+        while i < this.this_0_(vm).braf_(vm).len(vm)? {
+            // Better way would be to provide method BRAF.open
+            this.this_0_(vm).braf_(vm).keep(sf + 3, vm).set(i, ({ let _ = BufferedRandomAccessFile.on(vm, mut th)?; BufferedRandomAccessFile.new_Str_Str(this.this_0_(vm).fpFilename_(vm).keep(sf + 2, vm), S_r__74b4, vm, mut th)? }).r, vm)?
+            i = i + 1
+        }
+    }
+    {
+        let i: i32 = 0
+        while i < this.this_0_(vm).brafPool_(vm).len(vm)? {
+            // Better way would be to provide method BRAF.open
+            this.this_0_(vm).brafPool_(vm).keep(sf + 3, vm).set(i, ({ let _ = BufferedRandomAccessFile.on(vm, mut th)?; BufferedRandomAccessFile.new_Str_Str(this.this_0_(vm).fpFilename_(vm).keep(sf + 2, vm), S_r__74b4, vm, mut th)? }).r, vm)?
+            i = i + 1
+        }
+    }
+    // Verify disk file is sorted.
+    if (!vm.noAssert && !DiskFPSet.checkFile(BufferedRandomAccessFile { r: this.this_0_(vm).braf_(vm).at(0, vm)? }.keep(sf + 3, vm), this.this_0_(vm).index_(vm).keep(sf + 2, vm), this.this_0_(vm).fileCnt_(vm), DiskFPSet.on(vm, mut th)?, mut th)?) && vm.asserts(C_DiskFPSet_Flusher) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    this.this_0_(vm).poolIndex_set(0, vm)
+    th.sp = sf; return ()
+}
+
+// abstract mergeNewEntries([Ltlc2.util.BufferedRandomAccessFile;Ltlc2.util.BufferedRandomAccessFile;)V

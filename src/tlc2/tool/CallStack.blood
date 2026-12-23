@@ -1,0 +1,148 @@
+namespace stla
+
+// Translated from tlc2/tool/CallStack.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// class tlc2.tool.CallStack
+@derive(Copy, Eq) pub struct CallStack { pub r: u32 }
+pub const CallStack.null: CallStack = CallStack { r: 0 }
+@inline(always) pub fn CallStack.nn(this: CallStack) -> CallStack fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn CallStack.keep(this: CallStack, at: u32, vm: VM) -> CallStack { vm.st(at, this.r); this }
+@inline(always) pub fn CallStack.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_CallStack }
+@inline(always) pub fn CallStack.cast(o: u32, vm: VM) -> CallStack fails { Ex } { if o != 0 && !CallStack.is(o, vm) { fail badCast(o, C_CallStack, vm) }; CallStack { r: o } }
+@inline(always) pub fn CallStack.stack_(this: CallStack, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn CallStack.stack_set(this: CallStack, v: Arr, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn CallStack.index_(this: CallStack, vm: VM) -> i32 { vm.getI(this.r, 2) }
+@inline(always) pub fn CallStack.index_set(this: CallStack, v: i32, vm: VM) { vm.putI(this.r, 2, v) }
+@inline(always) pub fn CallStack.frozen_(this: CallStack, vm: VM) -> bool { vm.getZ(this.r, 3) }
+@inline(always) pub fn CallStack.frozen_set(this: CallStack, v: bool, vm: VM) { vm.putZ(this.r, 3, v) }
+
+// A trace of function calls.
+pub fn CallStack.init(this: CallStack, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.stack_set(Arr.new(64, C_SemanticNode, vm, mut th)?, vm)
+    this.index_set(0, vm)
+    return ()
+}
+pub fn CallStack.new(vm: VM, mut th: Th) -> CallStack needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = CallStack { r: alloc(C_CallStack, 4, vm, mut th)? }.keep(sf, vm)
+    this.init(vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// the call stack
+// pointer to the empty slot
+@overflow(wrap)
+pub fn CallStack.push(this: CallStack, expr: SemanticNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if this.index_(vm) == this.stack_(vm).len(vm)? {
+        CallStack.resize(this, vm, mut th)?
+    }
+    this.stack_(vm).set({ let t1: i32 = this.index_(vm); this.index_set(t1 + 1, vm); t1 }, expr.r, vm)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn CallStack.pop(this: CallStack, vm: VM) {
+    if !this.frozen_(vm) {
+        this.index_set(this.index_(vm) - 1, vm)
+    }
+    return ()
+}
+
+/// Calling freeze turns all subsequent pop operations into no-ops.
+pub fn CallStack.freeze(this: CallStack, vm: VM) {
+    this.frozen_set(true, vm)
+    return ()
+}
+
+pub fn CallStack.freeze_FingerprintException(this: CallStack, e: FingerprintException, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    if this.frozen_(vm) {
+        th.sp = sf; return ()
+    }
+    this.frozen_set(true, vm)
+    Iterable.forEach_v(Iterable { r: FingerprintException.asTrace(e.nn()?, vm, mut th)?.r }.keep(sf + 1, vm), Consumer { r: CallStack_L1.new(this, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn CallStack.size(this: CallStack, vm: VM) -> i32 {
+    return this.index_(vm)
+}
+
+@overflow(wrap)
+pub fn CallStack.resize(this: CallStack, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let len: i32 = 2 * this.stack_(vm).len(vm)?
+    let stack1: Arr = Arr.new(len, C_SemanticNode, vm, mut th)?.keep(sf, vm)
+    System.arraycopy(Object { r: this.stack_(vm).r }.keep(sf + 1, vm), 0, Object { r: stack1.r }, 0, this.stack_(vm).len(vm)?, System.on(vm, mut th)?, mut th)?
+    this.stack_set(stack1, vm)
+    th.sp = sf; return ()
+}
+
+// Returns a string representation of this.
+@overflow(wrap)
+pub fn CallStack.toString(this: CallStack, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    // Moved in the distinction if the call stack is empty or not (from Tool)
+    if this.index_(vm) > 0 {
+        let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+        let expr: SemanticNode = SemanticNode.null.keep(sf + 1, vm)
+        let stackDepth: i32 = 0
+        {
+            let i: i32 = 0
+            while i < this.index_(vm) {
+                if (expr.r == SemanticNode { r: this.stack_(vm).at(i, vm)? }.r) {
+                    // Skip consecutive identical SemanticNodes.
+                    i = i + 1
+                    continue
+                }
+                expr = SemanticNode { r: this.stack_(vm).at(i, vm)? }.keep(sf + 1, vm)
+                let loc: Location = SyntaxTreeNode.getLocation(SyntaxTreeNode { r: SemanticNode.getTreeNode(expr.nn()?, vm).r }.keep(sf + 2, vm).nn()?, vm, mut th)?.keep(sf + 2, vm)
+                let _ = { let t1: StringBuffer = sb; let t2: Str = cat2(Str.valueOf_int(stackDepth, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S__17f3, vm, mut th)?.keep(sf + 4, vm); StringBuffer.append_Str(t1.nn()?, t2, vm, mut th)? }
+                let _ = StringBuffer.append_Str(sb.nn()?, S_Line__4b65, vm, mut th)?
+                let _ = { let t3: StringBuffer = sb; let t4: i32 = Location.beginLine(loc.nn()?, vm); StringBuffer.append_int(t3.nn()?, t4, vm, mut th)? }
+                let _ = StringBuffer.append_Str(sb.nn()?, S_column__8685, vm, mut th)?
+                let _ = { let t5: StringBuffer = sb; let t6: i32 = Location.beginColumn(loc.nn()?, vm); StringBuffer.append_int(t5.nn()?, t6, vm, mut th)? }
+                let _ = StringBuffer.append_Str(sb.nn()?, S_to_line, vm, mut th)?
+                let _ = { let t7: StringBuffer = sb; let t8: i32 = Location.endLine(loc.nn()?, vm); StringBuffer.append_int(t7.nn()?, t8, vm, mut th)? }
+                let _ = StringBuffer.append_Str(sb.nn()?, S_column__8685, vm, mut th)?
+                let _ = { let t9: StringBuffer = sb; let t10: i32 = Location.endColumn(loc.nn()?, vm); StringBuffer.append_int(t9.nn()?, t10, vm, mut th)? }
+                let _ = StringBuffer.append_Str(sb.nn()?, S_in__355a, vm, mut th)?
+                let _ = { let t11: StringBuffer = sb; let t12: Str = cat2(Location.source(loc.nn()?, vm)?.keep(sf + 3, vm), S__2e2a, vm, mut th)?.keep(sf + 4, vm); StringBuffer.append_Str(t11.nn()?, t12, vm, mut th)? }
+                stackDepth = stackDepth + 1
+                i = i + 1
+            }
+        }
+        let _ = StringBuffer.append_Str(sb.nn()?, S__2e2a, vm, mut th)?
+        return leave(StringBuffer.toString(sb.nn()?, vm, mut th)?, sf, mut th)
+    } else {
+        return leave(S_The_error_call_stack_is_empty, sf, mut th)
+    }
+}
+
+pub fn CallStack.lambda_freeze_0(this: CallStack, sm: SemanticNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    CallStack.push(this, sm, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// java.util.function.Consumer for tlc2.tool.CallStack.lambda$freeze$0(Ltla2sany.semantic.SemanticNode;)V
+@derive(Copy, Eq) pub struct CallStack_L1 { pub r: u32 }
+pub const CallStack_L1.null: CallStack_L1 = CallStack_L1 { r: 0 }
+@inline(always) pub fn CallStack_L1.nn(this: CallStack_L1) -> CallStack_L1 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn CallStack_L1.keep(this: CallStack_L1, at: u32, vm: VM) -> CallStack_L1 { vm.st(at, this.r); this }
+@inline(always) pub fn CallStack_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_CallStack_L1 }
+@inline(always) pub fn CallStack_L1.cast(o: u32, vm: VM) -> CallStack_L1 fails { Ex } { if o != 0 && !CallStack_L1.is(o, vm) { fail badCast(o, C_CallStack_L1, vm) }; CallStack_L1 { r: o } }
+@inline(always) pub fn CallStack_L1.c0_(this: CallStack_L1, vm: VM) -> CallStack { CallStack { r: vm.getL(this.r, 1) } }
+pub fn CallStack_L1.new(c0: CallStack, vm: VM, mut th: Th) -> CallStack_L1 needs { Os } fails { Ex } {
+    let this = CallStack_L1 { r: alloc(C_CallStack_L1, 2, vm, mut th)? }
+    vm.putL(this.r, 1, c0.r)
+    return this
+}
+pub fn CallStack_L1.accept(this: CallStack_L1, a0: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    { let t1: SemanticNode = SemanticNode.cast(a0.r, vm)?; CallStack.lambda_freeze_0(this.c0_(vm).nn()?, t1, vm, mut th)? }
+    th.sp = sf; return ()
+}

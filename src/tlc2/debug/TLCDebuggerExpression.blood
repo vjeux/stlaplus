@@ -1,0 +1,654 @@
+namespace stla
+
+// Translated from tlc2/debug/TLCDebuggerExpression.java
+
+// Copyright (c) 2024 Linux Foundation. All rights reserved.
+//
+// The MIT License (MIT)
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+// of the Software, and to permit persons to whom the Software is furnished to do
+// so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+// FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+// COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+// AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+// WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+// Contributors:
+//   Andrew Helwer - code interfacing with SANY
+//   Markus Alexander Kuppe - code interfacing with TLC interpreter
+// abstract class tlc2.debug.TLCDebuggerExpression
+@derive(Copy, Eq) pub struct TLCDebuggerExpression { pub r: u32 }
+pub const TLCDebuggerExpression.null: TLCDebuggerExpression = TLCDebuggerExpression { r: 0 }
+@inline(always) pub fn TLCDebuggerExpression.nn(this: TLCDebuggerExpression) -> TLCDebuggerExpression fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn TLCDebuggerExpression.keep(this: TLCDebuggerExpression, at: u32, vm: VM) -> TLCDebuggerExpression { vm.st(at, this.r); this }
+@inline(always) pub fn TLCDebuggerExpression.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TLCDebuggerExpression }
+@inline(always) pub fn TLCDebuggerExpression.cast(o: u32, vm: VM) -> TLCDebuggerExpression fails { Ex } { if o != 0 && !TLCDebuggerExpression.is(o, vm) { fail badCast(o, C_TLCDebuggerExpression, vm) }; TLCDebuggerExpression { r: o } }
+
+pub fn TLCDebuggerExpression.init(this: TLCDebuggerExpression) {
+    // no instantiation.
+    return ()
+}
+
+/// Given a spec and an unparsed expression, build an operator that can be
+/// evaluated within the context of that spec.
+///
+/// @param processor     Processes expression within the model context.
+/// @param semanticRoot  The root of the spec's semantic parse tree.
+/// @param conditionExpr The unparsed  expression.
+/// @return An expression, or null if parsing failed.
+/// @throws ParseException if syntax parsing fails.
+/// @throws SemanticException if semantic analysis or level-checking fails.
+/// @throws AbortException if dependency resolution fails.
+pub fn TLCDebuggerExpression.process_SpecProcessor_ModuleNode_Str(processor: SpecProcessor, semanticRoot: ModuleNode, conditionExpr: Str, vm: VM, mut th: Th) -> OpDefNode needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(TLCDebuggerExpression.process_SpecProcessor_ModuleNode_Location_Str(processor, semanticRoot, Location.nullLoc_(Location.on(vm, mut th)?), conditionExpr, vm, mut th)?, sf, mut th)
+}
+
+/// Given a spec and an unparsed expression, build an operator that can be
+/// evaluated within the context of that spec.
+///
+/// @param processor     Processes expression within the model context.
+/// @param semanticRoot  The root of the spec's semantic parse tree.
+/// @param location      The breakpoint location.
+/// @param conditionExpr The unparsed  expression.
+/// @return An expression, or null if parsing failed.
+/// @throws ParseException if syntax parsing fails.
+/// @throws SemanticException if semantic analysis or level-checking fails.
+/// @throws AbortException if dependency resolution fails.
+pub fn TLCDebuggerExpression.process_SpecProcessor_ModuleNode_Location_Str(processor: SpecProcessor, semanticRoot: ModuleNode, location: Location, conditionExpr: Str, vm: VM, mut th: Th) -> OpDefNode needs { Os } fails { Ex } {
+    let sf = th.enter(20, vm)?
+    if (0 == conditionExpr.r) || Str.isBlank(conditionExpr.nn()?, vm, mut th)? {
+        return leave(OpDefNode.null, sf, mut th)
+    }
+    // Check if we have already parsed this expression before, or if it refers to an
+    // existing operator.
+    let bpOp: OpDefNode = ModuleNode.getOpDef_Str(semanticRoot.nn()?, conditionExpr, vm, mut th)?.keep(sf, vm)
+    if bpOp.r != 0 {
+        return leave(bpOp, sf, mut th)
+    }
+    // The *list scope* contains all semantic nodes from the user’s current location
+    // up to the root of module **M**. From these nodes, we extract the identifiers
+    // that may legally appear in the user’s debug expression and make them
+    // available to an expression that will be generated in a separate module **D**.
+    //
+    // This extraction proceeds in two stages.
+    //
+    // Stage 1: Identifiers requiring special handling (LET definitions)
+    //
+    // In the first stage, we collect identifiers that require special treatment —
+    // specifically, `LET` definitions. Consider the following specification
+    // snippet. The user places a breakpoint on the line containing `IN` and wants
+    // to evaluate the debug expression `foo(2)`:
+    //
+    //        ---- MODULE M ----
+    //
+    //        VARIABLE v
+    //
+    //        SomeAction(p, Op(_,_)) ==
+    //           LET foo(idx) == v[idx]
+    //           IN foo(1) + Op(6,7) ...
+    //
+    //        ====
+    //
+    // If we handled LET definitions in the same way as all other identifiers, we
+    // would turn foo into a parameter of the generated debug expression. However,
+    // this would require manually wiring the FormalParameterNode of __DebugExpr
+    // to the OpDefNode of the `foo(idx)` definition. This approach is error-prone
+    // and brittle.
+    //
+    //        ---- MODULE D ----
+    //        EXTENDS M
+    //
+    //        __DebugExpr(foo(_)) ==
+    //            foo(2)
+    //
+    //        ====
+    //
+    // Instead, we take a different approach. We generate a *stub definition* for
+    // the foo(idx) function directly in module **D**. This stub allows the
+    // OpDefNode of __DebugExpr to be cleanly connected to the original
+    // OpDefNode of foo(idx). This solution is straightforward, robust, and
+    // reuses existing infrastructure (specifically, ModuleNode#substituteFor,
+    // described below).
+    //
+    // To avoid polluting the global scope or introducing naming conflicts, the stub
+    // definition is declared LOCAL to module D. Its body is simply TRUE, which
+    // makes the definition syntactically valid. The body itself is never evaluated.
+    // Interestingly, using a new LET definition instead of a LOCAL definition does
+    // not work, presumably due to limitations in ModuleNode#substituteFor.
+    //
+    //        ---- MODULE D ----
+    //        EXTENDS M
+    //
+    //        LOCAL foo(idx) == TRUE
+    //
+    //        __DebugExpr ==
+    //           foo(2)
+    //
+    //        ====
+    let scope_: List_java = List_java { r: SemanticNode.pathTo_Location_boolean(SemanticNode { r: semanticRoot.r }.nn()?, location, false, vm, mut th)?.r }.keep(sf + 1, vm)
+    // LET definitions for scoped identifiers.
+    let letDefs: Set_java = Set_java.cast(({ let t7: Stream = ({ let t5: Stream = ({ let t3: Stream = ({ let t1: Stream = Collection.stream(Collection { r: scope_.r }.nn()?, vm, mut th)?.keep(sf + 3, vm); let t2: Predicate = Predicate { r: TLCDebuggerExpression_L1.new(classOf(C_LetInNode), vm, mut th)?.r }.keep(sf + 2, vm); Stream.filter(t1.nn()?, t2, vm, mut th)? }).keep(sf + 5, vm); let t4: Function = Function { r: TLCDebuggerExpression_L2.new(classOf(C_LetInNode), vm, mut th)?.r }.keep(sf + 4, vm); Stream.map(t3.nn()?, t4, vm, mut th)? }).keep(sf + 7, vm); let t6: Function = Function { r: TLCDebuggerExpression_L3.new(vm, mut th)?.r }.keep(sf + 6, vm); Stream.flatMap(t5.nn()?, t6, vm, mut th)? }).keep(sf + 9, vm); let t8: Collector = Collectors.toSet(vm, mut th)?.keep(sf + 8, vm); Stream.collect_Collector(t7.nn()?, t8, vm, mut th)? }).r, vm)?.keep(sf + 2, vm)
+    // Build LET expression stubs: LOCAL foo(idx) == TRUE
+    let letExpr: Str = (if (Collection.isEmpty_v(Collection { r: letDefs.r }, vm, mut th)?) { S__00000 } else { Str.cast(({ let t11: Stream = ({ let t9: Stream = Collection.stream(Collection { r: letDefs.r }.nn()?, vm, mut th)?.keep(sf + 4, vm); let t10: Function = Function { r: TLCDebuggerExpression_L4.new(vm, mut th)?.r }.keep(sf + 3, vm); Stream.map(t9.nn()?, t10, vm, mut th)? }).keep(sf + 6, vm); let t12: Collector = Collectors.joining_CharSequence_CharSequence_CharSequence(CharSequence { r: S__2e2a.r }, CharSequence { r: S__00000.r }, CharSequence { r: S__2e2a.r }, vm, mut th)?.keep(sf + 5, vm); Stream.collect_Collector(t11.nn()?, t12, vm, mut th)? }).r, vm)? }).keep(sf + 3, vm)
+    // Stage 2: All remaining identifiers
+    //
+    // In the second stage, we collect all other identifiers that may appear in the
+    // user’s expression and add them as parameters to the FormalParameterNode of
+    // __DebugExpr.
+    //
+    // This step is mostly straightforward, with one important caveat: we must
+    // preserve the arity of the original definitions (e.g., operators with
+    // parameters).
+    //
+    // Variables and constants require no special handling, since they are global
+    // and module D extends module M.
+    //
+    //       ---- MODULE D ----
+    //       EXTENDS M
+    //
+    //       LOCAL foo(idx) == TRUE
+    //
+    //       __DebugExpr(p, Op(_,_)) ==
+    //           foo(2)
+    //
+    //       ====
+    let identifiers: Set_java = TLCDebuggerExpression.getScopedSymbols(semanticRoot, scope_, vm, mut th)?.keep(sf + 4, vm)
+    let letNames: Set_java = Set_java.cast(({ let t15: Stream = ({ let t13: Stream = Collection.stream(Collection { r: letDefs.r }.nn()?, vm, mut th)?.keep(sf + 6, vm); let t14: Function = Function { r: TLCDebuggerExpression_L5.new(vm, mut th)?.r }.keep(sf + 5, vm); Stream.map(t13.nn()?, t14, vm, mut th)? }).keep(sf + 8, vm); let t16: Collector = Collectors.toSet(vm, mut th)?.keep(sf + 7, vm); Stream.collect_Collector(t15.nn()?, t16, vm, mut th)? }).r, vm)?
+    let _ = Collection.removeIf_v(Collection { r: identifiers.r }, Predicate { r: TLCDebuggerExpression_L6.new(letNames.keep(sf + 5, vm), vm, mut th)?.r }.keep(sf + 6, vm), vm, mut th)?
+    let paramNames: Set_java = Set_java.cast(({ let t19: Stream = ({ let t17: Stream = Collection.stream(Collection { r: identifiers.r }.nn()?, vm, mut th)?.keep(sf + 6, vm); let t18: Function = Function { r: TLCDebuggerExpression_L7.new(vm, mut th)?.r }.keep(sf + 5, vm); Stream.map(t17.nn()?, t18, vm, mut th)? }).keep(sf + 8, vm); let t20: Collector = Collectors.toSet(vm, mut th)?.keep(sf + 7, vm); Stream.collect_Collector(t19.nn()?, t20, vm, mut th)? }).r, vm)?.keep(sf + 5, vm)
+    let rootModName: Str = UniqueString.toString(SymbolNode.getName(SymbolNode { r: semanticRoot.r }.nn()?, vm).nn()?, vm).keep(sf + 6, vm)
+    let bpModName: Str = ModuleNode.generateUnusedName(semanticRoot.nn()?, S_DebuggerModule_s, vm, mut th)?.keep(sf + 7, vm)
+    let bpOpName: Str = ModuleNode.generateUnusedName(semanticRoot.nn()?, S_DebuggerExpr_s, vm, mut th)?.keep(sf + 8, vm)
+    let params: Str = if (Collection.size_v(Collection { r: paramNames.r }, vm, mut th)? > 0) { cat3(S__b8ab, Str.join_CharSequence_Iterable(CharSequence { r: S__c683.r }, Iterable { r: paramNames.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 9, vm), S__56e2, vm, mut th)? } else { S__00000 }
+    let bpOpDef: Str = cat2(bpOpName, params.keep(sf + 9, vm), vm, mut th)?
+    let wrapper: Str = S_MODULE_s_EXTENDS_s_s_s_s
+    let wrappedConditionExpr: Str = Str.format_Str_Objects(wrapper.keep(sf + 11, vm), Arr.from([Object { r: bpModName.r }.r, Object { r: rootModName.r }.r, Object { r: letExpr.r }.r, Object { r: bpOpDef.r }.keep(sf + 9, vm).r, Object { r: conditionExpr.r }.r], C_Object, vm, mut th)?.keep(sf + 10, vm), Str.on(vm, mut th)?, mut th)?
+    let wrappedConditionExprBytes: ByteArr = ({ let t21: Str = wrappedConditionExpr.keep(sf + 9, vm); let t22: Charset = StandardCharsets.UTF_8_(StandardCharsets.on(vm, mut th)?); Str.getBytes_Charset(t21.nn()?, t22, vm, mut th)? }).keep(sf + 9, vm)
+    let parser: TLAplusParser = ({ let _ = TLAplusParser.on(vm, mut th)?; TLAplusParser.new_SanyOutput_bytes(SanyOutput { r: ({ let _ = SilentSanyOutput.on(vm, mut th)?; SilentSanyOutput.new(vm, mut th)? }).r }.keep(sf + 10, vm), wrappedConditionExprBytes, vm, mut th)? }).keep(sf + 10, vm)
+    let syntaxParseSuccess: bool = TLAplusParser.parse(parser.nn()?, vm, mut th)?
+    let syntaxRoot: SyntaxTreeNode = parser.nn()?.ParseTree_(vm).keep(sf + 11, vm)
+    if !syntaxParseSuccess || (0 == syntaxRoot.r) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ParseException_parser.new_Str(cat3(S_Syntax_error_while_parsing_breakpoint_e__0f5a, conditionExpr, S__035e, vm, mut th)?.keep(sf + 12, vm), vm, mut th)? }).r)
+    }
+    let semanticLog: Errors = Errors.new(vm, mut th)?.keep(sf + 12, vm)
+    let emt: ExternalModuleTable = SpecProcessor.getModuleTbl(processor.nn()?, vm).keep(sf + 13, vm)
+    // Resolve dependencies not already resolved.
+    let _ = TLCDebuggerExpression.resolveDependencies(processor, emt, List_java.cast(({ let t25: Stream = ({ let t23: Stream = Stream.of_Objects(TLAplusParser.dependencies(parser.nn()?, vm, mut th)?.keep(sf + 14, vm), vm, mut th)?.keep(sf + 16, vm); let t24: Predicate = Predicate { r: TLCDebuggerExpression_L8.new(emt, vm, mut th)?.r }.keep(sf + 15, vm); Stream.filter(t23.nn()?, t24, vm, mut th)? }).keep(sf + 18, vm); let t26: Collector = Collectors.toList(vm, mut th)?.keep(sf + 17, vm); Stream.collect_Collector(t25.nn()?, t26, vm, mut th)? }).r, vm)?.keep(sf + 19, vm), semanticLog, vm, mut th)?
+    let semanticChecker: Generator = { let _ = Generator.on(vm, mut th)?; Generator.new(emt, semanticLog, vm, mut th)? }
+    let bpModule: ModuleNode = Generator.generate(semanticChecker.keep(sf + 14, vm).nn()?, TreeNode { r: syntaxRoot.r }, vm, mut th)?.keep(sf + 14, vm)
+    if (0 == bpModule.r) || Errors.isFailure(semanticLog.nn()?, vm, mut th)? {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; SemanticException.new(({ let t27: Errors = semanticLog; let t28: ErrorCode = ErrorCode.GENERAL_(ErrorCode.on(vm, mut th)?); let t29: Location = location; let t30: Arr = Arr.from([Object { r: conditionExpr.r }.r], C_Object, vm, mut th)?.keep(sf + 15, vm); Errors.addMessage(t27.nn()?, t28, t29, S_Semantic_error_while_parsing_breakpoin, t30, vm, mut th)? }).keep(sf + 16, vm), vm, mut th)? }).r)
+    }
+    // Run level-checking. The operator should be restricted to
+    // action-level or below.
+    let levelCheckingErrors: Errors = Errors.new(vm, mut th)?.keep(sf + 15, vm)
+    let levelCheckingSuccess: bool = LevelNode.levelCheck_Errors(LevelNode { r: bpModule.r }.nn()?, levelCheckingErrors, vm, mut th)?
+    if ((!levelCheckingSuccess || Errors.isFailure(levelCheckingErrors.nn()?, vm, mut th)?) || !LevelNode { r: bpModule.r }.nn()?.levelCorrect_(vm)) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; SemanticException.new(({ let t31: Errors = levelCheckingErrors; let t32: ErrorCode = ErrorCode.GENERAL_(ErrorCode.on(vm, mut th)?); let t33: Location = location; let t34: Arr = Arr.from([Object { r: conditionExpr.r }.r], C_Object, vm, mut th)?.keep(sf + 16, vm); Errors.addMessage(t31.nn()?, t32, t33, S_Level_checking_error_while_parsing_bre, t34, vm, mut th)? }).keep(sf + 17, vm), vm, mut th)? }).r)
+    }
+    bpOp = ModuleNode.getOpDef_Str(bpModule.nn()?, bpOpName, vm, mut th)?.keep(sf, vm)
+    if 0 == bpOp.r {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; SemanticException.new(({ let t35: Errors = semanticLog; let t36: ErrorCode = ErrorCode.GENERAL_(ErrorCode.on(vm, mut th)?); let t37: Location = location; let t38: Arr = Arr.from([Object { r: bpOpName.r }.r], C_Object, vm, mut th)?.keep(sf + 16, vm); Errors.addMessage(t35.nn()?, t36, t37, S_Unable_to_find_debugger_expression_op_s, t38, vm, mut th)? }).keep(sf + 17, vm), vm, mut th)? }).r)
+    }
+    if (!(((LevelConstants.ConstantLevel == LevelNode.getLevel_v(LevelNode { r: bpOp.r }, vm, mut th)?) || (LevelConstants.VariableLevel == LevelNode.getLevel_v(LevelNode { r: bpOp.r }, vm, mut th)?)) || (LevelConstants.ActionLevel == LevelNode.getLevel_v(LevelNode { r: bpOp.r }, vm, mut th)?))) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; SemanticException.new(({ let t39: Errors = semanticLog; let t40: ErrorCode = ErrorCode.OPERATOR_LEVEL_CONSTRAINTS_EXCEEDED_(ErrorCode.on(vm, mut th)?); let t41: Location = location; let t42: Arr = Arr.from([Object { r: SemanticNode.levelToString(LevelNode.getLevel_v(LevelNode { r: bpOp.r }, vm, mut th)?, SemanticNode.on(vm, mut th)?, mut th)?.r }.keep(sf + 16, vm).r], C_Object, vm, mut th)?.keep(sf + 17, vm); Errors.addMessage(t39.nn()?, t40, t41, S_Debug_expressions_must_be_action_level, t42, vm, mut th)? }).keep(sf + 18, vm), vm, mut th)? }).r)
+    }
+    SpecProcessor.processConstantsDynamicExtendee(processor.nn()?, bpModule, vm, mut th)?
+    let _ = SpecProcessor.processModuleOverrides_ModuleNode_ExternalModuleTable(processor.nn()?, bpModule, emt, vm, mut th)?
+    // See above for explanation. This can only be done after the module has been
+    // fully processed (parsed, ...).
+    {
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: letDefs.r }, vm, mut th)?.keep(sf + 16, vm)
+        while Iterator.hasNext_v(i_, vm, mut th)? {
+            let def: OpDefNode = OpDefNode.cast(Iterator.next_v(i_, vm, mut th)?.r, vm)?
+            {
+                { let t45: SemanticNode = SemanticNode { r: bpModule.r }; let t46: OpDefNode = def.keep(sf + 19, vm); let t47: OpDefNode = ({ let t43: ModuleNode = bpModule; let t44: UniqueString = SymbolNode.getName(SymbolNode { r: def.r }.nn()?, vm).keep(sf + 17, vm); ModuleNode.getOpDef_UniqueString(t43.nn()?, t44, vm, mut th)? }).keep(sf + 18, vm); SemanticNode.substituteFor(t45.nn()?, t46, t47, vm, mut th)? }
+            }
+        }
+    }
+    return leave(bpOp, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn TLCDebuggerExpression.resolveDependencies(processor: SpecProcessor, emt: ExternalModuleTable, dependencies: List_java, log: Errors, vm: VM, mut th: Th) -> ExternalModuleTable needs { Os } fails { Ex } {
+    let sf = th.enter(8, vm)?
+    {
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: dependencies.r }, vm, mut th)?.keep(sf, vm)
+        while Iterator.hasNext_v(i_, vm, mut th)? {
+            let moduleName: Str = Str.cast(Iterator.next_v(i_, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+            {
+                try {
+                    let moduleSource: InputStream = InputStream { r: FileInputStream.new_File(FilenameToStream.resolve_v(ToolIO.getDefaultResolver(ToolIO.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), cat2(moduleName, TLAConstants_Files.TLA_EXTENSION, vm, mut th)?.keep(sf + 2, vm), false, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?.r }.keep(sf + 2, vm)
+                    let ff1: bool = false
+                    try {
+                        let parser: TLAplusParser = ({ let _ = TLAplusParser.on(vm, mut th)?; TLAplusParser.new_SanyOutput_InputStream(SanyOutput { r: ({ let _ = SilentSanyOutput.on(vm, mut th)?; SilentSanyOutput.new(vm, mut th)? }).r }.keep(sf + 3, vm), moduleSource, vm, mut th)? }).keep(sf + 3, vm)
+                        let syntaxParseSuccess: bool = TLAplusParser.parse(parser.nn()?, vm, mut th)?
+                        let syntaxRoot: SyntaxTreeNode = parser.nn()?.ParseTree_(vm)
+                        if !syntaxParseSuccess || (0 == syntaxRoot.r) {
+                            fail thrown(({ let _ = Throwable.on(vm, mut th)?; ParseException_parser.new_Str(cat3(S_Syntax_error_while_parsing_breakpoint_e__e49a, moduleName, S__035e, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+                        }
+                        // Transitively resolve dependencies.
+                        {
+                            let arr_: Arr = TLAplusParser.dependencies(parser.nn()?, vm, mut th)?.keep(sf + 4, vm)
+                            let len_: i32 = arr_.len(vm)?
+                            let i_: i32 = 0
+                            while i_ < len_ {
+                                let dep: Str = Str { r: arr_.at(i_, vm)? }.keep(sf + 5, vm)
+                                {
+                                    if ExternalModuleTable.getModuleNode_Str(emt.nn()?, dep, vm, mut th)?.r == 0 {
+                                        let _ = TLCDebuggerExpression.resolveDependencies(processor, emt, List_java.of_Object(Object { r: dep.r }, vm, mut th)?.keep(sf + 6, vm), log, vm, mut th)?
+                                    }
+                                }
+                                i_ = i_ + 1
+                            }
+                        }
+                        let semanticParser: Generator = ({ let _ = Generator.on(vm, mut th)?; Generator.new(emt, log, vm, mut th)? }).keep(sf + 4, vm)
+                        let module: ModuleNode = ({ let t1: Generator = semanticParser; let t2: TreeNode = TLAplusParser.rootNode(parser.nn()?, vm).keep(sf + 5, vm); Generator.generate(t1.nn()?, t2, vm, mut th)? }).keep(sf + 5, vm)
+                        if Errors.isFailure(log.nn()?, vm, mut th)? {
+                            ff1 = true
+                            {
+                                InputStream.close_v(moduleSource, vm, mut th)?
+                            }
+                            continue
+                        }
+                        let _ = LevelNode.levelCheck_Errors(LevelNode { r: module.r }.nn()?, log, vm, mut th)?
+                        // Process module's constants like numerals, strings, ...
+                        SpecProcessor.processConstantsDynamicExtendee(processor.nn()?, module, vm, mut th)?
+                        { let t3: ExternalModuleTable = emt; let t4: UniqueString = UniqueString.of(moduleName, UniqueString.on(vm, mut th)?, mut th)?.keep(sf + 7, vm); let t5: Context_semantic = SymbolTable.getExternalContext(Generator.getSymbolTable(semanticParser.nn()?, vm).nn()?, vm).keep(sf + 6, vm); let t6: ModuleNode = module; ExternalModuleTable.put(t3.nn()?, t4, t5, t6, vm, mut th)? }
+                    } catch { ee2 => {
+                        if ff1 { fail ee2 }
+                        th.sp = sf + 8
+                        let xx3: Throwable = caught(ee2, sf + 3, vm, mut th)
+                        if Throwable.is(xx3.r, vm) {
+                            let t_: Throwable = xx3.keep(sf + 4, vm)
+                            try {
+                                InputStream.close_v(moduleSource, vm, mut th)?
+                            } catch { ee4 => {
+                                th.sp = sf + 8
+                                let xx5: Throwable = caught(ee4, sf + 5, vm, mut th)
+                                if Throwable.is(xx5.r, vm) {
+                                    let x2: Throwable = xx5
+                                    Throwable.addSuppressed(t_.nn()?, x2.keep(sf + 6, vm), vm, mut th)?
+                                } else { fail ee4 }
+                            } }
+                            fail thrown(t_.nn()?.r)
+                        } else { fail ee2 }
+                    } }
+                    {
+                        InputStream.close_v(moduleSource, vm, mut th)?
+                    }
+                } catch { ee6 => {
+                    th.sp = sf + 8
+                    let xx7: Throwable = caught(ee6, sf + 2, vm, mut th)
+                    if IOException.is(xx7.r, vm) {
+                        let e: IOException = IOException { r: xx7.r }.keep(sf + 3, vm)
+                        let _ = { let t7: Errors = log; let t8: ErrorCode = ErrorCode.MODULE_FILE_CANNOT_BE_FOUND_(ErrorCode.on(vm, mut th)?); let t9: Location = Location.nullLoc_(Location.on(vm, mut th)?); let t10: Arr = Arr.from([Object { r: moduleName.r }.r, Object { r: Throwable.getMessage_v(Throwable { r: e.r }, vm, mut th)?.r }.keep(sf + 4, vm).r], C_Object, vm, mut th)?.keep(sf + 5, vm); Errors.addMessage(t7.nn()?, t8, t9, S_IO_error_while_reading_module_s_s, t10, vm, mut th)? }
+                    } else { fail ee6 }
+                } }
+            }
+        }
+    }
+    return leave(emt, sf, mut th)
+}
+
+/// The expression operator can accept parameters; for example if we want
+/// to add a breakpoint at the following location:
+///
+/// VARIABLE i
+/// op(j) ==
+///   \A k \in S :
+///     F(i, j, k) (* want to add breakpoint here)
+///
+/// It would be nice for the user to just be able to type an expression
+/// like "i + j >= k"; however, there then arises the problem of how to take
+/// that expression and make it parse-able. Thus we end up auto-generating
+/// an operator that looks like:
+///
+/// __BreakpointExpr__0(j, k) == i + j >= k
+///
+/// Where we put the two scoped identifiers as parameters to the operator
+/// (note that we do not put the global identifier "i" as a parameter,
+/// because SANY would raise a parse error for multiple "i" definitions).
+/// Then, when evaluating the breakpoint expression we find those named
+/// values in the stack frame and plug them in. It is tricky but possible
+/// to isolate only the variables local to the breakpoint scope; that is
+/// what this function does.
+///
+/// However, this gives rise to another problem; what if the user writes a
+/// spec like this?
+///
+/// op(i) ==
+///   \A j \in S :
+///     F(i, j) (* want to add breakpoint here *)
+/// VARIABLE i
+///
+/// Since when we extend the module so as to define our generated op it is
+/// implicitly parsed at the end of the file, "__BreakpointExpr__0(i, j)"
+/// will result in a parse error due to multiple "i" definitions.
+/// Currently these types of specs are simply not supported. Supporting
+/// them would probably require changes to the semantic analysis and
+/// constants-resolver code enabling parsing "ghost" definitions at
+/// arbitrary points in the tree.
+///
+/// The way this method works is it first finds the parse tree node where
+/// the breakpoint was introduced, then traces its parentage up to the
+/// module root while recording identifiers produced by:
+///  - LET/IN blocks
+///  - Quantification operators
+///  - Operator parameters
+///
+/// There are probably others but we will add to this code as the need is
+/// discovered. A better solution would be to record this info in the
+/// semantic nodes during the semantic checking process but that will have
+/// to wait until we have good test coverage of it. It should be noted
+/// this information is already sort of recorded in the (private)
+/// OpApplNode.allParams field, but only if the given expression actually
+/// references an outside parameter. By the time the semantic analysis
+/// process has actually reached that stage it's too late to append the
+/// references to the operator definition node.
+///
+/// @param semanticRoot The root node of the semantic parse tree.
+/// @param location     The breakpoint location.
+/// @return A list of local identifiers accessible at the given location.
+pub fn TLCDebuggerExpression.getScopedIdentifiers(semanticRoot: ModuleNode, location: Location, vm: VM, mut th: Th) -> Set_java needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let path: List_java = List_java { r: SemanticNode.pathTo_Location_boolean(SemanticNode { r: semanticRoot.r }.nn()?, location, false, vm, mut th)?.r }
+    let ids: Set_java = TLCDebuggerExpression.getScopedSymbols(semanticRoot, path.keep(sf, vm), vm, mut th)?
+    // TLA+ does not support operator overloading, so an operator is uniquely
+    // identified by its name alone. However, in our module generation logic, we
+    // must also take the operator’s arity into account.
+    //
+    // Consider the following TLA+ snippet:
+    //
+    //             SomeContext ==
+    //                 LET max(a, b) == IF a > b THEN a ELSE b
+    //                 IN max(1, 2) = 2
+    //
+    // Now assume the following breakpoint expression:
+    //
+    //             max(3, 4) = 4
+    //
+    // When generating a module for the breakpoint expression, we must produce:
+    //
+    //             __DebuggerExpr__123(max(_, _)) == max(3, 4) = 4
+    //
+    // If we were to generate:
+    //
+    //             __DebuggerExpr__123(max) == max(3, 4) = 4
+    //
+    // this would result in a parse error, because the operator reference does not
+    // specify the required arity.
+    return leave(Set_java.cast(({ let t3: Stream = ({ let t1: Stream = Collection.stream(Collection { r: ids.r }.keep(sf, vm).nn()?, vm, mut th)?.keep(sf + 2, vm); let t2: Function = Function { r: TLCDebuggerExpression_L9.new(vm, mut th)?.r }.keep(sf + 1, vm); Stream.map(t1.nn()?, t2, vm, mut th)? }).keep(sf + 4, vm); let t4: Collector = Collectors.toSet(vm, mut th)?.keep(sf + 3, vm); Stream.collect_Collector(t3.nn()?, t4, vm, mut th)? }).r, vm)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn TLCDebuggerExpression.getScopedSymbols(semanticRoot: ModuleNode, path: List_java, vm: VM, mut th: Th) -> Set_java needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    let identifiers: Set_java = Set_java { r: ({ let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? }).r }.keep(sf, vm)
+    // pathTo starts at breakpoint location then goes up to module root
+    {
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: path.r }, vm, mut th)?.keep(sf + 1, vm)
+        while Iterator.hasNext_v(i_, vm, mut th)? {
+            let current: SemanticNode = SemanticNode.cast(Iterator.next_v(i_, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+            {
+                // Extract i from LET i == 5 IN ...
+                if LetInNode.is(current.r, vm) {
+                    let node: LetInNode = LetInNode.cast(current.r, vm)?
+                    {
+                        let arr_: Arr = LetInNode.getLets(node.keep(sf + 3, vm).nn()?, vm, mut th)?.keep(sf + 3, vm)
+                        let len_: i32 = arr_.len(vm)?
+                        let i_: i32 = 0
+                        while i_ < len_ {
+                            let def: OpDefNode = OpDefNode { r: arr_.at(i_, vm)? }
+                            {
+                                let _ = Collection.add_v(Collection { r: identifiers.r }, Object { r: def.r }.keep(sf + 4, vm), vm, mut th)?
+                            }
+                            i_ = i_ + 1
+                        }
+                    }
+                    // Extract op, i, j, k from op(i, j, k) == ...
+                    // Note: will not extract "op" if is top-level definition
+                } else if OpDefNode.is(current.r, vm) {
+                    let node: OpDefNode = OpDefNode.cast(current.r, vm)?.keep(sf + 3, vm)
+                    if (0 == ({ let t1: ModuleNode = semanticRoot; let t2: UniqueString = SymbolNode.getName(SymbolNode { r: node.r }.nn()?, vm).keep(sf + 4, vm); ModuleNode.getOpDef_UniqueString(t1.nn()?, t2, vm, mut th)? }).r) {
+                        let _ = Collection.add_v(Collection { r: identifiers.r }, Object { r: node.r }, vm, mut th)?
+                    }
+                    {
+                        let arr_: Arr = OpDefNode.getParams(node.nn()?, vm).keep(sf + 4, vm)
+                        let len_: i32 = arr_.len(vm)?
+                        let i_: i32 = 0
+                        while i_ < len_ {
+                            let param: FormalParamNode = FormalParamNode { r: arr_.at(i_, vm)? }
+                            {
+                                let _ = Collection.add_v(Collection { r: identifiers.r }, Object { r: param.r }.keep(sf + 5, vm), vm, mut th)?
+                            }
+                            i_ = i_ + 1
+                        }
+                    }
+                    // Extract i, j from \A i, j \in Nat : ...
+                } else if OpApplNode.is(current.r, vm) {
+                    let node: OpApplNode = OpApplNode.cast(current.r, vm)?
+                    {
+                        let i_: Iterator = Iterable.iterator_v(Iterable { r: OpApplNode.getQuantSymbolLists(node.keep(sf + 3, vm).nn()?, vm, mut th)?.r }.keep(sf + 4, vm), vm, mut th)?.keep(sf + 3, vm)
+                        while Iterator.hasNext_v(i_, vm, mut th)? {
+                            let param: FormalParamNode = FormalParamNode.cast(Iterator.next_v(i_, vm, mut th)?.r, vm)?
+                            {
+                                let _ = Collection.add_v(Collection { r: identifiers.r }, Object { r: param.r }.keep(sf + 4, vm), vm, mut th)?
+                            }
+                        }
+                    }
+                    // Extract i, j from LAMBDA i, j : ...
+                } else if OpArgNode.is(current.r, vm) {
+                    let node: OpArgNode = OpArgNode.cast(current.r, vm)?
+                    let opSymbol: SymbolNode = OpArgNode.getOp(node.nn()?, vm)
+                    if OpDefNode.is(opSymbol.r, vm) {
+                        let op: OpDefNode = OpDefNode.cast(opSymbol.r, vm)?
+                        {
+                            let arr_: Arr = OpDefNode.getParams(op.nn()?, vm).keep(sf + 3, vm)
+                            let len_: i32 = arr_.len(vm)?
+                            let i_: i32 = 0
+                            while i_ < len_ {
+                                let param: FormalParamNode = FormalParamNode { r: arr_.at(i_, vm)? }
+                                {
+                                    let _ = Collection.add_v(Collection { r: identifiers.r }, Object { r: param.r }.keep(sf + 4, vm), vm, mut th)?
+                                }
+                                i_ = i_ + 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return leave(identifiers, sf, mut th)
+}
+
+pub fn TLCDebuggerExpression.lambda_getScopedIdentifiers_5(node: SymbolNode, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    return leave(cat2(UniqueString.toString(SymbolNode.getName(node.nn()?, vm).nn()?, vm).keep(sf + 3, vm), (if SymbolNode.getArity_v(node, vm)? == 0 { S__00000 } else { cat3(S__b8ab, Str.join_CharSequence_Iterable(CharSequence { r: S__3188.r }, Iterable { r: Collections.nCopies(SymbolNode.getArity_v(node, vm)?, Object { r: S__b696.r }, Collections.on(vm, mut th)?, mut th)?.r }.keep(sf, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__56e2, vm, mut th)? }).keep(sf + 2, vm), vm, mut th)?, sf, mut th)
+}
+
+pub fn TLCDebuggerExpression.lambda_process_4(emt: ExternalModuleTable, dep: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(ExternalModuleTable.getModuleNode_Str(emt.nn()?, dep, vm, mut th)?.r == 0, sf, mut th)
+}
+
+pub fn TLCDebuggerExpression.lambda_process_3(node: SymbolNode, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    return leave(cat2(UniqueString.toString(SymbolNode.getName(node.nn()?, vm).nn()?, vm).keep(sf + 3, vm), (if SymbolNode.getArity_v(node, vm)? == 0 { S__00000 } else { cat3(S__b8ab, Str.join_CharSequence_Iterable(CharSequence { r: S__3188.r }, Iterable { r: Collections.nCopies(SymbolNode.getArity_v(node, vm)?, Object { r: S__b696.r }, Collections.on(vm, mut th)?, mut th)?.r }.keep(sf, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__56e2, vm, mut th)? }).keep(sf + 2, vm), vm, mut th)?, sf, mut th)
+}
+
+pub fn TLCDebuggerExpression.lambda_process_2(letNames: Set_java, id: SymbolNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Collection.contains_v(Collection { r: letNames.r }, Object { r: SymbolNode.getName(id.nn()?, vm).r }.keep(sf, vm), vm, mut th)?, sf, mut th)
+}
+
+pub fn TLCDebuggerExpression.lambda_process_1(def: OpDefNode, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(cat3(S_LOCAL__53c8, OpDefNode.getSignature(def.nn()?, vm, mut th)?.keep(sf, vm), S_TRUE__6eb0, vm, mut th)?, sf, mut th)
+}
+
+pub fn TLCDebuggerExpression.lambda_process_0(node: LetInNode, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Arrays.stream_Objects(LetInNode.getLets(node.nn()?, vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+}
+
+// java.util.function.Predicate for java.lang.Class.isInstance(Ljava.lang.Object;)Z
+@derive(Copy, Eq) pub struct TLCDebuggerExpression_L1 { pub r: u32 }
+pub const TLCDebuggerExpression_L1.null: TLCDebuggerExpression_L1 = TLCDebuggerExpression_L1 { r: 0 }
+@inline(always) pub fn TLCDebuggerExpression_L1.nn(this: TLCDebuggerExpression_L1) -> TLCDebuggerExpression_L1 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn TLCDebuggerExpression_L1.keep(this: TLCDebuggerExpression_L1, at: u32, vm: VM) -> TLCDebuggerExpression_L1 { vm.st(at, this.r); this }
+@inline(always) pub fn TLCDebuggerExpression_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TLCDebuggerExpression_L1 }
+@inline(always) pub fn TLCDebuggerExpression_L1.cast(o: u32, vm: VM) -> TLCDebuggerExpression_L1 fails { Ex } { if o != 0 && !TLCDebuggerExpression_L1.is(o, vm) { fail badCast(o, C_TLCDebuggerExpression_L1, vm) }; TLCDebuggerExpression_L1 { r: o } }
+@inline(always) pub fn TLCDebuggerExpression_L1.c0_(this: TLCDebuggerExpression_L1, vm: VM) -> Class { Class { r: vm.getL(this.r, 1) } }
+pub fn TLCDebuggerExpression_L1.new(c0: Class, vm: VM, mut th: Th) -> TLCDebuggerExpression_L1 needs { Os } fails { Ex } {
+    let this = TLCDebuggerExpression_L1 { r: alloc(C_TLCDebuggerExpression_L1, 2, vm, mut th)? }
+    vm.putL(this.r, 1, c0.r)
+    return this
+}
+pub fn TLCDebuggerExpression_L1.test_(this: TLCDebuggerExpression_L1, a0: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return { let t1: Object = Object { r: SemanticNode.cast(a0.r, vm)?.r }; Class.isInstance(this.c0_(vm).nn()?, t1, vm, mut th)? }
+}
+
+// java.util.function.Function for java.lang.Class.cast(Ljava.lang.Object;)Ljava.lang.Object;
+@derive(Copy, Eq) pub struct TLCDebuggerExpression_L2 { pub r: u32 }
+pub const TLCDebuggerExpression_L2.null: TLCDebuggerExpression_L2 = TLCDebuggerExpression_L2 { r: 0 }
+@inline(always) pub fn TLCDebuggerExpression_L2.nn(this: TLCDebuggerExpression_L2) -> TLCDebuggerExpression_L2 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn TLCDebuggerExpression_L2.keep(this: TLCDebuggerExpression_L2, at: u32, vm: VM) -> TLCDebuggerExpression_L2 { vm.st(at, this.r); this }
+@inline(always) pub fn TLCDebuggerExpression_L2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TLCDebuggerExpression_L2 }
+@inline(always) pub fn TLCDebuggerExpression_L2.cast(o: u32, vm: VM) -> TLCDebuggerExpression_L2 fails { Ex } { if o != 0 && !TLCDebuggerExpression_L2.is(o, vm) { fail badCast(o, C_TLCDebuggerExpression_L2, vm) }; TLCDebuggerExpression_L2 { r: o } }
+@inline(always) pub fn TLCDebuggerExpression_L2.c0_(this: TLCDebuggerExpression_L2, vm: VM) -> Class { Class { r: vm.getL(this.r, 1) } }
+pub fn TLCDebuggerExpression_L2.new(c0: Class, vm: VM, mut th: Th) -> TLCDebuggerExpression_L2 needs { Os } fails { Ex } {
+    let this = TLCDebuggerExpression_L2 { r: alloc(C_TLCDebuggerExpression_L2, 2, vm, mut th)? }
+    vm.putL(this.r, 1, c0.r)
+    return this
+}
+pub fn TLCDebuggerExpression_L2.apply(this: TLCDebuggerExpression_L2, a0: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Object { r: LetInNode.cast(({ let t1: Object = Object { r: SemanticNode.cast(a0.r, vm)?.r }; Class.cast_(this.c0_(vm).nn()?, t1, vm, mut th)? }).r, vm)?.r }, sf, mut th)
+}
+
+// java.util.function.Function for tlc2.debug.TLCDebuggerExpression.lambda$process$0(Ltla2sany.semantic.LetInNode;)Ljava.util.stream.Stream;
+@derive(Copy, Eq) pub struct TLCDebuggerExpression_L3 { pub r: u32 }
+pub const TLCDebuggerExpression_L3.null: TLCDebuggerExpression_L3 = TLCDebuggerExpression_L3 { r: 0 }
+@inline(always) pub fn TLCDebuggerExpression_L3.nn(this: TLCDebuggerExpression_L3) -> TLCDebuggerExpression_L3 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn TLCDebuggerExpression_L3.keep(this: TLCDebuggerExpression_L3, at: u32, vm: VM) -> TLCDebuggerExpression_L3 { vm.st(at, this.r); this }
+@inline(always) pub fn TLCDebuggerExpression_L3.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TLCDebuggerExpression_L3 }
+@inline(always) pub fn TLCDebuggerExpression_L3.cast(o: u32, vm: VM) -> TLCDebuggerExpression_L3 fails { Ex } { if o != 0 && !TLCDebuggerExpression_L3.is(o, vm) { fail badCast(o, C_TLCDebuggerExpression_L3, vm) }; TLCDebuggerExpression_L3 { r: o } }
+pub fn TLCDebuggerExpression_L3.new(vm: VM, mut th: Th) -> TLCDebuggerExpression_L3 needs { Os } fails { Ex } {
+    let this = TLCDebuggerExpression_L3 { r: alloc(C_TLCDebuggerExpression_L3, 1, vm, mut th)? }
+    return this
+}
+pub fn TLCDebuggerExpression_L3.apply(this: TLCDebuggerExpression_L3, a0: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    return Object { r: TLCDebuggerExpression.lambda_process_0(LetInNode.cast(a0.r, vm)?, vm, mut th)?.r }
+}
+
+// java.util.function.Function for tlc2.debug.TLCDebuggerExpression.lambda$process$1(Ltla2sany.semantic.OpDefNode;)Ljava.lang.String;
+@derive(Copy, Eq) pub struct TLCDebuggerExpression_L4 { pub r: u32 }
+pub const TLCDebuggerExpression_L4.null: TLCDebuggerExpression_L4 = TLCDebuggerExpression_L4 { r: 0 }
+@inline(always) pub fn TLCDebuggerExpression_L4.nn(this: TLCDebuggerExpression_L4) -> TLCDebuggerExpression_L4 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn TLCDebuggerExpression_L4.keep(this: TLCDebuggerExpression_L4, at: u32, vm: VM) -> TLCDebuggerExpression_L4 { vm.st(at, this.r); this }
+@inline(always) pub fn TLCDebuggerExpression_L4.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TLCDebuggerExpression_L4 }
+@inline(always) pub fn TLCDebuggerExpression_L4.cast(o: u32, vm: VM) -> TLCDebuggerExpression_L4 fails { Ex } { if o != 0 && !TLCDebuggerExpression_L4.is(o, vm) { fail badCast(o, C_TLCDebuggerExpression_L4, vm) }; TLCDebuggerExpression_L4 { r: o } }
+pub fn TLCDebuggerExpression_L4.new(vm: VM, mut th: Th) -> TLCDebuggerExpression_L4 needs { Os } fails { Ex } {
+    let this = TLCDebuggerExpression_L4 { r: alloc(C_TLCDebuggerExpression_L4, 1, vm, mut th)? }
+    return this
+}
+pub fn TLCDebuggerExpression_L4.apply(this: TLCDebuggerExpression_L4, a0: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Object { r: TLCDebuggerExpression.lambda_process_1(OpDefNode.cast(a0.r, vm)?, vm, mut th)?.r }, sf, mut th)
+}
+
+// java.util.function.Function for tla2sany.semantic.SymbolNode.getName()Lutil.UniqueString;
+@derive(Copy, Eq) pub struct TLCDebuggerExpression_L5 { pub r: u32 }
+pub const TLCDebuggerExpression_L5.null: TLCDebuggerExpression_L5 = TLCDebuggerExpression_L5 { r: 0 }
+@inline(always) pub fn TLCDebuggerExpression_L5.nn(this: TLCDebuggerExpression_L5) -> TLCDebuggerExpression_L5 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn TLCDebuggerExpression_L5.keep(this: TLCDebuggerExpression_L5, at: u32, vm: VM) -> TLCDebuggerExpression_L5 { vm.st(at, this.r); this }
+@inline(always) pub fn TLCDebuggerExpression_L5.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TLCDebuggerExpression_L5 }
+@inline(always) pub fn TLCDebuggerExpression_L5.cast(o: u32, vm: VM) -> TLCDebuggerExpression_L5 fails { Ex } { if o != 0 && !TLCDebuggerExpression_L5.is(o, vm) { fail badCast(o, C_TLCDebuggerExpression_L5, vm) }; TLCDebuggerExpression_L5 { r: o } }
+pub fn TLCDebuggerExpression_L5.new(vm: VM, mut th: Th) -> TLCDebuggerExpression_L5 needs { Os } fails { Ex } {
+    let this = TLCDebuggerExpression_L5 { r: alloc(C_TLCDebuggerExpression_L5, 1, vm, mut th)? }
+    return this
+}
+pub fn TLCDebuggerExpression_L5.apply(this: TLCDebuggerExpression_L5, a0: Object, vm: VM) -> Object fails { Ex } {
+    return Object { r: SymbolNode.getName(SymbolNode { r: OpDefNode.cast(a0.r, vm)?.r }.nn()?, vm).r }
+}
+
+// java.util.function.Predicate for tlc2.debug.TLCDebuggerExpression.lambda$process$2(Ljava.util.Set;Ltla2sany.semantic.SymbolNode;)Z
+@derive(Copy, Eq) pub struct TLCDebuggerExpression_L6 { pub r: u32 }
+pub const TLCDebuggerExpression_L6.null: TLCDebuggerExpression_L6 = TLCDebuggerExpression_L6 { r: 0 }
+@inline(always) pub fn TLCDebuggerExpression_L6.nn(this: TLCDebuggerExpression_L6) -> TLCDebuggerExpression_L6 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn TLCDebuggerExpression_L6.keep(this: TLCDebuggerExpression_L6, at: u32, vm: VM) -> TLCDebuggerExpression_L6 { vm.st(at, this.r); this }
+@inline(always) pub fn TLCDebuggerExpression_L6.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TLCDebuggerExpression_L6 }
+@inline(always) pub fn TLCDebuggerExpression_L6.cast(o: u32, vm: VM) -> TLCDebuggerExpression_L6 fails { Ex } { if o != 0 && !TLCDebuggerExpression_L6.is(o, vm) { fail badCast(o, C_TLCDebuggerExpression_L6, vm) }; TLCDebuggerExpression_L6 { r: o } }
+@inline(always) pub fn TLCDebuggerExpression_L6.c0_(this: TLCDebuggerExpression_L6, vm: VM) -> Set_java { Set_java { r: vm.getL(this.r, 1) } }
+pub fn TLCDebuggerExpression_L6.new(c0: Set_java, vm: VM, mut th: Th) -> TLCDebuggerExpression_L6 needs { Os } fails { Ex } {
+    let this = TLCDebuggerExpression_L6 { r: alloc(C_TLCDebuggerExpression_L6, 2, vm, mut th)? }
+    vm.putL(this.r, 1, c0.r)
+    return this
+}
+pub fn TLCDebuggerExpression_L6.test_(this: TLCDebuggerExpression_L6, a0: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(TLCDebuggerExpression.lambda_process_2(this.c0_(vm), SymbolNode.cast(a0.r, vm)?, vm, mut th)?, sf, mut th)
+}
+
+// java.util.function.Function for tlc2.debug.TLCDebuggerExpression.lambda$process$3(Ltla2sany.semantic.SymbolNode;)Ljava.lang.String;
+@derive(Copy, Eq) pub struct TLCDebuggerExpression_L7 { pub r: u32 }
+pub const TLCDebuggerExpression_L7.null: TLCDebuggerExpression_L7 = TLCDebuggerExpression_L7 { r: 0 }
+@inline(always) pub fn TLCDebuggerExpression_L7.nn(this: TLCDebuggerExpression_L7) -> TLCDebuggerExpression_L7 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn TLCDebuggerExpression_L7.keep(this: TLCDebuggerExpression_L7, at: u32, vm: VM) -> TLCDebuggerExpression_L7 { vm.st(at, this.r); this }
+@inline(always) pub fn TLCDebuggerExpression_L7.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TLCDebuggerExpression_L7 }
+@inline(always) pub fn TLCDebuggerExpression_L7.cast(o: u32, vm: VM) -> TLCDebuggerExpression_L7 fails { Ex } { if o != 0 && !TLCDebuggerExpression_L7.is(o, vm) { fail badCast(o, C_TLCDebuggerExpression_L7, vm) }; TLCDebuggerExpression_L7 { r: o } }
+pub fn TLCDebuggerExpression_L7.new(vm: VM, mut th: Th) -> TLCDebuggerExpression_L7 needs { Os } fails { Ex } {
+    let this = TLCDebuggerExpression_L7 { r: alloc(C_TLCDebuggerExpression_L7, 1, vm, mut th)? }
+    return this
+}
+pub fn TLCDebuggerExpression_L7.apply(this: TLCDebuggerExpression_L7, a0: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Object { r: TLCDebuggerExpression.lambda_process_3(SymbolNode.cast(a0.r, vm)?, vm, mut th)?.r }, sf, mut th)
+}
+
+// java.util.function.Predicate for tlc2.debug.TLCDebuggerExpression.lambda$process$4(Ltla2sany.semantic.ExternalModuleTable;Ljava.lang.String;)Z
+@derive(Copy, Eq) pub struct TLCDebuggerExpression_L8 { pub r: u32 }
+pub const TLCDebuggerExpression_L8.null: TLCDebuggerExpression_L8 = TLCDebuggerExpression_L8 { r: 0 }
+@inline(always) pub fn TLCDebuggerExpression_L8.nn(this: TLCDebuggerExpression_L8) -> TLCDebuggerExpression_L8 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn TLCDebuggerExpression_L8.keep(this: TLCDebuggerExpression_L8, at: u32, vm: VM) -> TLCDebuggerExpression_L8 { vm.st(at, this.r); this }
+@inline(always) pub fn TLCDebuggerExpression_L8.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TLCDebuggerExpression_L8 }
+@inline(always) pub fn TLCDebuggerExpression_L8.cast(o: u32, vm: VM) -> TLCDebuggerExpression_L8 fails { Ex } { if o != 0 && !TLCDebuggerExpression_L8.is(o, vm) { fail badCast(o, C_TLCDebuggerExpression_L8, vm) }; TLCDebuggerExpression_L8 { r: o } }
+@inline(always) pub fn TLCDebuggerExpression_L8.c0_(this: TLCDebuggerExpression_L8, vm: VM) -> ExternalModuleTable { ExternalModuleTable { r: vm.getL(this.r, 1) } }
+pub fn TLCDebuggerExpression_L8.new(c0: ExternalModuleTable, vm: VM, mut th: Th) -> TLCDebuggerExpression_L8 needs { Os } fails { Ex } {
+    let this = TLCDebuggerExpression_L8 { r: alloc(C_TLCDebuggerExpression_L8, 2, vm, mut th)? }
+    vm.putL(this.r, 1, c0.r)
+    return this
+}
+pub fn TLCDebuggerExpression_L8.test_(this: TLCDebuggerExpression_L8, a0: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(TLCDebuggerExpression.lambda_process_4(this.c0_(vm), Str.cast(a0.r, vm)?, vm, mut th)?, sf, mut th)
+}
+
+// java.util.function.Function for tlc2.debug.TLCDebuggerExpression.lambda$getScopedIdentifiers$5(Ltla2sany.semantic.SymbolNode;)Ljava.lang.String;
+@derive(Copy, Eq) pub struct TLCDebuggerExpression_L9 { pub r: u32 }
+pub const TLCDebuggerExpression_L9.null: TLCDebuggerExpression_L9 = TLCDebuggerExpression_L9 { r: 0 }
+@inline(always) pub fn TLCDebuggerExpression_L9.nn(this: TLCDebuggerExpression_L9) -> TLCDebuggerExpression_L9 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn TLCDebuggerExpression_L9.keep(this: TLCDebuggerExpression_L9, at: u32, vm: VM) -> TLCDebuggerExpression_L9 { vm.st(at, this.r); this }
+@inline(always) pub fn TLCDebuggerExpression_L9.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TLCDebuggerExpression_L9 }
+@inline(always) pub fn TLCDebuggerExpression_L9.cast(o: u32, vm: VM) -> TLCDebuggerExpression_L9 fails { Ex } { if o != 0 && !TLCDebuggerExpression_L9.is(o, vm) { fail badCast(o, C_TLCDebuggerExpression_L9, vm) }; TLCDebuggerExpression_L9 { r: o } }
+pub fn TLCDebuggerExpression_L9.new(vm: VM, mut th: Th) -> TLCDebuggerExpression_L9 needs { Os } fails { Ex } {
+    let this = TLCDebuggerExpression_L9 { r: alloc(C_TLCDebuggerExpression_L9, 1, vm, mut th)? }
+    return this
+}
+pub fn TLCDebuggerExpression_L9.apply(this: TLCDebuggerExpression_L9, a0: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Object { r: TLCDebuggerExpression.lambda_getScopedIdentifiers_5(SymbolNode.cast(a0.r, vm)?, vm, mut th)?.r }, sf, mut th)
+}

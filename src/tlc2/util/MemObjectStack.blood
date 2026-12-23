@@ -1,0 +1,125 @@
+namespace stla
+
+// Translated from tlc2/util/MemObjectStack.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Mon 30 Apr 2007 at 13:26:34 PST by lamport
+//      modified on Wed Oct 24 11:56:57 PDT 2001 by yuanyu
+// @version $Id$
+// class tlc2.util.MemObjectStack extends tlc2.util.ObjectStack
+@derive(Copy, Eq) pub struct MemObjectStack { pub r: u32 }
+pub const MemObjectStack.null: MemObjectStack = MemObjectStack { r: 0 }
+@inline(always) pub fn MemObjectStack.nn(this: MemObjectStack) -> MemObjectStack fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn MemObjectStack.keep(this: MemObjectStack, at: u32, vm: VM) -> MemObjectStack { vm.st(at, this.r); this }
+@inline(always) pub fn MemObjectStack.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MemObjectStack }
+@inline(always) pub fn MemObjectStack.cast(o: u32, vm: VM) -> MemObjectStack fails { Ex } { if o != 0 && !MemObjectStack.is(o, vm) { fail badCast(o, C_MemObjectStack, vm) }; MemObjectStack { r: o } }
+pub const MemObjectStack.InitialSize: i32 = 4096
+pub const MemObjectStack.GrowthFactor: i32 = 2
+@inline(always) pub fn MemObjectStack.states_(this: MemObjectStack, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn MemObjectStack.states_set(this: MemObjectStack, v: Arr, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn MemObjectStack.filename_(this: MemObjectStack, vm: VM) -> Str { Str { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn MemObjectStack.filename_set(this: MemObjectStack, v: Str, vm: VM) { vm.putL(this.r, 3, v.r) }
+
+// Fields
+pub fn MemObjectStack.init(this: MemObjectStack, metadir: Str, name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    ObjectStack.init(ObjectStack { r: this.r }, vm)
+    this.states_set(Arr.new(MemObjectStack.InitialSize, C_Object, vm, mut th)?, vm)
+    this.filename_set(cat3(metadir, FileUtil.separator_(FileUtil.on(vm, mut th)?), name, vm, mut th)?, vm)
+    return ()
+}
+pub fn MemObjectStack.new(a0: Str, a1: Str, vm: VM, mut th: Th) -> MemObjectStack needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = MemObjectStack { r: alloc(C_MemObjectStack, 4, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn MemObjectStack.enqueueInner(this: MemObjectStack, state: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    if (ObjectStack { r: this.r }.len_(vm) == this.states_(vm).len(vm)?) {
+        // grow the array
+        let newLen: i32 = Math.max_int_int(1, ObjectStack { r: this.r }.len_(vm) * MemObjectStack.GrowthFactor)
+        let newStates: Arr = Arr.new(newLen, C_Object, vm, mut th)?.keep(sf, vm)
+        System.arraycopy(Object { r: this.states_(vm).r }.keep(sf + 1, vm), 0, Object { r: newStates.r }, 0, ObjectStack { r: this.r }.len_(vm), System.on(vm, mut th)?, mut th)?
+        this.states_set(newStates, vm)
+    }
+    this.states_(vm).set(ObjectStack { r: this.r }.len_(vm), state.r, vm)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn MemObjectStack.dequeueInner(this: MemObjectStack, vm: VM) -> Object fails { Ex } {
+    let head: i32 = ObjectStack { r: this.r }.len_(vm) - 1
+    let res: Object = Object { r: this.states_(vm).at(head, vm)? }
+    this.states_(vm).set(head, Object.null.r, vm)?
+    return res
+}
+
+// Checkpoint.
+@overflow(wrap)
+pub fn MemObjectStack.beginChkpt(this: MemObjectStack, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let tmpfile: Str = cat2(this.filename_(vm), S_tmp__a2e8, vm, mut th)?
+    let oos: ObjectOutputStream = FileUtil.newOBFOS_Str(tmpfile.keep(sf, vm), FileUtil.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    ObjectOutputStream.writeInt(oos.nn()?, ObjectStack { r: this.r }.len_(vm), vm, mut th)?
+    {
+        let i: i32 = 0
+        while (i < ObjectStack { r: this.r }.len_(vm)) {
+            { let t2: ObjectOutputStream = oos; let t3: Object = Object { r: this.states_(vm).at({ let t1: i32 = i; i = t1 + 1; t1 }, vm)? }.keep(sf + 1, vm); ObjectOutputStream.writeObject(t2.nn()?, t3, vm, mut th)? }
+            i = i + 1
+        }
+    }
+    ObjectOutputStream.close(oos.nn()?, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn MemObjectStack.commitChkpt(this: MemObjectStack, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    let oldName: Str = cat2(this.filename_(vm), S_chkpt__ec01, vm, mut th)?.keep(sf, vm)
+    let oldChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(oldName, vm, mut th)? }).keep(sf + 1, vm)
+    let newName: Str = cat2(this.filename_(vm), S_tmp__a2e8, vm, mut th)?.keep(sf + 2, vm)
+    let newChkpt: File = { let _ = File.on(vm, mut th)?; File.new_Str(newName, vm, mut th)? }
+    if !File.renameTo(newChkpt.keep(sf + 3, vm).nn()?, oldChkpt, vm, mut th)? {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(cat2(S_MemObjectStack_commitChkpt_cannot_dele, Str.valueOf_Object(Object { r: oldChkpt.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf + 5, vm), vm, mut th)? }).r)
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn MemObjectStack.recover(this: MemObjectStack, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let chkptfile: Str = cat2(this.filename_(vm), S_chkpt__ec01, vm, mut th)?
+    let ois: ObjectInputStream = FileUtil.newOBFIS_Str(chkptfile.keep(sf, vm), FileUtil.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    ObjectStack { r: this.r }.len_set(ObjectInputStream.readInt(ois.nn()?, vm, mut th)?, vm)
+    try {
+        try {
+            {
+                let i: i32 = 0
+                while (i < ObjectStack { r: this.r }.len_(vm)) {
+                    this.states_(vm).keep(sf + 1, vm).set(i, ObjectInputStream.readObject(ois.nn()?, vm, mut th)?.r, vm)?
+                    i = i + 1
+                }
+            }
+        } catch { ee2 => {
+            th.sp = sf + 4
+            let xx3: Throwable = caught(ee2, sf + 1, vm, mut th)
+            if ClassNotFoundException.is(xx3.r, vm) {
+                let e: ClassNotFoundException = ClassNotFoundException { r: xx3.r }
+                Assert_util.fail__int_Str(EC.SYSTEM_CHECKPOINT_RECOVERY_CORRUPT, Throwable.getMessage_v(Throwable { r: e.r }.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+            } else { fail ee2 }
+        } }
+    } catch { ee4 => {
+        th.sp = sf + 4
+        vm.st(sf + 1, ee4.ref())
+        {
+            ObjectInputStream.close(ois.nn()?, vm, mut th)?
+        }
+        fail ee4
+    } }
+    {
+        ObjectInputStream.close(ois.nn()?, vm, mut th)?
+    }
+    th.sp = sf; return ()
+}

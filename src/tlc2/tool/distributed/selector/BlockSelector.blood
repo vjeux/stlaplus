@@ -1,0 +1,98 @@
+namespace stla
+
+// Translated from tlc2/tool/distributed/selector/BlockSelector.java
+
+// class tlc2.tool.distributed.selector.BlockSelector implements tlc2.tool.distributed.selector.IBlockSelector
+@derive(Copy, Eq) pub struct BlockSelector { pub r: u32 }
+pub const BlockSelector.null: BlockSelector = BlockSelector { r: 0 }
+@inline(always) pub fn BlockSelector.nn(this: BlockSelector) -> BlockSelector fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn BlockSelector.keep(this: BlockSelector, at: u32, vm: VM) -> BlockSelector { vm.st(at, this.r); this }
+@inline(always) pub fn BlockSelector.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_BlockSelector && k <= 1972 }
+@inline(always) pub fn BlockSelector.cast(o: u32, vm: VM) -> BlockSelector fails { Ex } { if o != 0 && !BlockSelector.is(o, vm) { fail badCast(o, C_BlockSelector, vm) }; BlockSelector { r: o } }
+@inline(always) pub fn BlockSelector.averageBlockCnt_(this: BlockSelector, vm: VM) -> i64 { vm.getJv(this.r, 1) }
+@inline(always) pub fn BlockSelector.averageBlockCnt_set(this: BlockSelector, v: i64, vm: VM) { vm.putJv(this.r, 1, v) }
+@inline(always) pub fn BlockSelector.tlcServer_(this: BlockSelector, vm: VM) -> TLCServer { TLCServer { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn BlockSelector.tlcServer_set(this: BlockSelector, v: TLCServer, vm: VM) { vm.putL(this.r, 3, v.r) }
+
+// A (lossy!) average block size statistic. Better not use for anything else than statistics!
+// A reference to {@link TLCServer} for which this {@link IBlockSelector} selects blocks
+/// Functor pattern used to make the block size configurable that gets assigned to workers
+/// @param aTLCServer
+pub fn BlockSelector.init(this: BlockSelector, aTLCServer: TLCServer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.averageBlockCnt_set(0i64, vm)
+    // LL modified error message on 7 April 2012
+    Assert_util.check_boolean_Str(aTLCServer.r != 0, S_TLC_found_a_null_TLCServer, vm, mut th)?
+    this.tlcServer_set(aTLCServer, vm)
+    return ()
+}
+pub fn BlockSelector.new(a0: TLCServer, vm: VM, mut th: Th) -> BlockSelector needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = BlockSelector { r: alloc(C_BlockSelector, 4, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+/// Calculates the number of states a worker should be assigned. This
+/// calculation is based on the current number of workers registered with the
+/// server assigning each worker 1/N of the {@link StateQueue} with N being the
+/// current amount of {@link TLCWorker}.
+///
+/// The block size essentially load balances the workers by deciding how much
+/// work they get assigned.
+///
+/// @param stateQueue Current queue of new states
+/// @param worker {@link TLCWorker} requesting work units ({@link TLCState})
+/// @return The states that will be assigned to the given remote {@link TLCWorker} or null if no work is available
+pub fn BlockSelector.getBlocks(this: BlockSelector, stateQueue: IStateQueue, worker: TLCWorkerRMI, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // current size of new states
+    let amountOfStates: i64 = IStateQueue.size_v(stateQueue, vm)?
+    // the amount of blocks that will be assigned to the work
+    let blockSize: i64 = BlockSelector.getBlockSize_v(this, amountOfStates, worker, vm, mut th)?
+    // At least request a single state to guarantee StateQueue#isAvail() will be triggered
+    // do not request more than what is available
+    blockSize = Math.min_long_long(blockSize, amountOfStates)
+    // make sure it is positive > 0
+    blockSize = Math.max_long_long(blockSize, 1i64)
+    // can only read Integer.MAX_VALUE at max
+    blockSize = Math.min_long_long(Integer.MAX_VALUE.to_i64(), blockSize)
+    // synchronized removal from the state queue
+    let sDequeue: Arr = IStateQueue.sDequeue_int_v(stateQueue, blockSize.to_i32(), vm, mut th)?
+    // maintain statistics with what we really got from the state queue.
+    BlockSelector.setAverageBlockCnt_v(this, (if sDequeue.r != 0 { sDequeue.len(vm)? } else { 0 }).to_i64(), vm)?
+    return leave(sDequeue, sf, mut th)
+}
+
+/// @param size
+///            The current size of the state queue.
+/// @return The intended block size.
+@overflow(wrap)
+pub fn BlockSelector.getBlockSize(this: BlockSelector, size: i64, aWorker: TLCWorkerRMI, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let workerCount: i32 = TLCServer.getWorkerCount(this.tlcServer_(vm).nn()?, vm, mut th)?
+    return leave(Math.ceil(size.to_f64() * (1.0f64 / workerCount.to_f64())).to_i64(), sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.distributed.selector.IBlockSelector#setMaxTXSize(int)
+pub fn BlockSelector.setMaxTXSize(this: BlockSelector, aMaximum: i32) {
+    // nop
+    return ()
+}
+
+@overflow(wrap)
+pub fn BlockSelector.setAverageBlockCnt(this: BlockSelector, blockCnt: i64, vm: VM) {
+    // Get meaningful results right from the start
+    if this.averageBlockCnt_(vm) > 0i64 {
+        this.averageBlockCnt_set((blockCnt + this.averageBlockCnt_(vm)) / 2i64, vm)
+    } else {
+        this.averageBlockCnt_set(blockCnt, vm)
+    }
+    return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.distributed.selector.IBlockSelector#getAverageBlockCnt()
+pub fn BlockSelector.getAverageBlockCnt(this: BlockSelector, vm: VM) -> i64 {
+    return this.averageBlockCnt_(vm)
+}

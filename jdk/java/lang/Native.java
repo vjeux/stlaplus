@@ -31,12 +31,25 @@ final class Native {
   static Throwable interruption() { return new InterruptedException(); }
   static Throwable notCloneable(Object o) { return new CloneNotSupportedException(o.getClass().getName()); }
 
+  /** Short names for the tools. */
+  private static String tool(String s) {
+    switch (s) {
+      case "tlc": return "tlc2.TLC";
+      case "sany": return "tla2sany.SANY";
+      case "pcal": return "pcal.trans";
+      case "tla2tex": return "tla2tex.TLA";
+      case "repl": return "tlc2.REPL";
+      case "fmt": return "formatter.Main";
+      case "xml": return "tla2sany.xml.XMLExporter";
+      default: return s;
+    }
+  }
   /** Starts the program. */
   static void run(String cls, String[] args) throws Throwable {
     Thread t = Thread.currentThread();
     try {
       Class<?> c;
-      try { c = Class.forName(cls); } catch (ClassNotFoundException e) { System.err.println("Error: Could not find or load main class " + cls); System.exit(1); return; }
+      try { c = Class.forName(tool(cls)); } catch (ClassNotFoundException e) { System.err.println("Error: Could not find or load main class " + cls); System.exit(1); return; }
       Reflection.main(c.id(), args);
     } catch (Throwable e) { t.uncaught(e); Thread.awaitUsers(); System.exit(1); }
     Thread.awaitUsers();

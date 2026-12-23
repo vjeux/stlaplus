@@ -1,0 +1,1123 @@
+namespace stla
+
+// Translated from tla2tex/LaTeXOutput.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// CLASS LaTeXOutput                                                        *
+//                                                                          *
+// This class defines the following static methods (aka procedures) for     *
+// writing the LaTeX output.                                                *
+//                                                                          *
+//   WriteAlignmentFile(Token[][])                                          *
+//      For tlatex.TLA, writes the LaTeX source file whose resulting        *
+//      log file contains the dimensions needed to do the alignment.        *
+//                                                                          *
+//   WriteTeXAlignmentFile(Token[][], Vector, float)                        *
+//      For tlatex.TeX, writes the LaTeX source file whose resulting        *
+//      log file contains the dimensions needed to do the alignment.        *
+//                                                                          *
+//   RunLaTeX(fileName)                                                     *
+//      Runs LaTeX on fileName.tex.                                         *
+//                                                                          *
+//   SetDimensions(Token[][])                                               *
+//      Sets distFromMargin and preSpace for all the tokens in the spec,    *
+//      using the log file produced by LaTeX'ing the alignment file.        *
+//                                                                          *
+//   WriteLaTeXFile(Token[][])                                              *
+//      Writes the final output file for tlatex.TLA.                        *
+//                                                                          *
+//   WriteTLATeXEnvironment(Token[][], OutputFileWriter)                    *
+//      Writes a single tlatex environment for tlatex.TeX.                  *
+//                                                                          *
+// Note: The methods InnerWriteAlignmentFile and InnerWriteLaTeXFile have   *
+// the following bug.  If the user types something like x^2^3, the methods  *
+// produce the LaTeX input x^{2}^{3}, which produces a TeX "double          *
+// superscript" error.  However, since this is illegal TLA+ and TeX         *
+// handles the error appropriately in \batchmode, I have not bothered to    *
+// correct this.                                                            *
+// class tla2tex.LaTeXOutput
+@derive(Copy, Eq) pub struct LaTeXOutput { pub r: u32 }
+pub const LaTeXOutput.null: LaTeXOutput = LaTeXOutput { r: 0 }
+@inline(always) pub fn LaTeXOutput.nn(this: LaTeXOutput) -> LaTeXOutput fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn LaTeXOutput.keep(this: LaTeXOutput, at: u32, vm: VM) -> LaTeXOutput { vm.st(at, this.r); this }
+@inline(always) pub fn LaTeXOutput.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_LaTeXOutput }
+@inline(always) pub fn LaTeXOutput.cast(o: u32, vm: VM) -> LaTeXOutput fails { Ex } { if o != 0 && !LaTeXOutput.is(o, vm) { fail badCast(o, C_LaTeXOutput, vm) }; LaTeXOutput { r: o } }
+
+pub fn LaTeXOutput.init(this: LaTeXOutput) {
+    return ()
+}
+pub fn LaTeXOutput.new(vm: VM, mut th: Th) -> LaTeXOutput needs { Os } fails { Ex } {
+    let this = LaTeXOutput { r: alloc(C_LaTeXOutput, 1, vm, mut th)? }
+    this.init()
+    return this
+}
+
+pub fn LaTeXOutput.WriteAlignmentFile(spec: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let writer: OutputFileWriter = LaTeXOutput.StartLaTeXOutput(Parameters.LaTeXAlignmentFile_(Parameters.on(vm, mut th)?).keep(sf, vm), vm, mut th)?
+    LaTeXOutput.InnerWriteAlignmentFile(spec, writer.keep(sf, vm), true, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn LaTeXOutput.WriteTeXAlignmentFile(spec: Arr, preamble: Vector_java, linewidth: f32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let writer: OutputFileWriter = OutputFileWriter.new(cat2(Parameters.LaTeXAlignmentFile_(Parameters.on(vm, mut th)?).keep(sf, vm), S_tex, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf, vm)
+    // Write the \batchmode command to suppress most terminal output.         *
+    OutputFileWriter.putLine(writer.nn()?, S_batchmode, vm, mut th)?
+    let i: i32 = 0
+    while i < Vector_java.size(preamble.nn()?, vm, mut th)? {
+        { let t1: OutputFileWriter = writer; let t2: Str = Str.cast(Vector_java.elementAt(preamble.nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 1, vm); OutputFileWriter.putLine(t1.nn()?, t2, vm, mut th)? }
+        i = i + 1
+    }
+    if linewidth >= 0.0f32 {
+        { let t3: OutputFileWriter = writer; let t4: Str = cat3(S_setlength_textwidth, Misc.floatToString(linewidth, 2, vm, mut th)?.keep(sf + 1, vm), S_pt__f043, vm, mut th)?.keep(sf + 2, vm); OutputFileWriter.putLine(t3.nn()?, t4, vm, mut th)? }
+        // see below for why this is commented out.
+        // writer.putLine("\\makeatletter") ;   // added by LL on 7 Aug 2012
+    }
+    OutputFileWriter.putLine(writer.nn()?, S_begin_document, vm, mut th)?
+    // We need to put the \makeatletter command after the \begin{document}
+    // because it appears that the beamer style and probably others cause
+    // the \begin{document} command to reset the catcoding of @ to "other".
+    // I don't know why I added the \makeatletter command only if linewidth >=0,
+    // which seems to be the case only if the number of environments is different
+    // this time than the last time tlatex was run.  However, it seems like
+    // there's no reason not to write the \makeatletter command in that case.
+    // Hence the following statement was added by LL on 21 Feb 2013.
+    OutputFileWriter.putLine(writer.nn()?, S_makeatletter, vm, mut th)?
+    // Define \% to have its usual meaning, in case it is redefined by the    *
+    // preamble.                                                              *
+    OutputFileWriter.putLine(writer.nn()?, S_chardef, vm, mut th)?
+    LaTeXOutput.InnerWriteAlignmentFile(spec, writer, false, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// Called to write the alignment file for a tlatex environment, where     *
+// preamble is a vector of strings that form the preamble.  The           *
+// alignment file sets \textwidth to the linewidth value, unless          *
+// linewidth <= 0, in which case it uses whatever value the preamble      *
+// sets \textwidth to.                                                    *
+@overflow(wrap)
+pub fn LaTeXOutput.InnerWriteAlignmentFile(spec: Arr, writer: OutputFileWriter, tlaMode: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let line: i32 = 0
+    // line is the current line of the spec being ouput.                  *
+    // Skip over prolog lines.                                              *
+    let inProlog: bool = true
+    while inProlog && (line < spec.len(vm)?) {
+        if ((Arr { r: spec.at(line, vm)? }.len(vm)? > 0) && (Token_tla2tex { r: Arr { r: spec.at(line, vm)? }.at(0, vm)? }.nn()?.type__(vm) != Token_tla2tex.PROLOG)) {
+            inProlog = false
+        } else {
+            line = line + 1
+        }
+    }
+    // If shading is specified, then we typeset the alignment file with     *
+    // LaTeX's shading flag set true--just in case that affects the width   *
+    // of comments used in alignments.                                      *
+    if Parameters.CommentShading_(Parameters.on(vm, mut th)?) {
+        OutputFileWriter.putLine(writer.nn()?, S_setboolean_shading_true, vm, mut th)?
+    }
+    let inBeginModule: bool = false
+    // True iff we have output the first "----" of                        *
+    // "---- MODULE foo ----" but not the second.                         *
+    let inSub: bool = false
+    // True while putting out sub/superscript tokens.                  *
+    while line < spec.len(vm)? {
+        let item: i32 = 0
+        // item is the current item of the current line.                   *
+        let outLine: Str = S_fl__5e91.keep(sf, vm)
+        while (item < Arr { r: spec.at(line, vm)? }.len(vm)?) {
+            // There's no need to produce output for blank lines, so we just    *
+            // skip them.                                                       *
+            let tok: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(line, vm)? }.at(item, vm)? }.keep(sf + 1, vm)
+            // The current token.                                           *
+            if inSub && !tok.nn()?.subscript_(vm) {
+                // The current subcript has ended; close the command's "}".   *
+                inSub = false
+                outLine = cat2(outLine, S__4116, vm, mut th)?.keep(sf, vm)
+            }
+            if tok.nn()?.isAlignmentPoint_(vm) {
+                outLine = cat8(outLine, S__4116, Parameters.LaTeXAlignPoint, S__04a7, Str.valueOf_int(line, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S__e65e, Str.valueOf_int(item, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S__e65e, vm, mut th)?.keep(sf, vm)
+            }
+            match tok.nn()?.type__(vm) {
+                Token_tla2tex.BUILTIN => {
+                    let symType: i32 = BuiltInSymbols.GetBuiltInSymbol_Str_boolean(Token_tla2tex { r: Arr { r: spec.at(line, vm)? }.at(item, vm)? }.nn()?.string_(vm).keep(sf + 2, vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn()?.symbolType_(vm)
+                    // Check if we should start a sub/superscript.             *
+                    if (((!inSub && ((symType == Symbol.SUBSCRIPTED) || Str.equals(tok.nn()?.string_(vm).keep(sf + 2, vm).nn()?, Object { r: S__185e.r }, vm, mut th)?)) && ((item + 1) < Arr { r: spec.at(line, vm)? }.len(vm)?)) && Token_tla2tex { r: Arr { r: spec.at(line, vm)? }.at(item + 1, vm)? }.nn()?.subscript_(vm)) {
+                        // A subscripted/superscrip symbol (like "]_" or    *
+                        // "^") begins a sub/superscript iff it is          *
+                        // followed by a subscript token on the same line.  *
+                        // This starts a sub or superscript.                    *
+                        inSub = true
+                        if symType == Symbol.SUBSCRIPTED {
+                            // It's a subscript.                                 *
+                            outLine = cat4(outLine, S__c6ef, BuiltInSymbols.GetBuiltInSymbol_Str_boolean(tok.nn()?.string_(vm).keep(sf + 3, vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn()?.TeXString_(vm).keep(sf + 4, vm), S__20d6, vm, mut th)?.keep(sf, vm)
+                        } else {
+                            // It's a superscript.                               *
+                            outLine = cat2(outLine, S__c018, vm, mut th)?.keep(sf, vm)
+                        }
+                    } else {
+                        // END then OF if if (   (! inSub) ... )
+                        // Not a sub/superscript.  Output a space followed by   *
+                        // the symbol.  (It's always safe to put a space in a   *
+                        // specification line, since it's typeset in math       *
+                        // mode.                                                *
+                        outLine = cat3(outLine, S__c6ef, BuiltInSymbols.GetBuiltInSymbol_Str_boolean(tok.nn()?.string_(vm).keep(sf + 3, vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn()?.TeXString_(vm).keep(sf + 4, vm), vm, mut th)?.keep(sf, vm)
+                    }
+                    // END else OF if if (   (! inSub) ... )
+                }
+                Token_tla2tex.NUMBER | Token_tla2tex.IDENT => {
+                    outLine = cat3(outLine, S__c6ef, Misc.TeXify(tok.nn()?.string_(vm).keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf, vm)
+                    // We TeXify the string to typeset a "\" from a number or  *
+                    // a "_" from an identifier.                               *
+                }
+                Token_tla2tex.PCAL_LABEL => {
+                    outLine = cat3(outLine, S__c6ef, Misc.TeXifyPcalLabel(tok.nn()?.string_(vm).keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf, vm)
+                }
+                Token_tla2tex.STRING => {
+                    outLine = cat5(outLine, Parameters.LaTeXStringCommand, S__04a7, LaTeXOutput.FixString(tok.nn()?.string_(vm).keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), S__4116, vm, mut th)?.keep(sf, vm)
+                }
+                Token_tla2tex.PF_STEP => {
+                    outLine = cat2(outLine, LaTeXOutput.PfStepString(tok.nn()?.string_(vm).keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf, vm)
+                    if Token_PfStepToken.cast(tok.r, vm)?.nn()?.needsSpace_(vm) {
+                        outLine = cat2(outLine, S__68f6, vm, mut th)?.keep(sf, vm)
+                    }
+                }
+                Token_tla2tex.COMMENT => {
+                    let ctok: CommentToken = CommentToken.cast(tok.r, vm)?
+                    match ctok.nn()?.subtype_(vm) {
+                        CommentToken.ONE_LINE => {
+                            if item != 0 {
+                                // If the first item is a comment, then it is either  *
+                                // a left-comment or else the only token on the       *
+                                // line.  If it's a left-comment token, it's going    *
+                                // to be typeset with width zero, so we can omit it   *
+                                // in the alignment file.  If it's the only token on  *
+                                // the line, we don't need to output it in the        *
+                                // alignment file.                                    *
+                                outLine = cat2(outLine, S__de04, vm, mut th)?.keep(sf, vm)
+                                Misc.WriteIfNonNull(writer, outLine, vm, mut th)?
+                                outLine = S__00000.keep(sf, vm)
+                                let vec: Vector_java = Vector_java.new_int(2, vm, mut th)?.keep(sf + 2, vm)
+                                { let t1: Vector_java = vec; let t2: Object = Object { r: tok.nn()?.string_(vm).r }.keep(sf + 3, vm); Vector_java.addElement(t1.nn()?, t2, vm, mut th)? }
+                                FormatComments.WriteComment(writer, vec, FormatComments.ONE_LINE, 0.0f32, tlaMode, FormatComments.on(vm, mut th)?, mut th)?
+                            }
+                        }
+                        CommentToken.BEGIN_MULTI | CommentToken.NULL | CommentToken.MULTI | CommentToken.PAR => {
+                            // No alignment output is needed for a multi-line       *
+                            // comment, which must be at the end of the line.       *
+                        }
+                        _ => {
+                            Debug.ReportBug(cat5(S_Bad_comment_token_subtype_at_position, Str.valueOf_int(line, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S__c683, Str.valueOf_int(item, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_in_LaTeXOutput_WriteAlignmentFile, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?
+                        }
+                    }
+                    // END switch (ctok.subtype)
+                }
+                Token_tla2tex.DASHES => {
+                    if inBeginModule {
+                        // Ending a "--- MODULE foo ---".                         *
+                        outLine = cat4(outLine, S__4116, Parameters.LaTeXAlignRightDash, S__04a7, vm, mut th)?.keep(sf, vm)
+                        inBeginModule = false
+                    } else if (((item + 1) < Arr { r: spec.at(line, vm)? }.len(vm)?) && Str.equals(Token_tla2tex { r: Arr { r: spec.at(line, vm)? }.at(item + 1, vm)? }.nn()?.string_(vm).keep(sf + 2, vm).nn()?, Object { r: S_MODULE__fd19.r }, vm, mut th)?) {
+                        // END THEN if (inBeginModule)
+                        // Starting a "--- MODULE foo ---".                    *
+                        outLine = cat4(outLine, S__4116, Parameters.LaTeXAlignLeftDash, S__04a7, vm, mut th)?.keep(sf, vm)
+                        inBeginModule = true
+                    } else {
+                        // END THEN of if ( (item + 1 < ... ))
+                        // This is a mid-module dash.                          *
+                        outLine = cat4(outLine, S__4116, Parameters.LaTeXAlignDash, S__04a7, vm, mut th)?.keep(sf, vm)
+                    }
+                    // END ELSE of if ( (item + 1 < ... ))
+                    // END ELSE if (inBeginModule)
+                }
+                Token_tla2tex.END_MODULE => {
+                    outLine = cat4(outLine, S__4116, Parameters.LaTeXAlignEndModule, S__04a7, vm, mut th)?.keep(sf, vm)
+                }
+                Token_tla2tex.EPILOG => {
+                    // No output needed for an epilog token.                     *
+                }
+                _ => {
+                    Debug.ReportBug(cat5(S_Bad_token_type_at_position, Str.valueOf_int(line, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S__c683, Str.valueOf_int(item, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_in_LaTeXOutput_WriteAlignmentFile, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?
+                }
+            }
+            // END switch (tok.type)
+            item = item + 1
+        }
+        // END while (item < spec[line].length)
+        // End the current line.                                             *
+        if inSub {
+            // If inside a sub/superscript, have to close the "^{" or "_{".   *
+            outLine = cat2(outLine, S__4116, vm, mut th)?.keep(sf, vm)
+            inSub = false
+        }
+        outLine = cat2(outLine, S__4116, vm, mut th)?.keep(sf, vm)
+        Misc.BreakStringOut(writer, outLine, vm, mut th)?
+        line = line + 1
+    }
+    // END while (line < spec.length)
+    // End of the specification; end the output file.                       *
+    OutputFileWriter.putLine(writer.nn()?, S_end_document, vm, mut th)?
+    OutputFileWriter.close(writer.nn()?, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// Writes the body of the file (everything between the \begin{document}   *
+// and \end{document}), plus the \end{document}, for the                  *
+// WriteAlignmentFile method.  Also used to write the body of a tlatex    *
+// environment for the WriteTeXAlignmentFile method.  It is called with   *
+// the tlaMode flag true by WriteLaTeXFile and with it false by           *
+// WriteTLATeXEnvironment.                                                *
+// -----------------------------------------------------------------------
+pub fn LaTeXOutput.StartLaTeXOutput(fileName: Str, vm: VM, mut th: Th) -> OutputFileWriter needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    // Open the OutputFileWriter.                                           *
+    let writer: OutputFileWriter = OutputFileWriter.new(cat2(LaTeXOutput.prependMetaDirToFileName(fileName, vm, mut th)?.keep(sf, vm), S_tex, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf, vm)
+    // Write \batchmode and \documentclass commands.  (We use \batchmode    *
+    // because (a) we don't want to generate much terminal output, and (b)  *
+    // we want TeX to carry on in the face of an error--which should be     *
+    // minor.  (In additionb to the problem mentioned at the beginning of   *
+    // this file, bad `^...^' input in a comment can produce a LaTeX file   *
+    // that generates a TeX error.)                                         *
+    OutputFileWriter.putLine(writer.nn()?, S_batchmode_Suppresses_most_terminal_out, vm, mut th)?
+    if Parameters.LaTeXptSize_(Parameters.on(vm, mut th)?) == 10 {
+        OutputFileWriter.putLine(writer.nn()?, S_documentclass_article, vm, mut th)?
+    } else {
+        { let t1: OutputFileWriter = writer; let t2: Str = cat3(S_documentclass, Str.valueOf_int(Parameters.LaTeXptSize_(Parameters.on(vm, mut th)?), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_pt_article, vm, mut th)?.keep(sf + 2, vm); OutputFileWriter.putLine(t1.nn()?, t2, vm, mut th)? }
+    }
+    // Add commands for making shaded comments only if shading requested.   *
+    if Parameters.CommentShading_(Parameters.on(vm, mut th)?) {
+        OutputFileWriter.putLine(writer.nn()?, S_usepackage_color, vm, mut th)?
+        { let t3: OutputFileWriter = writer; let t4: Str = cat3(S_definecolor_boxshade_gray, Str.valueOf_float(Parameters.PSGrayLevel_(Parameters.on(vm, mut th)?), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__4116, vm, mut th)?.keep(sf + 2, vm); OutputFileWriter.putLine(t3.nn()?, t4, vm, mut th)? }
+    }
+    // Write commands for setting \textwidth, \textheight, \hoffset, and    *
+    // \voffset.                                                            *
+    { let t5: OutputFileWriter = writer; let t6: Str = cat3(S_setlength_textwidth, Str.valueOf_int(Parameters.LaTeXtextwidth_(Parameters.on(vm, mut th)?), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_pt__f043, vm, mut th)?.keep(sf + 2, vm); OutputFileWriter.putLine(t5.nn()?, t6, vm, mut th)? }
+    { let t7: OutputFileWriter = writer; let t8: Str = cat3(S_setlength_textheight, Str.valueOf_int(Parameters.LaTeXtextheight_(Parameters.on(vm, mut th)?), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_pt__f043, vm, mut th)?.keep(sf + 2, vm); OutputFileWriter.putLine(t7.nn()?, t8, vm, mut th)? }
+    if Parameters.LaTeXhoffset_(Parameters.on(vm, mut th)?) != 0 {
+        { let t9: OutputFileWriter = writer; let t10: Str = cat3(S_addtolength_hoffset, Str.valueOf_int(Parameters.LaTeXhoffset_(Parameters.on(vm, mut th)?), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_pt__f043, vm, mut th)?.keep(sf + 2, vm); OutputFileWriter.putLine(t9.nn()?, t10, vm, mut th)? }
+    }
+    if Parameters.LaTeXvoffset_(Parameters.on(vm, mut th)?) != 0 {
+        { let t11: OutputFileWriter = writer; let t12: Str = cat3(S_addtolength_voffset, Str.valueOf_int(Parameters.LaTeXvoffset_(Parameters.on(vm, mut th)?), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_pt__f043, vm, mut th)?.keep(sf + 2, vm); OutputFileWriter.putLine(t11.nn()?, t12, vm, mut th)? }
+    }
+    // Either add the LaTeXStyleFile to the beginning of the output, or     *
+    // else add a usepackage command to read the user-specified -style      *
+    // package.                                                             *
+    if (Str.equals(Parameters.UserStyleFile_(Parameters.on(vm, mut th)?).keep(sf + 1, vm).nn()?, Object { r: S__00000.r }, vm, mut th)?) {
+        let latexStyleReader: ResourceFileReader = ResourceFileReader.new(Parameters.LaTeXStyleFile_(Parameters.on(vm, mut th)?), vm, mut th)?
+        LaTeXOutput.CopyResourceFile(latexStyleReader.keep(sf + 2, vm), writer, vm, mut th)?
+    } else {
+        { let t13: OutputFileWriter = writer; let t14: Str = cat3(S_usepackage, Parameters.UserStyleFile_(Parameters.on(vm, mut th)?).keep(sf + 2, vm), S__4116, vm, mut th)?.keep(sf + 3, vm); OutputFileWriter.putLine(t13.nn()?, t14, vm, mut th)? }
+    }
+    OutputFileWriter.putLine(writer.nn()?, S_begin_document, vm, mut th)?
+    OutputFileWriter.putLine(writer.nn()?, S_tlatex__d27d, vm, mut th)?
+    // Add a \tlatex command, which causes TeX to do the following:       *
+    //   - Make "@" a letter, since some special commands                 *
+    //     use "@" in their name.                                         *
+    //   - Define \% to its standard meaning.                             *
+    //   - Set \parindent to 0.                                           *
+    return leave(writer, sf, mut th)
+}
+
+// Opens writer on the file fileName.tex and writes the beginning of the  *
+// file, through the \begin{document}.                                    *
+pub fn LaTeXOutput.CopyResourceFile(input: ResourceFileReader, output: OutputFileWriter, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let line: Str = ResourceFileReader.getLine(input.nn()?, vm, mut th)?.keep(sf, vm)
+    while line.r != 0 {
+        OutputFileWriter.putLine(output.nn()?, line, vm, mut th)?
+        line = ResourceFileReader.getLine(input.nn()?, vm, mut th)?.keep(sf, vm)
+    }
+    ResourceFileReader.close(input.nn()?, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// Copies the complete input file to the output file, but does not close  *
+// the output file.                                                       *
+// -----------------------------------------------------------------------
+pub fn LaTeXOutput.RunLaTeX(fileName: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let latexCmd: Str = cat4(Parameters.LaTeXCommand_(Parameters.on(vm, mut th)?).keep(sf, vm), S__c6ef, fileName, S_tex, vm, mut th)?
+    ExecuteCommand.executeCommand(latexCmd.keep(sf, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// Runs LaTeX on the file fileName.tex.                                 *
+// Modified on 11 November 2001 to call ExecuteCommand.                 *
+// -----------------------------------------------------------------------
+@overflow(wrap)
+pub fn LaTeXOutput.SetDimensions(spec: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    // Read the log file and set the distFromMargin fields.                 *
+    //                                                                      *
+    // First, open log file.                                                *
+    let bufferedReader: BufferedReader = BufferedReader.null.keep(sf, vm)
+    try {
+        bufferedReader = BufferedReader.new_Reader(Reader { r: InputStreamReader.new_InputStream(InputStream { r: FileInputStream.new_Str(LaTeXOutput.prependMetaDirToFileName(cat2(Parameters.LaTeXAlignmentFile_(Parameters.on(vm, mut th)?).keep(sf + 1, vm), S_log, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.r }.keep(sf + 4, vm), vm, mut th)?.r }.keep(sf + 5, vm), vm, mut th)?.keep(sf, vm)
+    } catch { ee1 => {
+        th.sp = sf + 6
+        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if FileNotFoundException.is(xx2.r, vm) {
+            let e: FileNotFoundException = FileNotFoundException { r: xx2.r }
+            // File fileName could not be found.                           *
+            Debug.ReportError(cat3(S_Could_not_read_file, Parameters.LaTeXAlignmentFile_(Parameters.on(vm, mut th)?).keep(sf + 2, vm), S_log_written_by_LaTeX, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+        } else { fail ee1 }
+    } }
+    // Next, read log file.                                                  *
+    try {
+        let inputLine: Str = BufferedReader.readLine(bufferedReader.nn()?, vm, mut th)?.keep(sf + 1, vm)
+        while inputLine.r != 0 {
+            if ((Str.length(inputLine.nn()?, vm)? > 2) && Str.equals(Str.substring_int_int(inputLine.nn()?, 0, 3, vm, mut th)?.keep(sf + 2, vm).nn()?, Object { r: S__8624.r }, vm, mut th)?) {
+                let start: i32 = 3
+                let after: i32 = Str.indexOf_Str_int(inputLine.nn()?, S__4116, start, vm)?
+                let line: i32 = Integer.parseInt_Str(Str.substring_int_int(inputLine.nn()?, start, after, vm, mut th)?.keep(sf + 3, vm), Integer.on(vm, mut th)?, mut th)?
+                start = after + 2
+                after = Str.indexOf_Str_int(inputLine.nn()?, S__4116, start, vm)?
+                let item: i32 = Integer.parseInt_Str(Str.substring_int_int(inputLine.nn()?, start, after, vm, mut th)?.keep(sf + 3, vm), Integer.on(vm, mut th)?, mut th)?
+                start = after + 2
+                after = Str.indexOf_Str_int(inputLine.nn()?, S_p, start, vm)?
+                let dist: f32 = Misc.stringToFloat(Str.substring_int_int(inputLine.nn()?, start, after, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+                Token_tla2tex { r: Arr { r: spec.at(line, vm)? }.at(item, vm)? }.nn()?.distFromMargin_set(dist, vm)
+            }
+            // END if (   (inputLine.length() > 2) ... )
+            inputLine = BufferedReader.readLine(bufferedReader.nn()?, vm, mut th)?.keep(sf + 1, vm)
+        }
+        // END while (inputLine != null)
+    } catch { ee3 => {
+        th.sp = sf + 6
+        let xx4: Throwable = caught(ee3, sf + 1, vm, mut th)
+        if IOException.is(xx4.r, vm) {
+            let e: IOException = IOException { r: xx4.r }
+            Debug.ReportError(cat3(S_Error_reading_file__cb79, Parameters.LaTeXAlignmentFile_(Parameters.on(vm, mut th)?).keep(sf + 2, vm), S_log_written_by_LaTeX, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+        } else { fail ee3 }
+    } }
+    // Now, set posCols to be a sorted array of all the PosAndCol objects       *
+    // corresponding to tokens in the spec.                                  *
+    //                                                                       *
+    // First compute the dimension of the array.                             *
+    let line: i32 = 0
+    let arrayLen: i32 = 0
+    while line < spec.len(vm)? {
+        arrayLen = arrayLen + Arr { r: spec.at(line, vm)? }.len(vm)?
+        line = line + 1
+    }
+    // Next add all PosAndCol objects to the array and sort it.              *
+    let posCols: Arr = Arr.new(arrayLen, C_PosAndCol, vm, mut th)?.keep(sf + 1, vm)
+    let arrayItem: i32 = 0
+    line = 0
+    while line < spec.len(vm)? {
+        let item: i32 = 0
+        while (item < Arr { r: spec.at(line, vm)? }.len(vm)?) {
+            posCols.set(arrayItem, PosAndCol.new(line, item, Token_tla2tex { r: Arr { r: spec.at(line, vm)? }.at(item, vm)? }.nn()?.column_(vm), vm, mut th)?.r, vm)?
+            item = item + 1
+            arrayItem = arrayItem + 1
+        }
+        line = line + 1
+    }
+    Arrays.sort_Objects(posCols, vm, mut th)?
+    // Compute preSpace fields for tokens in the order they appear in the    *
+    // posCols array.                                                        *
+    // On 1 Aug 2012, LL made the following observation and change.  The
+    // code ignored tok.belowAlign if tok.aboveAlign was specified.  It was
+    // possible for both to be specified, so this caused a mis-alignment in
+    // rare cases--in particular, if the above alignment didn't move the
+    // token far enough to the right to be above or to the right of the token
+    // below it that was aligning itself with it.  Therefore, I changed the code
+    // to set preSpace to the maximum of the values computed for an aboveAlignment
+    // and a belowAlignment.
+    let nextPos: i32 = 0
+    while nextPos < posCols.len(vm)? {
+        let pc: PosAndCol = PosAndCol { r: posCols.at(nextPos, vm)? }.keep(sf + 2, vm)
+        let tok: Token_tla2tex = Position.toToken(Position { r: pc.r }.nn()?, spec, vm, mut th)?.keep(sf + 3, vm)
+        Debug.Assert_boolean_Str(tok.nn()?.preSpace_(vm) == 0.0f32, S_preSpace_already_computed_when_it_shou, vm, mut th)?
+        if tok.nn()?.belowAlign_(vm).nn()?.line_(vm) != (-1) {
+            // tok begins an inner-alignment.                              *
+            // Set maxIndent to the maximum of the current indentation of  *
+            // all tokens in the alignment.                                *
+            let tokIndent: f32 = LaTeXOutput.TotalIndent(spec, Position.new_int_int(Position { r: pc.r }.nn()?.line_(vm), Position { r: pc.r }.nn()?.item_(vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)?
+            let maxIndent: f32 = tokIndent
+            let alPos: Position = tok.nn()?.belowAlign_(vm).keep(sf + 4, vm)
+            while alPos.nn()?.line_(vm) != (-1) {
+                let f: f32 = LaTeXOutput.TotalIndent(spec, alPos, vm, mut th)?
+                if f > maxIndent {
+                    maxIndent = f
+                }
+                alPos = Position.toToken(alPos.nn()?, spec, vm, mut th)?.nn()?.belowAlign_(vm).keep(sf + 4, vm)
+            }
+            // Set preSpace to the difference between maxIndent and the    *
+            // token's own current indentation.                            *
+            tok.nn()?.preSpace_set(maxIndent - tokIndent, vm)
+            // Add extra space according to the minimum of the number of   *
+            // extra spaces between each token in the alignment and the    *
+            // non-left-comment token to its left (if there is one).       *
+            //
+            //               Why is this minimum and not maximum??
+            //               I suspect it's because TotalIndent was set to the maximum
+            //               indent without taking into account the blank columns to
+            //               the left of the token.  Therefore, the token with maximum
+            //               TotalIndent should have the minimum number of spaces to
+            //               its left--in most cases.
+            let ltok: Token_tla2tex = Token_tla2tex.null.keep(sf + 5, vm)
+            let extraSpace: i32 = Integer.MAX_VALUE
+            if ((Position { r: pc.r }.nn()?.item_(vm) > 1) || ((Position { r: pc.r }.nn()?.item_(vm) == 1) && (Token_tla2tex { r: Arr { r: spec.at(Position { r: pc.r }.nn()?.line_(vm), vm)? }.at(0, vm)? }.nn()?.type__(vm) != Token_tla2tex.COMMENT))) {
+                ltok = Token_tla2tex { r: Arr { r: spec.at(Position { r: pc.r }.nn()?.line_(vm), vm)? }.at(Position { r: pc.r }.nn()?.item_(vm) - 1, vm)? }.keep(sf + 5, vm)
+                extraSpace = tok.nn()?.column_(vm) - (ltok.nn()?.column_(vm) + Token_tla2tex.getWidth_v(ltok, vm)?)
+            }
+            alPos = tok.nn()?.belowAlign_(vm).keep(sf + 4, vm)
+            while alPos.nn()?.line_(vm) != (-1) {
+                if ((alPos.nn()?.item_(vm) > 1) || ((alPos.nn()?.item_(vm) == 1) && (Token_tla2tex { r: Arr { r: spec.at(alPos.nn()?.line_(vm), vm)? }.at(0, vm)? }.nn()?.type__(vm) != Token_tla2tex.COMMENT))) {
+                    ltok = Token_tla2tex { r: Arr { r: spec.at(alPos.nn()?.line_(vm), vm)? }.at(alPos.nn()?.item_(vm) - 1, vm)? }.keep(sf + 5, vm)
+                    let sp: i32 = Position.toToken(alPos.nn()?, spec, vm, mut th)?.nn()?.column_(vm) - (ltok.nn()?.column_(vm) + Token_tla2tex.getWidth_v(ltok, vm)?)
+                    if sp < extraSpace {
+                        extraSpace = sp
+                    }
+                }
+                alPos = Position.toToken(alPos.nn()?, spec, vm, mut th)?.nn()?.belowAlign_(vm).keep(sf + 4, vm)
+            }
+            if extraSpace == Integer.MAX_VALUE {
+                extraSpace = 0
+            }
+            extraSpace = extraSpace - 1
+            if extraSpace > 0 {
+                let t1: Token_tla2tex = tok; let t2: f32 = tok.nn()?.preSpace_(vm) + Parameters.LaTeXLeftSpace(extraSpace, Parameters.on(vm, mut th)?, mut th)?; t1.nn()?.preSpace_set(t2, vm)
+            }
+        }
+        // END then OF if (tok.belowAlign != -1)
+        if tok.nn()?.aboveAlign_(vm).nn()?.line_(vm) == (-1) {
+            // tok not aligned.                                            *
+            let savedPreSpace: f32 = tok.nn()?.preSpace_(vm)
+            if (Position { r: pc.r }.nn()?.item_(vm) == 0) {
+                // Left-most token on the line.                            *
+                let t3: Token_tla2tex = tok; let t4: f32 = Parameters.LaTeXLeftSpace(tok.nn()?.column_(vm), Parameters.on(vm, mut th)?, mut th)?; t3.nn()?.preSpace_set(t4, vm)
+            } else if ((Position { r: pc.r }.nn()?.item_(vm) == 1) && (Token_tla2tex { r: Arr { r: spec.at(Position { r: pc.r }.nn()?.line_(vm), vm)? }.at(0, vm)? }.nn()?.type__(vm) == Token_tla2tex.COMMENT)) {
+                // Left-most non-left-comment token on the line.       *
+                let t5: Token_tla2tex = tok; let t6: f32 = Parameters.LaTeXLeftSpace(tok.nn()?.column_(vm), Parameters.on(vm, mut th)?, mut th)? - Token_tla2tex { r: Arr { r: spec.at(Position { r: pc.r }.nn()?.line_(vm), vm)? }.at(0, vm)? }.nn()?.preSpace_(vm); t5.nn()?.preSpace_set(t6, vm)
+            } else {
+                // Add extra space for each extra space between this   *
+                // token and the one to its left.                      *
+                let ltok: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(Position { r: pc.r }.nn()?.line_(vm), vm)? }.at(Position { r: pc.r }.nn()?.item_(vm) - 1, vm)? }
+                let extraSpace: i32 = (tok.nn()?.column_(vm) - (ltok.nn()?.column_(vm) + Token_tla2tex.getWidth_v(ltok, vm)?)) - 1
+                if extraSpace > 0 {
+                    let t7: Token_tla2tex = tok; let t8: f32 = Parameters.LaTeXLeftSpace(extraSpace, Parameters.on(vm, mut th)?, mut th)?; t7.nn()?.preSpace_set(t8, vm)
+                }
+            }
+            if tok.nn()?.preSpace_(vm) < savedPreSpace {
+                tok.nn()?.preSpace_set(savedPreSpace, vm)
+            }
+        } else {
+            // END  OF if (tok.belowAlign == -1)
+            // tok aligned with a previous token.                              *
+            let savedPreSpace: f32 = tok.nn()?.preSpace_(vm)
+            tok.nn()?.preSpace_set(0.0f32, vm)
+            // needed to keep TotalIndent from getting confused
+            let t9: Token_tla2tex = tok; let t10: f32 = (LaTeXOutput.TotalIndent(spec, tok.nn()?.aboveAlign_(vm).keep(sf + 4, vm), vm, mut th)? - LaTeXOutput.TotalIndent(spec, Position { r: pc.r }, vm, mut th)?) + Parameters.LaTeXLeftSpace(tok.nn()?.column_(vm) - Position.toToken(tok.nn()?.aboveAlign_(vm).keep(sf + 5, vm).nn()?, spec, vm, mut th)?.nn()?.column_(vm), Parameters.on(vm, mut th)?, mut th)?; t9.nn()?.preSpace_set(t10, vm)
+            if tok.nn()?.preSpace_(vm) < savedPreSpace {
+                tok.nn()?.preSpace_set(savedPreSpace, vm)
+            }
+            // If prespace is negative, then something funny has           *
+            // happened.  So, we set it to zero.                           *
+            if tok.nn()?.preSpace_(vm) < 0.0f32 {
+                tok.nn()?.preSpace_set(0.0f32, vm)
+            }
+        }
+        // END else OF if (tok.aboveAlign == -1)
+        nextPos = nextPos + 1
+    }
+    // END while (nextPos < posCols.length)
+    th.sp = sf; return ()
+}
+
+// END public static void SetDimensions
+@overflow(wrap)
+pub fn LaTeXOutput.findInt(str: Str, start: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let nextChar: i32 = start
+    while ('0' <= Str.charAt(str.nn()?, nextChar, vm, mut th)?) && (Str.charAt(str.nn()?, nextChar, vm, mut th)? <= '9') {
+        nextChar = nextChar + 1
+    }
+    return leave(Integer.parseInt_Str(Str.substring_int_int(str.nn()?, start, nextChar, vm, mut th)?.keep(sf, vm), Integer.on(vm, mut th)?, mut th)?, sf, mut th)
+}
+
+// Finds the Natural number represented by the string starting at        *
+// str.charAt(start).                                                    *
+@overflow(wrap)
+pub fn LaTeXOutput.findFloat(str: Str, start: i32, vm: VM, mut th: Th) -> f32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let nextChar: i32 = start
+    while (('0' <= Str.charAt(str.nn()?, nextChar, vm, mut th)?) && (Str.charAt(str.nn()?, nextChar, vm, mut th)? <= '9')) || (Str.charAt(str.nn()?, nextChar, vm, mut th)? == '.') {
+        nextChar = nextChar + 1
+    }
+    return leave(Misc.stringToFloat(Str.substring_int_int(str.nn()?, start, nextChar, vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+}
+
+// Finds the float represented by the string starting at                 *
+// str.charAt(start).                                                    *
+@overflow(wrap)
+pub fn LaTeXOutput.TotalIndent(spec: Arr, pos: Position, vm: VM, mut th: Th) -> f32 needs { Os } fails { Ex } {
+    let val: f32 = 0.0f32
+    let item: i32 = 0
+    while item <= pos.nn()?.item_(vm) {
+        val = val + Token_tla2tex { r: Arr { r: spec.at(pos.nn()?.line_(vm), vm)? }.at(item, vm)? }.nn()?.preSpace_(vm)
+        item = item + 1
+    }
+    return val + Position.toToken(pos.nn()?, spec, vm, mut th)?.nn()?.distFromMargin_(vm)
+}
+
+// The total indentation of the token tok at pos, according to the      *
+// current values of the preSpace and distFromMargin fields.  That      *
+// value equals tok.distFromMargin plus the sum of t.preSpace for all   *
+// tokens t to the left of or equal to tok.                             *
+/// Equals TotalIndent(spec, pos) plus the extra space added because of
+/// spaces to the left of the token at pos
+///
+/// @param spec
+/// @param pos
+/// @return
+@overflow(wrap)
+pub fn LaTeXOutput.TotalIndentWithSpace(spec: Arr, pos: Position, vm: VM, mut th: Th) -> f32 needs { Os } fails { Ex } {
+    let posOfFirstSpaceToLeft: i32 = 0
+    if pos.nn()?.item_(vm) > 0 {
+        let tokToLeft: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(pos.nn()?.line_(vm), vm)? }.at(pos.nn()?.item_(vm) - 1, vm)? }
+        posOfFirstSpaceToLeft = tokToLeft.nn()?.column_(vm) + Token_tla2tex.getWidth_v(tokToLeft, vm)?
+    }
+    let spaceToLeft: f32 = Parameters.LaTeXLeftSpace((Position.toToken(pos.nn()?, spec, vm, mut th)?.nn()?.column_(vm) - posOfFirstSpaceToLeft) - 1, Parameters.on(vm, mut th)?, mut th)?
+    return spaceToLeft + LaTeXOutput.TotalIndent(spec, pos, vm, mut th)?
+}
+
+@overflow(wrap)
+pub fn LaTeXOutput.FixString(inputStr: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let result: Str = S__00000.keep(sf, vm)
+    let str: Str = Misc.TeXify(inputStr, vm, mut th)?.keep(sf + 1, vm)
+    let pos: i32 = 0
+    while pos < Str.length(str.nn()?, vm)? {
+        let ch: u16 = Str.charAt(str.nn()?, pos, vm, mut th)?
+        if ch == ' ' {
+            result = cat2(result, S__68f6, vm, mut th)?.keep(sf, vm)
+        } else if ch == '-' {
+            result = cat2(result, S__e20c, vm, mut th)?.keep(sf, vm)
+        } else {
+            result = cat2(result, Str.valueOf_char(ch, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf, vm)
+        }
+        pos = pos + 1
+    }
+    return leave(result, sf, mut th)
+}
+
+// Result is Misc.TeXify(str) with spaces replaced by "\ " and "-"      *
+// replaced by {-}.                                                     *
+@overflow(wrap)
+pub fn LaTeXOutput.PfStepString(str: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let leftAnglePos: i32 = Str.indexOf_int(str.nn()?, 62, vm, mut th)?
+    return leave(cat5(S_pfstepnum__ac5b, Str.substring_int_int(str.nn()?, 1, leftAnglePos, vm, mut th)?.keep(sf + 1, vm), S__e65e, Str.substring_int(str.nn()?, leftAnglePos + 1, vm, mut th)?.keep(sf, vm), S__4116, vm, mut th)?, sf, mut th)
+}
+
+// Converts the string "<42>ab." to "\@pfstepnum{42}{ab.}"              *
+// -----------------------------------------------------------------------
+pub fn LaTeXOutput.WriteLaTeXFile(spec: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // BEGIN  WriteLaTeXFile(Token[][] spec)
+    let writer: OutputFileWriter = LaTeXOutput.StartLaTeXOutput(Parameters.LaTeXOutputFile_(Parameters.on(vm, mut th)?).keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    LaTeXOutput.InnerWriteLaTeXFile(spec, writer, true, vm, mut th)?
+    OutputFileWriter.putLine(writer.nn()?, S_end_document, vm, mut th)?
+    OutputFileWriter.close(writer.nn()?, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn LaTeXOutput.WriteTLATeXEnvironment(spec: Arr, writer: OutputFileWriter, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    OutputFileWriter.putLine(writer.nn()?, S_begin_tlatex, vm, mut th)?
+    LaTeXOutput.InnerWriteLaTeXFile(spec, writer, false, vm, mut th)?
+    OutputFileWriter.putLine(writer.nn()?, S_end_tlatex, vm, mut th)?
+    return ()
+}
+
+@overflow(wrap)
+pub fn LaTeXOutput.InnerWriteLaTeXFile(spec: Arr, writer: OutputFileWriter, tlaMode: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(10, vm)?
+    // BEGIN  InnerWriteLaTeXFile(Token[][] spec)
+    let commentVec: Vector_java = Vector_java.new_int(150, vm, mut th)?.keep(sf, vm)
+    // Used to hold the vector argument to FormatComments.WriteComment.     *
+    let line: i32 = 0
+    // line is the current line of the spec being ouput.                  *
+    // Debug.print2DArray(spec, "spec") ;
+    // Skip leading blank lines.                                              *
+    while ((line < spec.len(vm)?) && ((Arr { r: spec.at(line, vm)? }.r == 0) || (Arr { r: spec.at(line, vm)? }.len(vm)? == 0))) {
+        line = line + 1
+    }
+    // Output the prolog, if there is one, and set line, item to the first    *
+    // non-prolog token.                                                      *
+    let item: i32 = 0
+    if ((line < spec.len(vm)?) && (Token_tla2tex { r: Arr { r: spec.at(line, vm)? }.at(item, vm)? }.nn()?.type__(vm) == Token_tla2tex.PROLOG)) {
+        // Write the prolog as an unindented PAR comment.                       *
+        //                                                                      *
+        // First, set commentVec to the vector of prolog lines.                 *
+        let endProlog: bool = false
+        while !endProlog && (line < spec.len(vm)?) {
+            if ((Arr { r: spec.at(line, vm)? }.r == 0) || (Arr { r: spec.at(line, vm)? }.len(vm)? == 0)) {
+                Vector_java.addElement(commentVec.nn()?, Object { r: S__00000.r }, vm, mut th)?
+                line = line + 1
+            } else {
+                if (Token_tla2tex { r: Arr { r: spec.at(line, vm)? }.at(0, vm)? }.nn()?.type__(vm) != Token_tla2tex.PROLOG) {
+                    endProlog = true
+                } else {
+                    { let t1: Vector_java = commentVec; let t2: Object = Object { r: Token_tla2tex { r: Arr { r: spec.at(line, vm)? }.at(0, vm)? }.nn()?.string_(vm).r }.keep(sf + 1, vm); Vector_java.addElement(t1.nn()?, t2, vm, mut th)? }
+                    if (Arr { r: spec.at(line, vm)? }.len(vm)? > 1) {
+                        // If a prolog token is followed by a token on the same   *
+                        // line, then that token is not a prolog token.           *
+                        item = 1
+                        endProlog = true
+                    } else {
+                        line = line + 1
+                    }
+                }
+            }
+        }
+        // END while
+        // Having accumulated the prolog in commentVec, we actually print it    *
+        // (as a PAR comment) if the user hasn't specified the -noprolog        *
+        // option.                                                              *
+        if Parameters.PrintProlog_(Parameters.on(vm, mut th)?) {
+            FormatComments.WriteComment(writer, commentVec, FormatComments.PAR, 0.0f32, tlaMode, FormatComments.on(vm, mut th)?, mut th)?
+        }
+    }
+    // END if ((line < spec.length) ...)
+    // End output prolog lines.                                             *
+    // If shading, then set LaTeX's shading flag.                           *
+    if Parameters.CommentShading_(Parameters.on(vm, mut th)?) {
+        OutputFileWriter.putLine(writer.nn()?, S_setboolean_shading_true, vm, mut th)?
+    }
+    let inBeginModule: bool = false
+    // True iff we have output the first "----" of "---- MODULE foo ----"   *
+    // but not the second.                                                  *
+    let done: bool = false
+    let inSub: bool = false
+    // True while putting out sub/superscript tokens.                       *
+    let hasPcal: bool = TokenizeSpec.hasPcal_(TokenizeSpec.on(vm, mut th)?)
+    let pcalStartLine: i32 = 0
+    let pcalEndLine: i32 = 0
+    if TokenizeSpec.hasPcal_(TokenizeSpec.on(vm, mut th)?) {
+        pcalStartLine = TokenizeSpec.pcalStart_(TokenizeSpec.on(vm, mut th)?).nn()?.line_(vm)
+        pcalEndLine = TokenizeSpec.pcalEnd_(TokenizeSpec.on(vm, mut th)?).nn()?.line_(vm)
+    } else {
+        pcalStartLine = Integer.MAX_VALUE
+        pcalEndLine = 2147483646
+    }
+    // Write out the body and epilog of the specification.                  *
+    // pcalLine equals true during the processing of each line of the
+    // PlusCalCode iff we are shading comments and hence PlusCal code.
+    let pcalLine: bool = false
+    while line < spec.len(vm)? {
+        // BEGIN while (line < spec.length)
+        if tlaMode && TokenizeSpec.hasPcal_(TokenizeSpec.on(vm, mut th)?) {
+            let pcalLineNext: bool = (pcalStartLine <= line) && (line <= pcalEndLine)
+            if pcalLineNext && !pcalLine {
+                OutputFileWriter.putLine(writer.nn()?, S_pcalsymbolstrue, vm, mut th)?
+                if Parameters.CommentShading_(Parameters.on(vm, mut th)?) && !Parameters.NoPlusCalShading_(Parameters.on(vm, mut th)?) {
+                    OutputFileWriter.putLine(writer.nn()?, S_pcalshadingtrue, vm, mut th)?
+                }
+                if TokenizeSpec.isCSyntax_(TokenizeSpec.on(vm, mut th)?) {
+                    OutputFileWriter.putLine(writer.nn()?, S_csyntaxtrue, vm, mut th)?
+                } else {
+                    OutputFileWriter.putLine(writer.nn()?, S_csyntaxfalse, vm, mut th)?
+                }
+            }
+            if pcalLine && !pcalLineNext {
+                OutputFileWriter.putLine(writer.nn()?, S_pcalshadingfalse_pcalsymbolsfalse, vm, mut th)?
+            }
+            pcalLine = pcalLineNext
+        }
+        if (Arr { r: spec.at(line, vm)? }.len(vm)? == 0) {
+            //  BEGIN then OF if (spec[line].length == 0)
+            // Skip over blank lines and write an appropriate \vspace command.   *
+            let blankLines: i32 = 0
+            while ((line < spec.len(vm)?) && (Arr { r: spec.at(line, vm)? }.len(vm)? == 0)) {
+                blankLines = blankLines + 1
+                line = line + 1
+            }
+            //       if (pcalLine) {
+            //           writer.putLine("\\begin{ppar}%") ;
+            //       }
+            { let t3: OutputFileWriter = writer; let t4: Str = cat3(S_pvspace, Misc.floatToString(Parameters.LaTeXVSpace(blankLines, Parameters.on(vm, mut th)?, mut th)?, 2, vm, mut th)?.keep(sf + 1, vm), S_pt__f62f, vm, mut th)?.keep(sf + 2, vm); OutputFileWriter.putLine(t3.nn()?, t4, vm, mut th)? }
+            // (  pcalLine2 ? "\\setlength{\\pcalvspace}{" :
+            // "\\par\\vspace{" )
+            //       if (pcalLine) {
+            //           writer.putLine("\\end{ppar}%") ;
+            //       }
+        } else {
+            //  END then OF if (spec[line].length == 0)
+            //  BEGIN else OF if (spec[line].length == 0)
+            // Write "\begin{ppar}%" if this is a PlusCal Line.
+            //      if (pcalLine) {
+            //          writer.putLine("\\begin{ppar}%") ;
+            //      }
+            // Write out the current line.                                       *
+            Debug.Assert_boolean_Str(Arr { r: spec.at(line, vm)? }.len(vm)? != 0, S_LaTeXOutput_WriteLaTeXFile_Unprocessed, vm, mut th)?
+            let outLine: Str = S__00000.keep(sf + 1, vm)
+            let openLine: bool = false
+            // True iff there is an open LaTeXStartLine or LaTeXContinueLine    *
+            // command.                                                         *
+            let issueVSpace: bool = false
+            // Will be set true if this line and perhaps some following ones     *
+            // should be replaced by a LaTeXEndMultiLineVSpace command.          *
+            if ((Token_tla2tex { r: Arr { r: spec.at(line, vm)? }.at(0, vm)? }.nn()?.type__(vm) == Token_tla2tex.COMMENT) && ((CommentToken.cast(Token_tla2tex { r: Arr { r: spec.at(line, vm)? }.at(0, vm)? }.r, vm)?.nn()?.subtype_(vm) == CommentToken.MULTI) || (CommentToken.cast(Token_tla2tex { r: Arr { r: spec.at(line, vm)? }.at(0, vm)? }.r, vm)?.nn()?.subtype_(vm) == CommentToken.NULL))) {
+                // BEGIN if ( (spec[line][0].type == Token.COMMENT) ... )
+                // Inside a multi-line comment that starts the line.  If all    *
+                // the remaining tokens of the comment start their lines, then  *
+                // we must issue a LaTeXEndMultiLineVSpace command.  Note that  *
+                // the tokens forming a multi-line comment are doubly-linked    *
+                // by belowAlign and aboveAlign pointers.                       *
+                issueVSpace = true
+                let i: i32 = line
+                let endSearch: bool = false
+                while (issueVSpace && !endSearch) && (i < spec.len(vm)?) {
+                    // Invariant: All lines from line through i begin with the     *
+                    // same multi-line comment.                                    *
+                    let bATok: Token_tla2tex = Token_tla2tex.null.keep(sf + 2, vm)
+                    if (Token_tla2tex { r: Arr { r: spec.at(i, vm)? }.at(0, vm)? }.nn()?.belowAlign_(vm).nn()?.line_(vm) != (-1)) {
+                        bATok = Position.toToken(Token_tla2tex { r: Arr { r: spec.at(i, vm)? }.at(0, vm)? }.nn()?.belowAlign_(vm).keep(sf + 3, vm).nn()?, spec, vm, mut th)?.keep(sf + 2, vm)
+                    }
+                    if (((Token_tla2tex { r: Arr { r: spec.at(i, vm)? }.at(0, vm)? }.nn()?.belowAlign_(vm).nn()?.line_(vm) == (-1)) || (bATok.nn()?.type__(vm) != Token_tla2tex.COMMENT)) || ((CommentToken.cast(bATok.r, vm)?.nn()?.subtype_(vm) != CommentToken.MULTI) && (CommentToken.cast(bATok.r, vm)?.nn()?.subtype_(vm) != CommentToken.NULL))) {
+                        // I think this disjunct should never be true.       *
+                        endSearch = true
+                    } else {
+                        if (Token_tla2tex { r: Arr { r: spec.at(i, vm)? }.at(0, vm)? }.nn()?.belowAlign_(vm).nn()?.item_(vm) != 0) {
+                            issueVSpace = false
+                            endSearch = true
+                        } else {
+                            i = i + 1
+                        }
+                    }
+                }
+                // END while ( issueVSpace ... )
+                if issueVSpace {
+                    // BEGIN if (issueVSpace)
+                    // Have to replace lines line through i by a                      *
+                    // LaTeXEndMultiLineVSpace command whose argument is the number   *
+                    // of lines above line in the same comment.                       *
+                    let count: i32 = line - Token_tla2tex { r: Arr { r: spec.at(line, vm)? }.at(0, vm)? }.nn()?.aboveAlign_(vm).nn()?.line_(vm)
+                    { let t5: OutputFileWriter = writer; let t6: Str = cat3(S_multivspace__ae5d, Str.valueOf_int(count, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S__bfbb, vm, mut th)?.keep(sf + 3, vm); OutputFileWriter.putLine(t5.nn()?, t6, vm, mut th)? }
+                    line = i
+                    outLine = S__00000.keep(sf + 1, vm)
+                    openLine = false
+                }
+                // END if (issueVSpace)
+            }
+            // END if ( (spec[line][0].type == Token.COMMENT) ... )
+            if !issueVSpace {
+                // BEGIN if (! issueVSpace)
+                // Start the output line with a LaTeXStartLine command.               *
+                outLine = S_x__e9b5.keep(sf + 1, vm)
+                //        if (pcalLine2) {
+                //            outLine = "\\xtest{" ;
+                //        }
+                openLine = true
+                // If numbering, then write the line number.                        *
+                if Parameters.PrintLineNumbers_(Parameters.on(vm, mut th)?) {
+                    outLine = cat4(outLine, S_makebox_0pt_r_scriptsize, Str.valueOf_int(line + 1, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_hspace_1em, vm, mut th)?.keep(sf + 1, vm)
+                }
+                // Append to outLine the output for the tokens on the line.          *
+                while (!done && (item < Arr { r: spec.at(line, vm)? }.len(vm)?)) {
+                    // BEGIN while (   (! done) && (item < spec[line].length)  )
+                    // Assertion: outLine has an open LaTeXStartLine or                 *
+                    // LaTeXContinueLine command.                                       *
+                    Debug.Assert_boolean_Str(openLine, S_LaTeXOutput_WriteLaTeXFile_prematurely, vm, mut th)?
+                    // Process the current item.                                      *
+                    let tok: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(line, vm)? }.at(item, vm)? }.keep(sf + 2, vm)
+                    let pos: Position = Position.new_int_int(line, item, vm, mut th)?.keep(sf + 3, vm)
+                    // The current token and its position.                          *
+                    if inSub && !tok.nn()?.subscript_(vm) {
+                        // The current subcript has ended; close the command's "}".   *
+                        inSub = false
+                        outLine = cat2(outLine, S__4116, vm, mut th)?.keep(sf + 1, vm)
+                    }
+                    // Write the command to produce the preSpace space.               *
+                    if tok.nn()?.preSpace_(vm) >= Misc.stringToFloat(S_0_01, vm, mut th)? {
+                        outLine = cat5(outLine, Parameters.LaTeXSpaceCommand, S__04a7, Misc.floatToString(tok.nn()?.preSpace_(vm), 2, vm, mut th)?.keep(sf + 4, vm), S__4116, vm, mut th)?.keep(sf + 1, vm)
+                    }
+                    match tok.nn()?.type__(vm) {
+                        Token_tla2tex.BUILTIN => {
+                            // BEGIN switch (tok.type)
+                            let symType: i32 = BuiltInSymbols.GetBuiltInSymbol_Str_boolean(Token_tla2tex { r: Arr { r: spec.at(line, vm)? }.at(item, vm)? }.nn()?.string_(vm).keep(sf + 4, vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn()?.symbolType_(vm)
+                            if (((!inSub && ((symType == Symbol.SUBSCRIPTED) || Str.equals(tok.nn()?.string_(vm).keep(sf + 4, vm).nn()?, Object { r: S__185e.r }, vm, mut th)?)) && ((item + 1) < Arr { r: spec.at(line, vm)? }.len(vm)?)) && Token_tla2tex { r: Arr { r: spec.at(line, vm)? }.at(item + 1, vm)? }.nn()?.subscript_(vm)) {
+                                // This starts a sub or superscript.                    *
+                                inSub = true
+                                if symType == Symbol.SUBSCRIPTED {
+                                    // It's a subscript.                                 *
+                                    outLine = cat4(outLine, S__c6ef, BuiltInSymbols.GetBuiltInSymbol_Str_boolean(tok.nn()?.string_(vm).keep(sf + 5, vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn()?.TeXString_(vm).keep(sf + 6, vm), S__20d6, vm, mut th)?.keep(sf + 1, vm)
+                                } else {
+                                    // It's a superscript.                               *
+                                    outLine = cat2(outLine, S__c018, vm, mut th)?.keep(sf + 1, vm)
+                                }
+                            } else {
+                                // END then OF if (   (! inSub) ... )
+                                outLine = cat3(outLine, S__c6ef, BuiltInSymbols.GetBuiltInSymbol_Str_boolean(tok.nn()?.string_(vm).keep(sf + 5, vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn()?.TeXString_(vm).keep(sf + 6, vm), vm, mut th)?.keep(sf + 1, vm)
+                            }
+                            // END else OF if (   (! inSub) ... )
+                        }
+                        Token_tla2tex.NUMBER => {
+                            // A number can begin with a '\'.  Won't bother optimizing     *
+                            // for this special case of TeXify'ing.                        *
+                            outLine = cat3(outLine, S__c6ef, Misc.TeXify(tok.nn()?.string_(vm).keep(sf + 4, vm), vm, mut th)?.keep(sf + 5, vm), vm, mut th)?.keep(sf + 1, vm)
+                        }
+                        Token_tla2tex.IDENT => {
+                            outLine = cat3(outLine, S__c6ef, Misc.TeXifyIdent(tok.nn()?.string_(vm).keep(sf + 4, vm), vm, mut th)?.keep(sf + 5, vm), vm, mut th)?.keep(sf + 1, vm)
+                        }
+                        Token_tla2tex.PCAL_LABEL => {
+                            outLine = cat3(outLine, S__c6ef, Misc.TeXifyPcalLabel(tok.nn()?.string_(vm).keep(sf + 4, vm), vm, mut th)?.keep(sf + 5, vm), vm, mut th)?.keep(sf + 1, vm)
+                        }
+                        Token_tla2tex.STRING => {
+                            outLine = cat5(outLine, Parameters.LaTeXStringCommand, S__04a7, LaTeXOutput.FixString(tok.nn()?.string_(vm).keep(sf + 4, vm), vm, mut th)?.keep(sf + 5, vm), S__4116, vm, mut th)?.keep(sf + 1, vm)
+                        }
+                        Token_tla2tex.PF_STEP => {
+                            outLine = cat2(outLine, LaTeXOutput.PfStepString(tok.nn()?.string_(vm).keep(sf + 4, vm), vm, mut th)?.keep(sf + 5, vm), vm, mut th)?.keep(sf + 1, vm)
+                            if Token_PfStepToken.cast(tok.r, vm)?.nn()?.needsSpace_(vm) {
+                                outLine = cat2(outLine, S__68f6, vm, mut th)?.keep(sf + 1, vm)
+                            }
+                        }
+                        Token_tla2tex.COMMENT => {
+                            let ctok: CommentToken = CommentToken.cast(tok.r, vm)?.keep(sf + 4, vm)
+                            match ctok.nn()?.subtype_(vm) {
+                                CommentToken.ONE_LINE => {
+                                    // Write out the line so far, closing the open            *
+                                    // LaTeXStartLine or LaTeXContinueLine command, and set   *
+                                    // outLine to the beginning of a LaTeXContinueLine        *
+                                    // command.                                               *
+                                    // We're going to call FormatComments.WriteComment to   *
+                                    // write out the comment, so we have to close the       *
+                                    // current LaTeXStartLine or LaTeXContinueLine command  *
+                                    // and write it out, setting outLine to "".             *
+                                    Misc.BreakStringOut(writer, cat2(outLine, S__bfbb, vm, mut th)?.keep(sf + 5, vm), vm, mut th)?
+                                    let vec: Vector_java = Vector_java.new_int(2, vm, mut th)?.keep(sf + 5, vm)
+                                    { let t7: Vector_java = vec; let t8: Object = Object { r: tok.nn()?.string_(vm).r }.keep(sf + 6, vm); Vector_java.addElement(t7.nn()?, t8, vm, mut th)? }
+                                    if ((item == 0) && (Arr { r: spec.at(line, vm)? }.len(vm)? > 1)) {
+                                        // If this is a left-comment, then typeset it with    *
+                                        // width zero.  Otherwise, format it as a one-line    *
+                                        // comment.  We need to format it as a one-line       *
+                                        // comment even if it's the only token on the line    *
+                                        // so the following case will align properly:         *
+                                        //                                                    *
+                                        //    xxx (* yyy *)                                   *
+                                        //        (* yyy *)                                   *
+                                        FormatComments.WriteComment(writer, vec, FormatComments.ZERO_WIDTH, 0.0f32, tlaMode, FormatComments.on(vm, mut th)?, mut th)?
+                                    } else {
+                                        FormatComments.WriteComment(writer, vec, FormatComments.ONE_LINE, 0.0f32, tlaMode, FormatComments.on(vm, mut th)?, mut th)?
+                                    }
+                                    // There may be more to come on the line, so open a       *
+                                    // LaTeXContinueLine command.                             *
+                                    outLine = S_xx__d779.keep(sf + 1, vm)
+                                }
+                                CommentToken.BEGIN_MULTI => {
+                                    // The comment is going to be typeset so it goes to the   *
+                                    // right margin.  Set commentWidth to its width, in       *
+                                    // points.                                                *
+                                    let commentWidth: f32 = Parameters.LaTeXtextwidth_(Parameters.on(vm, mut th)?).to_f32() - LaTeXOutput.TotalIndent(spec, pos, vm, mut th)?
+                                    // Set mlineVector to the vector of non-NULL lines in   *
+                                    // the multi-line comment, and set lastLine to the      *
+                                    // last line of the comment, which may be the NULL      *
+                                    // line.  (A multi-line need not be ended by a NULL     *
+                                    // line.)                                               *
+                                    let mlineVector: Vector_java = Vector_java.new(vm, mut th)?.keep(sf + 5, vm)
+                                    let nextPos: Position = Token_tla2tex { r: ctok.r }.nn()?.belowAlign_(vm).keep(sf + 6, vm)
+                                    let more: bool = true
+                                    let ntok: Token_tla2tex = Token_tla2tex.null.keep(sf + 7, vm)
+                                    let lastLine: i32 = pos.nn()?.line_(vm)
+                                    while more && (nextPos.nn()?.line_(vm) != (-1)) {
+                                        ntok = Position.toToken(nextPos.nn()?, spec, vm, mut th)?.keep(sf + 7, vm)
+                                        // Change made 10 Nov 2001                           *
+                                        // I originally had                                  *
+                                        //                                                   *
+                                        //   Debug.Assert(ntok.type == Token.COMMENT,        *
+                                        //       "Non-comment part of multi-line comment."); *
+                                        //                                                   *
+                                        // here.  However, if the last line of a multi-line  *
+                                        // comment isn't a line of *'s, then it could be     *
+                                        // below-aligned with a non-comment.  So, I added    *
+                                        // the ntok.type==Token.COMMENT test to the          *
+                                        // following IF.                                     *
+                                        if (ntok.nn()?.type__(vm) == Token_tla2tex.COMMENT) && (CommentToken.cast(ntok.r, vm)?.nn()?.subtype_(vm) == CommentToken.MULTI) {
+                                            { let t9: Vector_java = mlineVector; let t10: Object = Object { r: ntok.nn()?.string_(vm).r }.keep(sf + 8, vm); Vector_java.addElement(t9.nn()?, t10, vm, mut th)? }
+                                            lastLine = nextPos.nn()?.line_(vm)
+                                            nextPos = ntok.nn()?.belowAlign_(vm).keep(sf + 6, vm)
+                                        } else {
+                                            more = false
+                                        }
+                                    }
+                                    if ((nextPos.nn()?.line_(vm) != (-1)) && (ntok.nn()?.type__(vm) == Token_tla2tex.COMMENT)) && (CommentToken.cast(ntok.r, vm)?.nn()?.subtype_(vm) == CommentToken.NULL) {
+                                        lastLine = nextPos.nn()?.line_(vm)
+                                    }
+                                    // Set parMulti true iff there is no token to the left  *
+                                    // of any line in the multi-line comment.               *
+                                    let parMulti: bool = true
+                                    let cPos: Position = pos.keep(sf + 8, vm)
+                                    while parMulti && (cPos.nn()?.line_(vm) < lastLine) {
+                                        parMulti = cPos.nn()?.item_(vm) == 0
+                                        cPos = Position.toToken(cPos.nn()?, spec, vm, mut th)?.nn()?.belowAlign_(vm).keep(sf + 8, vm)
+                                    }
+                                    parMulti = parMulti && (cPos.nn()?.item_(vm) == 0)
+                                    // Write out the comment.                               *
+                                    if parMulti {
+                                        // There's nothing to the left of this comment.     *
+                                        // Just delete the current LaTeXStartLine command   *
+                                        // and write out the comment as a PAR comment.      *
+                                        outLine = S__00000.keep(sf + 1, vm)
+                                        openLine = false
+                                        FormatComments.WriteComment(writer, mlineVector, FormatComments.PAR, LaTeXOutput.TotalIndent(spec, pos, vm, mut th)?, tlaMode, FormatComments.on(vm, mut th)?, mut th)?
+                                        line = lastLine
+                                    } else {
+                                        // There's something to the left of the comment.    *
+                                        // Write out the beginning of the line and then     *
+                                        // write the comment.                               *
+                                        Misc.BreakStringOut(writer, cat2(outLine, S__bfbb, vm, mut th)?.keep(sf + 9, vm), vm, mut th)?
+                                        outLine = S__00000.keep(sf + 1, vm)
+                                        openLine = false
+                                        FormatComments.WriteComment(writer, mlineVector, FormatComments.RIGHT_MULTI, commentWidth, tlaMode, FormatComments.on(vm, mut th)?, mut th)?
+                                    }
+                                }
+                                CommentToken.NULL | CommentToken.MULTI => {
+                                    // All subsequent lines of a multi-line comment were      *
+                                    // output with the BEGIN_MULTI line.  This is the last    *
+                                    // token on the line, so there's no need to open a        *
+                                    // LaTeXContinueLine command.                             *
+                                }
+                                CommentToken.PAR => {
+                                    // This is the only token on the line, so we can        *
+                                    // delete the LaTeXStartLine command.                   *
+                                    outLine = S__00000.keep(sf + 1, vm)
+                                    openLine = false
+                                    // Set lineVector to the vector of lines in the         *
+                                    // multi-line comment, and skip over all its lines.     *
+                                    Debug.Assert_boolean_Str(Str.equals(outLine.nn()?, Object { r: S__00000.r }, vm, mut th)?, S_Non_empty_outLine_at_beginning_of_PAR_c, vm, mut th)?
+                                    let lineVector: Vector_java = Vector_java.new(vm, mut th)?.keep(sf + 5, vm)
+                                    // Add tok.column + 2 spaces to beginning of first      *
+                                    // line.                                                *
+                                    let spaces: Str = S__dde6.keep(sf + 6, vm)
+                                    let j: i32 = 0
+                                    while j < tok.nn()?.column_(vm) {
+                                        spaces = cat2(spaces, S__c6ef, vm, mut th)?.keep(sf + 6, vm)
+                                        j = j + 1
+                                    }
+                                    { let t11: Vector_java = lineVector; let t12: Object = Object { r: cat2(spaces, tok.nn()?.string_(vm).keep(sf + 7, vm), vm, mut th)?.r }.keep(sf + 8, vm); Vector_java.addElement(t11.nn()?, t12, vm, mut th)? }
+                                    while (((line + 1) < spec.len(vm)?) && ((Arr { r: spec.at(line + 1, vm)? }.len(vm)? == 0) || ((Token_tla2tex { r: Arr { r: spec.at(line + 1, vm)? }.at(0, vm)? }.nn()?.type__(vm) == Token_tla2tex.COMMENT) && (CommentToken.cast(Token_tla2tex { r: Arr { r: spec.at(line + 1, vm)? }.at(0, vm)? }.r, vm)?.nn()?.subtype_(vm) == CommentToken.PAR)))) {
+                                        if (Arr { r: spec.at(line + 1, vm)? }.len(vm)? == 0) {
+                                            let _ = Vector_java.add_Object(lineVector.nn()?, Object { r: S__00000.r }, vm, mut th)?
+                                        } else {
+                                            let _ = { let t13: Vector_java = lineVector; let t14: Object = Object { r: Token_tla2tex { r: Arr { r: spec.at(line + 1, vm)? }.at(0, vm)? }.nn()?.string_(vm).r }.keep(sf + 7, vm); Vector_java.add_Object(t13.nn()?, t14, vm, mut th)? }
+                                        }
+                                        line = line + 1
+                                    }
+                                    // Write out lineVector.                                *
+                                    FormatComments.WriteComment(writer, lineVector, FormatComments.PAR, -2.0f32, tlaMode, FormatComments.on(vm, mut th)?, mut th)?
+                                }
+                                _ => {
+                                    Debug.ReportBug(cat5(S_Bad_comment_token_subtype_at_position, Str.valueOf_int(line, Str.on(vm, mut th)?, mut th)?.keep(sf + 6, vm), S__c683, Str.valueOf_int(item, Str.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), S_in_LaTeXOutput_WriteAlignmentFile, vm, mut th)?.keep(sf + 7, vm), vm, mut th)?
+                                }
+                            }
+                            // END switch (ctok.subtype)
+                        }
+                        Token_tla2tex.DASHES => {
+                            if inBeginModule {
+                                // Ending a "--- MODULE foo ---".                         *
+                                outLine = cat4(outLine, S__4116, Parameters.LaTeXRightDash, S__04a7, vm, mut th)?.keep(sf + 1, vm)
+                                inBeginModule = false
+                            } else if (((item + 1) < Arr { r: spec.at(line, vm)? }.len(vm)?) && Str.equals(Token_tla2tex { r: Arr { r: spec.at(line, vm)? }.at(item + 1, vm)? }.nn()?.string_(vm).keep(sf + 4, vm).nn()?, Object { r: S_MODULE__fd19.r }, vm, mut th)?) {
+                                // END THEN if (inBeginModule)
+                                // Starting a "--- MODULE foo ---".                    *
+                                outLine = cat4(outLine, S__4116, Parameters.LaTeXLeftDash, S__04a7, vm, mut th)?.keep(sf + 1, vm)
+                                inBeginModule = true
+                            } else {
+                                // END THEN of if ( (item + 1 < ... ))
+                                // This is a mid-module dash.                          *
+                                outLine = cat4(outLine, S__4116, Parameters.LaTeXDash, S__04a7, vm, mut th)?.keep(sf + 1, vm)
+                            }
+                            // END ELSE of if ( (item + 1 < ... ))
+                            // END ELSE if (inBeginModule)
+                        }
+                        Token_tla2tex.END_MODULE => {
+                            outLine = cat4(outLine, S__4116, Parameters.LaTeXEndModule, S__04a7, vm, mut th)?.keep(sf + 1, vm)
+                        }
+                        Token_tla2tex.EPILOG => {
+                            // The epilog is written as an unshaded PAR comment.         *
+                            // If there has been other output for this line, we must     *
+                            // close the LaTeXStartLine or LaTeXContinueLine command     *
+                            // and write out the line.  Otherwise, we just delete the    *
+                            // LaTeXStartLine command.                                   *
+                            if item != 0 {
+                                Misc.BreakStringOut(writer, cat2(outLine, S__bfbb, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?
+                                line = line + 1
+                                // We throw away an EPILOG token to the right of the    *
+                                // "======" that ends the module.  It doesn't seem to   *
+                                // be worth the effort of figuring out what to do with  *
+                                // it, and it's highly unlikely that someone            *
+                                // intentionally typed something on the same line as    *
+                                // the "=====".  The extra token probably consists      *
+                                // only of spaces.                                      *
+                            }
+                            outLine = Str.null.keep(sf + 1, vm)
+                            openLine = false
+                            if Parameters.PrintEpilog_(Parameters.on(vm, mut th)?) {
+                                OutputFileWriter.putLine(writer.nn()?, S_setboolean_shading_false, vm, mut th)?
+                                // Turn off shading for the epilog.                    *
+                                // Print the epilog like a PAR comment.                  *
+                                let lineVector: Vector_java = Vector_java.new(vm, mut th)?.keep(sf + 4, vm)
+                                while line < spec.len(vm)? {
+                                    if (Arr { r: spec.at(line, vm)? }.len(vm)? == 0) {
+                                        Vector_java.addElement(lineVector.nn()?, Object { r: S__00000.r }, vm, mut th)?
+                                    } else {
+                                        { let t15: Vector_java = lineVector; let t16: Object = Object { r: Token_tla2tex { r: Arr { r: spec.at(line, vm)? }.at(0, vm)? }.nn()?.string_(vm).r }.keep(sf + 5, vm); Vector_java.addElement(t15.nn()?, t16, vm, mut th)? }
+                                    }
+                                    line = line + 1
+                                }
+                                FormatComments.WriteComment(writer, lineVector, FormatComments.PAR, 0.0f32, tlaMode, FormatComments.on(vm, mut th)?, mut th)?
+                            }
+                            done = true
+                        }
+                        _ => {
+                            Debug.ReportBug(cat5(S_Bad_token_type_at_position, Str.valueOf_int(line, Str.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), S__c683, Str.valueOf_int(item, Str.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), S_in_LaTeXOutput_WriteLaTeXFile, vm, mut th)?.keep(sf + 6, vm), vm, mut th)?
+                        }
+                    }
+                    // END switch (tok.type)
+                    item = item + 1
+                }
+                // END while ((! done) && (item < spec[line].length))
+            }
+            // END if (! issueVSpace)
+            if inSub {
+                // If inside a sub/superscript, have to close the "^{" or "_{".   *
+                Debug.Assert_boolean_Str(outLine.r != 0, S_Unclosed_sub_superscript_command_at_en, vm, mut th)?
+                outLine = cat2(outLine, S__4116, vm, mut th)?.keep(sf + 1, vm)
+                inSub = false
+            }
+            if openLine {
+                // openLine has been set to false if the line has already been     *
+                // written out.                                                    *
+                Misc.BreakStringOut(writer, cat2(outLine, S__bfbb, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+            }
+            // Write "\end{ppar}%" if this is a PlusCal Line.
+            //       if (pcalLine) {
+            //           writer.putLine("\\end{ppar}%") ;
+            //       }
+            outLine = S__00000.keep(sf + 1, vm)
+            item = 0
+            line = line + 1
+        }
+        // END else OF if (spec[line].length == 0)
+    }
+    // END while (line < spec.length)
+    th.sp = sf; return ()
+}
+
+// Writes the body of the file (everything between the \begin{document}   *
+// and \end{document} for the WriteLaTeXFile method.  Also used to write  *
+// the body of a tlatex environment for the WriteTLATeXEnvironment        *
+// method.  It is called with the tlaMode flag true by WriteLaTeXFile     *
+// and with it false by WriteTLATeXEnvironment.                           *
+pub fn LaTeXOutput.prependMetaDirToFileName(fileName: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let outputFileName: Str = fileName.keep(sf, vm)
+    if (!Str.equals(Parameters.MetaDir_(Parameters.on(vm, mut th)?).keep(sf + 1, vm).nn()?, Object { r: S__00000.r }, vm, mut th)?) {
+        outputFileName = cat3(Parameters.MetaDir_(Parameters.on(vm, mut th)?).keep(sf + 2, vm), File.separator, outputFileName, vm, mut th)?.keep(sf, vm)
+    }
+    PrintStream.println_Str_v(ToolIO.out_(ToolIO.on(vm, mut th)?).keep(sf + 2, vm), cat2(S_looking_for_file, outputFileName, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
+    return leave(outputFileName, sf, mut th)
+}

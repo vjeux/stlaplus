@@ -1,0 +1,210 @@
+namespace stla
+
+// Translated from tlc2/util/ObjLongTable.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Mon 30 Apr 2007 at 13:26:34 PST by lamport
+//      modified on Sun Aug 26 20:11:53 PDT 2001 by yuanyu
+// class tlc2.util.ObjLongTable
+@derive(Copy, Eq) pub struct ObjLongTable { pub r: u32 }
+pub const ObjLongTable.null: ObjLongTable = ObjLongTable { r: 0 }
+@inline(always) pub fn ObjLongTable.nn(this: ObjLongTable) -> ObjLongTable fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ObjLongTable.keep(this: ObjLongTable, at: u32, vm: VM) -> ObjLongTable { vm.st(at, this.r); this }
+@inline(always) pub fn ObjLongTable.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ObjLongTable }
+@inline(always) pub fn ObjLongTable.cast(o: u32, vm: VM) -> ObjLongTable fails { Ex } { if o != 0 && !ObjLongTable.is(o, vm) { fail badCast(o, C_ObjLongTable, vm) }; ObjLongTable { r: o } }
+@inline(always) pub fn ObjLongTable.count_(this: ObjLongTable, vm: VM) -> i32 { vm.getI(this.r, 1) }
+@inline(always) pub fn ObjLongTable.count_set(this: ObjLongTable, v: i32, vm: VM) { vm.putI(this.r, 1, v) }
+@inline(always) pub fn ObjLongTable.length_(this: ObjLongTable, vm: VM) -> i32 { vm.getI(this.r, 2) }
+@inline(always) pub fn ObjLongTable.length_set(this: ObjLongTable, v: i32, vm: VM) { vm.putI(this.r, 2, v) }
+@inline(always) pub fn ObjLongTable.thresh_(this: ObjLongTable, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn ObjLongTable.thresh_set(this: ObjLongTable, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+@inline(always) pub fn ObjLongTable.keys_(this: ObjLongTable, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn ObjLongTable.keys_set(this: ObjLongTable, v: Arr, vm: VM) { vm.putL(this.r, 4, v.r) }
+@inline(always) pub fn ObjLongTable.elems_(this: ObjLongTable, vm: VM) -> LongArr { LongArr { r: vm.getL(this.r, 5) } }
+@inline(always) pub fn ObjLongTable.elems_set(this: ObjLongTable, v: LongArr, vm: VM) { vm.putL(this.r, 5, v.r) }
+
+// @ public model \datagroup content;
+// @ spec_public
+// @ in content;
+// @ spec_public
+// @ in content;
+// @ spec_public
+// @ in content;
+// @ spec_public
+// @ in content; maps keys[*] \into content;
+// @ spec_public
+// @ in content; maps elems[*] \into content;
+@overflow(wrap)
+pub fn ObjLongTable.init(this: ObjLongTable, size: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.keys_set(Arr.new(size, C_Object, vm, mut th)?, vm)
+    this.elems_set(LongArr.new(size, vm, mut th)?, vm)
+    this.count_set(0, vm)
+    this.length_set(size, vm)
+    this.thresh_set(this.length_(vm) / 2, vm)
+    return ()
+}
+pub fn ObjLongTable.new(a0: i32, vm: VM, mut th: Th) -> ObjLongTable needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = ObjLongTable { r: alloc(C_ObjLongTable, 6, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// @ requires 0 <= length && keys.length == elems.length;
+@overflow(wrap)
+pub fn ObjLongTable.grow(this: ObjLongTable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let oldKeys: Arr = this.keys_(vm).keep(sf, vm)
+    let oldElems: LongArr = this.elems_(vm).keep(sf + 1, vm)
+    this.count_set(0, vm)
+    this.length_set(Math.min_long_long((2i64 * this.length_(vm).to_i64()) + 1i64, Integer.MAX_VALUE.to_i64()).to_i32(), vm)
+    this.thresh_set(this.length_(vm) / 2, vm)
+    this.keys_set(Arr.new(this.length_(vm), C_Object, vm, mut th)?, vm)
+    this.elems_set(LongArr.new(this.length_(vm), vm, mut th)?, vm)
+    // @ maintaining 0 <= i;
+    // @ loop_writes i, content;
+    {
+        let i: i32 = 0
+        while i < oldKeys.len(vm)? {
+            let key: Object = Object { r: oldKeys.at(i, vm)? }
+            if key.r != 0 {
+                let _ = ObjLongTable.put(this, key.keep(sf + 2, vm), oldElems.at(i, vm)?, vm, mut th)?
+            }
+            i = i + 1
+        }
+    }
+    th.sp = sf; return ()
+}
+
+pub fn ObjLongTable.size(this: ObjLongTable, vm: VM) -> i32 {
+    return this.count_(vm)
+}
+
+// @ assignable content;
+@overflow(wrap)
+pub fn ObjLongTable.put(this: ObjLongTable, k: Object, elem: i64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if this.count_(vm) >= this.thresh_(vm) {
+        ObjLongTable.grow(this, vm, mut th)?
+    }
+    let loc: i32 = irem(Object.hashCode_v(k, vm, mut th)? & 2147483647, this.length_(vm))?
+    loop {
+        let key: Object = Object { r: this.keys_(vm).at(loc, vm)? }
+        if key.r == 0 {
+            this.keys_(vm).set(loc, k.r, vm)?
+            this.elems_(vm).set(loc, elem, vm)?
+            this.count_set(this.count_(vm) + 1, vm)
+            return leave(loc, sf, mut th)
+        } else if Object.equals_v(key.keep(sf, vm), k, vm, mut th)? {
+            this.elems_(vm).set(loc, elem, vm)?
+            return leave(loc, sf, mut th)
+        }
+        loc = irem(loc + 1, this.length_(vm))?
+    }
+    return 0
+}
+
+@overflow(wrap)
+pub fn ObjLongTable.add(this: ObjLongTable, k: Object, elem: i64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if this.count_(vm) >= this.thresh_(vm) {
+        ObjLongTable.grow(this, vm, mut th)?
+    }
+    let loc: i32 = irem(Object.hashCode_v(k, vm, mut th)? & 2147483647, this.length_(vm))?
+    loop {
+        let key: Object = Object { r: this.keys_(vm).at(loc, vm)? }
+        if key.r == 0 {
+            this.keys_(vm).set(loc, k.r, vm)?
+            this.elems_(vm).set(loc, elem, vm)?
+            this.count_set(this.count_(vm) + 1, vm)
+            return leave(loc, sf, mut th)
+        } else if Object.equals_v(key.keep(sf, vm), k, vm, mut th)? {
+            let t1: LongArr = this.elems_(vm); t1.set(loc, t1.at(loc, vm)? + elem, vm)?
+            return leave(loc, sf, mut th)
+        }
+        loc = irem(loc + 1, this.length_(vm))?
+    }
+    return 0
+}
+
+@overflow(wrap)
+pub fn ObjLongTable.get(this: ObjLongTable, k: Object, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let loc: i32 = irem(Object.hashCode_v(k, vm, mut th)? & 2147483647, this.length_(vm))?
+    loop {
+        let key: Object = Object { r: this.keys_(vm).at(loc, vm)? }
+        if key.r == 0 {
+            return leave(0i64, sf, mut th)
+        }
+        if Object.equals_v(key.keep(sf, vm), k, vm, mut th)? {
+            return leave(this.elems_(vm).at(loc, vm)?, sf, mut th)
+        }
+        loc = irem(loc + 1, this.length_(vm))?
+    }
+    return 0
+}
+
+/// Merges the keys and longs of into this instance. If this instance already
+/// contains an entry with a given key, the long values will be accumulated.
+pub fn ObjLongTable.mergeInto(this: ObjLongTable, other: ObjLongTable, vm: VM, mut th: Th) -> ObjLongTable needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let key: Object = Object.null
+    let keys2: ObjLongTable_Enumerator = ObjLongTable.keys(other.nn()?, vm, mut th)?.keep(sf + 1, vm)
+    while (({ key = ObjLongTable_Enumerator.nextElement(keys2.nn()?, vm)?.keep(sf, vm); key }).r != 0) {
+        let _ = ObjLongTable.add(this, key, ObjLongTable.get(other.nn()?, key, vm, mut th)?, vm, mut th)?
+    }
+    return leave(this, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn ObjLongTable.toArray(this: ObjLongTable, a: Arr, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let a: Arr = a.keep(sf, vm)
+    a = Arr.cast(Array.newInstance(Class.getComponentType(Object.getClass(Object { r: a.r }.nn()?, vm, mut th)?.keep(sf + 1, vm).nn()?, vm, mut th)?.keep(sf + 2, vm), this.count_(vm), vm, mut th)?.r, C_Object, vm)?.keep(sf, vm)
+    let keys2: ObjLongTable_Enumerator = ObjLongTable.keys(this, vm, mut th)?
+    let e: Object = Object.null
+    let i: i32 = 0
+    while (({ e = ObjLongTable_Enumerator.nextElement(keys2.nn()?, vm)?; e }).r != 0) {
+        a.set({ let t1: i32 = i; i = t1 + 1; t1 }, e.r, vm)?
+    }
+    return leave(a, sf, mut th)
+}
+
+pub fn ObjLongTable.keys(this: ObjLongTable, vm: VM, mut th: Th) -> ObjLongTable_Enumerator needs { Os } fails { Ex } {
+    return ObjLongTable_Enumerator.new(this, vm, mut th)?
+}
+
+// class tlc2.util.ObjLongTable$Enumerator
+@derive(Copy, Eq) pub struct ObjLongTable_Enumerator { pub r: u32 }
+pub const ObjLongTable_Enumerator.null: ObjLongTable_Enumerator = ObjLongTable_Enumerator { r: 0 }
+@inline(always) pub fn ObjLongTable_Enumerator.nn(this: ObjLongTable_Enumerator) -> ObjLongTable_Enumerator fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ObjLongTable_Enumerator.keep(this: ObjLongTable_Enumerator, at: u32, vm: VM) -> ObjLongTable_Enumerator { vm.st(at, this.r); this }
+@inline(always) pub fn ObjLongTable_Enumerator.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ObjLongTable_Enumerator }
+@inline(always) pub fn ObjLongTable_Enumerator.cast(o: u32, vm: VM) -> ObjLongTable_Enumerator fails { Ex } { if o != 0 && !ObjLongTable_Enumerator.is(o, vm) { fail badCast(o, C_ObjLongTable_Enumerator, vm) }; ObjLongTable_Enumerator { r: o } }
+@inline(always) pub fn ObjLongTable_Enumerator.this_0_(this: ObjLongTable_Enumerator, vm: VM) -> ObjLongTable { ObjLongTable { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn ObjLongTable_Enumerator.this_0_set(this: ObjLongTable_Enumerator, v: ObjLongTable, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn ObjLongTable_Enumerator.index_(this: ObjLongTable_Enumerator, vm: VM) -> i32 { vm.getI(this.r, 2) }
+@inline(always) pub fn ObjLongTable_Enumerator.index_set(this: ObjLongTable_Enumerator, v: i32, vm: VM) { vm.putI(this.r, 2, v) }
+
+pub fn ObjLongTable_Enumerator.init(this: ObjLongTable_Enumerator, this_0: ObjLongTable, vm: VM) {
+    this.this_0_set(this_0, vm)
+    this.index_set(0, vm)
+    return ()
+}
+pub fn ObjLongTable_Enumerator.new(a0: ObjLongTable, vm: VM, mut th: Th) -> ObjLongTable_Enumerator needs { Os } fails { Ex } {
+    let this = ObjLongTable_Enumerator { r: alloc(C_ObjLongTable_Enumerator, 3, vm, mut th)? }
+    this.init(a0, vm)
+    return this
+}
+
+@overflow(wrap)
+pub fn ObjLongTable_Enumerator.nextElement(this: ObjLongTable_Enumerator, vm: VM) -> Object fails { Ex } {
+    while this.index_(vm) < this.this_0_(vm).keys_(vm).len(vm)? {
+        if (Object { r: this.this_0_(vm).keys_(vm).at(this.index_(vm), vm)? }.r != 0) {
+            return Object { r: this.this_0_(vm).keys_(vm).at({ let t1: i32 = this.index_(vm); this.index_set(t1 + 1, vm); t1 }, vm)? }
+        }
+        this.index_set(this.index_(vm) + 1, vm)
+    }
+    return Object.null
+}

@@ -1,0 +1,185 @@
+namespace stla
+
+// Translated from tlc2/tool/liveness/BEGraph.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Mon 30 Apr 2007 at 13:33:31 PST by lamport
+//      modified on Wed Dec  5 22:41:28 PST 2001 by yuanyu
+// class tlc2.tool.liveness.BEGraph
+@derive(Copy, Eq) pub struct BEGraph { pub r: u32 }
+pub const BEGraph.null: BEGraph = BEGraph { r: 0 }
+@inline(always) pub fn BEGraph.nn(this: BEGraph) -> BEGraph fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn BEGraph.keep(this: BEGraph, at: u32, vm: VM) -> BEGraph { vm.st(at, this.r); this }
+@inline(always) pub fn BEGraph.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_BEGraph }
+@inline(always) pub fn BEGraph.cast(o: u32, vm: VM) -> BEGraph fails { Ex } { if o != 0 && !BEGraph.is(o, vm) { fail badCast(o, C_BEGraph, vm) }; BEGraph { r: o } }
+@inline(always) pub fn BEGraph.initNodes_(this: BEGraph, vm: VM) -> Vect { Vect { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn BEGraph.initNodes_set(this: BEGraph, v: Vect, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn BEGraph.metadir_(this: BEGraph, vm: VM) -> Str { Str { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn BEGraph.metadir_set(this: BEGraph, v: Str, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn BEGraph.allNodes_(this: BEGraph, vm: VM) -> NodeTable { NodeTable { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn BEGraph.allNodes_set(this: BEGraph, v: NodeTable, vm: VM) { vm.putL(this.r, 3, v.r) }
+
+// BEGraph represents the behaviour graph.
+pub fn BEGraph.init(this: BEGraph, metadir: Str, isBT: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.initNodes_set(Vect.new(vm, mut th)?, vm)
+    this.metadir_set(metadir, vm)
+    this.allNodes_set(NodeTable.new(127, isBT, vm, mut th)?, vm)
+    return ()
+}
+pub fn BEGraph.new(a0: Str, a1: bool, vm: VM, mut th: Th) -> BEGraph needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = BEGraph { r: alloc(C_BEGraph, 4, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+/// This method resets the number field of all nodes in this behavior graph
+/// to 0. Assume that all the nodes have non-zero number fields.
+@overflow(wrap)
+pub fn BEGraph.resetNumberField(this: BEGraph, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let stack: MemObjectStack = MemObjectStack.new(this.metadir_(vm), S_resetstack, vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while i < Vect.size(this.initNodes_(vm).nn()?, vm) {
+            let node: BEGraphNode = BEGraphNode.cast(Vect.elementAt(this.initNodes_(vm).nn()?, i, vm)?.r, vm)?
+            if BEGraphNode.resetNumberField(node.nn()?, vm) != 0i64 {
+                { let t1: ObjectStack = ObjectStack { r: stack.r }; let t2: Object = Vect.elementAt(this.initNodes_(vm).nn()?, i, vm)?.keep(sf + 1, vm); ObjectStack.push(t1.nn()?, t2, vm, mut th)? }
+            }
+            i = i + 1
+        }
+    }
+    while (ObjectStack.size(ObjectStack { r: stack.r }.nn()?, vm) != 0) {
+        let node: BEGraphNode = BEGraphNode.cast(ObjectStack.pop(ObjectStack { r: stack.r }.nn()?, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+        {
+            let i: i32 = 0
+            while i < BEGraphNode.nextSize(node.nn()?, vm)? {
+                let node1: BEGraphNode = BEGraphNode.nextAt(node.nn()?, i, vm)?
+                if BEGraphNode.resetNumberField(node1.nn()?, vm) != 0i64 {
+                    ObjectStack.push(ObjectStack { r: stack.r }.nn()?, Object { r: node1.r }.keep(sf + 2, vm), vm, mut th)?
+                }
+                i = i + 1
+            }
+        }
+    }
+    th.sp = sf; return ()
+}
+
+// Returns the ith initial node.
+pub fn BEGraph.getInitNode(this: BEGraph, i: i32, vm: VM) -> BEGraphNode fails { Ex } {
+    return BEGraphNode.cast(Vect.elementAt(this.initNodes_(vm).nn()?, i, vm)?.r, vm)?
+}
+
+pub fn BEGraph.addInitNode(this: BEGraph, node: BEGraphNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    Vect.addElement(this.initNodes_(vm).nn()?, Object { r: node.r }, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// Returns the number of initial nodes.
+pub fn BEGraph.initSize(this: BEGraph, vm: VM) -> i32 fails { Ex } {
+    return Vect.size(this.initNodes_(vm).nn()?, vm)
+}
+
+// Returns the shortest path from start to end (inclusive).
+@overflow(wrap)
+pub fn BEGraph.getPath(start: BEGraphNode, end: BEGraphNode, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    if (BEGraphNode.equals_v(start, Object { r: end.r }, vm, mut th)?) {
+        BEGraphNode.setParent(start.nn()?, BEGraphNode.null, vm, mut th)?
+    } else {
+        let unseen: bool = BEGraphNode.getVisited(start.nn()?, vm)
+        let queue: MemObjectQueue = MemObjectQueue.new(Str.null, vm, mut th)?.keep(sf, vm)
+        // bomb if
+        // checkpoint
+        BEGraphNode.flipVisited(start.nn()?, vm)
+        { let t1: MemObjectQueue = queue; let t2: Object = Object { r: BEGraph_NodeAndParent.new(start, BEGraphNode.null, vm, mut th)?.r }.keep(sf + 1, vm); MemObjectQueue.enqueue(t1.nn()?, t2, vm, mut th)? }
+        let found: bool = false
+        while !found {
+            let np: BEGraph_NodeAndParent = BEGraph_NodeAndParent.cast(MemObjectQueue.dequeue(queue.nn()?, vm)?.r, vm)?.keep(sf + 1, vm)
+            if np.r == 0 {
+                fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int(EC.TLC_LIVE_BEGRAPH_FAILED_TO_CONSTRUCT, vm, mut th)? }).r)
+            }
+            let curNode: BEGraphNode = np.nn()?.node_(vm).keep(sf + 2, vm)
+            {
+                let i: i32 = 0
+                while i < BEGraphNode.nextSize(curNode.nn()?, vm)? {
+                    let nextNode: BEGraphNode = BEGraphNode.nextAt(curNode.nn()?, i, vm)?.keep(sf + 3, vm)
+                    if BEGraphNode.getVisited(nextNode.nn()?, vm) == unseen {
+                        if (BEGraphNode.equals_v(nextNode, Object { r: end.r }, vm, mut th)?) {
+                            BEGraphNode.setParent(end.nn()?, curNode, vm, mut th)?
+                            found = true
+                            break
+                        }
+                        BEGraphNode.flipVisited(nextNode.nn()?, vm)
+                        { let t3: MemObjectQueue = queue; let t4: Object = Object { r: BEGraph_NodeAndParent.new(nextNode, curNode, vm, mut th)?.r }.keep(sf + 4, vm); MemObjectQueue.enqueue(t3.nn()?, t4, vm, mut th)? }
+                    }
+                    i = i + 1
+                }
+            }
+            { let t5: BEGraphNode = curNode; let t6: BEGraphNode = np.nn()?.parent_(vm); BEGraphNode.setParent(t5.nn()?, t6, vm, mut th)? }
+        }
+    }
+    // Get the path following parent pointers:
+    let path: Vect = Vect.new(vm, mut th)?.keep(sf, vm)
+    let curNode: BEGraphNode = end.keep(sf + 1, vm)
+    while curNode.r != 0 {
+        Vect.addElement(path.nn()?, Object { r: curNode.r }, vm, mut th)?
+        curNode = BEGraphNode.getParent(curNode.nn()?, vm)?.keep(sf + 1, vm)
+    }
+    let sz: i32 = Vect.size(path.nn()?, vm)
+    let bpath: Arr = Arr.new(sz, C_BEGraphNode, vm, mut th)?
+    {
+        let i: i32 = 0
+        while i < sz {
+            bpath.set(i, BEGraphNode.cast(Vect.elementAt(path.nn()?, (sz - i) - 1, vm)?.r, vm)?.r, vm)?
+            i = i + 1
+        }
+    }
+    return leave(bpath, sf, mut th)
+}
+
+/// This method assumes that the visited field of all the nodes is set to the
+/// same value.
+@overflow(wrap)
+pub fn BEGraph.toString(this: BEGraph, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let buf_: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    let sz: i32 = Vect.size(this.initNodes_(vm).nn()?, vm)
+    if sz != 0 {
+        let seen: bool = BEGraphNode.getVisited(BEGraph.getInitNode(this, 0, vm)?.nn()?, vm)
+        {
+            let i: i32 = 0
+            while i < Vect.size(this.initNodes_(vm).nn()?, vm) {
+                let node: BEGraphNode = BEGraph.getInitNode(this, i, vm)?
+                BEGraphNode.toString_StringBuffer_boolean_v(node.keep(sf + 1, vm), buf_, seen, vm, mut th)?
+                i = i + 1
+            }
+        }
+    }
+    return leave(StringBuffer.toString(buf_.nn()?, vm, mut th)?, sf, mut th)
+}
+
+// class tlc2.tool.liveness.BEGraph$NodeAndParent
+@derive(Copy, Eq) pub struct BEGraph_NodeAndParent { pub r: u32 }
+pub const BEGraph_NodeAndParent.null: BEGraph_NodeAndParent = BEGraph_NodeAndParent { r: 0 }
+@inline(always) pub fn BEGraph_NodeAndParent.nn(this: BEGraph_NodeAndParent) -> BEGraph_NodeAndParent fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn BEGraph_NodeAndParent.keep(this: BEGraph_NodeAndParent, at: u32, vm: VM) -> BEGraph_NodeAndParent { vm.st(at, this.r); this }
+@inline(always) pub fn BEGraph_NodeAndParent.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_BEGraph_NodeAndParent }
+@inline(always) pub fn BEGraph_NodeAndParent.cast(o: u32, vm: VM) -> BEGraph_NodeAndParent fails { Ex } { if o != 0 && !BEGraph_NodeAndParent.is(o, vm) { fail badCast(o, C_BEGraph_NodeAndParent, vm) }; BEGraph_NodeAndParent { r: o } }
+@inline(always) pub fn BEGraph_NodeAndParent.node_(this: BEGraph_NodeAndParent, vm: VM) -> BEGraphNode { BEGraphNode { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn BEGraph_NodeAndParent.node_set(this: BEGraph_NodeAndParent, v: BEGraphNode, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn BEGraph_NodeAndParent.parent_(this: BEGraph_NodeAndParent, vm: VM) -> BEGraphNode { BEGraphNode { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn BEGraph_NodeAndParent.parent_set(this: BEGraph_NodeAndParent, v: BEGraphNode, vm: VM) { vm.putL(this.r, 2, v.r) }
+
+pub fn BEGraph_NodeAndParent.init(this: BEGraph_NodeAndParent, node: BEGraphNode, parent: BEGraphNode, vm: VM) {
+    this.node_set(node, vm)
+    this.parent_set(parent, vm)
+    return ()
+}
+pub fn BEGraph_NodeAndParent.new(a0: BEGraphNode, a1: BEGraphNode, vm: VM, mut th: Th) -> BEGraph_NodeAndParent needs { Os } fails { Ex } {
+    let this = BEGraph_NodeAndParent { r: alloc(C_BEGraph_NodeAndParent, 3, vm, mut th)? }
+    this.init(a0, a1, vm)
+    return this
+}

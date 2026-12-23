@@ -1,0 +1,557 @@
+namespace stla
+
+// Translated from tlc2/tool/queue/DiskStateQueue2TLA.java
+
+// Copyright (c) 2026 NVIDIA Corp. All rights reserved.
+//
+// The MIT License (MIT)
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+// of the Software, and to permit persons to whom the Software is furnished to do
+// so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+// FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+// COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+// AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+// WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+// Contributors:
+//   Markus Alexander Kuppe - initial API and implementation
+// Records execution traces of {@link DiskStateQueue} as JFR events for replay
+// against a TLA+ specification.
+// <p>
+// A {@link DiskStateQueue} is five kinds of process - the TLC workers, the pool
+// writer, the pool reader, the cleaner, and whoever stops them all to take a
+// checkpoint - meeting over four monitors at the points named by {@link Action}.
+// The order in which they meet, not anything the queue computes, is what decides
+// whether an execution is one the specification allows; GH issue 1403 is an
+// execution in which they met in an order nobody had considered.
+// <p>
+// An event therefore says which action a thread completed and nothing else: not
+// how full the buffers were, not which pool file, not which thread was woken.
+// Some of that a thread cannot honestly report - a Java monitor does not expose
+// its wait set, and the writer's fields are not the worker's to read - and the
+// rest the specification already computes. Because every process sits at a
+// control point that its last action determines, a sequence of (thread, action)
+// pairs pins the state down and TLC's non-determinism supplies the remainder -
+// among it the order of the few pairs that share a timestamp, which is an order
+// nothing in the execution fixed either.
+// <p>
+// The events are {@link Enabled}{@code (false)}: {@link Action#Enq} and
+// {@link Action#Deq} occur once per state and would swamp a recording taken for
+// any other purpose. Ask for them explicitly, and do not omit {@code maxsize=0},
+// because JFR may otherwise discard earlier events needed for replay.
+//
+// <pre>
+// java -XX:StartFlightRecording=dumponexit=true,maxsize=0,filename=queue.jfr,+tlc2.DiskStateQueue#enabled=true ...
+// </pre>
+//
+// A harness turns them on with {@code recording.enable(}{@link #EVENT_NAME}{@code )}.
+//
+// @see <a href="https://arxiv.org/abs/2404.16075">Validating Traces of
+//      Distributed Programs Against TLA+ Specifications</a>
+// @see <a href="https://github.com/lemmy/BlockingQueue">Weeks of debugging can
+//      save you hours of TLA+, v19 (Traces)</a>
+// class tlc2.tool.queue.DiskStateQueue2TLA
+@derive(Copy, Eq) pub struct DiskStateQueue2TLA { pub r: u32 }
+pub const DiskStateQueue2TLA.null: DiskStateQueue2TLA = DiskStateQueue2TLA { r: 0 }
+@inline(always) pub fn DiskStateQueue2TLA.nn(this: DiskStateQueue2TLA) -> DiskStateQueue2TLA fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn DiskStateQueue2TLA.keep(this: DiskStateQueue2TLA, at: u32, vm: VM) -> DiskStateQueue2TLA { vm.st(at, this.r); this }
+@inline(always) pub fn DiskStateQueue2TLA.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_DiskStateQueue2TLA }
+@inline(always) pub fn DiskStateQueue2TLA.cast(o: u32, vm: VM) -> DiskStateQueue2TLA fails { Ex } { if o != 0 && !DiskStateQueue2TLA.is(o, vm) { fail badCast(o, C_DiskStateQueue2TLA, vm) }; DiskStateQueue2TLA { r: o } }
+pub const DiskStateQueue2TLA.EVENT_NAME: Str = S_tlc2_DiskStateQueue
+@inline(always) pub fn DiskStateQueue2TLA.SEQUENCE_(vm: VM) -> ThreadLocal { ThreadLocal { r: vm.getL(1803, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA.SEQUENCE_set(v: ThreadLocal, vm: VM) { vm.putL(1803, 0, v.r) }
+
+// The JFR name of the event, as {@link jdk.jfr.Recording#enable(String)} wants it.
+// ---- DiskStateQueue: the buffers, the pool files and the cleaner -------
+// appended a state to enqBuf
+// removed one from deqBuf
+// read the head of deqBuf without removing it
+// enqBuf is full, so it is being offered to the writer
+// the writer took it; another pool file is on its way to disk
+// waiting for the writer to have no pool file left
+// asking the reader for the pool file that follows loPool
+// asking the reader for a pool file it has already read
+// it had none, so enqBuf was drained into deqBuf instead
+// asking the cleaner to delete the pool files below loPool
+// it did, and advanced lastLoPool
+// stopped and woke the cleaner before writing the checkpoint
+// ---- StateQueue: the monitor the workers contend for -------------------
+// through the API that is not thread safe, so under no monitor
+// holding the queue, about to add states to it
+// and waking the workers that were waiting for some
+// asked for states, but the queue was already shut down
+// queue empty and all other workers waiting: the search is over
+// counted the last worker before acquiring the checkpointer's monitor
+// last to wait but queue not empty, so woke the checkpointer
+// gave up the queue to wait for a state
+// and found the queue shut down
+// set finish and notified queue waiters before acquiring mu
+// the checkpointer must not wait for workers that are gone
+// the checkpointer holds the queue and wants the workers to stop
+// but it is shut down, so there is nothing to suspend
+// asked them to stop, released the queue to let them notice
+// holding the lock the last worker to stop will wake it on
+// gave up that lock to wait for the workers
+// back on the queue, counting the workers still running
+// all stopped, so the queue is the checkpointer's alone
+// a suspend nobody was going to end, unwedged by hand
+// ---- StatePoolWriter: the thread that spills a buffer to disk ----------
+// a worker holds the writer and is handing it a buffer
+// the writer never got to the last one, so the worker wrote it
+// a worker holds the writer and wants nothing left outstanding
+// the writer thread started and holds itself
+// nothing to write, so it gave up its monitor
+// observed the finished flag with no buffer left to write
+// wrote the file, woke the waiters, offered it to the reader
+// unreachable: a checkpoint format TLC no longer uses
+// unreachable, as WriterBeginChkpt
+// ---- StatePoolReader: the thread that reads the next buffer back -------
+// the writer says a pool file is ready to be read
+// pointed at a different pool file after a recovery
+// the reader had it, so the worker took the buffer
+// it had not, so the worker read that file itself
+// it had nothing to read, so the worker read its own file
+// nothing prefetched, but a file was ready, so the worker read it
+// nothing at all
+// the reader thread started and holds itself
+// what woke it was the shutdown
+// read a pool file into its buffer, which a worker may now take
+// unreachable, as WriterBeginChkpt
+// unreachable, as WriterBeginChkpt
+// Orders the actions a thread took against each other. JFR's timestamps order
+// the threads against one another well enough - on a 6M action recording not
+// one pair of actions on the same monitor shared a timestamp, because a monitor
+// handoff costs far more than the clock's resolution - but they are too coarse
+// to separate a thread from itself: a tenth of all consecutive same-thread pairs
+// tie. Those are program order, not concurrency, and this restores them. The
+// counter is per thread and so contends with nothing; a shared one would order
+// the concurrent actions too, which is an order the execution did not have.
+// <p>
+// Measured before it was written this way, the two behave alike: over 32 runs
+// each, no statistic of the queue's races separates a shared {@code AtomicLong}
+// from this (smallest p over some fifty of them, 0.06). What does separate them
+// is recording at all, which lets the writer keep up more often than it would
+// (p = 0.008) because a worker traces about six actions per state and the writer
+// about five per pool file, so the recording taxes the two unequally. Worth
+// remembering before adding an event to the workers' path.
+/// The calling thread has just completed {@code action}.
+@overflow(wrap)
+pub fn DiskStateQueue2TLA.trace(action: DiskStateQueue2TLA_Action, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let event: DiskStateQueue2TLA_ActionEvent = DiskStateQueue2TLA_ActionEvent.new(vm, mut th)?.keep(sf, vm)
+    if (!Event.isEnabled(Event { r: event.r }.nn()?)) {
+        // The JIT folds this away and scalar-replaces the event.
+        th.sp = sf; return ()
+    }
+    let t1: DiskStateQueue2TLA_ActionEvent = event; let t2: Str = Enum.name(Enum { r: action.r }.nn()?, vm); t1.nn()?.action_set(t2, vm)
+    let t5: DiskStateQueue2TLA_ActionEvent = event; let t6: i64 = { let t3: LongArr = LongArr.cast(ThreadLocal.get_v(DiskStateQueue2TLA.SEQUENCE_(vm), vm, mut th)?.r, vm)?; let t4: i64 = t3.at(0, vm)? + 1i64; t3.set(0, t4, vm)?; t4 }; t5.nn()?.seq_set(t6, vm)
+    Event.commit(Event { r: event.r }.nn()?)
+    th.sp = sf; return ()
+}
+
+pub fn DiskStateQueue2TLA.init(this: DiskStateQueue2TLA) {
+    // no instances
+    return ()
+}
+pub fn DiskStateQueue2TLA.new(vm: VM, mut th: Th) -> DiskStateQueue2TLA needs { Os } fails { Ex } {
+    let this = DiskStateQueue2TLA { r: alloc(C_DiskStateQueue2TLA, 1, vm, mut th)? }
+    this.init()
+    return this
+}
+
+pub fn DiskStateQueue2TLA.lambda_static_0(vm: VM, mut th: Th) -> LongArr needs { Os } fails { Ex } {
+    return LongArr.new(1, vm, mut th)?
+}
+
+// Static initializers
+pub fn DiskStateQueue2TLA.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    DiskStateQueue2TLA.SEQUENCE_set(ThreadLocal.withInitial(Supplier { r: DiskStateQueue2TLA_L1.new(vm, mut th)?.r }.keep(sf, vm), vm, mut th)?, vm)
+    th.sp = sf; return ()
+}
+@inline(always) pub fn DiskStateQueue2TLA.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(1802) { return vm }; DiskStateQueue2TLA.start(vm, mut th)?; vm }
+@cold pub fn DiskStateQueue2TLA.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(1802, C_DiskStateQueue2TLA, vm, mut th)? { return () }
+    try {
+        DiskStateQueue2TLA.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(1802, C_DiskStateQueue2TLA, e, vm, mut th) } }
+    initEnd(1802, vm)
+}
+
+// java.util.function.Supplier for tlc2.tool.queue.DiskStateQueue2TLA.lambda$static$0()[J
+@derive(Copy, Eq) pub struct DiskStateQueue2TLA_L1 { pub r: u32 }
+pub const DiskStateQueue2TLA_L1.null: DiskStateQueue2TLA_L1 = DiskStateQueue2TLA_L1 { r: 0 }
+@inline(always) pub fn DiskStateQueue2TLA_L1.nn(this: DiskStateQueue2TLA_L1) -> DiskStateQueue2TLA_L1 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn DiskStateQueue2TLA_L1.keep(this: DiskStateQueue2TLA_L1, at: u32, vm: VM) -> DiskStateQueue2TLA_L1 { vm.st(at, this.r); this }
+@inline(always) pub fn DiskStateQueue2TLA_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_DiskStateQueue2TLA_L1 }
+@inline(always) pub fn DiskStateQueue2TLA_L1.cast(o: u32, vm: VM) -> DiskStateQueue2TLA_L1 fails { Ex } { if o != 0 && !DiskStateQueue2TLA_L1.is(o, vm) { fail badCast(o, C_DiskStateQueue2TLA_L1, vm) }; DiskStateQueue2TLA_L1 { r: o } }
+pub fn DiskStateQueue2TLA_L1.new(vm: VM, mut th: Th) -> DiskStateQueue2TLA_L1 needs { Os } fails { Ex } {
+    let this = DiskStateQueue2TLA_L1 { r: alloc(C_DiskStateQueue2TLA_L1, 1, vm, mut th)? }
+    return this
+}
+pub fn DiskStateQueue2TLA_L1.get(this: DiskStateQueue2TLA_L1, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    return Object { r: DiskStateQueue2TLA.lambda_static_0(DiskStateQueue2TLA.on(vm, mut th)?, mut th)?.r }
+}
+
+// The points at which one thread of a {@link DiskStateQueue} becomes visible
+// to another, each of which a specification models as a single action.
+// <p>
+// {@code X} is one atomic step. {@code XBegin}/{@code XEnd} bracket a stretch
+// across which another thread may run and this one may be stuck - a monitor
+// held, a blocking call outstanding, or both - so the two ends are two actions
+// and not one; an {@code XBegin} that never reaches its {@code XEnd} is a
+// thread that never got unstuck, which is what GH issue 1403 looks like from
+// here. {@code XWait}/{@code XWoke} are the same for a stretch across which
+// {@link Object#wait()} has <em>released</em> a monitor the thread holds on
+// either side of it, which is where every lost wakeup in this subsystem lives.
+// <p>
+// Actions are grouped by the class that emits them and hence by the monitor
+// that orders them. Those from {@link StateQueue} come from the abstract base
+// class, so {@code MemStateQueue} and {@code DiskByteArrayQueue} emit them too
+// but with no {@link #Enq} between {@link #SEnqueueBegin} and
+// {@link #SEnqueueEnd}: a recording to validate the disk queue against has to
+// come from a run that used one.
+// enum tlc2.tool.queue.DiskStateQueue2TLA$Action extends java.lang.Enum
+@derive(Copy, Eq) pub struct DiskStateQueue2TLA_Action { pub r: u32 }
+pub const DiskStateQueue2TLA_Action.null: DiskStateQueue2TLA_Action = DiskStateQueue2TLA_Action { r: 0 }
+@inline(always) pub fn DiskStateQueue2TLA_Action.nn(this: DiskStateQueue2TLA_Action) -> DiskStateQueue2TLA_Action fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn DiskStateQueue2TLA_Action.keep(this: DiskStateQueue2TLA_Action, at: u32, vm: VM) -> DiskStateQueue2TLA_Action { vm.st(at, this.r); this }
+@inline(always) pub fn DiskStateQueue2TLA_Action.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_DiskStateQueue2TLA_Action }
+@inline(always) pub fn DiskStateQueue2TLA_Action.cast(o: u32, vm: VM) -> DiskStateQueue2TLA_Action fails { Ex } { if o != 0 && !DiskStateQueue2TLA_Action.is(o, vm) { fail badCast(o, C_DiskStateQueue2TLA_Action, vm) }; DiskStateQueue2TLA_Action { r: o } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.Enq_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1805, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.Enq_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1805, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.Deq_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1806, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.Deq_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1806, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.Peek_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1807, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.Peek_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1807, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SpillBegin_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1808, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SpillBegin_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1808, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SpillEnd_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1809, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SpillEnd_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1809, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.AwaitWriteBegin_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1810, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.AwaitWriteBegin_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1810, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.AwaitWriteEnd_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1811, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.AwaitWriteEnd_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1811, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.LoadPoolBegin_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1812, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.LoadPoolBegin_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1812, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.LoadPoolEnd_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1813, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.LoadPoolEnd_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1813, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.TakeCacheBegin_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1814, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.TakeCacheBegin_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1814, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.TakeCacheHit_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1815, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.TakeCacheHit_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1815, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.TakeCacheMiss_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1816, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.TakeCacheMiss_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1816, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.NotifyCleaner_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1817, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.NotifyCleaner_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1817, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.Clean_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1818, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.Clean_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1818, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.StartChkpt_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1819, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.StartChkpt_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1819, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.BeginChkpt_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1820, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.BeginChkpt_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1820, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.CommitChkpt_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1821, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.CommitChkpt_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1821, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.Recover_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1822, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.Recover_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1822, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.FinishWriter_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1823, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.FinishWriter_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1823, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.FinishReader_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1824, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.FinishReader_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1824, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.FinishCleaner_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1825, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.FinishCleaner_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1825, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.CleanerExit_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1826, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.CleanerExit_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1826, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.Delete_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1827, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.Delete_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1827, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.Enqueue_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1828, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.Enqueue_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1828, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.Dequeue_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1829, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.Dequeue_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1829, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.DequeueEmpty_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1830, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.DequeueEmpty_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1830, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SEnqueueBegin_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1831, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SEnqueueBegin_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1831, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SEnqueueNotify_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1832, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SEnqueueNotify_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1832, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SEnqueueEnd_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1833, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SEnqueueEnd_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1833, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SDequeueBegin_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1834, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SDequeueBegin_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1834, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SDequeueEnd_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1835, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SDequeueEnd_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1835, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SPeekBegin_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1836, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SPeekBegin_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1836, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SPeekEnd_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1837, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SPeekEnd_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1837, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.AvailFinished_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1838, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.AvailFinished_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1838, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.AvailNoWork_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1839, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.AvailNoWork_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1839, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.AvailCountLast_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1840, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.AvailCountLast_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1840, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.AvailAllWaiting_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1841, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.AvailAllWaiting_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1841, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.AvailWait_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1842, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.AvailWait_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1842, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.AvailWoke_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1843, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.AvailWoke_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1843, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.AvailWokeFinished_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1844, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.AvailWokeFinished_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1844, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.FinishAllBegin_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1845, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.FinishAllBegin_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1845, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.FinishAllNotify_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1846, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.FinishAllNotify_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1846, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.FinishAllNotifyMu_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1847, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.FinishAllNotifyMu_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1847, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.FinishAllEnd_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1848, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.FinishAllEnd_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1848, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SuspendBegin_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1849, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SuspendBegin_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1849, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SuspendFinished_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1850, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SuspendFinished_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1850, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SuspendStop_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1851, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SuspendStop_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1851, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SuspendAwaitBegin_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1852, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SuspendAwaitBegin_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1852, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SuspendFinishedOnMu_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1853, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SuspendFinishedOnMu_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1853, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SuspendWait_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1854, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SuspendWait_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1854, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SuspendWoke_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1855, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SuspendWoke_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1855, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SuspendRecheck_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1856, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SuspendRecheck_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1856, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SuspendFinishedOnRecheck_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1857, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SuspendFinishedOnRecheck_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1857, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SuspendEnd_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1858, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.SuspendEnd_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1858, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.Resume_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1859, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.Resume_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1859, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ResumeStuckMu_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1860, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ResumeStuckMu_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1860, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ResumeStuckQueue_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1861, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ResumeStuckQueue_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1861, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterDoWorkBegin_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1862, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterDoWorkBegin_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1862, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterDoWorkLate_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1863, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterDoWorkLate_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1863, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterDoWorkEnd_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1864, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterDoWorkEnd_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1864, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterAwaitBegin_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1865, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterAwaitBegin_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1865, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterAwaitWait_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1866, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterAwaitWait_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1866, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterAwaitWoke_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1867, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterAwaitWoke_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1867, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterAwaitEnd_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1868, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterAwaitEnd_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1868, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterRunBegin_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1869, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterRunBegin_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1869, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterWait_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1870, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterWait_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1870, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterWoke_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1871, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterWoke_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1871, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterExit_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1872, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterExit_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1872, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterWrote_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1873, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterWrote_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1873, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterBeginChkpt_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1874, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterBeginChkpt_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1874, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterRecover_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1875, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.WriterRecover_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1875, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderWakeup_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1876, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderWakeup_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1876, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderRestart_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1877, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderRestart_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1877, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderDoWorkBegin_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1878, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderDoWorkBegin_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1878, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderDoWorkPrefetched_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1879, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderDoWorkPrefetched_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1879, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderDoWorkPending_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1880, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderDoWorkPending_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1880, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderDoWorkDirect_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1881, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderDoWorkDirect_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1881, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderGetCacheBegin_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1882, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderGetCacheBegin_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1882, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderGetCachePrefetched_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1883, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderGetCachePrefetched_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1883, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderGetCacheRead_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1884, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderGetCacheRead_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1884, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderGetCacheEmpty_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1885, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderGetCacheEmpty_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1885, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderRunBegin_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1886, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderRunBegin_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1886, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderWait_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1887, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderWait_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1887, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderWoke_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1888, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderWoke_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1888, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderExit_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1889, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderExit_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1889, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderRead_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1890, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderRead_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1890, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderBeginChkpt_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1891, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderBeginChkpt_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1891, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderRecover_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1892, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderRecover_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1892, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderSetFinished_(vm: VM) -> DiskStateQueue2TLA_Action { DiskStateQueue2TLA_Action { r: vm.getL(1893, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action.ReaderSetFinished_set(v: DiskStateQueue2TLA_Action, vm: VM) { vm.putL(1893, 0, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_Action._VALUES_(vm: VM) -> Arr { Arr { r: vm.getL(1894, 0) } }
+@inline(always) pub fn DiskStateQueue2TLA_Action._VALUES_set(v: Arr, vm: VM) { vm.putL(1894, 0, v.r) }
+
+pub fn DiskStateQueue2TLA_Action._values(vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    return Arr.from([DiskStateQueue2TLA_Action.Enq_(vm).r, DiskStateQueue2TLA_Action.Deq_(vm).r, DiskStateQueue2TLA_Action.Peek_(vm).r, DiskStateQueue2TLA_Action.SpillBegin_(vm).r, DiskStateQueue2TLA_Action.SpillEnd_(vm).r, DiskStateQueue2TLA_Action.AwaitWriteBegin_(vm).r, DiskStateQueue2TLA_Action.AwaitWriteEnd_(vm).r, DiskStateQueue2TLA_Action.LoadPoolBegin_(vm).r, DiskStateQueue2TLA_Action.LoadPoolEnd_(vm).r, DiskStateQueue2TLA_Action.TakeCacheBegin_(vm).r, DiskStateQueue2TLA_Action.TakeCacheHit_(vm).r, DiskStateQueue2TLA_Action.TakeCacheMiss_(vm).r, DiskStateQueue2TLA_Action.NotifyCleaner_(vm).r, DiskStateQueue2TLA_Action.Clean_(vm).r, DiskStateQueue2TLA_Action.StartChkpt_(vm).r, DiskStateQueue2TLA_Action.BeginChkpt_(vm).r, DiskStateQueue2TLA_Action.CommitChkpt_(vm).r, DiskStateQueue2TLA_Action.Recover_(vm).r, DiskStateQueue2TLA_Action.FinishWriter_(vm).r, DiskStateQueue2TLA_Action.FinishReader_(vm).r, DiskStateQueue2TLA_Action.FinishCleaner_(vm).r, DiskStateQueue2TLA_Action.CleanerExit_(vm).r, DiskStateQueue2TLA_Action.Delete_(vm).r, DiskStateQueue2TLA_Action.Enqueue_(vm).r, DiskStateQueue2TLA_Action.Dequeue_(vm).r, DiskStateQueue2TLA_Action.DequeueEmpty_(vm).r, DiskStateQueue2TLA_Action.SEnqueueBegin_(vm).r, DiskStateQueue2TLA_Action.SEnqueueNotify_(vm).r, DiskStateQueue2TLA_Action.SEnqueueEnd_(vm).r, DiskStateQueue2TLA_Action.SDequeueBegin_(vm).r, DiskStateQueue2TLA_Action.SDequeueEnd_(vm).r, DiskStateQueue2TLA_Action.SPeekBegin_(vm).r, DiskStateQueue2TLA_Action.SPeekEnd_(vm).r, DiskStateQueue2TLA_Action.AvailFinished_(vm).r, DiskStateQueue2TLA_Action.AvailNoWork_(vm).r, DiskStateQueue2TLA_Action.AvailCountLast_(vm).r, DiskStateQueue2TLA_Action.AvailAllWaiting_(vm).r, DiskStateQueue2TLA_Action.AvailWait_(vm).r, DiskStateQueue2TLA_Action.AvailWoke_(vm).r, DiskStateQueue2TLA_Action.AvailWokeFinished_(vm).r, DiskStateQueue2TLA_Action.FinishAllBegin_(vm).r, DiskStateQueue2TLA_Action.FinishAllNotify_(vm).r, DiskStateQueue2TLA_Action.FinishAllNotifyMu_(vm).r, DiskStateQueue2TLA_Action.FinishAllEnd_(vm).r, DiskStateQueue2TLA_Action.SuspendBegin_(vm).r, DiskStateQueue2TLA_Action.SuspendFinished_(vm).r, DiskStateQueue2TLA_Action.SuspendStop_(vm).r, DiskStateQueue2TLA_Action.SuspendAwaitBegin_(vm).r, DiskStateQueue2TLA_Action.SuspendFinishedOnMu_(vm).r, DiskStateQueue2TLA_Action.SuspendWait_(vm).r, DiskStateQueue2TLA_Action.SuspendWoke_(vm).r, DiskStateQueue2TLA_Action.SuspendRecheck_(vm).r, DiskStateQueue2TLA_Action.SuspendFinishedOnRecheck_(vm).r, DiskStateQueue2TLA_Action.SuspendEnd_(vm).r, DiskStateQueue2TLA_Action.Resume_(vm).r, DiskStateQueue2TLA_Action.ResumeStuckMu_(vm).r, DiskStateQueue2TLA_Action.ResumeStuckQueue_(vm).r, DiskStateQueue2TLA_Action.WriterDoWorkBegin_(vm).r, DiskStateQueue2TLA_Action.WriterDoWorkLate_(vm).r, DiskStateQueue2TLA_Action.WriterDoWorkEnd_(vm).r, DiskStateQueue2TLA_Action.WriterAwaitBegin_(vm).r, DiskStateQueue2TLA_Action.WriterAwaitWait_(vm).r, DiskStateQueue2TLA_Action.WriterAwaitWoke_(vm).r, DiskStateQueue2TLA_Action.WriterAwaitEnd_(vm).r, DiskStateQueue2TLA_Action.WriterRunBegin_(vm).r, DiskStateQueue2TLA_Action.WriterWait_(vm).r, DiskStateQueue2TLA_Action.WriterWoke_(vm).r, DiskStateQueue2TLA_Action.WriterExit_(vm).r, DiskStateQueue2TLA_Action.WriterWrote_(vm).r, DiskStateQueue2TLA_Action.WriterBeginChkpt_(vm).r, DiskStateQueue2TLA_Action.WriterRecover_(vm).r, DiskStateQueue2TLA_Action.ReaderWakeup_(vm).r, DiskStateQueue2TLA_Action.ReaderRestart_(vm).r, DiskStateQueue2TLA_Action.ReaderDoWorkBegin_(vm).r, DiskStateQueue2TLA_Action.ReaderDoWorkPrefetched_(vm).r, DiskStateQueue2TLA_Action.ReaderDoWorkPending_(vm).r, DiskStateQueue2TLA_Action.ReaderDoWorkDirect_(vm).r, DiskStateQueue2TLA_Action.ReaderGetCacheBegin_(vm).r, DiskStateQueue2TLA_Action.ReaderGetCachePrefetched_(vm).r, DiskStateQueue2TLA_Action.ReaderGetCacheRead_(vm).r, DiskStateQueue2TLA_Action.ReaderGetCacheEmpty_(vm).r, DiskStateQueue2TLA_Action.ReaderRunBegin_(vm).r, DiskStateQueue2TLA_Action.ReaderWait_(vm).r, DiskStateQueue2TLA_Action.ReaderWoke_(vm).r, DiskStateQueue2TLA_Action.ReaderExit_(vm).r, DiskStateQueue2TLA_Action.ReaderRead_(vm).r, DiskStateQueue2TLA_Action.ReaderBeginChkpt_(vm).r, DiskStateQueue2TLA_Action.ReaderRecover_(vm).r, DiskStateQueue2TLA_Action.ReaderSetFinished_(vm).r], C_DiskStateQueue2TLA_Action, vm, mut th)?
+}
+
+pub fn DiskStateQueue2TLA_Action.values(vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    return Arr.cast(Object { r: DiskStateQueue2TLA_Action._VALUES_(vm).clone_(vm, mut th)?.r }.r, C_DiskStateQueue2TLA_Action, vm)?
+}
+
+pub fn DiskStateQueue2TLA_Action.valueOf(name: Str, vm: VM, mut th: Th) -> DiskStateQueue2TLA_Action needs { Os } fails { Ex } {
+    return DiskStateQueue2TLA_Action.cast(Enum.valueOf(classOf(C_DiskStateQueue2TLA_Action), name, vm, mut th)?.r, vm)?
+}
+
+pub fn DiskStateQueue2TLA_Action.init(this: DiskStateQueue2TLA_Action, v__enum_name: Str, v__enum_ordinal: i32, vm: VM) {
+    Enum.init(Enum { r: this.r }, v__enum_name, v__enum_ordinal, vm)
+    return ()
+}
+pub fn DiskStateQueue2TLA_Action.new(a0: Str, a1: i32, vm: VM, mut th: Th) -> DiskStateQueue2TLA_Action needs { Os } fails { Ex } {
+    let this = DiskStateQueue2TLA_Action { r: alloc(C_DiskStateQueue2TLA_Action, 3, vm, mut th)? }
+    this.init(a0, a1, vm)
+    return this
+}
+
+// Static initializers
+pub fn DiskStateQueue2TLA_Action.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    DiskStateQueue2TLA_Action.Enq_set(DiskStateQueue2TLA_Action.new(S_Enq, 0, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.Deq_set(DiskStateQueue2TLA_Action.new(S_Deq, 1, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.Peek_set(DiskStateQueue2TLA_Action.new(S_Peek, 2, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.SpillBegin_set(DiskStateQueue2TLA_Action.new(S_SpillBegin, 3, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.SpillEnd_set(DiskStateQueue2TLA_Action.new(S_SpillEnd, 4, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.AwaitWriteBegin_set(DiskStateQueue2TLA_Action.new(S_AwaitWriteBegin, 5, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.AwaitWriteEnd_set(DiskStateQueue2TLA_Action.new(S_AwaitWriteEnd, 6, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.LoadPoolBegin_set(DiskStateQueue2TLA_Action.new(S_LoadPoolBegin, 7, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.LoadPoolEnd_set(DiskStateQueue2TLA_Action.new(S_LoadPoolEnd, 8, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.TakeCacheBegin_set(DiskStateQueue2TLA_Action.new(S_TakeCacheBegin, 9, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.TakeCacheHit_set(DiskStateQueue2TLA_Action.new(S_TakeCacheHit, 10, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.TakeCacheMiss_set(DiskStateQueue2TLA_Action.new(S_TakeCacheMiss, 11, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.NotifyCleaner_set(DiskStateQueue2TLA_Action.new(S_NotifyCleaner, 12, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.Clean_set(DiskStateQueue2TLA_Action.new(S_Clean, 13, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.StartChkpt_set(DiskStateQueue2TLA_Action.new(S_StartChkpt, 14, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.BeginChkpt_set(DiskStateQueue2TLA_Action.new(S_BeginChkpt, 15, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.CommitChkpt_set(DiskStateQueue2TLA_Action.new(S_CommitChkpt, 16, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.Recover_set(DiskStateQueue2TLA_Action.new(S_Recover, 17, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.FinishWriter_set(DiskStateQueue2TLA_Action.new(S_FinishWriter, 18, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.FinishReader_set(DiskStateQueue2TLA_Action.new(S_FinishReader, 19, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.FinishCleaner_set(DiskStateQueue2TLA_Action.new(S_FinishCleaner, 20, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.CleanerExit_set(DiskStateQueue2TLA_Action.new(S_CleanerExit, 21, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.Delete_set(DiskStateQueue2TLA_Action.new(S_Delete, 22, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.Enqueue_set(DiskStateQueue2TLA_Action.new(S_Enqueue, 23, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.Dequeue_set(DiskStateQueue2TLA_Action.new(S_Dequeue, 24, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.DequeueEmpty_set(DiskStateQueue2TLA_Action.new(S_DequeueEmpty, 25, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.SEnqueueBegin_set(DiskStateQueue2TLA_Action.new(S_SEnqueueBegin, 26, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.SEnqueueNotify_set(DiskStateQueue2TLA_Action.new(S_SEnqueueNotify, 27, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.SEnqueueEnd_set(DiskStateQueue2TLA_Action.new(S_SEnqueueEnd, 28, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.SDequeueBegin_set(DiskStateQueue2TLA_Action.new(S_SDequeueBegin, 29, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.SDequeueEnd_set(DiskStateQueue2TLA_Action.new(S_SDequeueEnd, 30, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.SPeekBegin_set(DiskStateQueue2TLA_Action.new(S_SPeekBegin, 31, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.SPeekEnd_set(DiskStateQueue2TLA_Action.new(S_SPeekEnd, 32, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.AvailFinished_set(DiskStateQueue2TLA_Action.new(S_AvailFinished, 33, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.AvailNoWork_set(DiskStateQueue2TLA_Action.new(S_AvailNoWork, 34, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.AvailCountLast_set(DiskStateQueue2TLA_Action.new(S_AvailCountLast, 35, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.AvailAllWaiting_set(DiskStateQueue2TLA_Action.new(S_AvailAllWaiting, 36, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.AvailWait_set(DiskStateQueue2TLA_Action.new(S_AvailWait, 37, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.AvailWoke_set(DiskStateQueue2TLA_Action.new(S_AvailWoke, 38, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.AvailWokeFinished_set(DiskStateQueue2TLA_Action.new(S_AvailWokeFinished, 39, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.FinishAllBegin_set(DiskStateQueue2TLA_Action.new(S_FinishAllBegin, 40, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.FinishAllNotify_set(DiskStateQueue2TLA_Action.new(S_FinishAllNotify, 41, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.FinishAllNotifyMu_set(DiskStateQueue2TLA_Action.new(S_FinishAllNotifyMu, 42, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.FinishAllEnd_set(DiskStateQueue2TLA_Action.new(S_FinishAllEnd, 43, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.SuspendBegin_set(DiskStateQueue2TLA_Action.new(S_SuspendBegin, 44, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.SuspendFinished_set(DiskStateQueue2TLA_Action.new(S_SuspendFinished, 45, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.SuspendStop_set(DiskStateQueue2TLA_Action.new(S_SuspendStop, 46, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.SuspendAwaitBegin_set(DiskStateQueue2TLA_Action.new(S_SuspendAwaitBegin, 47, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.SuspendFinishedOnMu_set(DiskStateQueue2TLA_Action.new(S_SuspendFinishedOnMu, 48, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.SuspendWait_set(DiskStateQueue2TLA_Action.new(S_SuspendWait, 49, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.SuspendWoke_set(DiskStateQueue2TLA_Action.new(S_SuspendWoke, 50, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.SuspendRecheck_set(DiskStateQueue2TLA_Action.new(S_SuspendRecheck, 51, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.SuspendFinishedOnRecheck_set(DiskStateQueue2TLA_Action.new(S_SuspendFinishedOnRecheck, 52, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.SuspendEnd_set(DiskStateQueue2TLA_Action.new(S_SuspendEnd, 53, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.Resume_set(DiskStateQueue2TLA_Action.new(S_Resume, 54, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.ResumeStuckMu_set(DiskStateQueue2TLA_Action.new(S_ResumeStuckMu, 55, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.ResumeStuckQueue_set(DiskStateQueue2TLA_Action.new(S_ResumeStuckQueue, 56, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.WriterDoWorkBegin_set(DiskStateQueue2TLA_Action.new(S_WriterDoWorkBegin, 57, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.WriterDoWorkLate_set(DiskStateQueue2TLA_Action.new(S_WriterDoWorkLate, 58, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.WriterDoWorkEnd_set(DiskStateQueue2TLA_Action.new(S_WriterDoWorkEnd, 59, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.WriterAwaitBegin_set(DiskStateQueue2TLA_Action.new(S_WriterAwaitBegin, 60, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.WriterAwaitWait_set(DiskStateQueue2TLA_Action.new(S_WriterAwaitWait, 61, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.WriterAwaitWoke_set(DiskStateQueue2TLA_Action.new(S_WriterAwaitWoke, 62, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.WriterAwaitEnd_set(DiskStateQueue2TLA_Action.new(S_WriterAwaitEnd, 63, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.WriterRunBegin_set(DiskStateQueue2TLA_Action.new(S_WriterRunBegin, 64, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.WriterWait_set(DiskStateQueue2TLA_Action.new(S_WriterWait, 65, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.WriterWoke_set(DiskStateQueue2TLA_Action.new(S_WriterWoke, 66, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.WriterExit_set(DiskStateQueue2TLA_Action.new(S_WriterExit, 67, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.WriterWrote_set(DiskStateQueue2TLA_Action.new(S_WriterWrote, 68, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.WriterBeginChkpt_set(DiskStateQueue2TLA_Action.new(S_WriterBeginChkpt, 69, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.WriterRecover_set(DiskStateQueue2TLA_Action.new(S_WriterRecover, 70, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.ReaderWakeup_set(DiskStateQueue2TLA_Action.new(S_ReaderWakeup, 71, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.ReaderRestart_set(DiskStateQueue2TLA_Action.new(S_ReaderRestart, 72, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.ReaderDoWorkBegin_set(DiskStateQueue2TLA_Action.new(S_ReaderDoWorkBegin, 73, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.ReaderDoWorkPrefetched_set(DiskStateQueue2TLA_Action.new(S_ReaderDoWorkPrefetched, 74, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.ReaderDoWorkPending_set(DiskStateQueue2TLA_Action.new(S_ReaderDoWorkPending, 75, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.ReaderDoWorkDirect_set(DiskStateQueue2TLA_Action.new(S_ReaderDoWorkDirect, 76, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.ReaderGetCacheBegin_set(DiskStateQueue2TLA_Action.new(S_ReaderGetCacheBegin, 77, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.ReaderGetCachePrefetched_set(DiskStateQueue2TLA_Action.new(S_ReaderGetCachePrefetched, 78, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.ReaderGetCacheRead_set(DiskStateQueue2TLA_Action.new(S_ReaderGetCacheRead, 79, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.ReaderGetCacheEmpty_set(DiskStateQueue2TLA_Action.new(S_ReaderGetCacheEmpty, 80, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.ReaderRunBegin_set(DiskStateQueue2TLA_Action.new(S_ReaderRunBegin, 81, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.ReaderWait_set(DiskStateQueue2TLA_Action.new(S_ReaderWait, 82, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.ReaderWoke_set(DiskStateQueue2TLA_Action.new(S_ReaderWoke, 83, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.ReaderExit_set(DiskStateQueue2TLA_Action.new(S_ReaderExit, 84, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.ReaderRead_set(DiskStateQueue2TLA_Action.new(S_ReaderRead, 85, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.ReaderBeginChkpt_set(DiskStateQueue2TLA_Action.new(S_ReaderBeginChkpt, 86, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.ReaderRecover_set(DiskStateQueue2TLA_Action.new(S_ReaderRecover, 87, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action.ReaderSetFinished_set(DiskStateQueue2TLA_Action.new(S_ReaderSetFinished, 88, vm, mut th)?, vm)
+    DiskStateQueue2TLA_Action._VALUES_set(DiskStateQueue2TLA_Action._values(vm, mut th)?, vm)
+    return ()
+}
+@inline(always) pub fn DiskStateQueue2TLA_Action.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(1804) { return vm }; DiskStateQueue2TLA_Action.start(vm, mut th)?; vm }
+@cold pub fn DiskStateQueue2TLA_Action.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(1804, C_DiskStateQueue2TLA_Action, vm, mut th)? { return () }
+    try {
+        DiskStateQueue2TLA_Action.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(1804, C_DiskStateQueue2TLA_Action, e, vm, mut th) } }
+    initEnd(1804, vm)
+}
+
+// class tlc2.tool.queue.DiskStateQueue2TLA$ActionEvent extends jdk.jfr.Event
+@derive(Copy, Eq) pub struct DiskStateQueue2TLA_ActionEvent { pub r: u32 }
+pub const DiskStateQueue2TLA_ActionEvent.null: DiskStateQueue2TLA_ActionEvent = DiskStateQueue2TLA_ActionEvent { r: 0 }
+@inline(always) pub fn DiskStateQueue2TLA_ActionEvent.nn(this: DiskStateQueue2TLA_ActionEvent) -> DiskStateQueue2TLA_ActionEvent fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn DiskStateQueue2TLA_ActionEvent.keep(this: DiskStateQueue2TLA_ActionEvent, at: u32, vm: VM) -> DiskStateQueue2TLA_ActionEvent { vm.st(at, this.r); this }
+@inline(always) pub fn DiskStateQueue2TLA_ActionEvent.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_DiskStateQueue2TLA_ActionEvent }
+@inline(always) pub fn DiskStateQueue2TLA_ActionEvent.cast(o: u32, vm: VM) -> DiskStateQueue2TLA_ActionEvent fails { Ex } { if o != 0 && !DiskStateQueue2TLA_ActionEvent.is(o, vm) { fail badCast(o, C_DiskStateQueue2TLA_ActionEvent, vm) }; DiskStateQueue2TLA_ActionEvent { r: o } }
+@inline(always) pub fn DiskStateQueue2TLA_ActionEvent.action_(this: DiskStateQueue2TLA_ActionEvent, vm: VM) -> Str { Str { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn DiskStateQueue2TLA_ActionEvent.action_set(this: DiskStateQueue2TLA_ActionEvent, v: Str, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn DiskStateQueue2TLA_ActionEvent.seq_(this: DiskStateQueue2TLA_ActionEvent, vm: VM) -> i64 { vm.getJ(this.r, 2) }
+@inline(always) pub fn DiskStateQueue2TLA_ActionEvent.seq_set(this: DiskStateQueue2TLA_ActionEvent, v: i64, vm: VM) { vm.putJ(this.r, 2, v) }
+
+pub fn DiskStateQueue2TLA_ActionEvent.init(this: DiskStateQueue2TLA_ActionEvent) {
+    Event.init(Event { r: this.r })
+    return ()
+}
+pub fn DiskStateQueue2TLA_ActionEvent.new(vm: VM, mut th: Th) -> DiskStateQueue2TLA_ActionEvent needs { Os } fails { Ex } {
+    let this = DiskStateQueue2TLA_ActionEvent { r: alloc(C_DiskStateQueue2TLA_ActionEvent, 4, vm, mut th)? }
+    this.init()
+    return this
+}

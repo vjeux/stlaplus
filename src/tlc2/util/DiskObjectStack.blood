@@ -1,0 +1,199 @@
+namespace stla
+
+// Translated from tlc2/util/DiskObjectStack.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Mon 30 Apr 2007 at 13:26:28 PST by lamport
+//      modified on Tue Jan  8 23:38:34 PST 2002 by yuanyu
+// Alternative implementation
+// not used currently
+// @version $Id$
+// class tlc2.util.DiskObjectStack extends tlc2.util.ObjectStack
+@derive(Copy, Eq) pub struct DiskObjectStack { pub r: u32 }
+pub const DiskObjectStack.null: DiskObjectStack = DiskObjectStack { r: 0 }
+@inline(always) pub fn DiskObjectStack.nn(this: DiskObjectStack) -> DiskObjectStack fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn DiskObjectStack.keep(this: DiskObjectStack, at: u32, vm: VM) -> DiskObjectStack { vm.st(at, this.r); this }
+@inline(always) pub fn DiskObjectStack.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_DiskObjectStack }
+@inline(always) pub fn DiskObjectStack.cast(o: u32, vm: VM) -> DiskObjectStack fails { Ex } { if o != 0 && !DiskObjectStack.is(o, vm) { fail badCast(o, C_DiskObjectStack, vm) }; DiskObjectStack { r: o } }
+pub const DiskObjectStack.BufSize: i32 = 8192
+@inline(always) pub fn DiskObjectStack.filePrefix_(this: DiskObjectStack, vm: VM) -> Str { Str { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn DiskObjectStack.filePrefix_set(this: DiskObjectStack, v: Str, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn DiskObjectStack.buf1_(this: DiskObjectStack, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn DiskObjectStack.buf1_set(this: DiskObjectStack, v: Arr, vm: VM) { vm.putL(this.r, 3, v.r) }
+@inline(always) pub fn DiskObjectStack.buf2_(this: DiskObjectStack, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn DiskObjectStack.buf2_set(this: DiskObjectStack, v: Arr, vm: VM) { vm.putL(this.r, 4, v.r) }
+@inline(always) pub fn DiskObjectStack.buf__(this: DiskObjectStack, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 5) } }
+@inline(always) pub fn DiskObjectStack.buf__set(this: DiskObjectStack, v: Arr, vm: VM) { vm.putL(this.r, 5, v.r) }
+@inline(always) pub fn DiskObjectStack.index_(this: DiskObjectStack, vm: VM) -> i32 { vm.getI(this.r, 6) }
+@inline(always) pub fn DiskObjectStack.index_set(this: DiskObjectStack, v: i32, vm: VM) { vm.putI(this.r, 6, v) }
+@inline(always) pub fn DiskObjectStack.diskStack_(this: DiskObjectStack, vm: VM) -> ObjectPoolStack { ObjectPoolStack { r: vm.getL(this.r, 7) } }
+@inline(always) pub fn DiskObjectStack.diskStack_set(this: DiskObjectStack, v: ObjectPoolStack, vm: VM) { vm.putL(this.r, 7, v.r) }
+
+// Invariants:
+// I1. Entries in buf1 are in the indices: [0, index1)
+// I2. Entries in buf2 are in the indices: [0, index2)
+// I3. /\ 0 <= index <= buf.length
+//     /\ index == 0 => buffer empty
+//     /\ index == buf.length => buffer full
+// Fields
+// Constructors
+pub fn DiskObjectStack.init(this: DiskObjectStack, diskdir: Str, name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    ObjectStack.init(ObjectStack { r: this.r }, vm)
+    this.buf1_set(Arr.new(DiskObjectStack.BufSize, C_Object, vm, mut th)?, vm)
+    this.buf2_set(Arr.new(DiskObjectStack.BufSize, C_Object, vm, mut th)?, vm)
+    this.buf__set(this.buf1_(vm), vm)
+    this.index_set(0, vm)
+    this.filePrefix_set(cat3(diskdir, FileUtil.separator_(FileUtil.on(vm, mut th)?), name, vm, mut th)?, vm)
+    this.diskStack_set(ObjectPoolStack.new(DiskObjectStack.BufSize, this.filePrefix_(vm).keep(sf, vm), vm, mut th)?, vm)
+    th.sp = sf; return ()
+}
+pub fn DiskObjectStack.new(a0: Str, a1: Str, vm: VM, mut th: Th) -> DiskObjectStack needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = DiskObjectStack { r: alloc(C_DiskObjectStack, 8, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn DiskObjectStack.enqueueInner(this: DiskObjectStack, state: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    if (this.index_(vm) == DiskObjectStack.BufSize) && (this.buf__(vm).r == this.buf2_(vm).r) {
+        // need to flush buf1 to disk
+        try {
+            this.buf__set(ObjectPoolStack.write(this.diskStack_(vm).nn()?, this.buf1_(vm).keep(sf, vm), vm, mut th)?, vm)
+            this.buf1_set(this.buf2_(vm), vm)
+            this.buf2_set(this.buf__(vm), vm)
+            this.index_set(0, vm)
+        } catch { ee1 => {
+            th.sp = sf + 4
+            let xx2: Throwable = caught(ee1, sf, vm, mut th)
+            if Exception.is(xx2.r, vm) {
+                let e: Exception = Exception { r: xx2.r }
+                Assert_util.fail__int_Strs(EC.SYSTEM_ERROR_WRITING_STATES, Arr.from([S_stack__d71a.r, Throwable.getMessage_v(Throwable { r: e.r }.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+            } else { fail ee1 }
+        } }
+    }
+    this.buf__(vm).set({ let t1: i32 = this.index_(vm); this.index_set(t1 + 1, vm); t1 }, state.r, vm)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn DiskObjectStack.dequeueInner(this: DiskObjectStack, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    if (this.buf__(vm).r == this.buf1_(vm).r) && (this.index_(vm) < 4096) {
+        // need to fill buffers
+        try {
+            let tempBuf: Arr = ObjectPoolStack.read(this.diskStack_(vm).nn()?, this.buf__(vm).keep(sf, vm), vm, mut th)?
+            if tempBuf.r != 0 {
+                this.buf2_set(this.buf1_(vm), vm)
+                this.buf1_set(tempBuf, vm)
+                this.buf__set(this.buf2_(vm), vm)
+            }
+        } catch { ee1 => {
+            th.sp = sf + 4
+            let xx2: Throwable = caught(ee1, sf, vm, mut th)
+            if Exception.is(xx2.r, vm) {
+                let e: Exception = Exception { r: xx2.r }
+                Assert_util.fail__int_Strs(EC.SYSTEM_ERROR_READING_STATES, Arr.from([S_stack__d71a.r, Throwable.getMessage_v(Throwable { r: e.r }.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+            } else { fail ee1 }
+        } }
+    }
+    return leave(Object { r: this.buf__(vm).at({ let t1: i32 = this.index_(vm) - 1; this.index_set(t1, vm); t1 }, vm)? }, sf, mut th)
+}
+
+// Checkpoint.
+@overflow(wrap)
+pub fn DiskObjectStack.beginChkpt(this: DiskObjectStack, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let filename: Str = cat2(this.filePrefix_(vm), S_tmp__a2e8, vm, mut th)?
+    let oos: ObjectOutputStream = FileUtil.newOBFOS_Str(filename.keep(sf, vm), FileUtil.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    ObjectOutputStream.writeInt(oos.nn()?, ObjectStack { r: this.r }.len_(vm), vm, mut th)?
+    let index1: i32 = if this.buf__(vm).r == this.buf1_(vm).r { this.index_(vm) } else { DiskObjectStack.BufSize }
+    let index2: i32 = if this.buf__(vm).r == this.buf1_(vm).r { 0 } else { this.index_(vm) }
+    ObjectOutputStream.writeInt(oos.nn()?, index1, vm, mut th)?
+    ObjectOutputStream.writeInt(oos.nn()?, index2, vm, mut th)?
+    {
+        let i: i32 = 0
+        while i < index1 {
+            { let t1: ObjectOutputStream = oos; let t2: Object = Object { r: this.buf1_(vm).at(i, vm)? }.keep(sf + 1, vm); ObjectOutputStream.writeObject(t1.nn()?, t2, vm, mut th)? }
+            i = i + 1
+        }
+    }
+    {
+        let i: i32 = 0
+        while i < index2 {
+            { let t3: ObjectOutputStream = oos; let t4: Object = Object { r: this.buf2_(vm).at(i, vm)? }.keep(sf + 1, vm); ObjectOutputStream.writeObject(t3.nn()?, t4, vm, mut th)? }
+            i = i + 1
+        }
+    }
+    ObjectOutputStream.close(oos.nn()?, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn DiskObjectStack.commitChkpt(this: DiskObjectStack, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    // SZ 23.02.2009: filename is not used
+    // String filename = this.filePrefix + ".chkpt";
+    let oldChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(this.filePrefix_(vm), S_chkpt__ec01, vm, mut th)?.keep(sf, vm), vm, mut th)? }).keep(sf, vm)
+    let newChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(this.filePrefix_(vm), S_tmp__a2e8, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).keep(sf + 1, vm)
+    if (File.exists(oldChkpt.nn()?, vm, mut th)? && !File.delete(oldChkpt.nn()?, vm, mut th)?) || !File.renameTo(newChkpt.nn()?, oldChkpt, vm, mut th)? {
+        let msg: Str = cat2(S_DiskObjectStack_commitChkpt_cannot_del, Str.valueOf_Object(Object { r: oldChkpt.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(msg, vm, mut th)? }).r)
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn DiskObjectStack.recover(this: DiskObjectStack, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let filename: Str = cat2(this.filePrefix_(vm), S_chkpt__ec01, vm, mut th)?
+    let ois: ObjectInputStream = FileUtil.newOBFIS_Str(filename.keep(sf, vm), FileUtil.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    ObjectStack { r: this.r }.len_set(ObjectInputStream.readInt(ois.nn()?, vm, mut th)?, vm)
+    let index1: i32 = ObjectInputStream.readInt(ois.nn()?, vm, mut th)?
+    let index2: i32 = ObjectInputStream.readInt(ois.nn()?, vm, mut th)?
+    try {
+        try {
+            {
+                let i: i32 = 0
+                while i < index1 {
+                    this.buf1_(vm).keep(sf + 1, vm).set(i, ObjectInputStream.readObject(ois.nn()?, vm, mut th)?.r, vm)?
+                    i = i + 1
+                }
+            }
+            {
+                let i: i32 = 0
+                while i < index2 {
+                    this.buf2_(vm).keep(sf + 1, vm).set(i, ObjectInputStream.readObject(ois.nn()?, vm, mut th)?.r, vm)?
+                    i = i + 1
+                }
+            }
+        } catch { ee2 => {
+            th.sp = sf + 4
+            let xx3: Throwable = caught(ee2, sf + 1, vm, mut th)
+            if ClassNotFoundException.is(xx3.r, vm) {
+                let e: ClassNotFoundException = ClassNotFoundException { r: xx3.r }
+                Assert_util.fail__int_Str(EC.SYSTEM_CHECKPOINT_RECOVERY_CORRUPT, Throwable.getMessage_v(Throwable { r: e.r }.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+            } else { fail ee2 }
+        } }
+    } catch { ee4 => {
+        th.sp = sf + 4
+        vm.st(sf + 1, ee4.ref())
+        {
+            ObjectInputStream.close(ois.nn()?, vm, mut th)?
+        }
+        fail ee4
+    } }
+    {
+        ObjectInputStream.close(ois.nn()?, vm, mut th)?
+    }
+    if index2 == 0 {
+        this.buf__set(this.buf1_(vm), vm)
+        this.index_set(index1, vm)
+    } else {
+        this.buf__set(this.buf2_(vm), vm)
+        this.index_set(index2, vm)
+    }
+    th.sp = sf; return ()
+}

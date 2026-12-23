@@ -1,0 +1,318 @@
+namespace stla
+
+// Translated from tla2sany/semantic/SymbolTable.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// The Symbol Table builds the stack of context tables.  The stack
+// model for symbol resolution is straightforward, but not
+// necessarily very efficient as we may create and push a lot of
+// contexts as inner modules contexts, LET expression contexts, bound
+// variable contexts, and formal parameter contexts.
+// The context at the bottom of the stack initially is a copy of the
+// built-in symbols.  All top level definitions of the module will be
+// added to it, to become eventually the global context of this
+// module (including symbols added by Extends and Instance)
+// class tla2sany.semantic.SymbolTable implements tla2sany.semantic.ASTConstants
+@derive(Copy, Eq) pub struct SymbolTable { pub r: u32 }
+pub const SymbolTable.null: SymbolTable = SymbolTable { r: 0 }
+@inline(always) pub fn SymbolTable.nn(this: SymbolTable) -> SymbolTable fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn SymbolTable.keep(this: SymbolTable, at: u32, vm: VM) -> SymbolTable { vm.st(at, this.r); this }
+@inline(always) pub fn SymbolTable.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_SymbolTable }
+@inline(always) pub fn SymbolTable.cast(o: u32, vm: VM) -> SymbolTable fails { Ex } { if o != 0 && !SymbolTable.is(o, vm) { fail badCast(o, C_SymbolTable, vm) }; SymbolTable { r: o } }
+@inline(always) pub fn SymbolTable.contextStack_(this: SymbolTable, vm: VM) -> Deque { Deque { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn SymbolTable.contextStack_set(this: SymbolTable, v: Deque, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn SymbolTable.topContext_(this: SymbolTable, vm: VM) -> Context_semantic { Context_semantic { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn SymbolTable.topContext_set(this: SymbolTable, v: Context_semantic, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn SymbolTable.baseContext_(this: SymbolTable, vm: VM) -> Context_semantic { Context_semantic { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn SymbolTable.baseContext_set(this: SymbolTable, v: Context_semantic, vm: VM) { vm.putL(this.r, 3, v.r) }
+@inline(always) pub fn SymbolTable.mt_(this: SymbolTable, vm: VM) -> ExternalModuleTable { ExternalModuleTable { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn SymbolTable.mt_set(this: SymbolTable, v: ExternalModuleTable, vm: VM) { vm.putL(this.r, 4, v.r) }
+@inline(always) pub fn SymbolTable.modNode_(this: SymbolTable, vm: VM) -> ModuleNode { ModuleNode { r: vm.getL(this.r, 5) } }
+@inline(always) pub fn SymbolTable.modNode_set(this: SymbolTable, v: ModuleNode, vm: VM) { vm.putL(this.r, 5, v.r) }
+@inline(always) pub fn SymbolTable.errors_(this: SymbolTable, vm: VM) -> Errors { Errors { r: vm.getL(this.r, 6) } }
+@inline(always) pub fn SymbolTable.errors_set(this: SymbolTable, v: Errors, vm: VM) { vm.putL(this.r, 6, v.r) }
+
+// A {@link SymbolTable} is a stack of {@link Context} objects. New
+// {@link Context} objects are pushed on the stack for a LET, for formal
+// parameter lists, for bound variable sets, and for inner modules. Note
+// that with {@link java.util.Deque}, iteration goes from top of stack to
+// bottom (or rather, head to tail of the double-ended queue).
+// The top context on the stack
+// The bottom context on the stack; holds builtin op symbols
+//   and also all top-level symbols of External module
+// The ExternalModuleTable for the spec to which THIS
+//   SymbolTable and its external module belongs
+// The ModuleNode of the module (internal or external)
+//   with which THIS SymbolTable is associated
+// The Errors object to which error messages involving
+//   THIS SymbolTable should be appended.
+// This form for external modules
+pub fn SymbolTable.init_ExternalModuleTable_Errors(this: SymbolTable, mt: ExternalModuleTable, errs: Errors, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    // Makes copy of context containing built-in symbols:
+    this.topContext_set(Context_semantic.duplicate(Context_semantic.getGlobalContext(Context_semantic.on(vm, mut th)?).keep(sf, vm).nn()?, mt, vm, mut th)?, vm)
+    this.baseContext_set(this.topContext_(vm), vm)
+    this.errors_set(errs, vm)
+    this.contextStack_set(Deque { r: ArrayDeque.new(vm, mut th)?.r }, vm)
+    Deque.addFirst_v(this.contextStack_(vm).keep(sf + 1, vm), Object { r: this.topContext_(vm).r }.keep(sf, vm), vm, mut th)?
+    this.mt_set(mt, vm)
+    th.sp = sf; return ()
+}
+pub fn SymbolTable.new_ExternalModuleTable_Errors(a0: ExternalModuleTable, a1: Errors, vm: VM, mut th: Th) -> SymbolTable needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = SymbolTable { r: alloc(C_SymbolTable, 7, vm, mut th)? }.keep(sf, vm)
+    this.init_ExternalModuleTable_Errors(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// This form for internal modules
+pub fn SymbolTable.init_ExternalModuleTable_Errors_SymbolTable(this: SymbolTable, mt: ExternalModuleTable, errs: Errors, st: SymbolTable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    this.modNode_set(st.nn()?.modNode_(vm), vm)
+    this.errors_set(errs, vm)
+    this.contextStack_set(Deque { r: ArrayDeque.new_Collection(Collection { r: st.nn()?.contextStack_(vm).r }.keep(sf, vm), vm, mut th)?.r }, vm)
+    this.baseContext_set(Context_semantic.cast(Deque.peekLast_v(this.contextStack_(vm), vm)?.r, vm)?, vm)
+    this.mt_set(mt, vm)
+    th.sp = sf; return ()
+}
+pub fn SymbolTable.new_ExternalModuleTable_Errors_SymbolTable(a0: ExternalModuleTable, a1: Errors, a2: SymbolTable, vm: VM, mut th: Th) -> SymbolTable needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = SymbolTable { r: alloc(C_SymbolTable, 7, vm, mut th)? }.keep(sf, vm)
+    this.init_ExternalModuleTable_Errors_SymbolTable(a0, a1, a2, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// Return the Outer context for this external module, i.e. builtin symbols,
+// and all symbols declared or defined in that module (but not in inner
+// modules, or param lists, or bound var lists, or LET clauses)
+pub fn SymbolTable.getExternalContext(this: SymbolTable, vm: VM) -> Context_semantic {
+    return this.baseContext_(vm)
+}
+
+pub fn SymbolTable.getContext(this: SymbolTable, vm: VM) -> Context_semantic {
+    return this.topContext_(vm)
+}
+
+pub fn SymbolTable.pushContext(this: SymbolTable, ct: Context_semantic, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    Deque.addFirst_v(this.contextStack_(vm), Object { r: ct.r }, vm, mut th)?
+    this.topContext_set(ct, vm)
+    th.sp = sf; return ()
+}
+
+pub fn SymbolTable.popContext(this: SymbolTable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let _ = Deque.removeFirst_v(this.contextStack_(vm), vm, mut th)?
+    this.topContext_set(Context_semantic.cast(Deque.peekFirst_v(this.contextStack_(vm), vm)?.r, vm)?, vm)
+    th.sp = sf; return ()
+}
+
+pub fn SymbolTable.setModuleNode(this: SymbolTable, mn: ModuleNode, vm: VM) {
+    this.modNode_set(mn, vm)
+    return ()
+}
+
+pub fn SymbolTable.getModuleNode(this: SymbolTable, vm: VM) -> ModuleNode {
+    return this.modNode_(vm)
+}
+
+/// Looks up `name' in the symbol table and returns the node it finds, or  *
+/// null if there is no entry for `name'.                                  *
+pub fn SymbolTable.resolveSymbol(this: SymbolTable, name: UniqueString, vm: VM, mut th: Th) -> SymbolNode needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    {
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.contextStack_(vm).r }, vm, mut th)?.keep(sf, vm)
+        while Iterator.hasNext_v(i_, vm, mut th)? {
+            let ct: Context_semantic = Context_semantic.cast(Iterator.next_v(i_, vm, mut th)?.r, vm)?
+            {
+                let r: SymbolNode = Context_semantic.getSymbol(ct.keep(sf + 1, vm).nn()?, Object { r: name.r }, vm, mut th)?
+                if r.r != 0 {
+                    return leave(r, sf, mut th)
+                }
+            }
+        }
+    }
+    return leave(SymbolNode.null, sf, mut th)
+}
+
+pub fn SymbolTable.resolveModule(this: SymbolTable, name: UniqueString, vm: VM, mut th: Th) -> ModuleNode needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let modName: SymbolTable_ModuleName = SymbolTable_ModuleName.new(name, vm, mut th)?.keep(sf, vm)
+    {
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.contextStack_(vm).r }, vm, mut th)?.keep(sf + 1, vm)
+        while Iterator.hasNext_v(i_, vm, mut th)? {
+            let ct: Context_semantic = Context_semantic.cast(Iterator.next_v(i_, vm, mut th)?.r, vm)?
+            {
+                let res: SymbolNode = Context_semantic.getSymbol(ct.keep(sf + 2, vm).nn()?, Object { r: modName.r }, vm, mut th)?
+                if res.r != 0 {
+                    return leave(ModuleNode.cast(res.r, vm)?, sf, mut th)
+                }
+            }
+        }
+    }
+    // See if "name" refers to an external module
+    return leave(ExternalModuleTable.getModuleNode_UniqueString(this.mt_(vm).nn()?, name, vm, mut th)?, sf, mut th)
+}
+
+/// The addSymbol method attempts to bind the name "name" to the
+/// SymbolNode "symbol" in THIS SymbolTable, and returns true if that
+/// succeeds, i.e. if the name was previously unbound, or if the
+/// declaration causing symbol to be bound to "name" is the same
+///
+/// In other cases, it appends a message to "errors" and returns false.
+///
+/// As of 31 Oct 2012, the return value was not used by any calling method.
+pub fn SymbolTable.addSymbol(this: SymbolTable, name: UniqueString, symbol: SymbolNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(7, vm)?
+    let currentBinding: SymbolNode = SymbolTable.resolveSymbol(this, name, vm, mut th)?.keep(sf, vm)
+    // System.out.println("*** Resolving " + name.toString() + ", in binding ");
+    // If "name" is already bound to the argument "symbol", then
+    // nothing needs to be done; this call is redundant
+    if currentBinding.r == symbol.r {
+        return leave(true, sf, mut th)
+    }
+    // System.out.println("*** No matching same symbol " + name.toString());
+    // If "name" was not already present in THIS SymbolTable, then add
+    // it and bind it to "symbol"
+    if currentBinding.r == 0 {
+        Context_semantic.addSymbolToContext(this.topContext_(vm).keep(sf + 1, vm).nn()?, Object { r: name.r }, symbol, vm, mut th)?
+        return leave(true, sf, mut th)
+    }
+    // If the symbol being redefined is a built-in symbol, this is definitely an error
+    // Note check below this one encapsulates this case so this check should
+    // come first so a more descriptive error can be provided.
+    if (Str.equals(Location.source(SyntaxTreeNode.getLocation(SyntaxTreeNode { r: SemanticNode.getTreeNode(SemanticNode { r: currentBinding.r }.nn()?, vm).r }.keep(sf + 1, vm).nn()?, vm, mut th)?.nn()?, vm)?.keep(sf + 2, vm).nn()?, Object { r: S_TLA_BUILTINS.r }, vm, mut th)?) {
+        let _ = { let t1: ErrorCode = ErrorCode.BUILT_IN_SYMBOL_REDEFINED_(ErrorCode.on(vm, mut th)?); let t2: Location = SyntaxTreeNode.getLocation(SyntaxTreeNode { r: SemanticNode.getTreeNode(SemanticNode { r: symbol.r }.nn()?, vm).r }.keep(sf + 3, vm).nn()?, vm, mut th)?.keep(sf + 5, vm); let t3: Arr = Arr.from([Object { r: name.r }.r], C_Object, vm, mut th)?.keep(sf + 4, vm); Errors.addMessage(this.errors_(vm).nn()?, t1, t2, S_Symbol_s_is_a_built_in_operator_and_ca, t3, vm, mut th)? }
+        return leave(false, sf, mut th)
+    }
+    // If the currentBinding is to a different SymbolNode that does
+    // not have the same kind or arity as "symbol" then this is
+    // definitely an erroneous duplicate definition.  Also, even if it
+    // *IS* the same kind and arity, if we are attempting to bind a
+    // name to a FormalParamNode when that name has already been used
+    // then that is an error, since formal param names must be "new".
+    if ((((SemanticNode.getKind(SemanticNode { r: symbol.r }.nn()?, vm) == ASTConstants.FormalParamKind) || (SemanticNode.getKind(SemanticNode { r: symbol.r }.nn()?, vm) == ASTConstants.BoundSymbolKind)) || (SemanticNode.getKind(SemanticNode { r: currentBinding.r }.nn()?, vm) != SemanticNode.getKind(SemanticNode { r: symbol.r }.nn()?, vm))) || (SymbolNode.getArity_v(currentBinding, vm)? != SymbolNode.getArity_v(symbol, vm)?)) {
+        let _ = { let t4: ErrorCode = ErrorCode.SYMBOL_REDEFINED_(ErrorCode.on(vm, mut th)?); let t5: Location = SyntaxTreeNode.getLocation(SyntaxTreeNode { r: SemanticNode.getTreeNode(SemanticNode { r: symbol.r }.nn()?, vm).r }.keep(sf + 1, vm).nn()?, vm, mut th)?.keep(sf + 6, vm); let t6: Arr = Arr.from([Object { r: name.r }.r, Object { r: Location.toString(SyntaxTreeNode.getLocation(SyntaxTreeNode { r: SemanticNode.getTreeNode(SemanticNode { r: currentBinding.r }.nn()?, vm).r }.keep(sf + 2, vm).nn()?, vm, mut th)?.keep(sf + 3, vm).nn()?, vm, mut th)?.r }.keep(sf + 4, vm).r], C_Object, vm, mut th)?.keep(sf + 5, vm); Errors.addMessage(this.errors_(vm).nn()?, t4, t5, S_Multiply_defined_symbol_s_this_definit, t6, vm, mut th)? }
+        return leave(false, sf, mut th)
+    }
+    // System.out.println("*** Was found in symbol table " + symbol.getKind());
+    // The following test is misguided. The problem we need to worry about is merging symbols
+    // from the same module twice or more through EXTENDS or INSTANCE. Not multiple definitions.
+    // If "name" resolves to a different SymbolNode than "symbol",
+    // but of the same kind and arity, and is not a FormalParamNode,
+    // then we must test to see if the new definition
+    // is the "same" definition or "different".
+    // System.out.println("*** We made it here " + symbol.getKind());
+    // If the two decls or defs of the same name originate in the same
+    // original, parameter-free external module, then they are clearly
+    // "the same" and no error or warning is necessary.
+    //     if (symbol instanceof OpDefOrDeclNode &&
+    //         ((OpDefOrDeclNode)symbol).getOriginallyDefinedInModuleNode() ==
+    //     ((OpDefOrDeclNode)currentBinding).getOriginallyDefinedInModuleNode() &&
+    //     ((OpDefOrDeclNode)currentBinding).getOriginallyDefinedInModuleNode().isParameterFree()) {
+    //       return true;
+    //     }
+    // System.out.println("*** Not legitimate duplicate " + symbol.getKind());
+    //    // Debug
+    //    System.out.println("\nsymbol '" + symbol.getName() + "' originally defined in: " +
+    //                       ((OpDefOrDeclNode)symbol).getOriginallyDefinedInModuleNode().getName() +
+    //                       "\ncurrentBinding '" + currentBinding.getName() + "' originally defined in: " +
+    //                       ((OpDefOrDeclNode)currentBinding).getOriginallyDefinedInModuleNode().getName() );
+    //    System.out.println("Module '" +
+    //               ((OpDefOrDeclNode)currentBinding).getOriginallyDefinedInModuleNode().getName() +
+    //               "' parameter free?  " +
+    //               ((OpDefOrDeclNode)currentBinding).getOriginallyDefinedInModuleNode().isParameterFree());
+    // If we survive the above tests, however, then this is a case of
+    // multiple definitions.  We report this as a warning unless both definitions
+    // come from the same module.
+    // Test for same module added by LL on 31 Oct 2012 to fix problem caused by
+    // the same module being both EXTENDed and imported with a LOCAL INSTANCE.
+    // Previously, it always added the warning.
+    if SymbolNode.sameOriginallyDefinedInModule(symbol.nn()?, currentBinding, vm, mut th)? {
+        return leave(true, sf, mut th)
+    }
+    // This part of message commented out by LL on 24 Oct 2009
+    //   "The original declaration or definition will be used, "
+    //   + "and this one will be ignored."
+    let _ = { let t7: ErrorCode = ErrorCode.INSTANCED_MODULES_SYMBOL_UNIFICATION_AMBIGUITY_(ErrorCode.on(vm, mut th)?); let t8: Location = SyntaxTreeNode.getLocation(SyntaxTreeNode { r: SemanticNode.getTreeNode(SemanticNode { r: symbol.r }.nn()?, vm).r }.keep(sf + 1, vm).nn()?, vm, mut th)?.keep(sf + 6, vm); let t9: Arr = Arr.from([Object { r: name.r }.r, Object { r: Location.toString(SyntaxTreeNode.getLocation(SyntaxTreeNode { r: SemanticNode.getTreeNode(SemanticNode { r: currentBinding.r }.nn()?, vm).r }.keep(sf + 2, vm).nn()?, vm, mut th)?.keep(sf + 3, vm).nn()?, vm, mut th)?.r }.keep(sf + 4, vm).r], C_Object, vm, mut th)?.keep(sf + 5, vm); Errors.addMessage(this.errors_(vm).nn()?, t7, t8, S_Multiple_declarations_or_definitions_f, t9, vm, mut th)? }
+    return leave(true, sf, mut th)
+}
+
+// end addSymbol()
+pub fn SymbolTable.addModule(this: SymbolTable, name: UniqueString, symbol: ModuleNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(7, vm)?
+    let currentBinding: SymbolNode = SymbolNode { r: SymbolTable.resolveModule(this, name, vm, mut th)?.r }.keep(sf, vm)
+    // If "name" is already bound to the argument "symbol", then
+    // nothing needs to be done; this call is redundant
+    if currentBinding.r == symbol.r {
+        return leave(true, sf, mut th)
+    }
+    // If "name" was not already present in THIS SymbolTable, then add
+    // it and bind it to "symbol"
+    if currentBinding.r == 0 {
+        let modName: SymbolTable_ModuleName = SymbolTable_ModuleName.new(name, vm, mut th)?
+        Context_semantic.addSymbolToContext(this.topContext_(vm).keep(sf + 2, vm).nn()?, Object { r: modName.r }.keep(sf + 1, vm), SymbolNode { r: symbol.r }, vm, mut th)?
+        return leave(true, sf, mut th)
+    }
+    let _ = { let t1: ErrorCode = ErrorCode.MODULE_REDEFINED_(ErrorCode.on(vm, mut th)?); let t2: Location = SyntaxTreeNode.getLocation(SyntaxTreeNode { r: SemanticNode.getTreeNode(SemanticNode { r: symbol.r }.nn()?, vm).r }.keep(sf + 1, vm).nn()?, vm, mut th)?.keep(sf + 6, vm); let t3: Arr = Arr.from([Object { r: name.r }.r, Object { r: Location.toString(SyntaxTreeNode.getLocation(SyntaxTreeNode { r: SemanticNode.getTreeNode(SemanticNode { r: currentBinding.r }.nn()?, vm).r }.keep(sf + 2, vm).nn()?, vm, mut th)?.keep(sf + 3, vm).nn()?, vm, mut th)?.r }.keep(sf + 4, vm).r], C_Object, vm, mut th)?.keep(sf + 5, vm); Errors.addMessage(this.errors_(vm).nn()?, t1, t2, S_Multiply_defined_module_s_this_definit, t3, vm, mut th)? }
+    return leave(false, sf, mut th)
+}
+
+// return a string with all symbols in all contexts, from top to bottom
+@overflow(wrap)
+pub fn SymbolTable.toString(this: SymbolTable, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let ret: Str = S_SymbolTable_top_context.keep(sf, vm)
+    {
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.contextStack_(vm).r }, vm, mut th)?.keep(sf + 1, vm)
+        while Iterator.hasNext_v(i_, vm, mut th)? {
+            let ct: Context_semantic = Context_semantic.cast(Iterator.next_v(i_, vm, mut th)?.r, vm)?
+            {
+                let v: Vector_utilities = Context_semantic.getContextEntryStringVector(ct.keep(sf + 2, vm).nn()?, 1, true, this.errors_(vm), vm, mut th)?.keep(sf + 2, vm)
+                {
+                    let i: i32 = 0
+                    while (i < ArrayList.size(ArrayList { r: v.r }.nn()?, vm)) {
+                        ret = cat2(ret, Str.cast(Vector_utilities.elementAt(v.nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 3, vm), vm, mut th)?.keep(sf, vm)
+                        i = i + 1
+                    }
+                }
+                ret = cat2(ret, S_next_context, vm, mut th)?.keep(sf, vm)
+            }
+        }
+    }
+    return leave(ret, sf, mut th)
+}
+
+// class tla2sany.semantic.SymbolTable$ModuleName
+@derive(Copy, Eq) pub struct SymbolTable_ModuleName { pub r: u32 }
+pub const SymbolTable_ModuleName.null: SymbolTable_ModuleName = SymbolTable_ModuleName { r: 0 }
+@inline(always) pub fn SymbolTable_ModuleName.nn(this: SymbolTable_ModuleName) -> SymbolTable_ModuleName fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn SymbolTable_ModuleName.keep(this: SymbolTable_ModuleName, at: u32, vm: VM) -> SymbolTable_ModuleName { vm.st(at, this.r); this }
+@inline(always) pub fn SymbolTable_ModuleName.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_SymbolTable_ModuleName }
+@inline(always) pub fn SymbolTable_ModuleName.cast(o: u32, vm: VM) -> SymbolTable_ModuleName fails { Ex } { if o != 0 && !SymbolTable_ModuleName.is(o, vm) { fail badCast(o, C_SymbolTable_ModuleName, vm) }; SymbolTable_ModuleName { r: o } }
+@inline(always) pub fn SymbolTable_ModuleName.name_(this: SymbolTable_ModuleName, vm: VM) -> UniqueString { UniqueString { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn SymbolTable_ModuleName.name_set(this: SymbolTable_ModuleName, v: UniqueString, vm: VM) { vm.putL(this.r, 1, v.r) }
+
+pub fn SymbolTable_ModuleName.init(this: SymbolTable_ModuleName, name: UniqueString, vm: VM) {
+    this.name_set(name, vm)
+    return ()
+}
+pub fn SymbolTable_ModuleName.new(a0: UniqueString, vm: VM, mut th: Th) -> SymbolTable_ModuleName needs { Os } fails { Ex } {
+    let this = SymbolTable_ModuleName { r: alloc(C_SymbolTable_ModuleName, 2, vm, mut th)? }
+    this.init(a0, vm)
+    return this
+}
+
+pub fn SymbolTable_ModuleName.hashCode(this: SymbolTable_ModuleName, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(UniqueString.hashCode(this.name_(vm).nn()?, vm, mut th)?, sf, mut th)
+}
+
+pub fn SymbolTable_ModuleName.equals(this: SymbolTable_ModuleName, obj: Object, vm: VM) -> bool fails { Ex } {
+    return SymbolTable_ModuleName.is(obj.r, vm) && ({ let t1: UniqueString = SymbolTable_ModuleName.cast(obj.r, vm)?.nn()?.name_(vm); UniqueString.equals_UniqueString(this.name_(vm).nn()?, t1, vm)? })
+}
+
+pub fn SymbolTable_ModuleName.toString(this: SymbolTable_ModuleName, vm: VM) -> Str fails { Ex } {
+    return UniqueString.toString(this.name_(vm).nn()?, vm)
+}

@@ -1,0 +1,524 @@
+namespace stla
+
+// Translated from tlc2/tool/fp/dfid/MemFPIntSet.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// A <code>MemFPIntSet</code> is a subclass of <code>FPIntSet</code>
+// and a memory-based fingerprint set implementations.  As required by
+// <code>FPIntSet</code>, this class must guarantee that its methods
+// are thread-safe.
+// class tlc2.tool.fp.dfid.MemFPIntSet extends tlc2.tool.fp.dfid.FPIntSet
+@derive(Copy, Eq) pub struct MemFPIntSet { pub r: u32 }
+pub const MemFPIntSet.null: MemFPIntSet = MemFPIntSet { r: 0 }
+@inline(always) pub fn MemFPIntSet.nn(this: MemFPIntSet) -> MemFPIntSet fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn MemFPIntSet.keep(this: MemFPIntSet, at: u32, vm: VM) -> MemFPIntSet { vm.st(at, this.r); this }
+@inline(always) pub fn MemFPIntSet.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MemFPIntSet }
+@inline(always) pub fn MemFPIntSet.cast(o: u32, vm: VM) -> MemFPIntSet fails { Ex } { if o != 0 && !MemFPIntSet.is(o, vm) { fail badCast(o, C_MemFPIntSet, vm) }; MemFPIntSet { r: o } }
+@inline(always) pub fn MemFPIntSet.metadir_(this: MemFPIntSet, vm: VM) -> Str { Str { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn MemFPIntSet.metadir_set(this: MemFPIntSet, v: Str, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn MemFPIntSet.filename_(this: MemFPIntSet, vm: VM) -> Str { Str { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn MemFPIntSet.filename_set(this: MemFPIntSet, v: Str, vm: VM) { vm.putL(this.r, 2, v.r) }
+pub const MemFPIntSet.MaxLoad: i32 = 20
+pub const MemFPIntSet.LogInitialCapacity: i32 = 16
+@inline(always) pub fn MemFPIntSet.table_(this: MemFPIntSet, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn MemFPIntSet.table_set(this: MemFPIntSet, v: Arr, vm: VM) { vm.putL(this.r, 3, v.r) }
+@inline(always) pub fn MemFPIntSet.count_(this: MemFPIntSet, vm: VM) -> i64 { vm.getJ(this.r, 4) }
+@inline(always) pub fn MemFPIntSet.count_set(this: MemFPIntSet, v: i64, vm: VM) { vm.putJ(this.r, 4, v) }
+@inline(always) pub fn MemFPIntSet.threshold_(this: MemFPIntSet, vm: VM) -> i64 { vm.getJ(this.r, 6) }
+@inline(always) pub fn MemFPIntSet.threshold_set(this: MemFPIntSet, v: i64, vm: VM) { vm.putJ(this.r, 6, v) }
+@inline(always) pub fn MemFPIntSet.mask_(this: MemFPIntSet, vm: VM) -> i32 { vm.getI(this.r, 8) }
+@inline(always) pub fn MemFPIntSet.mask_set(this: MemFPIntSet, v: i32, vm: VM) { vm.putI(this.r, 8, v) }
+
+// The load factor and initial capacity for the hashtable.
+// The hash table used to represent the set.
+// The total number of entries in the set.
+// Rehashes the table when count exceeds this threshold.
+// The bit-mask used in hashing fingerprints.  Relies on two assumptions:
+//  (1) table.length is a power of 2.
+//  (2) fingerprints are so random that extracting parts of their bits
+//      makes a good hash function.
+// Constructs a new, empty FPSet.
+pub fn MemFPIntSet.init(this: MemFPIntSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    MemFPIntSet.init_int_int(this, MemFPIntSet.LogInitialCapacity, MemFPIntSet.MaxLoad, vm, mut th)?
+    return ()
+}
+pub fn MemFPIntSet.new(vm: VM, mut th: Th) -> MemFPIntSet needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = MemFPIntSet { r: alloc(C_MemFPIntSet, 9, vm, mut th)? }.keep(sf, vm)
+    this.init(vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// The following constructor is provided for test programs only.
+@overflow(wrap)
+pub fn MemFPIntSet.init_int_int(this: MemFPIntSet, logInitialCapacity: i32, maxLoad: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    FPIntSet.init(FPIntSet { r: this.r })
+    let initialCapacity: i32 = 1 << logInitialCapacity
+    this.count_set(0i64, vm)
+    this.threshold_set((initialCapacity * maxLoad).to_i64(), vm)
+    this.table_set(Arr.new(initialCapacity, 1, vm, mut th)?, vm)
+    this.mask_set(initialCapacity - 1, vm)
+    return ()
+}
+pub fn MemFPIntSet.new_int_int(a0: i32, a1: i32, vm: VM, mut th: Th) -> MemFPIntSet needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = MemFPIntSet { r: alloc(C_MemFPIntSet, 9, vm, mut th)? }.keep(sf, vm)
+    this.init_int_int(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn MemFPIntSet.init_(this: MemFPIntSet, numThreads: i32, metadir: Str, filename: Str, vm: VM) {
+    this.metadir_set(metadir, vm)
+    this.filename_set(filename, vm)
+    return ()
+}
+
+/// Returns the number of fingerprints in this set.
+/// @return  the number of fingerprints in this set.
+pub fn MemFPIntSet.size(this: MemFPIntSet, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    {
+        let rr3: i64 = this.count_(vm)
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return rr3
+    }
+    return 0
+}
+
+@overflow(wrap)
+pub fn MemFPIntSet.sizeof(this: MemFPIntSet, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        let size: i64 = 28i64
+        // 8 (ptr table) + 8 (long count) + 8 (long threshold) + 4 (int mask)
+        size = size + (16 + (this.table_(vm).len(vm)? * 8)).to_i64()
+        // for this.table
+        {
+            let i: i32 = 0
+            while i < this.table_(vm).len(vm)? {
+                if (IntArr { r: this.table_(vm).at(i, vm)? }.r != 0) {
+                    size = size + (16 + (IntArr { r: this.table_(vm).at(i, vm)? }.len(vm)? * 4)).to_i64()
+                }
+                i = i + 1
+            }
+        }
+        let rr3: i64 = size
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(rr3, sf, mut th)
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = sf + 1
+        vm.st(sf, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    return 0
+}
+
+@overflow(wrap)
+pub fn MemFPIntSet.setLeveled(this: MemFPIntSet, fp: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        let index: i32 = (fp & this.mask_(vm).to_i64()).to_i32()
+        let list: IntArr = IntArr { r: this.table_(vm).at(index, vm)? }
+        // Test if the fingerprint is already in the hashtable.
+        if list.r != 0 {
+            let listlen: i32 = list.len(vm)?
+            {
+                let i: i32 = 0
+                while i < listlen {
+                    let fp1: i64 = (list.at(i, vm)?.to_i64() << 32i64) | (list.at(i + 1, vm)?.to_i64() & 4294967295i64)
+                    if fp1 == fp {
+                        list.set(i + 2, (list.at(i + 2, vm)? & (-3)) | FPIntSet.Leveled_(vm), vm)?
+                        ff2 = true
+                        mm1.exit(vm, mut th)
+                        th.sp = sf; return ()
+                    }
+                    i = i + 3
+                }
+            }
+        }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_MemFPIntSet_setLeveled_The_fp_must_hav, vm, mut th)? }).r)
+    } catch { ee3 => {
+        if ff2 { fail ee3 }
+        th.sp = sf + 1
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+}
+
+@overflow(wrap)
+pub fn MemFPIntSet.setStatus(this: MemFPIntSet, fp: i64, status: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        let index: i32 = (fp & this.mask_(vm).to_i64()).to_i32()
+        let list: IntArr = IntArr { r: this.table_(vm).at(index, vm)? }.keep(sf, vm)
+        // Test if the fingerprint is already in the hashtable.
+        if list.r != 0 {
+            let listlen: i32 = list.len(vm)?
+            {
+                let i: i32 = 0
+                while i < listlen {
+                    let fp1: i64 = (list.at(i, vm)?.to_i64() << 32i64) | (list.at(i + 1, vm)?.to_i64() & 4294967295i64)
+                    if fp == fp1 {
+                        let status1: i32 = list.at(i + 2, vm)?
+                        list.set(i + 2, status1 | status, vm)?
+                        // System.err.println("setStatus: " + fp + "  " + status1 + " -> " + this.getStatus(fp));
+                        let rr3: i32 = status1
+                        ff2 = true
+                        mm1.exit(vm, mut th)
+                        return leave(rr3, sf, mut th)
+                    }
+                    i = i + 3
+                }
+            }
+        }
+        if this.count_(vm) >= this.threshold_(vm) {
+            // If the threshold is exceeded, rehash the table and recompute
+            // the index.
+            MemFPIntSet.rehash(this, vm, mut th)?
+            index = (fp & this.mask_(vm).to_i64()).to_i32()
+            list = IntArr { r: this.table_(vm).at(index, vm)? }.keep(sf, vm)
+        }
+        // Creates the new entry.
+        let len: i32 = if list.r == 0 { 0 } else { list.len(vm)? }
+        let newList: IntArr = IntArr.new(len + 3, vm, mut th)?.keep(sf + 1, vm)
+        if list.r != 0 {
+            System.arraycopy(Object { r: list.r }, 0, Object { r: newList.r }, 0, len, System.on(vm, mut th)?, mut th)?
+        }
+        newList.set(len, (fp.to_u64() >> 32i64.to_u64()).to_i64().to_i32(), vm)?
+        newList.set(len + 1, fp.to_i32(), vm)?
+        newList.set(len + 2, ((FPIntSet.Level_(vm) << 2) | FPIntSet.Leveled_(vm)) | status, vm)?
+        this.table_(vm).set(index, newList.r, vm)?
+        this.count_set(this.count_(vm) + 1i64, vm)
+        // System.err.println("setStatus: " + fp + "  NEW -> " + this.getStatus(fp));
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(FPIntSet.NEW, sf, mut th)
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = sf + 3
+        vm.st(sf + 2, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    return 0
+}
+
+@overflow(wrap)
+pub fn MemFPIntSet.getStatus(this: MemFPIntSet, fp: i64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        let index: i32 = (fp & this.mask_(vm).to_i64()).to_i32()
+        let list: IntArr = IntArr { r: this.table_(vm).at(index, vm)? }
+        // Test if the fingerprint is already in the hashtable.
+        if list.r != 0 {
+            let listlen: i32 = list.len(vm)?
+            {
+                let i: i32 = 0
+                while i < listlen {
+                    let fp1: i64 = (list.at(i, vm)?.to_i64() << 32i64) | (list.at(i + 1, vm)?.to_i64() & 4294967295i64)
+                    if fp1 == fp {
+                        let rr3: i32 = list.at(i + 2, vm)?
+                        ff2 = true
+                        mm1.exit(vm, mut th)
+                        return leave(rr3, sf, mut th)
+                    }
+                    i = i + 3
+                }
+            }
+        }
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(FPIntSet.NEW, sf, mut th)
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = sf + 1
+        vm.st(sf, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    return 0
+}
+
+@overflow(wrap)
+pub fn MemFPIntSet.allLeveled(this: MemFPIntSet, vm: VM) -> bool fails { Ex } {
+    {
+        let i: i32 = 0
+        while i < this.table_(vm).len(vm)? {
+            let bucket: IntArr = IntArr { r: this.table_(vm).at(i, vm)? }
+            if bucket.r != 0 {
+                {
+                    let j: i32 = 0
+                    while j < bucket.len(vm)? {
+                        if (bucket.at(j + 2, vm)? & FPIntSet.LeveledMask) != FPIntSet.Leveled_(vm) {
+                            return false
+                        }
+                        j = j + 3
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+    return true
+}
+
+/// Rehashes the contents of the hashtable into a hashtable with a
+/// larger capacity. This method is called automatically when the
+/// number of items in the hashtable exceeds this hashtable's capacity
+/// and load factor.
+@overflow(wrap)
+pub fn MemFPIntSet.rehash(this: MemFPIntSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let min: i64 = this.count_(vm)
+    let max: i64 = 0i64
+    let oldTable: Arr = this.table_(vm).keep(sf, vm)
+    let oldCapacity: i32 = oldTable.len(vm)?
+    let newTable: Arr = Arr.new(oldCapacity * 2, 1, vm, mut th)?.keep(sf + 1, vm)
+    let onebitmask: i32 = oldCapacity
+    {
+        let i: i32 = 0
+        while i < oldCapacity {
+            let list: IntArr = IntArr { r: oldTable.at(i, vm)? }.keep(sf + 2, vm)
+            if list.r != 0 {
+                // The entries in list will be distributed over two arrays in
+                // the new hash table.
+                // count how big each list will be
+                let cnt0: i32 = 0
+                let cnt1: i32 = 0
+                let listlen: i32 = list.len(vm)?
+                if listlen.to_i64() < min {
+                    min = listlen.to_i64()
+                }
+                if listlen.to_i64() > max {
+                    max = listlen.to_i64()
+                }
+                {
+                    let j: i32 = 0
+                    while j < listlen {
+                        if (list.at(j + 1, vm)? & onebitmask) == 0 {
+                            cnt0 = cnt0 + 3
+                        } else {
+                            cnt1 = cnt1 + 3
+                        }
+                        j = j + 3
+                    }
+                }
+                // handle special cases if either list is empty
+                if cnt0 == 0 {
+                    newTable.set(i + oldCapacity, list.r, vm)?
+                } else if cnt1 == 0 {
+                    newTable.set(i, list.r, vm)?
+                } else {
+                    // allocate two new arrays
+                    let list0: IntArr = IntArr.new(cnt0, vm, mut th)?.keep(sf + 3, vm)
+                    let list1: IntArr = IntArr.new(cnt1, vm, mut th)?
+                    // copy the entries from the old list into the two new ones
+                    {
+                        let j: i32 = 0
+                        while j < listlen {
+                            if (list.at(j + 1, vm)? & onebitmask) == 0 {
+                                list0.set(cnt0 - 3, list.at(j, vm)?, vm)?
+                                list0.set(cnt0 - 2, list.at(j + 1, vm)?, vm)?
+                                list0.set(cnt0 - 1, list.at(j + 2, vm)?, vm)?
+                                cnt0 = cnt0 - 3
+                            } else {
+                                list1.set(cnt1 - 3, list.at(j, vm)?, vm)?
+                                list1.set(cnt1 - 2, list.at(j + 1, vm)?, vm)?
+                                list1.set(cnt1 - 1, list.at(j + 2, vm)?, vm)?
+                                cnt1 = cnt1 - 3
+                            }
+                            j = j + 3
+                        }
+                    }
+                    // install new arrays in new table
+                    newTable.set(i, list0.r, vm)?
+                    newTable.set(i + oldCapacity, list1.r, vm)?
+                }
+            }
+            i = i + 1
+        }
+    }
+    this.threshold_set(this.threshold_(vm) * 2i64, vm)
+    this.table_set(newTable, vm)
+    this.mask_set(newTable.len(vm)? - 1, vm)
+    th.sp = sf; return ()
+}
+
+pub fn MemFPIntSet.exit_(this: MemFPIntSet, cleanup: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if cleanup {
+        // Delete the metadata directory:
+        let file: File = { let _ = File.on(vm, mut th)?; File.new_Str(this.metadir_(vm).keep(sf, vm), vm, mut th)? }
+        let _ = FileUtil.deleteDir_File_boolean(file.keep(sf, vm), true, FileUtil.on(vm, mut th)?, mut th)?
+    }
+    let hostname: Str = InetAddress.getHostName(InetAddress.getLocalHost(vm, mut th)?.keep(sf, vm).nn()?, vm, mut th)?
+    MP.printMessage_int_Str(EC.TLC_FP_COMPLETED, hostname.keep(sf, vm), MP.on(vm, mut th)?, mut th)?
+    System.exit_(0, System.on(vm, mut th)?, mut th)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn MemFPIntSet.checkFPs(this: MemFPIntSet, vm: VM) -> i64 fails { Ex } {
+    let dis: i64 = Long.MAX_VALUE
+    {
+        let i: i32 = 0
+        while i < this.table_(vm).len(vm)? {
+            let bucket: IntArr = IntArr { r: this.table_(vm).at(i, vm)? }
+            if bucket.r != 0 {
+                {
+                    let j: i32 = 0
+                    while j < bucket.len(vm)? {
+                        {
+                            let k: i32 = j + 3
+                            while k < bucket.len(vm)? {
+                                let x: i64 = (bucket.at(j, vm)?.to_i64() << 32i64) | bucket.at(j + 1, vm)?.to_i64()
+                                let y: i64 = (bucket.at(k, vm)?.to_i64() << 32i64) | bucket.at(k + 1, vm)?.to_i64()
+                                dis = Math.min_long_long(dis, Math.abs_long(x - y))
+                                k = k + 3
+                            }
+                        }
+                        {
+                            let k: i32 = i + 1
+                            while k < this.table_(vm).len(vm)? {
+                                let bucket1: IntArr = IntArr { r: this.table_(vm).at(k, vm)? }
+                                if bucket1.r != 0 {
+                                    {
+                                        let m: i32 = 0
+                                        while m < bucket1.len(vm)? {
+                                            let x: i64 = (bucket.at(j, vm)?.to_i64() << 32i64) | bucket.at(j + 1, vm)?.to_i64()
+                                            let y: i64 = (bucket1.at(m, vm)?.to_i64() << 32i64) | bucket1.at(m + 1, vm)?.to_i64()
+                                            let dis1: i64 = if x > y { x - y } else { y - x }
+                                            if dis1 >= 0i64 {
+                                                dis = Math.min_long_long(dis, dis1)
+                                            }
+                                            m = m + 3
+                                        }
+                                    }
+                                }
+                                k = k + 1
+                            }
+                        }
+                        j = j + 3
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+    return dis
+}
+
+// Checkpoint.
+@overflow(wrap)
+pub fn MemFPIntSet.beginChkpt_Str(this: MemFPIntSet, fname: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let dos: BufferedDataOutputStream = BufferedDataOutputStream.new_Str(MemFPIntSet.chkptName(this, fname, S_tmp__836b, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while i < this.table_(vm).len(vm)? {
+            let bucket: IntArr = IntArr { r: this.table_(vm).at(i, vm)? }.keep(sf + 1, vm)
+            if bucket.r != 0 {
+                {
+                    let j: i32 = 0
+                    while j < bucket.len(vm)? {
+                        { let t1: BufferedDataOutputStream = dos; let t2: i32 = bucket.at(j, vm)?; BufferedDataOutputStream.writeInt(t1.nn()?, t2, vm, mut th)? }
+                        j = j + 1
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+    BufferedDataOutputStream.close(dos.nn()?, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn MemFPIntSet.beginChkpt(this: MemFPIntSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    MemFPIntSet.beginChkpt_Str(this, this.filename_(vm).keep(sf, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn MemFPIntSet.commitChkpt_Str(this: MemFPIntSet, fname: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let oldChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(MemFPIntSet.chkptName(this, fname, S_chkpt__b910, vm, mut th)?.keep(sf, vm), vm, mut th)? }).keep(sf, vm)
+    let newChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(MemFPIntSet.chkptName(this, fname, S_tmp__836b, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).keep(sf + 1, vm)
+    if (File.exists(oldChkpt.nn()?, vm, mut th)? && !File.delete(oldChkpt.nn()?, vm, mut th)?) || !File.renameTo(newChkpt.nn()?, oldChkpt, vm, mut th)? {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(cat2(S_MemFPIntSet_commitChkpt_cannot_delete, Str.valueOf_Object(Object { r: oldChkpt.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+    }
+    th.sp = sf; return ()
+}
+
+pub fn MemFPIntSet.commitChkpt(this: MemFPIntSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    MemFPIntSet.commitChkpt_Str(this, this.filename_(vm).keep(sf, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn MemFPIntSet.recover_Str(this: MemFPIntSet, fname: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let dis: BufferedDataInputStream = BufferedDataInputStream.new_Str(MemFPIntSet.chkptName(this, fname, S_chkpt__b910, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    try {
+        while !BufferedDataInputStream.atEOF(dis.nn()?, vm) {
+            let fhi: i32 = BufferedDataInputStream.readInt(dis.nn()?, vm, mut th)?
+            let flo: i32 = BufferedDataInputStream.readInt(dis.nn()?, vm, mut th)?
+            let level: i32 = BufferedDataInputStream.readInt(dis.nn()?, vm, mut th)?
+            if this.count_(vm) >= this.threshold_(vm) {
+                MemFPIntSet.rehash(this, vm, mut th)?
+            }
+            let index: i32 = flo & this.mask_(vm)
+            let list: IntArr = IntArr { r: this.table_(vm).at(index, vm)? }.keep(sf + 1, vm)
+            let len: i32 = if list.r == 0 { 0 } else { list.len(vm)? }
+            let newList: IntArr = IntArr.new(len + 3, vm, mut th)?.keep(sf + 2, vm)
+            if list.r != 0 {
+                System.arraycopy(Object { r: list.r }, 0, Object { r: newList.r }, 0, len, System.on(vm, mut th)?, mut th)?
+            }
+            newList.set(len, fhi, vm)?
+            newList.set(len + 1, flo, vm)?
+            newList.set(len + 2, level, vm)?
+            this.table_(vm).set(index, newList.r, vm)?
+            this.count_set(this.count_(vm) + 1i64, vm)
+        }
+    } catch { ee1 => {
+        th.sp = sf + 3
+        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if EOFException.is(xx2.r, vm) {
+            let e: EOFException = EOFException { r: xx2.r }
+            Assert_util.fail__int_Str(EC.SYSTEM_DISK_IO_ERROR_FOR_FILE, S_checkpoints, vm, mut th)?
+        } else { fail ee1 }
+    } }
+    BufferedDataInputStream.close(dis.nn()?, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn MemFPIntSet.recover(this: MemFPIntSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    MemFPIntSet.recover_Str(this, this.filename_(vm).keep(sf, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn MemFPIntSet.chkptName(this: MemFPIntSet, fname: Str, ext: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(cat5(this.metadir_(vm).keep(sf, vm), FileUtil.separator_(FileUtil.on(vm, mut th)?), fname, S_fp__4b44, ext, vm, mut th)?, sf, mut th)
+}

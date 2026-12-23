@@ -1,0 +1,916 @@
+namespace stla
+
+// Translated from java/util/HashMap.java
+
+// A hash table whose iteration order is that of OpenJDK's HashMap: power-of-two tables, bins in order of
+// insertion, except that computeIfAbsent, compute and merge add at the front, and grow before they add.
+// class java.util.HashMap extends java.util.AbstractMap implements java.util.Map, java.lang.Cloneable, java.io.Serializable
+@derive(Copy, Eq) pub struct HashMap { pub r: u32 }
+pub const HashMap.null: HashMap = HashMap { r: 0 }
+@inline(always) pub fn HashMap.nn(this: HashMap) -> HashMap fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn HashMap.keep(this: HashMap, at: u32, vm: VM) -> HashMap { vm.st(at, this.r); this }
+@inline(always) pub fn HashMap.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_HashMap && k <= 690 }
+@inline(always) pub fn HashMap.cast(o: u32, vm: VM) -> HashMap fails { Ex } { if o != 0 && !HashMap.is(o, vm) { fail badCast(o, C_HashMap, vm) }; HashMap { r: o } }
+@inline(always) pub fn HashMap.table_(this: HashMap, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn HashMap.table_set(this: HashMap, v: Arr, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn HashMap.size_(this: HashMap, vm: VM) -> i32 { vm.getI(this.r, 2) }
+@inline(always) pub fn HashMap.size_set(this: HashMap, v: i32, vm: VM) { vm.putI(this.r, 2, v) }
+@inline(always) pub fn HashMap.modCount_(this: HashMap, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn HashMap.modCount_set(this: HashMap, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+@inline(always) pub fn HashMap.threshold_(this: HashMap, vm: VM) -> i32 { vm.getI(this.r, 4) }
+@inline(always) pub fn HashMap.threshold_set(this: HashMap, v: i32, vm: VM) { vm.putI(this.r, 4, v) }
+@inline(always) pub fn HashMap.loadFactor_(this: HashMap, vm: VM) -> f32 { vm.getF(this.r, 5) }
+@inline(always) pub fn HashMap.loadFactor_set(this: HashMap, v: f32, vm: VM) { vm.putF(this.r, 5, v) }
+
+pub fn HashMap.init(this: HashMap, vm: VM) {
+    AbstractMap.init(AbstractMap { r: this.r })
+    this.loadFactor_set(0.75f32, vm)
+    return ()
+}
+pub fn HashMap.new(vm: VM, mut th: Th) -> HashMap needs { Os } fails { Ex } {
+    let this = HashMap { r: alloc(C_HashMap, 6, vm, mut th)? }
+    this.init(vm)
+    return this
+}
+
+pub fn HashMap.init_int(this: HashMap, cap: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    HashMap.init_int_float(this, cap, 0.75f32, vm, mut th)?
+    th.sp = sf; return ()
+}
+pub fn HashMap.new_int(a0: i32, vm: VM, mut th: Th) -> HashMap needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = HashMap { r: alloc(C_HashMap, 6, vm, mut th)? }.keep(sf, vm)
+    this.init_int(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn HashMap.init_int_float(this: HashMap, cap: i32, load: f32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    AbstractMap.init(AbstractMap { r: this.r })
+    if cap < 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_Illegal_initial_capacity, Str.valueOf_int(cap, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+    }
+    if ((load <= 0.0f32) || ({ let _ = Float.on(vm, mut th)?; Float.isNaN(load) })) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_Illegal_load_factor, Str.valueOf_float(load, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+    }
+    this.loadFactor_set(load, vm)
+    this.threshold_set(HashMap.sizeFor(Math.min_int_int(cap, 1073741824), vm, mut th)?, vm)
+    th.sp = sf; return ()
+}
+pub fn HashMap.new_int_float(a0: i32, a1: f32, vm: VM, mut th: Th) -> HashMap needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = HashMap { r: alloc(C_HashMap, 6, vm, mut th)? }.keep(sf, vm)
+    this.init_int_float(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn HashMap.init_Map(this: HashMap, m: Map, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    AbstractMap.init(AbstractMap { r: this.r })
+    this.loadFactor_set(0.75f32, vm)
+    HashMap.fill(this, m, vm, mut th)?
+    th.sp = sf; return ()
+}
+pub fn HashMap.new_Map(a0: Map, vm: VM, mut th: Th) -> HashMap needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = HashMap { r: alloc(C_HashMap, 6, vm, mut th)? }.keep(sf, vm)
+    this.init_Map(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn HashMap.newHashMap(n: i32, vm: VM, mut th: Th) -> HashMap needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(HashMap.new_int(HashMap.capacityFor(n), vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn HashMap.capacityFor(n: i32) -> i32 {
+    return Math.ceil(n.to_f64() / 0.75f64).to_i32()
+}
+
+@overflow(wrap)
+pub fn HashMap.hash(k: Object, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let h: i32 = 0
+    return leave(if k.r == 0 { 0 } else { ({ h = Object.hashCode_v(k, vm, mut th)?; h }) ^ (h.to_u32() >> 16i32.to_u32()).to_i32() }, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn HashMap.sizeFor(cap: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let n: i32 = ((-1i32).to_u32() >> ({ let _ = Integer.on(vm, mut th)?; Integer.numberOfLeadingZeros(cap - 1) }).to_u32()).to_i32()
+    return if n < 0 { 1 } else { if n >= 1073741824 { 1073741824 } else { n + 1 } }
+}
+
+@overflow(wrap)
+pub fn HashMap.fill(this: HashMap, m: Map, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let s: i32 = Map.size_v(m, vm, mut th)?
+    if s <= 0 {
+        th.sp = sf; return ()
+    }
+    if this.table_(vm).r == 0 {
+        let want: f64 = Math.ceil(s.to_f64() / this.loadFactor_(vm).to_f64())
+        let t: i32 = if want < 1.073741824e9f64 { want.to_i32() } else { 1073741824 }
+        if t > this.threshold_(vm) {
+            this.threshold_set(HashMap.sizeFor(t, vm, mut th)?, vm)
+        }
+    } else {
+        while (s > this.threshold_(vm)) && (this.table_(vm).len(vm)? < 1073741824) {
+            let _ = HashMap.resize(this, vm, mut th)?
+        }
+    }
+    {
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: Map.entrySet_v(m, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+        while Iterator.hasNext_v(i_, vm, mut th)? {
+            let e: Map_Entry = Map_Entry.cast(Iterator.next_v(i_, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+            let _ = HashMap.store(this, HashMap.hash(Map_Entry.getKey_v(e, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?, Map_Entry.getKey_v(e, vm, mut th)?.keep(sf + 4, vm), Map_Entry.getValue_v(e, vm, mut th)?.keep(sf + 3, vm), false, vm, mut th)?
+        }
+    }
+    th.sp = sf; return ()
+}
+
+pub fn HashMap.size(this: HashMap, vm: VM) -> i32 {
+    return this.size_(vm)
+}
+
+pub fn HashMap.isEmpty(this: HashMap, vm: VM) -> bool {
+    return this.size_(vm) == 0
+}
+
+@overflow(wrap)
+pub fn HashMap.find(this: HashMap, k: Object, vm: VM, mut th: Th) -> HashMap_Node needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let t: Arr = this.table_(vm).keep(sf, vm)
+    if t.r == 0 {
+        return leave(HashMap_Node.null, sf, mut th)
+    }
+    let h: i32 = HashMap.hash(k, vm, mut th)?
+    {
+        let e: HashMap_Node = HashMap_Node { r: t.at(h & (t.len(vm)? - 1), vm)? }.keep(sf + 1, vm)
+        while e.r != 0 {
+            if (e.nn()?.hash_(vm) == h) && ((e.nn()?.key_(vm).r == k.r) || ((k.r != 0) && Object.equals_v(k, e.nn()?.key_(vm), vm, mut th)?)) {
+                return leave(e, sf, mut th)
+            }
+            e = e.nn()?.next_(vm).keep(sf + 1, vm)
+        }
+    }
+    return leave(HashMap_Node.null, sf, mut th)
+}
+
+pub fn HashMap.get(this: HashMap, k: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let e: HashMap_Node = HashMap.find(this, k, vm, mut th)?
+    if e.r == 0 {
+        return leave(Object.null, sf, mut th)
+    }
+    HashMap.touched_v(this, e, vm)?
+    return leave(e.nn()?.value_(vm), sf, mut th)
+}
+
+pub fn HashMap.getOrDefault(this: HashMap, k: Object, d: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let e: HashMap_Node = HashMap.find(this, k, vm, mut th)?
+    if e.r == 0 {
+        return leave(d, sf, mut th)
+    }
+    HashMap.touched_v(this, e, vm)?
+    return leave(e.nn()?.value_(vm), sf, mut th)
+}
+
+pub fn HashMap.containsKey(this: HashMap, k: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(HashMap.find(this, k, vm, mut th)?.r != 0, sf, mut th)
+}
+
+pub fn HashMap.put(this: HashMap, k: Object, v: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(HashMap.store(this, HashMap.hash(k, vm, mut th)?, k, v, false, vm, mut th)?, sf, mut th)
+}
+
+pub fn HashMap.putIfAbsent(this: HashMap, k: Object, v: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(HashMap.store(this, HashMap.hash(k, vm, mut th)?, k, v, true, vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn HashMap.store(this: HashMap, h: i32, k: Object, v: Object, keep: bool, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let t: Arr = this.table_(vm).keep(sf, vm)
+    if t.r == 0 {
+        t = HashMap.resize(this, vm, mut th)?.keep(sf, vm)
+    }
+    let i: i32 = h & (t.len(vm)? - 1)
+    let last: HashMap_Node = HashMap_Node.null.keep(sf + 1, vm)
+    {
+        let e: HashMap_Node = HashMap_Node { r: t.at(i, vm)? }.keep(sf + 2, vm)
+        while e.r != 0 {
+            if (e.nn()?.hash_(vm) != h) || ((e.nn()?.key_(vm).r != k.r) && ((k.r == 0) || !Object.equals_v(k, e.nn()?.key_(vm), vm, mut th)?)) {
+                last = e.keep(sf + 1, vm)
+                e = e.nn()?.next_(vm).keep(sf + 2, vm)
+                continue
+            }
+            let o: Object = e.nn()?.value_(vm)
+            if !keep || (o.r == 0) {
+                e.nn()?.value_set(v, vm)
+            }
+            HashMap.touched_v(this, e, vm)?
+            return leave(o, sf, mut th)
+        }
+    }
+    let n: HashMap_Node = HashMap.make_v(this, h, k, v, HashMap_Node.null, vm, mut th)?
+    if last.r == 0 {
+        t.set(i, n.r, vm)?
+    } else {
+        last.nn()?.next_set(n, vm)
+    }
+    this.modCount_set(this.modCount_(vm) + 1, vm)
+    if (({ let t1: i32 = this.size_(vm) + 1; this.size_set(t1, vm); t1 }) > this.threshold_(vm)) {
+        let _ = HashMap.resize(this, vm, mut th)?
+    }
+    HashMap.added_v(this, vm, mut th)?
+    return leave(Object.null, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn HashMap.resize(this: HashMap, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let old: Arr = this.table_(vm).keep(sf, vm)
+    let cap: i32 = if old.r == 0 { 0 } else { old.len(vm)? }
+    let limit: i32 = this.threshold_(vm)
+    let newCap: i32 = 0
+    let newLimit: i32 = 0
+    if cap > 0 {
+        if cap >= 1073741824 {
+            this.threshold_set(Integer.MAX_VALUE, vm)
+            return leave(old, sf, mut th)
+        }
+        newCap = cap << 1
+        if (newCap < 1073741824) && (cap >= 16) {
+            newLimit = limit << 1
+        }
+    } else if limit > 0 {
+        newCap = limit
+    } else {
+        newCap = 16
+        newLimit = 12
+    }
+    if newLimit == 0 {
+        let f: f32 = newCap.to_f32() * this.loadFactor_(vm)
+        newLimit = if (newCap < 1073741824) && (f < 1.0737418e9f32) { f.to_i32() } else { Integer.MAX_VALUE }
+    }
+    this.threshold_set(newLimit, vm)
+    let t: Arr = Arr.new(newCap, C_HashMap_Node, vm, mut th)?
+    this.table_set(t, vm)
+    // Both halves of a bin keep their order.
+    {
+        let i: i32 = 0
+        while i < cap {
+            let lo: HashMap_Node = HashMap_Node.null
+            let hi: HashMap_Node = HashMap_Node.null
+            let next: HashMap_Node = HashMap_Node.null
+            {
+                let e: HashMap_Node = HashMap_Node { r: old.at(i, vm)? }
+                while e.r != 0 {
+                    next = e.nn()?.next_(vm)
+                    e.nn()?.next_set(HashMap_Node.null, vm)
+                    if (e.nn()?.hash_(vm) & cap) == 0 {
+                        if lo.r == 0 {
+                            t.set(i, e.r, vm)?
+                        } else {
+                            lo.nn()?.next_set(e, vm)
+                        }
+                        lo = e
+                    } else {
+                        if hi.r == 0 {
+                            t.set(i + cap, e.r, vm)?
+                        } else {
+                            hi.nn()?.next_set(e, vm)
+                        }
+                        hi = e
+                    }
+                    e = next
+                }
+            }
+            i = i + 1
+        }
+    }
+    return leave(t, sf, mut th)
+}
+
+pub fn HashMap.putAll(this: HashMap, m: Map, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    HashMap.fill(this, m, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn HashMap.remove_Object(this: HashMap, k: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let e: HashMap_Node = HashMap.drop(this, HashMap.hash(k, vm, mut th)?, k, Object.null, false, vm, mut th)?
+    return leave(if e.r == 0 { Object.null } else { e.nn()?.value_(vm) }, sf, mut th)
+}
+
+pub fn HashMap.remove_Object_Object(this: HashMap, k: Object, v: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return HashMap.drop(this, HashMap.hash(k, vm, mut th)?, k, v, true, vm, mut th)?.r != 0
+}
+
+@overflow(wrap)
+pub fn HashMap.drop(this: HashMap, h: i32, k: Object, v: Object, match_: bool, vm: VM, mut th: Th) -> HashMap_Node needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let t: Arr = this.table_(vm).keep(sf, vm)
+    if t.r == 0 {
+        return leave(HashMap_Node.null, sf, mut th)
+    }
+    let i: i32 = h & (t.len(vm)? - 1)
+    let last: HashMap_Node = HashMap_Node.null.keep(sf + 1, vm)
+    {
+        let e: HashMap_Node = HashMap_Node { r: t.at(i, vm)? }.keep(sf + 2, vm)
+        while e.r != 0 {
+            if (e.nn()?.hash_(vm) != h) || ((e.nn()?.key_(vm).r != k.r) && ((k.r == 0) || !Object.equals_v(k, e.nn()?.key_(vm), vm, mut th)?)) {
+                last = e.keep(sf + 1, vm)
+                e = e.nn()?.next_(vm).keep(sf + 2, vm)
+                continue
+            }
+            if (match_ && (e.nn()?.value_(vm).r != v.r)) && ((v.r == 0) || !Object.equals_v(v, e.nn()?.value_(vm).keep(sf + 3, vm), vm, mut th)?) {
+                return leave(HashMap_Node.null, sf, mut th)
+            }
+            if last.r == 0 {
+                t.set(i, e.nn()?.next_(vm).r, vm)?
+            } else {
+                let t1: HashMap_Node = last; let t2: HashMap_Node = e.nn()?.next_(vm); t1.nn()?.next_set(t2, vm)
+            }
+            this.modCount_set(this.modCount_(vm) + 1, vm)
+            this.size_set(this.size_(vm) - 1, vm)
+            HashMap.dropped_v(this, e, vm)?
+            return leave(e, sf, mut th)
+        }
+    }
+    return leave(HashMap_Node.null, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn HashMap.clear(this: HashMap, vm: VM) fails { Ex } {
+    this.modCount_set(this.modCount_(vm) + 1, vm)
+    if (this.table_(vm).r != 0) && (this.size_(vm) > 0) {
+        this.size_set(0, vm)
+        {
+            let i: i32 = 0
+            while i < this.table_(vm).len(vm)? {
+                this.table_(vm).set(i, HashMap_Node.null.r, vm)?
+                i = i + 1
+            }
+        }
+    }
+    return ()
+}
+
+@overflow(wrap)
+pub fn HashMap.containsValue(this: HashMap, v: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    if this.table_(vm).r != 0 {
+        {
+            let arr_: Arr = this.table_(vm).keep(sf, vm)
+            let len_: i32 = arr_.len(vm)?
+            let i_: i32 = 0
+            while i_ < len_ {
+                let b: HashMap_Node = HashMap_Node { r: arr_.at(i_, vm)? }
+                {
+                    let e: HashMap_Node = b.keep(sf + 1, vm)
+                    while e.r != 0 {
+                        if (e.nn()?.value_(vm).r == v.r) || ((v.r != 0) && Object.equals_v(v, e.nn()?.value_(vm).keep(sf + 2, vm), vm, mut th)?) {
+                            return leave(true, sf, mut th)
+                        }
+                        e = e.nn()?.next_(vm).keep(sf + 1, vm)
+                    }
+                }
+                i_ = i_ + 1
+            }
+        }
+    }
+    return leave(false, sf, mut th)
+}
+
+/// Adds in front of the bin, after growing the table if it is already too full.
+@overflow(wrap)
+pub fn HashMap.addFirst(this: HashMap, h: i32, k: Object, v: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let i: i32 = h & (this.table_(vm).len(vm)? - 1)
+    this.table_(vm).keep(sf + 1, vm).set(i, HashMap.make_v(this, h, k, v, HashMap_Node { r: this.table_(vm).at(i, vm)? }.keep(sf, vm), vm, mut th)?.r, vm)?
+    this.modCount_set(this.modCount_(vm) + 1, vm)
+    this.size_set(this.size_(vm) + 1, vm)
+    HashMap.added_v(this, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn HashMap.computeIfAbsent(this: HashMap, k: Object, f: Function, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let _ = Objects.requireNonNull_Object(Object { r: f.r }, vm, mut th)?
+    if (this.size_(vm) > this.threshold_(vm)) || (this.table_(vm).r == 0) {
+        let _ = HashMap.resize(this, vm, mut th)?
+    }
+    let e: HashMap_Node = HashMap.find(this, k, vm, mut th)?.keep(sf, vm)
+    if (e.r != 0) && (e.nn()?.value_(vm).r != 0) {
+        HashMap.touched_v(this, e, vm)?
+        return leave(e.nn()?.value_(vm), sf, mut th)
+    }
+    let mc: i32 = this.modCount_(vm)
+    let v: Object = Function.apply_v(f, k, vm, mut th)?.keep(sf + 1, vm)
+    if mc != this.modCount_(vm) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ConcurrentModificationException.new(vm, mut th)? }).r)
+    }
+    if v.r == 0 {
+        return leave(Object.null, sf, mut th)
+    }
+    if e.r != 0 {
+        e.nn()?.value_set(v, vm)
+        HashMap.touched_v(this, e, vm)?
+        return leave(v, sf, mut th)
+    }
+    HashMap.addFirst(this, HashMap.hash(k, vm, mut th)?, k, v, vm, mut th)?
+    return leave(v, sf, mut th)
+}
+
+pub fn HashMap.computeIfPresent(this: HashMap, k: Object, f: BiFunction, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let _ = Objects.requireNonNull_Object(Object { r: f.r }, vm, mut th)?
+    let e: HashMap_Node = HashMap.find(this, k, vm, mut th)?.keep(sf, vm)
+    if (e.r == 0) || (e.nn()?.value_(vm).r == 0) {
+        return leave(Object.null, sf, mut th)
+    }
+    let mc: i32 = this.modCount_(vm)
+    let v: Object = BiFunction.apply_v(f, k, e.nn()?.value_(vm).keep(sf + 1, vm), vm, mut th)?.keep(sf + 1, vm)
+    if mc != this.modCount_(vm) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ConcurrentModificationException.new(vm, mut th)? }).r)
+    }
+    if v.r != 0 {
+        e.nn()?.value_set(v, vm)
+        HashMap.touched_v(this, e, vm)?
+    } else {
+        let _ = HashMap.drop(this, e.nn()?.hash_(vm), k, Object.null, false, vm, mut th)?
+    }
+    return leave(v, sf, mut th)
+}
+
+pub fn HashMap.compute(this: HashMap, k: Object, f: BiFunction, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let _ = Objects.requireNonNull_Object(Object { r: f.r }, vm, mut th)?
+    if (this.size_(vm) > this.threshold_(vm)) || (this.table_(vm).r == 0) {
+        let _ = HashMap.resize(this, vm, mut th)?
+    }
+    let e: HashMap_Node = HashMap.find(this, k, vm, mut th)?.keep(sf, vm)
+    let mc: i32 = this.modCount_(vm)
+    let v: Object = BiFunction.apply_v(f, k, (if e.r == 0 { Object.null } else { e.nn()?.value_(vm) }).keep(sf + 1, vm), vm, mut th)?.keep(sf + 1, vm)
+    if mc != this.modCount_(vm) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ConcurrentModificationException.new(vm, mut th)? }).r)
+    }
+    if e.r != 0 {
+        if v.r != 0 {
+            e.nn()?.value_set(v, vm)
+            HashMap.touched_v(this, e, vm)?
+        } else {
+            let _ = HashMap.drop(this, e.nn()?.hash_(vm), k, Object.null, false, vm, mut th)?
+        }
+    } else if v.r != 0 {
+        HashMap.addFirst(this, HashMap.hash(k, vm, mut th)?, k, v, vm, mut th)?
+    }
+    return leave(v, sf, mut th)
+}
+
+pub fn HashMap.merge(this: HashMap, k: Object, v: Object, f: BiFunction, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    if (v.r == 0) || (f.r == 0) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+    }
+    if (this.size_(vm) > this.threshold_(vm)) || (this.table_(vm).r == 0) {
+        let _ = HashMap.resize(this, vm, mut th)?
+    }
+    let e: HashMap_Node = HashMap.find(this, k, vm, mut th)?.keep(sf, vm)
+    if e.r == 0 {
+        HashMap.addFirst(this, HashMap.hash(k, vm, mut th)?, k, v, vm, mut th)?
+        return leave(v, sf, mut th)
+    }
+    let r: Object = v.keep(sf + 1, vm)
+    if e.nn()?.value_(vm).r != 0 {
+        let mc: i32 = this.modCount_(vm)
+        r = BiFunction.apply_v(f, e.nn()?.value_(vm).keep(sf + 2, vm), v, vm, mut th)?.keep(sf + 1, vm)
+        if mc != this.modCount_(vm) {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; ConcurrentModificationException.new(vm, mut th)? }).r)
+        }
+    }
+    if r.r != 0 {
+        e.nn()?.value_set(r, vm)
+        HashMap.touched_v(this, e, vm)?
+    } else {
+        let _ = HashMap.drop(this, e.nn()?.hash_(vm), k, Object.null, false, vm, mut th)?
+    }
+    return leave(r, sf, mut th)
+}
+
+pub fn HashMap.replace(this: HashMap, k: Object, v: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let e: HashMap_Node = HashMap.find(this, k, vm, mut th)?
+    if e.r == 0 {
+        return leave(Object.null, sf, mut th)
+    }
+    let o: Object = e.nn()?.value_(vm)
+    e.nn()?.value_set(v, vm)
+    HashMap.touched_v(this, e, vm)?
+    return leave(o, sf, mut th)
+}
+
+pub fn HashMap.forEach(this: HashMap, f: BiConsumer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let mc: i32 = this.modCount_(vm)
+    {
+        let i: Iterator = HashMap.entries_v(this, vm, mut th)?.keep(sf, vm)
+        while Iterator.hasNext_v(i, vm, mut th)? {
+            let e: Map_Entry = Map_Entry.cast(Iterator.next_v(i, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+            BiConsumer.accept_v(f, Map_Entry.getKey_v(e, vm, mut th)?.keep(sf + 3, vm), Map_Entry.getValue_v(e, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+        }
+    }
+    if this.modCount_(vm) != mc {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ConcurrentModificationException.new(vm, mut th)? }).r)
+    }
+    th.sp = sf; return ()
+}
+
+// What LinkedHashMap adds.
+pub fn HashMap.make(this: HashMap, h: i32, k: Object, v: Object, next: HashMap_Node, vm: VM, mut th: Th) -> HashMap_Node needs { Os } fails { Ex } {
+    return HashMap_Node.new(h, k, v, next, vm, mut th)?
+}
+
+pub fn HashMap.touched(this: HashMap, e: HashMap_Node) {
+    return ()
+}
+
+pub fn HashMap.added(this: HashMap) {
+    return ()
+}
+
+pub fn HashMap.dropped(this: HashMap, e: HashMap_Node) {
+    return ()
+}
+
+pub fn HashMap.entries(this: HashMap, vm: VM, mut th: Th) -> Iterator needs { Os } fails { Ex } {
+    return Iterator { r: HashMap_Walk.new(this, vm, mut th)?.r }
+}
+
+pub fn HashMap.keys(this: HashMap, vm: VM, mut th: Th) -> Iterator needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Iterator { r: HashMap_Keys.new(HashMap.entries_v(this, vm, mut th)?.keep(sf, vm), vm, mut th)?.r }, sf, mut th)
+}
+
+pub fn HashMap.vals(this: HashMap, vm: VM, mut th: Th) -> Iterator needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Iterator { r: HashMap_Vals.new(HashMap.entries_v(this, vm, mut th)?.keep(sf, vm), vm, mut th)?.r }, sf, mut th)
+}
+
+pub fn HashMap.clone_(this: HashMap, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let m: HashMap = HashMap.new_int_float(16, this.loadFactor_(vm), vm, mut th)?.keep(sf, vm)
+    m.nn()?.threshold_set(0, vm)
+    HashMap.fill(m.nn()?, Map { r: this.r }, vm, mut th)?
+    return leave(Object { r: m.r }, sf, mut th)
+}
+
+pub fn HashMap.keySet(this: HashMap, vm: VM, mut th: Th) -> Set_java needs { Os } fails { Ex } {
+    return Set_java { r: HashMap_1.new(this, vm, mut th)?.r }
+}
+
+pub fn HashMap.values(this: HashMap, vm: VM, mut th: Th) -> Collection needs { Os } fails { Ex } {
+    return Collection { r: HashMap_2.new(this, vm, mut th)?.r }
+}
+
+pub fn HashMap.entrySet(this: HashMap, vm: VM, mut th: Th) -> Set_java needs { Os } fails { Ex } {
+    return Set_java { r: HashMap_3.new(this, vm, mut th)?.r }
+}
+
+// class java.util.HashMap$Node extends java.util.AbstractMap$BaseEntry
+@derive(Copy, Eq) pub struct HashMap_Node { pub r: u32 }
+pub const HashMap_Node.null: HashMap_Node = HashMap_Node { r: 0 }
+@inline(always) pub fn HashMap_Node.nn(this: HashMap_Node) -> HashMap_Node fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn HashMap_Node.keep(this: HashMap_Node, at: u32, vm: VM) -> HashMap_Node { vm.st(at, this.r); this }
+@inline(always) pub fn HashMap_Node.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_HashMap_Node && k <= 705 }
+@inline(always) pub fn HashMap_Node.cast(o: u32, vm: VM) -> HashMap_Node fails { Ex } { if o != 0 && !HashMap_Node.is(o, vm) { fail badCast(o, C_HashMap_Node, vm) }; HashMap_Node { r: o } }
+@inline(always) pub fn HashMap_Node.hash_(this: HashMap_Node, vm: VM) -> i32 { vm.getI(this.r, 1) }
+@inline(always) pub fn HashMap_Node.hash_set(this: HashMap_Node, v: i32, vm: VM) { vm.putI(this.r, 1, v) }
+@inline(always) pub fn HashMap_Node.key_(this: HashMap_Node, vm: VM) -> Object { Object { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn HashMap_Node.key_set(this: HashMap_Node, v: Object, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn HashMap_Node.value_(this: HashMap_Node, vm: VM) -> Object { Object { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn HashMap_Node.value_set(this: HashMap_Node, v: Object, vm: VM) { vm.putL(this.r, 3, v.r) }
+@inline(always) pub fn HashMap_Node.next_(this: HashMap_Node, vm: VM) -> HashMap_Node { HashMap_Node { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn HashMap_Node.next_set(this: HashMap_Node, v: HashMap_Node, vm: VM) { vm.putL(this.r, 4, v.r) }
+
+pub fn HashMap_Node.init(this: HashMap_Node, hash: i32, key: Object, value: Object, next: HashMap_Node, vm: VM) {
+    AbstractMap_BaseEntry.init(AbstractMap_BaseEntry { r: this.r })
+    this.hash_set(hash, vm)
+    this.key_set(key, vm)
+    this.value_set(value, vm)
+    this.next_set(next, vm)
+    return ()
+}
+pub fn HashMap_Node.new(a0: i32, a1: Object, a2: Object, a3: HashMap_Node, vm: VM, mut th: Th) -> HashMap_Node needs { Os } fails { Ex } {
+    let this = HashMap_Node { r: alloc(C_HashMap_Node, 5, vm, mut th)? }
+    this.init(a0, a1, a2, a3, vm)
+    return this
+}
+
+pub fn HashMap_Node.getKey(this: HashMap_Node, vm: VM) -> Object {
+    return this.key_(vm)
+}
+
+pub fn HashMap_Node.getValue(this: HashMap_Node, vm: VM) -> Object {
+    return this.value_(vm)
+}
+
+pub fn HashMap_Node.setValue(this: HashMap_Node, v: Object, vm: VM) -> Object {
+    let o: Object = this.value_(vm)
+    this.value_set(v, vm)
+    return o
+}
+
+// class java.util.HashMap$Walk implements java.util.Iterator
+@derive(Copy, Eq) pub struct HashMap_Walk { pub r: u32 }
+pub const HashMap_Walk.null: HashMap_Walk = HashMap_Walk { r: 0 }
+@inline(always) pub fn HashMap_Walk.nn(this: HashMap_Walk) -> HashMap_Walk fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn HashMap_Walk.keep(this: HashMap_Walk, at: u32, vm: VM) -> HashMap_Walk { vm.st(at, this.r); this }
+@inline(always) pub fn HashMap_Walk.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_HashMap_Walk }
+@inline(always) pub fn HashMap_Walk.cast(o: u32, vm: VM) -> HashMap_Walk fails { Ex } { if o != 0 && !HashMap_Walk.is(o, vm) { fail badCast(o, C_HashMap_Walk, vm) }; HashMap_Walk { r: o } }
+@inline(always) pub fn HashMap_Walk.m_(this: HashMap_Walk, vm: VM) -> HashMap { HashMap { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn HashMap_Walk.m_set(this: HashMap_Walk, v: HashMap, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn HashMap_Walk.next__(this: HashMap_Walk, vm: VM) -> HashMap_Node { HashMap_Node { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn HashMap_Walk.next__set(this: HashMap_Walk, v: HashMap_Node, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn HashMap_Walk.last_(this: HashMap_Walk, vm: VM) -> HashMap_Node { HashMap_Node { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn HashMap_Walk.last_set(this: HashMap_Walk, v: HashMap_Node, vm: VM) { vm.putL(this.r, 3, v.r) }
+@inline(always) pub fn HashMap_Walk.expected_(this: HashMap_Walk, vm: VM) -> i32 { vm.getI(this.r, 4) }
+@inline(always) pub fn HashMap_Walk.expected_set(this: HashMap_Walk, v: i32, vm: VM) { vm.putI(this.r, 4, v) }
+@inline(always) pub fn HashMap_Walk.at_(this: HashMap_Walk, vm: VM) -> i32 { vm.getI(this.r, 5) }
+@inline(always) pub fn HashMap_Walk.at_set(this: HashMap_Walk, v: i32, vm: VM) { vm.putI(this.r, 5, v) }
+
+pub fn HashMap_Walk.init(this: HashMap_Walk, m: HashMap, vm: VM) fails { Ex } {
+    this.m_set(m, vm)
+    this.expected_set(m.nn()?.modCount_(vm), vm)
+    if (m.nn()?.table_(vm).r != 0) && (m.nn()?.size_(vm) > 0) {
+        HashMap_Walk.advance(this, vm)?
+    }
+    return ()
+}
+pub fn HashMap_Walk.new(a0: HashMap, vm: VM, mut th: Th) -> HashMap_Walk needs { Os } fails { Ex } {
+    let this = HashMap_Walk { r: alloc(C_HashMap_Walk, 6, vm, mut th)? }
+    this.init(a0, vm)?
+    return this
+}
+
+@overflow(wrap)
+pub fn HashMap_Walk.advance(this: HashMap_Walk, vm: VM) fails { Ex } {
+    let t: Arr = this.m_(vm).nn()?.table_(vm)
+    while ((this.at_(vm) < t.len(vm)?) && (({ let t2: HashMap_Node = HashMap_Node { r: t.at({ let t1: i32 = this.at_(vm); this.at_set(t1 + 1, vm); t1 }, vm)? }; this.next__set(t2, vm); t2 }).r == 0)) {
+    }
+    return ()
+}
+
+pub fn HashMap_Walk.hasNext(this: HashMap_Walk, vm: VM) -> bool {
+    return this.next__(vm).r != 0
+}
+
+pub fn HashMap_Walk.next(this: HashMap_Walk, vm: VM, mut th: Th) -> Map_Entry needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if this.m_(vm).nn()?.modCount_(vm) != this.expected_(vm) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ConcurrentModificationException.new(vm, mut th)? }).r)
+    }
+    let e: HashMap_Node = this.next__(vm).keep(sf, vm)
+    if e.r == 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
+    }
+    this.last_set(e, vm)
+    if (({ let t1: HashMap_Node = e.nn()?.next_(vm); this.next__set(t1, vm); t1 }).r == 0) {
+        HashMap_Walk.advance(this, vm)?
+    }
+    return leave(Map_Entry { r: e.r }, sf, mut th)
+}
+
+pub fn HashMap_Walk.remove(this: HashMap_Walk, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if this.last_(vm).r == 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new(vm, mut th)? }).r)
+    }
+    if this.m_(vm).nn()?.modCount_(vm) != this.expected_(vm) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ConcurrentModificationException.new(vm, mut th)? }).r)
+    }
+    let _ = { let t1: i32 = this.last_(vm).nn()?.hash_(vm); let t2: Object = this.last_(vm).nn()?.key_(vm).keep(sf, vm); HashMap.drop(this.m_(vm).nn()?, t1, t2, Object.null, false, vm, mut th)? }
+    this.last_set(HashMap_Node.null, vm)
+    this.expected_set(this.m_(vm).nn()?.modCount_(vm), vm)
+    th.sp = sf; return ()
+}
+
+pub fn HashMap_Walk.next_(this: HashMap_Walk, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Object { r: HashMap_Walk.next(this, vm, mut th)?.r }, sf, mut th)
+}
+
+// class java.util.HashMap$Keys implements java.util.Iterator
+@derive(Copy, Eq) pub struct HashMap_Keys { pub r: u32 }
+pub const HashMap_Keys.null: HashMap_Keys = HashMap_Keys { r: 0 }
+@inline(always) pub fn HashMap_Keys.nn(this: HashMap_Keys) -> HashMap_Keys fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn HashMap_Keys.keep(this: HashMap_Keys, at: u32, vm: VM) -> HashMap_Keys { vm.st(at, this.r); this }
+@inline(always) pub fn HashMap_Keys.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_HashMap_Keys }
+@inline(always) pub fn HashMap_Keys.cast(o: u32, vm: VM) -> HashMap_Keys fails { Ex } { if o != 0 && !HashMap_Keys.is(o, vm) { fail badCast(o, C_HashMap_Keys, vm) }; HashMap_Keys { r: o } }
+@inline(always) pub fn HashMap_Keys.i_(this: HashMap_Keys, vm: VM) -> Iterator { Iterator { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn HashMap_Keys.i_set(this: HashMap_Keys, v: Iterator, vm: VM) { vm.putL(this.r, 1, v.r) }
+
+pub fn HashMap_Keys.init(this: HashMap_Keys, i: Iterator, vm: VM) {
+    this.i_set(i, vm)
+    return ()
+}
+pub fn HashMap_Keys.new(a0: Iterator, vm: VM, mut th: Th) -> HashMap_Keys needs { Os } fails { Ex } {
+    let this = HashMap_Keys { r: alloc(C_HashMap_Keys, 2, vm, mut th)? }
+    this.init(a0, vm)
+    return this
+}
+
+pub fn HashMap_Keys.hasNext(this: HashMap_Keys, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Iterator.hasNext_v(this.i_(vm), vm, mut th)?, sf, mut th)
+}
+
+pub fn HashMap_Keys.next(this: HashMap_Keys, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Map_Entry.getKey_v(Map_Entry.cast(Iterator.next_v(this.i_(vm), vm, mut th)?.r, vm)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+}
+
+pub fn HashMap_Keys.remove(this: HashMap_Keys, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    Iterator.remove_v(this.i_(vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// class java.util.HashMap$Vals implements java.util.Iterator
+@derive(Copy, Eq) pub struct HashMap_Vals { pub r: u32 }
+pub const HashMap_Vals.null: HashMap_Vals = HashMap_Vals { r: 0 }
+@inline(always) pub fn HashMap_Vals.nn(this: HashMap_Vals) -> HashMap_Vals fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn HashMap_Vals.keep(this: HashMap_Vals, at: u32, vm: VM) -> HashMap_Vals { vm.st(at, this.r); this }
+@inline(always) pub fn HashMap_Vals.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_HashMap_Vals }
+@inline(always) pub fn HashMap_Vals.cast(o: u32, vm: VM) -> HashMap_Vals fails { Ex } { if o != 0 && !HashMap_Vals.is(o, vm) { fail badCast(o, C_HashMap_Vals, vm) }; HashMap_Vals { r: o } }
+@inline(always) pub fn HashMap_Vals.i_(this: HashMap_Vals, vm: VM) -> Iterator { Iterator { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn HashMap_Vals.i_set(this: HashMap_Vals, v: Iterator, vm: VM) { vm.putL(this.r, 1, v.r) }
+
+pub fn HashMap_Vals.init(this: HashMap_Vals, i: Iterator, vm: VM) {
+    this.i_set(i, vm)
+    return ()
+}
+pub fn HashMap_Vals.new(a0: Iterator, vm: VM, mut th: Th) -> HashMap_Vals needs { Os } fails { Ex } {
+    let this = HashMap_Vals { r: alloc(C_HashMap_Vals, 2, vm, mut th)? }
+    this.init(a0, vm)
+    return this
+}
+
+pub fn HashMap_Vals.hasNext(this: HashMap_Vals, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Iterator.hasNext_v(this.i_(vm), vm, mut th)?, sf, mut th)
+}
+
+pub fn HashMap_Vals.next(this: HashMap_Vals, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Map_Entry.getValue_v(Map_Entry.cast(Iterator.next_v(this.i_(vm), vm, mut th)?.r, vm)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+}
+
+pub fn HashMap_Vals.remove(this: HashMap_Vals, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    Iterator.remove_v(this.i_(vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// class java.util.HashMap$1 extends java.util.AbstractSet
+@derive(Copy, Eq) pub struct HashMap_1 { pub r: u32 }
+pub const HashMap_1.null: HashMap_1 = HashMap_1 { r: 0 }
+@inline(always) pub fn HashMap_1.nn(this: HashMap_1) -> HashMap_1 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn HashMap_1.keep(this: HashMap_1, at: u32, vm: VM) -> HashMap_1 { vm.st(at, this.r); this }
+@inline(always) pub fn HashMap_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_HashMap_1 }
+@inline(always) pub fn HashMap_1.cast(o: u32, vm: VM) -> HashMap_1 fails { Ex } { if o != 0 && !HashMap_1.is(o, vm) { fail badCast(o, C_HashMap_1, vm) }; HashMap_1 { r: o } }
+@inline(always) pub fn HashMap_1.this_0_(this: HashMap_1, vm: VM) -> HashMap { HashMap { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn HashMap_1.this_0_set(this: HashMap_1, v: HashMap, vm: VM) { vm.putL(this.r, 1, v.r) }
+
+pub fn HashMap_1.init(this: HashMap_1, this_0: HashMap, vm: VM) {
+    this.this_0_set(this_0, vm)
+    AbstractSet.init(AbstractSet { r: this.r })
+    return ()
+}
+pub fn HashMap_1.new(a0: HashMap, vm: VM, mut th: Th) -> HashMap_1 needs { Os } fails { Ex } {
+    let this = HashMap_1 { r: alloc(C_HashMap_1, 2, vm, mut th)? }
+    this.init(a0, vm)
+    return this
+}
+
+pub fn HashMap_1.size(this: HashMap_1, vm: VM) -> i32 {
+    return this.this_0_(vm).size_(vm)
+}
+
+pub fn HashMap_1.clear(this: HashMap_1, vm: VM) fails { Ex } {
+    HashMap.clear_v(this.this_0_(vm), vm)?
+    return ()
+}
+
+pub fn HashMap_1.iterator(this: HashMap_1, vm: VM, mut th: Th) -> Iterator needs { Os } fails { Ex } {
+    return HashMap.keys(this.this_0_(vm), vm, mut th)?
+}
+
+pub fn HashMap_1.contains(this: HashMap_1, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(HashMap.containsKey(this.this_0_(vm), o, vm, mut th)?, sf, mut th)
+}
+
+pub fn HashMap_1.remove(this: HashMap_1, k: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(HashMap.drop(this.this_0_(vm), HashMap.hash(k, vm, mut th)?, k, Object.null, false, vm, mut th)?.r != 0, sf, mut th)
+}
+
+// class java.util.HashMap$2 extends java.util.AbstractCollection
+@derive(Copy, Eq) pub struct HashMap_2 { pub r: u32 }
+pub const HashMap_2.null: HashMap_2 = HashMap_2 { r: 0 }
+@inline(always) pub fn HashMap_2.nn(this: HashMap_2) -> HashMap_2 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn HashMap_2.keep(this: HashMap_2, at: u32, vm: VM) -> HashMap_2 { vm.st(at, this.r); this }
+@inline(always) pub fn HashMap_2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_HashMap_2 }
+@inline(always) pub fn HashMap_2.cast(o: u32, vm: VM) -> HashMap_2 fails { Ex } { if o != 0 && !HashMap_2.is(o, vm) { fail badCast(o, C_HashMap_2, vm) }; HashMap_2 { r: o } }
+@inline(always) pub fn HashMap_2.this_0_(this: HashMap_2, vm: VM) -> HashMap { HashMap { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn HashMap_2.this_0_set(this: HashMap_2, v: HashMap, vm: VM) { vm.putL(this.r, 1, v.r) }
+
+pub fn HashMap_2.init(this: HashMap_2, this_0: HashMap, vm: VM) {
+    this.this_0_set(this_0, vm)
+    AbstractCollection.init(AbstractCollection { r: this.r })
+    return ()
+}
+pub fn HashMap_2.new(a0: HashMap, vm: VM, mut th: Th) -> HashMap_2 needs { Os } fails { Ex } {
+    let this = HashMap_2 { r: alloc(C_HashMap_2, 2, vm, mut th)? }
+    this.init(a0, vm)
+    return this
+}
+
+pub fn HashMap_2.size(this: HashMap_2, vm: VM) -> i32 {
+    return this.this_0_(vm).size_(vm)
+}
+
+pub fn HashMap_2.clear(this: HashMap_2, vm: VM) fails { Ex } {
+    HashMap.clear_v(this.this_0_(vm), vm)?
+    return ()
+}
+
+pub fn HashMap_2.iterator(this: HashMap_2, vm: VM, mut th: Th) -> Iterator needs { Os } fails { Ex } {
+    return HashMap.vals(this.this_0_(vm), vm, mut th)?
+}
+
+pub fn HashMap_2.contains(this: HashMap_2, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(HashMap.containsValue_v(this.this_0_(vm), o, vm, mut th)?, sf, mut th)
+}
+
+// class java.util.HashMap$3 extends java.util.AbstractSet
+@derive(Copy, Eq) pub struct HashMap_3 { pub r: u32 }
+pub const HashMap_3.null: HashMap_3 = HashMap_3 { r: 0 }
+@inline(always) pub fn HashMap_3.nn(this: HashMap_3) -> HashMap_3 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn HashMap_3.keep(this: HashMap_3, at: u32, vm: VM) -> HashMap_3 { vm.st(at, this.r); this }
+@inline(always) pub fn HashMap_3.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_HashMap_3 }
+@inline(always) pub fn HashMap_3.cast(o: u32, vm: VM) -> HashMap_3 fails { Ex } { if o != 0 && !HashMap_3.is(o, vm) { fail badCast(o, C_HashMap_3, vm) }; HashMap_3 { r: o } }
+@inline(always) pub fn HashMap_3.this_0_(this: HashMap_3, vm: VM) -> HashMap { HashMap { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn HashMap_3.this_0_set(this: HashMap_3, v: HashMap, vm: VM) { vm.putL(this.r, 1, v.r) }
+
+pub fn HashMap_3.init(this: HashMap_3, this_0: HashMap, vm: VM) {
+    this.this_0_set(this_0, vm)
+    AbstractSet.init(AbstractSet { r: this.r })
+    return ()
+}
+pub fn HashMap_3.new(a0: HashMap, vm: VM, mut th: Th) -> HashMap_3 needs { Os } fails { Ex } {
+    let this = HashMap_3 { r: alloc(C_HashMap_3, 2, vm, mut th)? }
+    this.init(a0, vm)
+    return this
+}
+
+pub fn HashMap_3.size(this: HashMap_3, vm: VM) -> i32 {
+    return this.this_0_(vm).size_(vm)
+}
+
+pub fn HashMap_3.clear(this: HashMap_3, vm: VM) fails { Ex } {
+    HashMap.clear_v(this.this_0_(vm), vm)?
+    return ()
+}
+
+pub fn HashMap_3.iterator(this: HashMap_3, vm: VM, mut th: Th) -> Iterator needs { Os } fails { Ex } {
+    return HashMap.entries_v(this.this_0_(vm), vm, mut th)?
+}
+
+pub fn HashMap_3.contains(this: HashMap_3, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if !Map_Entry.is(o.r, vm) {
+        return leave(false, sf, mut th)
+    }
+    let e: HashMap_Node = HashMap.find(this.this_0_(vm), Map_Entry.getKey_v(Map_Entry.cast(o.r, vm)?, vm, mut th)?.keep(sf, vm), vm, mut th)?
+    return leave((e.r != 0) && AbstractMap_BaseEntry.equals_v(AbstractMap_BaseEntry { r: e.r }.keep(sf, vm), o, vm, mut th)?, sf, mut th)
+}
+
+pub fn HashMap_3.remove(this: HashMap_3, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    if !Map_Entry.is(o.r, vm) {
+        return leave(false, sf, mut th)
+    }
+    let e: Map_Entry = Map_Entry.cast(o.r, vm)?.keep(sf, vm)
+    return leave(HashMap.drop(this.this_0_(vm), HashMap.hash(Map_Entry.getKey_v(e, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?, Map_Entry.getKey_v(e, vm, mut th)?.keep(sf + 3, vm), Map_Entry.getValue_v(e, vm, mut th)?.keep(sf + 2, vm), true, vm, mut th)?.r != 0, sf, mut th)
+}

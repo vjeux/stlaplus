@@ -1,0 +1,210 @@
+namespace stla
+
+// Translated from tla2sany/semantic/UseOrHideNode.java
+
+// Copyright (c) 2007 Microsoft Corporation.  All rights reserved.
+// last modified on Fri  3 July 2009 at 12:41:45 PST by lamport
+// This class represents a USE or HIDE statement.  It is of kind            *
+// UseKind or HideKind.                                                     *
+// class tla2sany.semantic.UseOrHideNode extends tla2sany.semantic.LevelNode
+@derive(Copy, Eq) pub struct UseOrHideNode { pub r: u32 }
+pub const UseOrHideNode.null: UseOrHideNode = UseOrHideNode { r: 0 }
+@inline(always) pub fn UseOrHideNode.nn(this: UseOrHideNode) -> UseOrHideNode fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn UseOrHideNode.keep(this: UseOrHideNode, at: u32, vm: VM) -> UseOrHideNode { vm.st(at, this.r); this }
+@inline(always) pub fn UseOrHideNode.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_UseOrHideNode }
+@inline(always) pub fn UseOrHideNode.cast(o: u32, vm: VM) -> UseOrHideNode fails { Ex } { if o != 0 && !UseOrHideNode.is(o, vm) { fail badCast(o, C_UseOrHideNode, vm) }; UseOrHideNode { r: o } }
+@inline(always) pub fn UseOrHideNode.facts_(this: UseOrHideNode, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 14) } }
+@inline(always) pub fn UseOrHideNode.facts_set(this: UseOrHideNode, v: Arr, vm: VM) { vm.putL(this.r, 14, v.r) }
+@inline(always) pub fn UseOrHideNode.defs_(this: UseOrHideNode, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 15) } }
+@inline(always) pub fn UseOrHideNode.defs_set(this: UseOrHideNode, v: Arr, vm: VM) { vm.putL(this.r, 15, v.r) }
+@inline(always) pub fn UseOrHideNode.isOnly_(this: UseOrHideNode, vm: VM) -> bool { vm.getZ(this.r, 16) }
+@inline(always) pub fn UseOrHideNode.isOnly_set(this: UseOrHideNode, v: bool, vm: VM) { vm.putZ(this.r, 16, v) }
+@inline(always) pub fn UseOrHideNode.stepName_(this: UseOrHideNode, vm: VM) -> UniqueString { UniqueString { r: vm.getL(this.r, 17) } }
+@inline(always) pub fn UseOrHideNode.stepName_set(this: UseOrHideNode, v: UniqueString, vm: VM) { vm.putL(this.r, 17, v.r) }
+
+// The fields.                                                            *
+//                                                                        *
+// A use or hide has the syntax USE/HIDE [facts] [DEF[S] defs].  The      *
+// following two fields are the semantic nodes for the facts and defs.    *
+// For each i, facts[i] will be either an ExprNode, a ModuleNode, or    *
+// an OpDefNode of type ModuleInstanceKind (with no parameters).  A     *
+// proof management tool will probably put restrictions on the class    *
+// of expressions that can be used as facts.                            *
+//                                                                      *
+// 4 Mar 2009: implemented a restriction that arbitrary expressions     *
+// can't be used as facts.  The only allowable expressions are the      *
+// names of theorems, assumptions, and steps.                           *
+// For each i, defs[i] should be a UserDefinedOpDefKind or              *
+// ModuleInstanceKind OpDefNode or a ThmOrAssumpDefNode                 *
+// True iff this node was formed from an "ONLY" step.  This is          *
+// possible only if the node is of kind UseKind or if it was            *
+// temporarily constructed for making a LeafProofNode for a "BY ONLY"   *
+// proof.  However, the "ONLY BY" construct might be disabled.          *
+// If the UseOrHideNode is a proof step, this is the step number.  It
+// is made a UniqueString for consistency; there's no need to make
+// comparison efficient.
+// Added by LL on 6 June 2010.
+pub fn UseOrHideNode.setStepName(this: UseOrHideNode, stepName: UniqueString, vm: VM) {
+    this.stepName_set(stepName, vm)
+    return ()
+}
+
+/// @return the stepName
+pub fn UseOrHideNode.getStepName(this: UseOrHideNode, vm: VM) -> UniqueString {
+    return this.stepName_(vm)
+}
+
+/// The constructor.                                                       *
+pub fn UseOrHideNode.init(this: UseOrHideNode, kind: i32, stn: TreeNode, theFacts: Arr, theDefs: Arr, only: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    LevelNode.init(LevelNode { r: this.r }, kind, stn, vm, mut th)?
+    this.facts_set(Arr.null, vm)
+    this.defs_set(Arr.null, vm)
+    this.stepName_set(UniqueString.null, vm)
+    this.facts_set(theFacts, vm)
+    this.defs_set(theDefs, vm)
+    this.isOnly_set(only, vm)
+    return ()
+}
+pub fn UseOrHideNode.new(a0: i32, a1: TreeNode, a2: Arr, a3: Arr, a4: bool, vm: VM, mut th: Th) -> UseOrHideNode needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = UseOrHideNode { r: alloc(C_UseOrHideNode, 18, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, a2, a3, a4, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+/// The following method was added 4 Mar 2009 to check the restriction     *
+/// that only the names of facts (and of modules) can be used as facts in  *
+/// a USE or HIDE.                                                         *
+///                                                                        *
+/// It was modified on 1 Jul 2009 to allow the use of expressions as       *
+/// facts in a USE.                                                        *
+@overflow(wrap)
+pub fn UseOrHideNode.factCheck(this: UseOrHideNode, errors: Errors, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    if ((this.facts_(vm).r == 0) || (SemanticNode.getKind(SemanticNode { r: this.r }, vm) == ASTConstants.UseKind)) {
+        th.sp = sf; return ()
+    }
+    {
+        let i: i32 = 0
+        while i < this.facts_(vm).len(vm)? {
+            if ((SemanticNode.getKind(SemanticNode { r: LevelNode { r: this.facts_(vm).at(i, vm)? }.r }.nn()?, vm) == ASTConstants.OpApplKind) && (SemanticNode.getKind(SemanticNode { r: OpApplNode.cast(LevelNode { r: this.facts_(vm).at(i, vm)? }.r, vm)?.nn()?.operator_(vm).r }.nn()?, vm) != ASTConstants.ThmOrAssumpDefKind)) {
+                let _ = { let t1: Errors = errors; let t2: ErrorCode = ErrorCode.USE_OR_HIDE_FACT_NOT_VALID_(ErrorCode.on(vm, mut th)?); let t3: Location = SyntaxTreeNode.getLocation(SyntaxTreeNode { r: SemanticNode { r: LevelNode { r: this.facts_(vm).at(i, vm)? }.r }.nn()?.stn_(vm).r }.keep(sf, vm).nn()?, vm, mut th)?.keep(sf + 2, vm); let t4: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf + 1, vm); Errors.addMessage(t1.nn()?, t2, t3, S_The_only_expression_allowed_as_a_fact_i, t4, vm, mut th)? }
+            }
+            i = i + 1
+        }
+    }
+    // for
+    th.sp = sf; return ()
+}
+
+pub fn UseOrHideNode.levelCheck(this: UseOrHideNode, iter: i32, errors: Errors, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // Level checking is performed by level-checking the facts.  Since the  *
+    // defs should be defined operators, they have already been level       *
+    // checked.                                                             *
+    if (LevelNode { r: this.r }.levelChecked_(vm) >= iter) {
+        return leave(LevelNode { r: this.r }.levelCorrect_(vm), sf, mut th)
+    }
+    return leave(LevelNode.levelCheckSubnodes(LevelNode { r: this.r }, iter, this.facts_(vm), errors, vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn UseOrHideNode.walkGraph(this: UseOrHideNode, semNodesTable: Hashtable, visitor: ExplorerVisitor, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let uid: Integer = Integer.valueOf_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    if (Hashtable.get_v(semNodesTable, Object { r: uid.r }, vm, mut th)?.r != 0) {
+        th.sp = sf; return ()
+    }
+    let _ = Hashtable.put_v(semNodesTable, Object { r: uid.r }, Object { r: this.r }, vm, mut th)?
+    ExplorerVisitor.preVisit_v(visitor, ExploreNode { r: this.r }, vm, mut th)?
+    {
+        let i: i32 = 0
+        while i < this.facts_(vm).len(vm)? {
+            SemanticNode.walkGraph_v(SemanticNode { r: LevelNode { r: this.facts_(vm).at(i, vm)? }.r }.keep(sf + 1, vm), semNodesTable, visitor, vm, mut th)?
+            i = i + 1
+        }
+    }
+    // Note: there's no need to walk the defs array because all the nodes   *
+    // on it are walked from the nodes under which they appear.             *
+    ExplorerVisitor.postVisit_v(visitor, ExploreNode { r: this.r }, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// The children are the facts.
+// @see tla2sany.semantic.SemanticNode#getChildren()
+@overflow(wrap)
+pub fn UseOrHideNode.getChildren(this: UseOrHideNode, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    if (this.facts_(vm).r == 0) || (this.facts_(vm).len(vm)? == 0) {
+        return Arr.null
+    }
+    let res: Arr = Arr.new(this.facts_(vm).len(vm)?, C_SemanticNode, vm, mut th)?
+    {
+        let i: i32 = 0
+        while i < this.facts_(vm).len(vm)? {
+            res.set(i, SemanticNode { r: LevelNode { r: this.facts_(vm).at(i, vm)? }.r }.r, vm)?
+            i = i + 1
+        }
+    }
+    return res
+}
+
+@overflow(wrap)
+pub fn UseOrHideNode.toString(this: UseOrHideNode, depth: i32, errors: Errors, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    if depth <= 0 {
+        return leave(S__00000, sf, mut th)
+    }
+    let ret: Str = cat4(S_UseOrHideNode__2105, SemanticNode.toString_int_Errors(SemanticNode { r: LevelNode { r: this.r }.r }, depth, errors, vm, mut th)?.keep(sf + 4, vm), Strings_utilities.indent(2, cat2(S_isOnly, ({ let _ = Str.on(vm, mut th)?; Str.valueOf_boolean(this.isOnly_(vm)) }).keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), Strings_utilities.indent(2, S_facts__e067, Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while i < this.facts_(vm).len(vm)? {
+            ret = cat2(ret, Strings_utilities.indent(4, SemanticNode.toString_int_Errors_v(SemanticNode { r: LevelNode { r: this.facts_(vm).at(i, vm)? }.r }.keep(sf + 1, vm), 1, errors, vm, mut th)?.keep(sf + 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf, vm)
+            i = i + 1
+        }
+    }
+    ret = cat2(ret, Strings_utilities.indent(2, S_defs__d1a4, Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while i < this.defs_(vm).len(vm)? {
+            ret = cat2(ret, Strings_utilities.indent(4, SemanticNode.toString_int_Errors_v(SemanticNode { r: SymbolNode { r: this.defs_(vm).at(i, vm)? }.r }.keep(sf + 1, vm), 1, errors, vm, mut th)?.keep(sf + 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf, vm)
+            i = i + 1
+        }
+    }
+    return leave(ret, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn UseOrHideNode.getLevelElement(this: UseOrHideNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    // SemanticNode.SymbolContext context = new SemanticNode.SymbolContext(context2);
+    let e: Element = Tree_Doc.createElement(Tree_Doc { r: doc.r }.nn()?, S_UseOrHideNode__049f, vm, mut th)?.keep(sf, vm)
+    let factse: Element = Tree_Doc.createElement(Tree_Doc { r: doc.r }.nn()?, S_facts__7054, vm, mut th)?.keep(sf + 1, vm)
+    let definitions: Element = Tree_Doc.createElement(Tree_Doc { r: doc.r }.nn()?, S_defs__581a, vm, mut th)?.keep(sf + 2, vm)
+    {
+        let i: i32 = 0
+        while i < this.facts_(vm).len(vm)? {
+            let _ = { let t1: Tree = Tree { r: factse.r }; let t2: Node_java = Node_java { r: SemanticNode.export_v(SemanticNode { r: LevelNode { r: this.facts_(vm).at(i, vm)? }.r }.keep(sf + 3, vm), doc, context, filter, vm, mut th)?.r }.keep(sf + 4, vm); Tree.appendChild(t1.nn()?, t2, vm, mut th)? }
+            i = i + 1
+        }
+    }
+    {
+        let i: i32 = 0
+        while i < this.defs_(vm).len(vm)? {
+            let _ = { let t3: Tree = Tree { r: definitions.r }; let t4: Node_java = Node_java { r: SymbolNode.export_v(SymbolNode { r: this.defs_(vm).at(i, vm)? }.keep(sf + 3, vm), doc, context, filter, vm, mut th)?.r }.keep(sf + 4, vm); Tree.appendChild(t3.nn()?, t4, vm, mut th)? }
+            i = i + 1
+        }
+    }
+    let _ = Tree.appendChild(Tree { r: e.r }.nn()?, Node_java { r: factse.r }, vm, mut th)?
+    let _ = Tree.appendChild(Tree { r: e.r }.nn()?, Node_java { r: definitions.r }, vm, mut th)?
+    if this.isOnly_(vm) {
+        let _ = { let t5: Tree = Tree { r: e.r }; let t6: Node_java = Node_java { r: Tree_Doc.createElement(Tree_Doc { r: doc.r }.nn()?, S_only, vm, mut th)?.r }.keep(sf + 3, vm); Tree.appendChild(t5.nn()?, t6, vm, mut th)? }
+    }
+    if (SemanticNode.getKind(SemanticNode { r: this.r }, vm) == ASTConstants.HideKind) {
+        let _ = { let t7: Tree = Tree { r: e.r }; let t8: Node_java = Node_java { r: Tree_Doc.createElement(Tree_Doc { r: doc.r }.nn()?, S_hide, vm, mut th)?.r }.keep(sf + 3, vm); Tree.appendChild(t7.nn()?, t8, vm, mut th)? }
+    }
+    //    if (stepName != null)
+    //      e.setAttribute("step_name", stepName.toString());
+    // at the end, we append the context of the symbols used in this node
+    // e.appendChild(context.getContextElement(doc));
+    return leave(e, sf, mut th)
+}

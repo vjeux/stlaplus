@@ -1,0 +1,89 @@
+namespace stla
+
+// Translated from tlc2/tool/distributed/TLCWorkerSmartProxy.java
+
+// Poor mans RMI smart proxy which is used to measure network overhead
+// class tlc2.tool.distributed.TLCWorkerSmartProxy implements tlc2.tool.distributed.TLCWorkerRMI
+@derive(Copy, Eq) pub struct TLCWorkerSmartProxy { pub r: u32 }
+pub const TLCWorkerSmartProxy.null: TLCWorkerSmartProxy = TLCWorkerSmartProxy { r: 0 }
+@inline(always) pub fn TLCWorkerSmartProxy.nn(this: TLCWorkerSmartProxy) -> TLCWorkerSmartProxy fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn TLCWorkerSmartProxy.keep(this: TLCWorkerSmartProxy, at: u32, vm: VM) -> TLCWorkerSmartProxy { vm.st(at, this.r); this }
+@inline(always) pub fn TLCWorkerSmartProxy.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TLCWorkerSmartProxy }
+@inline(always) pub fn TLCWorkerSmartProxy.cast(o: u32, vm: VM) -> TLCWorkerSmartProxy fails { Ex } { if o != 0 && !TLCWorkerSmartProxy.is(o, vm) { fail badCast(o, C_TLCWorkerSmartProxy, vm) }; TLCWorkerSmartProxy { r: o } }
+@inline(always) pub fn TLCWorkerSmartProxy.worker_(this: TLCWorkerSmartProxy, vm: VM) -> TLCWorkerRMI { TLCWorkerRMI { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn TLCWorkerSmartProxy.worker_set(this: TLCWorkerSmartProxy, v: TLCWorkerRMI, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn TLCWorkerSmartProxy.networkOverhead_(this: TLCWorkerSmartProxy, vm: VM) -> f64 { vm.getD(this.r, 2) }
+@inline(always) pub fn TLCWorkerSmartProxy.networkOverhead_set(this: TLCWorkerSmartProxy, v: f64, vm: VM) { vm.putD(this.r, 2, v) }
+
+// The remote reference
+// Network overhead for a getNextStates method invocation
+pub fn TLCWorkerSmartProxy.init(this: TLCWorkerSmartProxy, aWorker: TLCWorkerRMI, vm: VM) {
+    this.networkOverhead_set(Double.MAX_VALUE, vm)
+    this.worker_set(aWorker, vm)
+    return ()
+}
+pub fn TLCWorkerSmartProxy.new(a0: TLCWorkerRMI, vm: VM, mut th: Th) -> TLCWorkerSmartProxy needs { Os } fails { Ex } {
+    let this = TLCWorkerSmartProxy { r: alloc(C_TLCWorkerSmartProxy, 4, vm, mut th)? }
+    this.init(a0, vm)
+    return this
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.distributed.TLCWorkerRMI#getNextStates(tlc2.tool.TLCState[])
+@overflow(wrap)
+pub fn TLCWorkerSmartProxy.getNextStates(this: TLCWorkerSmartProxy, states: Arr, vm: VM, mut th: Th) -> NextStateResult needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // Prefer currentTimeMillis over nanoTime as it uses less CPU cycles to read
+    let start: i64 = System.currentTimeMillis(System.on(vm, mut th)?, mut th)
+    // do actual remote call
+    let nextStates: NextStateResult = TLCWorkerRMI.getNextStates_v(this.worker_(vm), states, vm, mut th)?.keep(sf, vm)
+    let roundTripTime: i64 = (System.currentTimeMillis(System.on(vm, mut th)?, mut th) - start) + 1i64
+    // at least one millisecond if get next below resolution
+    let computationTime: i64 = TLCWorkerSmartProxy.sanitizeComputationTime(this, Long.valueOf_long(NextStateResult.getComputationTime(nextStates.nn()?, vm), Long.on(vm, mut th)?, mut th)?, vm)?
+    // RTT has to be bigger than computation alone
+    let networkTime: f64 = Math.max_double_double((roundTripTime - computationTime).to_f64(), 1.0e-5f64, vm, mut th)?
+    let percentageNetworkOverhead: f64 = networkTime / roundTripTime.to_f64()
+    // network overhead per state
+    this.networkOverhead_set(percentageNetworkOverhead / states.len(vm)?.to_f64(), vm)
+    return leave(nextStates, sf, mut th)
+}
+
+// handle illegal values from worker
+pub fn TLCWorkerSmartProxy.sanitizeComputationTime(this: TLCWorkerSmartProxy, computationTime: Long, vm: VM) -> i64 fails { Ex } {
+    return Math.max_long_long(Math.abs_long(Long.longValue(computationTime.nn()?, vm)), 1i64)
+}
+
+/// @return The network overhead for a remote call in %
+pub fn TLCWorkerSmartProxy.getNetworkOverhead(this: TLCWorkerSmartProxy, vm: VM) -> f64 {
+    return this.networkOverhead_(vm)
+}
+
+// All other methods just delegate
+// (non-Javadoc)
+// @see tlc2.tool.distributed.TLCWorkerRMI#exit()
+pub fn TLCWorkerSmartProxy.exit_(this: TLCWorkerSmartProxy, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    TLCWorkerRMI.exit__v(this.worker_(vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.distributed.TLCWorkerRMI#getURI()
+pub fn TLCWorkerSmartProxy.getURI(this: TLCWorkerSmartProxy, vm: VM, mut th: Th) -> URI needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(TLCWorkerRMI.getURI_v(this.worker_(vm), vm, mut th)?, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.distributed.TLCWorkerRMI#isAlive()
+pub fn TLCWorkerSmartProxy.isAlive(this: TLCWorkerSmartProxy, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(TLCWorkerRMI.isAlive_v(this.worker_(vm), vm, mut th)?, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.distributed.TLCWorkerRMI#getCacheRateRatio()
+pub fn TLCWorkerSmartProxy.getCacheRateRatio(this: TLCWorkerSmartProxy, vm: VM, mut th: Th) -> f64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(TLCWorkerRMI.getCacheRateRatio_v(this.worker_(vm), vm, mut th)?, sf, mut th)
+}

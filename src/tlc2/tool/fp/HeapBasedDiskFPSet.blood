@@ -1,0 +1,394 @@
+namespace stla
+
+// Translated from tlc2/tool/fp/HeapBasedDiskFPSet.java
+
+// Copyright (c) 2012 Microsoft Corporation. All rights reserved.
+// abstract class tlc2.tool.fp.HeapBasedDiskFPSet extends tlc2.tool.fp.DiskFPSet
+@derive(Copy, Eq) pub struct HeapBasedDiskFPSet { pub r: u32 }
+pub const HeapBasedDiskFPSet.null: HeapBasedDiskFPSet = HeapBasedDiskFPSet { r: 0 }
+@inline(always) pub fn HeapBasedDiskFPSet.nn(this: HeapBasedDiskFPSet) -> HeapBasedDiskFPSet fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn HeapBasedDiskFPSet.keep(this: HeapBasedDiskFPSet, at: u32, vm: VM) -> HeapBasedDiskFPSet { vm.st(at, this.r); this }
+@inline(always) pub fn HeapBasedDiskFPSet.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_HeapBasedDiskFPSet && k <= 1983 }
+@inline(always) pub fn HeapBasedDiskFPSet.cast(o: u32, vm: VM) -> HeapBasedDiskFPSet fails { Ex } { if o != 0 && !HeapBasedDiskFPSet.is(o, vm) { fail badCast(o, C_HeapBasedDiskFPSet, vm) }; HeapBasedDiskFPSet { r: o } }
+@inline(always) pub fn HeapBasedDiskFPSet.LogLockCnt_(vm: VM) -> i32 { vm.getI(1740, 0) }
+@inline(always) pub fn HeapBasedDiskFPSet.LogLockCnt_set(v: i32, vm: VM) { vm.putI(1740, 0, v) }
+@inline(always) pub fn HeapBasedDiskFPSet.rwLock_(this: HeapBasedDiskFPSet, vm: VM) -> Striped { Striped { r: vm.getL(this.r, 35) } }
+@inline(always) pub fn HeapBasedDiskFPSet.rwLock_set(this: HeapBasedDiskFPSet, v: Striped, vm: VM) { vm.putL(this.r, 35, v.r) }
+@inline(always) pub fn HeapBasedDiskFPSet.lockCnt_(this: HeapBasedDiskFPSet, vm: VM) -> i32 { vm.getI(this.r, 36) }
+@inline(always) pub fn HeapBasedDiskFPSet.lockCnt_set(this: HeapBasedDiskFPSet, v: i32, vm: VM) { vm.putI(this.r, 36, v) }
+@inline(always) pub fn HeapBasedDiskFPSet.lockMask_(this: HeapBasedDiskFPSet, vm: VM) -> i32 { vm.getI(this.r, 37) }
+@inline(always) pub fn HeapBasedDiskFPSet.lockMask_set(this: HeapBasedDiskFPSet, v: i32, vm: VM) { vm.putI(this.r, 37, v) }
+@inline(always) pub fn HeapBasedDiskFPSet.tbl_(this: HeapBasedDiskFPSet, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 38) } }
+@inline(always) pub fn HeapBasedDiskFPSet.tbl_set(this: HeapBasedDiskFPSet, v: Arr, vm: VM) { vm.putL(this.r, 38, v.r) }
+@inline(always) pub fn HeapBasedDiskFPSet.mask_(this: HeapBasedDiskFPSet, vm: VM) -> i64 { vm.getJ(this.r, 39) }
+@inline(always) pub fn HeapBasedDiskFPSet.mask_set(this: HeapBasedDiskFPSet, v: i64, vm: VM) { vm.putJ(this.r, 39, v) }
+@inline(always) pub fn HeapBasedDiskFPSet.capacity_(this: HeapBasedDiskFPSet, vm: VM) -> i32 { vm.getI(this.r, 41) }
+@inline(always) pub fn HeapBasedDiskFPSet.capacity_set(this: HeapBasedDiskFPSet, v: i32, vm: VM) { vm.putI(this.r, 41, v) }
+@inline(always) pub fn HeapBasedDiskFPSet.logMaxMemCnt_(this: HeapBasedDiskFPSet, vm: VM) -> i32 { vm.getI(this.r, 42) }
+@inline(always) pub fn HeapBasedDiskFPSet.logMaxMemCnt_set(this: HeapBasedDiskFPSet, v: i32, vm: VM) { vm.putI(this.r, 42, v) }
+pub const HeapBasedDiskFPSet.BucketSizeIncrement: i32 = 4
+pub const HeapBasedDiskFPSet.LogDefaultMaxTblCnt: i32 = 19
+pub const HeapBasedDiskFPSet.DefaultMaxTblCnt: i32 = 524288
+
+// Number of locks in the striped lock (#StripeLocks = 2^LogLockCnt).<br>
+// Theoretically best performance should be seen with on lock per bucket in
+// the primary hash table. An some point though (not yet measured), this
+// performance benefit is probably eaten up by the memory consumption of the
+// striped lock {@link DiskFPSet#rwLock} itself, which reduces the memory
+// available to the hash set.
+// protects n memory buckets
+// Is (1 << LogLockCnt) and exposed here for subclasses
+// in-memory buffer of new entries
+// mask for computing hash function
+// The calculated capacity of tbl. Will always be a power of two.
+//
+// Log (base 2) of default number of new entries allowed to accumulate in
+// memory before those entries are flushed to disk.
+@overflow(wrap)
+pub fn HeapBasedDiskFPSet.init(this: HeapBasedDiskFPSet, fpSetConfig: FPSetConfiguration, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    DiskFPSet.init(DiskFPSet { r: this.r }, fpSetConfig, vm, mut th)?
+    // Ideally we use one lock per bucket because even with relatively high
+    // lock counts, we fall victim to the birthday paradox. However, locks
+    // ain't cheap, which is why we have to find the sweet spot. We
+    // determined the constant 8 empirically on Intel Xeon CPU E5-2670 v2 @
+    // 2.50GHz. This is based on the number of cores only. We ignore their
+    // speed. MultiThreadedMSBDiskFPSet is the most suitable performance
+    // test available for the job. It just inserts long values into the
+    // set. int is obviously going to be too small once 2^23 cores become
+    // commonplace.
+    this.lockCnt_set(1 << HeapBasedDiskFPSet.LogLockCnt_(vm), vm)
+    this.rwLock_set(Striped.readWriteLock(this.lockCnt_(vm), vm, mut th)?, vm)
+    // Reserve a portion of the memory for the auxiliary storage
+    let maxMemCnt: i64 = (FPSetConfiguration.getMemoryInFingerprintCnt_v(fpSetConfig, vm, mut th)?.to_f64() / DiskFPSet.getAuxiliaryStorageRequirement_v(DiskFPSet { r: this.r }, vm)?).to_i64()
+    // default if not specific value given
+    if (maxMemCnt - DiskFPSet.LogMaxLoad.to_i64()) <= 0i64 {
+        maxMemCnt = HeapBasedDiskFPSet.DefaultMaxTblCnt.to_i64()
+    }
+    // approximate next lower 2^n ~= maxMemCnt
+    this.logMaxMemCnt_set(63 - Long.numberOfLeadingZeros(maxMemCnt, Long.on(vm, mut th)?, mut th)?, vm)
+    // guard against underflow
+    // LL modified error message on 7 April 2012
+    Assert_util.check_boolean_Str((this.logMaxMemCnt_(vm) - DiskFPSet.LogMaxLoad) >= 0, S_Underflow_when_computing_HeapBasedDisk, vm, mut th)?
+    // Guard against a capacity overflow with large amounts (e.g. ~1TB) of
+    // dedicated memory. If cap overflows, the VMs maximum allowed array
+    // size is used.
+    let cap: i32 = 1 << (this.logMaxMemCnt_(vm) - DiskFPSet.LogMaxLoad)
+    if cap < 0 {
+        // You wonder why 8 and not 42? Ask the VM gods!
+        this.capacity_set(2147483639, vm)
+    } else {
+        this.capacity_set(cap, vm)
+    }
+    // maxTblCnt mathematically has to be an upper limit for the in-memory storage
+    // so that a disk flush occurs before an _evenly_ distributed fp distribution fills up
+    // the collision buckets to a size that exceeds the VM limit (unevenly distributed
+    // fp distributions can still cause a OutOfMemoryError which this guard).
+    DiskFPSet { r: this.r }.maxTblCnt_set(1i64 << this.logMaxMemCnt_(vm).to_i64(), vm)
+    // maxTblCnt := 2^logMaxMemCnt
+    Assert_util.check_boolean_Str(DiskFPSet { r: this.r }.maxTblCnt_(vm) <= FPSetConfiguration.getMemoryInFingerprintCnt_v(fpSetConfig, vm, mut th)?, S_Exceeded_upper_memory_storage_limit, vm, mut th)?
+    // guard against negative maxTblCnt
+    // LL modified error message on 7 April 2012
+    Assert_util.check_boolean_Str((DiskFPSet { r: this.r }.maxTblCnt_(vm) > this.capacity_(vm).to_i64()) && (this.capacity_(vm).to_i64() > DiskFPSet.getTblCnt(DiskFPSet { r: this.r }, vm, mut th)?), S_negative_maxTblCnt, vm, mut th)?
+    this.mask_set((this.capacity_(vm) - 1).to_i64(), vm)
+    this.lockMask_set(this.lockCnt_(vm) - 1, vm)
+    this.tbl_set(Arr.new(this.capacity_(vm), 2, vm, mut th)?, vm)
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet#sizeof()
+@overflow(wrap)
+pub fn HeapBasedDiskFPSet.sizeof(this: HeapBasedDiskFPSet, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let size: i64 = 44i64
+    // approx size of this DiskFPSet object
+    Striped.acquireAllLocks(this.rwLock_(vm).nn()?, vm, mut th)?
+    size = size + (16 + (this.tbl_(vm).len(vm)? * 4)).to_i64()
+    // for this.tbl
+    {
+        let i: i32 = 0
+        while i < this.tbl_(vm).len(vm)? {
+            if (LongArr { r: this.tbl_(vm).at(i, vm)? }.r != 0) {
+                // 16 bytes overhead for each row in tbl!
+                size = size + (16i64 + (LongArr { r: this.tbl_(vm).at(i, vm)? }.len(vm)?.to_i64() * 8i64))
+            }
+            i = i + 1
+        }
+    }
+    // size of index array if non-null
+    size = size + (DiskFPSet.getIndexCapacity(DiskFPSet { r: this.r }, vm)? * 4i64)
+    Striped.releaseAllLocks(this.rwLock_(vm).nn()?, vm, mut th)?
+    return size
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet#getLockCnt()
+pub fn HeapBasedDiskFPSet.getLockCnt(this: HeapBasedDiskFPSet, vm: VM) -> i32 fails { Ex } {
+    return Striped.size(this.rwLock_(vm).nn()?, vm)?
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet#getTblCapacity()
+pub fn HeapBasedDiskFPSet.getTblCapacity(this: HeapBasedDiskFPSet, vm: VM) -> i64 fails { Ex } {
+    return this.tbl_(vm).len(vm)?.to_i64()
+}
+
+/// calculate hash value (just n least significat bits of fp) which is used as an index address
+/// @param fp
+/// @return
+pub fn HeapBasedDiskFPSet.getIndex(this: HeapBasedDiskFPSet, fp: i64, vm: VM) -> i32 fails { Ex } {
+    return HeapBasedDiskFPSet.index_v(this, fp, this.mask_(vm), vm)?.to_i32()
+}
+
+pub fn HeapBasedDiskFPSet.getLockIndex(this: HeapBasedDiskFPSet, fp: i64, vm: VM) -> i32 fails { Ex } {
+    // In case of overflow, a NegativeArrayOffset will be thrown
+    // subsequently.
+    return HeapBasedDiskFPSet.index_v(this, fp, this.lockMask_(vm).to_i64(), vm)?.to_i32()
+}
+
+@overflow(wrap)
+pub fn HeapBasedDiskFPSet.index(this: HeapBasedDiskFPSet, fp: i64, aMask: i64) -> i64 {
+    return fp & aMask
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.FPSet#contains(long)
+//
+// 0 and {@link Long#MIN_VALUE} always return false
+@overflow(wrap)
+pub fn HeapBasedDiskFPSet.contains(this: HeapBasedDiskFPSet, fp: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let fp: i64 = fp
+    fp = DiskFPSet.checkValid(DiskFPSet { r: this.r }, fp)
+    // zeros the msb
+    let fp0: i64 = fp & 9223372036854775807i64
+    let readLock: Lock = ReentrantReadWriteLock.readLock_(ReentrantReadWriteLock { r: ({ let t1: i32 = HeapBasedDiskFPSet.getLockIndex(this, fp0, vm)?; Striped.getAt(this.rwLock_(vm).nn()?, t1, vm)? }).r }.nn()?, vm).keep(sf, vm)
+    Lock.lock_v(readLock, vm, mut th)?
+    // First, look in in-memory buffer
+    if HeapBasedDiskFPSet.memLookup(this, fp0, vm)? {
+        Lock.unlock_v(readLock, vm, mut th)?
+        LongAdder.increment(DiskFPSet { r: this.r }.memHitCnt_(vm).nn()?, vm, mut th)?
+        return leave(true, sf, mut th)
+    }
+    // block if disk is being re-written
+    // next, look on disk
+    let diskHit: bool = DiskFPSet.diskLookup(DiskFPSet { r: this.r }, fp0, vm, mut th)?
+    // increment while still locked
+    if diskHit {
+        LongAdder.increment(DiskFPSet { r: this.r }.diskHitCnt_(vm).nn()?, vm, mut th)?
+    }
+    // end read; add to memory buffer if necessary
+    Lock.unlock_v(readLock, vm, mut th)?
+    return leave(diskHit, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet#memLookup(long)
+@overflow(wrap)
+pub fn HeapBasedDiskFPSet.memLookup(this: HeapBasedDiskFPSet, fp: i64, vm: VM) -> bool fails { Ex } {
+    let bucket: LongArr = LongArr { r: this.tbl_(vm).at(HeapBasedDiskFPSet.getIndex(this, fp, vm)?, vm)? }
+    if bucket.r == 0 {
+        return false
+    }
+    let bucketLen: i32 = bucket.len(vm)?
+    // Linearly search the bucket; 0L is an invalid fp and marks the end of
+    // the allocated bucket
+    {
+        let i: i32 = 0
+        while (i < bucketLen) && (bucket.at(i, vm)? != 0i64) {
+            // zero the long msb (which is 1 if fp has been flushed to disk)
+            if fp == (bucket.at(i, vm)? & 9223372036854775807i64) {
+                return true
+            }
+            i = i + 1
+        }
+    }
+    return false
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.FPSet#put(long)
+//
+// 0 and {@link Long#MIN_VALUE} always return false
+//
+// Locking is as follows:
+//
+// Acquire mem read lock
+// Acquire disk read lock
+// Release mem read lock
+//
+// Acquire mem read/write lock
+// Release disk read lock // interleaved
+//  insert into mem
+// Acquire disk write lock (might cause potential writer to wait() which releases mem read lock (monitor))
+//     flushToDisk
+// Release disk write lock
+// Release mem read lock
+//
+// asserts:
+// - Exclusive access to disk and memory for a writer
+@overflow(wrap)
+pub fn HeapBasedDiskFPSet.put(this: HeapBasedDiskFPSet, fp: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(7, vm)?
+    let fp: i64 = fp
+    fp = DiskFPSet.checkValid(DiskFPSet { r: this.r }, fp)
+    // zeros the msb
+    let fp0: i64 = fp & 9223372036854775807i64
+    let readLock: Lock = ReentrantReadWriteLock.readLock_(ReentrantReadWriteLock { r: ({ let t1: i32 = HeapBasedDiskFPSet.getLockIndex(this, fp0, vm)?; Striped.getAt(this.rwLock_(vm).nn()?, t1, vm)? }).r }.nn()?, vm).keep(sf, vm)
+    Lock.lock_v(readLock, vm, mut th)?
+    // First, look in in-memory buffer
+    if HeapBasedDiskFPSet.memLookup(this, fp0, vm)? {
+        Lock.unlock_v(readLock, vm, mut th)?
+        LongAdder.increment(DiskFPSet { r: this.r }.memHitCnt_(vm).nn()?, vm, mut th)?
+        return leave(true, sf, mut th)
+    }
+    // blocks => wait() if disk is being re-written
+    // (means the current thread returns rwLock monitor)
+    // Why not return monitor first and then acquire read lock?
+    // => prevent deadlock by acquiring threads in same order?
+    // next, look on disk
+    let diskHit: bool = DiskFPSet.diskLookup(DiskFPSet { r: this.r }, fp0, vm, mut th)?
+    // In event of disk hit, return
+    if diskHit {
+        Lock.unlock_v(readLock, vm, mut th)?
+        LongAdder.increment(DiskFPSet { r: this.r }.diskHitCnt_(vm).nn()?, vm, mut th)?
+        return leave(true, sf, mut th)
+    }
+    Lock.unlock_v(readLock, vm, mut th)?
+    // Another writer could write the same fingerprint here if it gets
+    // interleaved. This is no problem though, because memInsert again
+    // checks existence for fp to be inserted
+    let w: Lock = ReentrantReadWriteLock.writeLock_(ReentrantReadWriteLock { r: ({ let t2: i32 = HeapBasedDiskFPSet.getLockIndex(this, fp0, vm)?; Striped.getAt(this.rwLock_(vm).nn()?, t2, vm)? }).r }.nn()?, vm).keep(sf + 1, vm)
+    Lock.lock_v(w, vm, mut th)?
+    // if disk lookup failed, add to memory buffer
+    if HeapBasedDiskFPSet.memInsert(this, fp0, vm, mut th)? {
+        Lock.unlock_v(w, vm, mut th)?
+        LongAdder.increment(DiskFPSet { r: this.r }.memHitCnt_(vm).nn()?, vm, mut th)?
+        return leave(true, sf, mut th)
+    }
+    // test if buffer is full && block until there are no more readers
+    if (DiskFPSet.needsDiskFlush_v(DiskFPSet { r: this.r }, vm, mut th)? && AtomicBoolean.compareAndSet(DiskFPSet { r: this.r }.flusherChosen_(vm).nn()?, false, true, vm)?) {
+        // statistics
+        let t3: DiskFPSet = DiskFPSet { r: this.r }; t3.growDiskMark_set(t3.growDiskMark_(vm) + 1, vm)
+        let timestamp: i64 = System.currentTimeMillis(System.on(vm, mut th)?, mut th)
+        let insertions: i64 = DiskFPSet.getTblCnt(DiskFPSet { r: this.r }, vm, mut th)?
+        // acquire _all_ write locks
+        Striped.acquireAllLocks(this.rwLock_(vm).nn()?, vm, mut th)?
+        // flush memory entries to disk
+        try {
+            DiskFPSet_Flusher.flushTable(DiskFPSet { r: this.r }.flusher_(vm).keep(sf + 2, vm).nn()?, vm, mut th)?
+        } catch { ee1 => {
+            th.sp = sf + 7
+            let xx2: Throwable = caught(ee1, sf + 2, vm, mut th)
+            if Throwable.is(xx2.r, vm) {
+                let e: Throwable = xx2.keep(sf + 3, vm)
+                // Keep forceFlush because the requested flush did not happen.
+                Striped.releaseAllLocks(this.rwLock_(vm).nn()?, vm, mut th)?
+                AtomicBoolean.set(DiskFPSet { r: this.r }.flusherChosen_(vm).nn()?, false, vm)?
+                Lock.unlock_v(w, vm, mut th)?
+                fail thrown(e.nn()?.r)
+            } else { fail ee1 }
+        } }
+        // release _all_ write locks
+        Striped.releaseAllLocks(this.rwLock_(vm).nn()?, vm, mut th)?
+        // reset forceFlush to false
+        DiskFPSet { r: this.r }.forceFlush_set(false, vm)
+        // finish writing
+        AtomicBoolean.set(DiskFPSet { r: this.r }.flusherChosen_(vm).nn()?, false, vm)?
+        let l: i64 = System.currentTimeMillis(System.on(vm, mut th)?, mut th) - timestamp
+        let t4: DiskFPSet = DiskFPSet { r: this.r }; t4.flushTime_set(t4.flushTime_(vm) + l, vm)
+        { let t5: Level = Level.FINE_(Level.on(vm, mut th)?); let t6: Arr = Arr.from([Object { r: DiskFPSetMXWrapper.getObjectName(DiskFPSetMXWrapper.cast(DiskFPSet { r: this.r }.diskFPSetMXWrapper_(vm).r, vm)?.nn()?, vm).r }.keep(sf + 5, vm).r, Object { r: Integer.valueOf_int(DiskFPSet.getGrowDiskMark(DiskFPSet { r: this.r }, vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 4, vm).r, Object { r: Long.valueOf_long(l, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 3, vm).r, Object { r: Long.valueOf_long(insertions, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm).r], C_Object, vm, mut th)?.keep(sf + 6, vm); Logger.log_Level_Str_Objects(DiskFPSet.LOGGER_(vm).nn()?, t5, S_Flushed_disk_0_1_time_in_2_sec_after_3, t6, vm, mut th)? }
+    }
+    Lock.unlock_v(w, vm, mut th)?
+    return leave(false, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet#memInsert(long)
+@overflow(wrap)
+pub fn HeapBasedDiskFPSet.memInsert(this: HeapBasedDiskFPSet, fp: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let index: i32 = HeapBasedDiskFPSet.getIndex(this, fp, vm)?
+    // try finding an existing bucket
+    let bucket: LongArr = LongArr { r: this.tbl_(vm).at(index, vm)? }.keep(sf, vm)
+    // no existing bucket found, create new one
+    if bucket.r == 0 {
+        bucket = LongArr.new(DiskFPSet.InitialBucketCapacity, vm, mut th)?.keep(sf, vm)
+        bucket.set(0, fp, vm)?
+        this.tbl_(vm).set(index, bucket.r, vm)?
+        let t1: DiskFPSet = DiskFPSet { r: this.r }; t1.bucketsCapacity_set(t1.bucketsCapacity_(vm) + DiskFPSet.InitialBucketCapacity.to_i64(), vm)
+        LongAdder.increment(DiskFPSet { r: this.r }.tblLoad_(vm).nn()?, vm, mut th)?
+    } else {
+        // search for entry in existing bucket
+        let bucketLen: i32 = bucket.len(vm)?
+        let i: i32 = -1
+        let j: i32 = 0
+        while (j < bucketLen) && (bucket.at(j, vm)? != 0i64) {
+            let fp1: i64 = bucket.at(j, vm)?
+            // zero the long msb
+            let l: i64 = fp1 & 9223372036854775807i64
+            if fp == l {
+                // found in existing bucket
+                return leave(true, sf, mut th)
+            }
+            // fp1 < 0 iff fp1 is on disk;
+            // In this case, keep fp1 idx for new fingerprint fp
+            if (i == (-1)) && (fp1 < 0i64) {
+                i = j
+            }
+            j = j + 1
+        }
+        if i == (-1) {
+            if j == bucketLen {
+                // bucket is full; grow the bucket by BucketSizeIncrement
+                let oldBucket: LongArr = bucket.keep(sf + 1, vm)
+                bucket = LongArr.new(bucketLen + HeapBasedDiskFPSet.BucketSizeIncrement, vm, mut th)?.keep(sf, vm)
+                System.arraycopy(Object { r: oldBucket.r }, 0, Object { r: bucket.r }, 0, bucketLen, System.on(vm, mut th)?, mut th)?
+                this.tbl_(vm).set(index, bucket.r, vm)?
+                let t2: DiskFPSet = DiskFPSet { r: this.r }; t2.bucketsCapacity_set(t2.bucketsCapacity_(vm) + HeapBasedDiskFPSet.BucketSizeIncrement.to_i64(), vm)
+            }
+            // add to end of bucket
+            bucket.set(j, fp, vm)?
+        } else {
+            if j != bucketLen {
+                bucket.set(j, bucket.at(i, vm)?, vm)?
+            }
+            bucket.set(i, fp, vm)?
+        }
+    }
+    LongAdder.increment(DiskFPSet { r: this.r }.tblCnt_(vm).nn()?, vm, mut th)?
+    return leave(false, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet#acquireTblWriteLock()
+pub fn HeapBasedDiskFPSet.acquireTblWriteLock(this: HeapBasedDiskFPSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    Striped.acquireAllLocks(this.rwLock_(vm).nn()?, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.fp.DiskFPSet#releaseTblWriteLock()
+pub fn HeapBasedDiskFPSet.releaseTblWriteLock(this: HeapBasedDiskFPSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    Striped.releaseAllLocks(this.rwLock_(vm).nn()?, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// Static initializers
+@overflow(wrap)
+pub fn HeapBasedDiskFPSet.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    HeapBasedDiskFPSet.LogLockCnt_set(Integer.intValue(Integer.getInteger_Str_int(cat2(Class.getName(classOf(C_DiskFPSet), vm, mut th)?.keep(sf, vm), S_logLockCnt, vm, mut th)?.keep(sf + 1, vm), (31 - ({ let t1: i32 = TLCGlobals.getNumWorkers(TLCGlobals.on(vm, mut th)?, mut th)?; let _ = Integer.on(vm, mut th)?; Integer.numberOfLeadingZeros(t1) })) + 8, Integer.on(vm, mut th)?, mut th)?.nn()?, vm), vm)
+    th.sp = sf; return ()
+}
+@inline(always) pub fn HeapBasedDiskFPSet.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(1739) { return vm }; HeapBasedDiskFPSet.start(vm, mut th)?; vm }
+@cold pub fn HeapBasedDiskFPSet.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(1739, C_HeapBasedDiskFPSet, vm, mut th)? { return () }
+    try {
+        let _ = DiskFPSet.on(vm, mut th)?
+        HeapBasedDiskFPSet.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(1739, C_HeapBasedDiskFPSet, e, vm, mut th) } }
+    initEnd(1739, vm)
+}

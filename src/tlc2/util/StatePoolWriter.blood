@@ -1,0 +1,256 @@
+namespace stla
+
+// Translated from tlc2/util/StatePoolWriter.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Mon 30 Apr 2007 at 13:18:27 PST by lamport
+//      modified on Thu Feb  8 23:31:49 PST 2001 by yuanyu
+// class tlc2.util.StatePoolWriter extends java.lang.Thread
+@derive(Copy, Eq) pub struct StatePoolWriter { pub r: u32 }
+pub const StatePoolWriter.null: StatePoolWriter = StatePoolWriter { r: 0 }
+@inline(always) pub fn StatePoolWriter.nn(this: StatePoolWriter) -> StatePoolWriter fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn StatePoolWriter.keep(this: StatePoolWriter, at: u32, vm: VM) -> StatePoolWriter { vm.st(at, this.r); this }
+@inline(always) pub fn StatePoolWriter.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_StatePoolWriter }
+@inline(always) pub fn StatePoolWriter.cast(o: u32, vm: VM) -> StatePoolWriter fails { Ex } { if o != 0 && !StatePoolWriter.is(o, vm) { fail badCast(o, C_StatePoolWriter, vm) }; StatePoolWriter { r: o } }
+@inline(always) pub fn StatePoolWriter.buf__(this: StatePoolWriter, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 13) } }
+@inline(always) pub fn StatePoolWriter.buf__set(this: StatePoolWriter, v: Arr, vm: VM) { vm.putL(this.r, 13, v.r) }
+@inline(always) pub fn StatePoolWriter.poolFile_(this: StatePoolWriter, vm: VM) -> File { File { r: vm.getL(this.r, 14) } }
+@inline(always) pub fn StatePoolWriter.poolFile_set(this: StatePoolWriter, v: File, vm: VM) { vm.putL(this.r, 14, v.r) }
+@inline(always) pub fn StatePoolWriter.reader_(this: StatePoolWriter, vm: VM) -> StatePoolReader { StatePoolReader { r: vm.getL(this.r, 15) } }
+@inline(always) pub fn StatePoolWriter.reader_set(this: StatePoolWriter, v: StatePoolReader, vm: VM) { vm.putL(this.r, 15, v.r) }
+@inline(always) pub fn StatePoolWriter.finished_(this: StatePoolWriter, vm: VM) -> bool { vm.getZ(this.r, 16) }
+@inline(always) pub fn StatePoolWriter.finished_set(this: StatePoolWriter, v: bool, vm: VM) { vm.putZ(this.r, 16, v) }
+
+// the file to be written
+// the consumer if not null
+pub fn StatePoolWriter.init_int(this: StatePoolWriter, bufSize: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    StatePoolWriter.init_int_StatePoolReader(this, bufSize, StatePoolReader.null, vm, mut th)?
+    return ()
+}
+pub fn StatePoolWriter.new_int(a0: i32, vm: VM, mut th: Th) -> StatePoolWriter needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = StatePoolWriter { r: alloc(C_StatePoolWriter, 17, vm, mut th)? }.keep(sf, vm)
+    this.init_int(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn StatePoolWriter.init_int_StatePoolReader(this: StatePoolWriter, bufSize: i32, reader: StatePoolReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Thread.init_Str(Thread { r: this.r }, S_TLCStatePoolWriter, vm, mut th)?
+    this.buf__set(Arr.new(bufSize, C_TLCState, vm, mut th)?, vm)
+    this.poolFile_set(File.null, vm)
+    this.reader_set(reader, vm)
+    this.finished_set(false, vm)
+    return ()
+}
+pub fn StatePoolWriter.new_int_StatePoolReader(a0: i32, a1: StatePoolReader, vm: VM, mut th: Th) -> StatePoolWriter needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = StatePoolWriter { r: alloc(C_StatePoolWriter, 17, vm, mut th)? }.keep(sf, vm)
+    this.init_int_StatePoolReader(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// This method first completes the preceding write if not started.
+// It then notifies this writer to flush enqBuf to file. In practice,
+// we expect the preceding write to have been completed.
+@overflow(wrap)
+pub fn StatePoolWriter.doWork(this: StatePoolWriter, enqBuf: Arr, file: File, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        // trace(Action.WriterDoWorkBegin);
+        if this.poolFile_(vm).r != 0 {
+            let vos: ValueOutputStream = ValueOutputStream.new_File(this.poolFile_(vm).keep(sf, vm), vm, mut th)?.keep(sf, vm)
+            {
+                let i: i32 = 0
+                while i < this.buf__(vm).len(vm)? {
+                    TLCState.write_v(TLCState { r: this.buf__(vm).at(i, vm)? }.keep(sf + 1, vm), IValueOutputStream { r: vos.r }, vm, mut th)?
+                    i = i + 1
+                }
+            }
+            ValueOutputStream.close(vos.nn()?, vm, mut th)?
+            // trace(Action.WriterDoWorkLate);
+        }
+        let res: Arr = this.buf__(vm)
+        this.buf__set(enqBuf, vm)
+        this.poolFile_set(file, vm)
+        Object.notify(Object { r: this.r }, vm, mut th)?
+        // trace(Action.WriterDoWorkEnd);
+        let rr3: Arr = res.keep(sf, vm)
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(rr3, sf, mut th)
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = sf + 2
+        vm.st(sf, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    return Arr.null
+}
+
+// Spin waiting for the write to complete.
+pub fn StatePoolWriter.ensureWritten(this: StatePoolWriter, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    try {
+        {
+            // trace(Action.WriterAwaitBegin);
+            while this.poolFile_(vm).r != 0 {
+                // trace(Action.WriterAwaitWait);
+                Object.wait(Object { r: this.r }, vm, mut th)?
+                // trace(Action.WriterAwaitWoke);
+            }
+            // trace(Action.WriterAwaitEnd);
+        }
+    } catch { ee3 => {
+        th.sp = sf + 1
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn StatePoolWriter.beginChkpt(this: StatePoolWriter, oos: ObjectOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    try {
+        let hasFile: bool = if this.poolFile_(vm).r == 0 { false } else { true }
+        ObjectOutputStream.writeBoolean(oos.nn()?, hasFile, vm, mut th)?
+        if hasFile {
+            ObjectOutputStream.writeObject(oos.nn()?, Object { r: this.poolFile_(vm).r }.keep(sf, vm), vm, mut th)?
+            {
+                let i: i32 = 0
+                while i < this.buf__(vm).len(vm)? {
+                    { let t1: ObjectOutputStream = oos; let t2: Object = Object { r: TLCState { r: this.buf__(vm).at(i, vm)? }.r }.keep(sf, vm); ObjectOutputStream.writeObject(t1.nn()?, t2, vm, mut th)? }
+                    i = i + 1
+                }
+            }
+        }
+        // trace(Action.WriterBeginChkpt);
+    } catch { ee3 => {
+        th.sp = sf + 1
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}
+
+// Note this method is not synchronized.
+@overflow(wrap)
+pub fn StatePoolWriter.recover(this: StatePoolWriter, ois: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let hasFile: bool = ObjectInputStream.readBoolean(ois.nn()?, vm, mut th)?
+    if hasFile {
+        try {
+            this.poolFile_set(File.cast(ObjectInputStream.readObject(ois.nn()?, vm, mut th)?.r, vm)?, vm)
+            {
+                let i: i32 = 0
+                while i < this.buf__(vm).len(vm)? {
+                    this.buf__(vm).keep(sf, vm).set(i, TLCState.cast(ObjectInputStream.readObject(ois.nn()?, vm, mut th)?.r, vm)?.r, vm)?
+                    i = i + 1
+                }
+            }
+        } catch { ee1 => {
+            th.sp = sf + 2
+            let xx2: Throwable = caught(ee1, sf, vm, mut th)
+            if ClassNotFoundException.is(xx2.r, vm) {
+                let e: ClassNotFoundException = ClassNotFoundException { r: xx2.r }
+                Assert_util.fail__int_Throwable(EC.SYSTEM_CHECKPOINT_RECOVERY_CORRUPT, Throwable { r: e.r }.keep(sf + 1, vm), vm, mut th)?
+            } else { fail ee1 }
+        } }
+    } else {
+        this.poolFile_set(File.null, vm)
+    }
+    // trace(Action.WriterRecover);
+    th.sp = sf; return ()
+}
+
+pub fn StatePoolWriter.setFinished(this: StatePoolWriter, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    try {
+        this.finished_set(true, vm)
+        // trace(Action.FinishWriter);
+        Object.notifyAll(Object { r: this.r }, vm, mut th)?
+    } catch { ee3 => {
+        th.sp = sf + 1
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}
+
+/// Write "buf" to "poolFile". The objects in the queue are written
+/// using Java's object serialization facilities.
+@overflow(wrap)
+pub fn StatePoolWriter.run(this: StatePoolWriter, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    try {
+        let mm1: Object = Object { r: this.r }
+        mm1.enter(vm, mut th)?
+        let ff2: bool = false
+        try {
+            {
+                // trace(Action.WriterRunBegin);
+                loop {
+                    while this.poolFile_(vm).r == 0 {
+                        if this.finished_(vm) {
+                            // trace(Action.WriterExit);
+                            ff2 = true
+                            mm1.exit(vm, mut th)
+                            th.sp = sf; return ()
+                        }
+                        // trace(Action.WriterWait);
+                        Object.wait(Object { r: this.r }, vm, mut th)?
+                        // trace(Action.WriterWoke);
+                    }
+                    let vos: ValueOutputStream = ValueOutputStream.new_File(this.poolFile_(vm).keep(sf, vm), vm, mut th)?.keep(sf, vm)
+                    {
+                        let i: i32 = 0
+                        while i < this.buf__(vm).len(vm)? {
+                            TLCState.write_v(TLCState { r: this.buf__(vm).at(i, vm)? }.keep(sf + 1, vm), IValueOutputStream { r: vos.r }, vm, mut th)?
+                            i = i + 1
+                        }
+                    }
+                    ValueOutputStream.close(vos.nn()?, vm, mut th)?
+                    this.poolFile_set(File.null, vm)
+                    Object.notify(Object { r: this.r }, vm, mut th)?
+                    if this.reader_(vm).r != 0 {
+                        StatePoolReader.wakeup(this.reader_(vm).nn()?, vm, mut th)?
+                    }
+                    // trace(Action.WriterWrote);
+                }
+            }
+        } catch { ee3 => {
+            if ff2 { fail ee3 }
+            th.sp = sf + 3
+            vm.st(sf, ee3.ref())
+            mm1.exit(vm, mut th)
+            fail ee3
+        } }
+    } catch { ee4 => {
+        th.sp = sf + 3
+        let xx5: Throwable = caught(ee4, sf, vm, mut th)
+        if Exception.is(xx5.r, vm) {
+            let e: Exception = Exception { r: xx5.r }.keep(sf + 1, vm)
+            // Assert.printStack(e);
+            MP.printError_int_Str_Throwable(EC.SYSTEM_ERROR_WRITING_POOL, Throwable.getMessage_v(Throwable { r: e.r }, vm, mut th)?.keep(sf + 2, vm), Throwable { r: e.r }, MP.on(vm, mut th)?, mut th)?
+            System.exit_(1, System.on(vm, mut th)?, mut th)?
+        } else { fail ee4 }
+    } }
+    th.sp = sf; return ()
+}

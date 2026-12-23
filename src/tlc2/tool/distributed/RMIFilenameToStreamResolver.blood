@@ -1,0 +1,192 @@
+namespace stla
+
+// Translated from tlc2/tool/distributed/RMIFilenameToStreamResolver.java
+
+// Copyright (c) 2023, Oracle and/or its affiliates.
+// This class extends the SimpleFilenameToStream class in the way that it first
+// tries to resolve file with the local {@link FilenameToStream} resolver, but
+// falls back to RMI if the local resolver fails.
+//
+// This is used for distributed TLC where a worker does not necessarily have
+// access to the specification and/or configuration files.
+//
+// Care must be taken with transferring big files. This implementation is
+// inefficient in the way that it requires the server to read the full file into
+// memory before it gets transferred to the client. The client too, will buffer
+// the full file in memory. This constraint is acceptable for TLA specifications
+// and configurations as they are usually small enough to fit into memory "easily".
+// class tlc2.tool.distributed.RMIFilenameToStreamResolver implements util.FilenameToStream
+@derive(Copy, Eq) pub struct RMIFilenameToStreamResolver { pub r: u32 }
+pub const RMIFilenameToStreamResolver.null: RMIFilenameToStreamResolver = RMIFilenameToStreamResolver { r: 0 }
+@inline(always) pub fn RMIFilenameToStreamResolver.nn(this: RMIFilenameToStreamResolver) -> RMIFilenameToStreamResolver fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn RMIFilenameToStreamResolver.keep(this: RMIFilenameToStreamResolver, at: u32, vm: VM) -> RMIFilenameToStreamResolver { vm.st(at, this.r); this }
+@inline(always) pub fn RMIFilenameToStreamResolver.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_RMIFilenameToStreamResolver }
+@inline(always) pub fn RMIFilenameToStreamResolver.cast(o: u32, vm: VM) -> RMIFilenameToStreamResolver fails { Ex } { if o != 0 && !RMIFilenameToStreamResolver.is(o, vm) { fail badCast(o, C_RMIFilenameToStreamResolver, vm) }; RMIFilenameToStreamResolver { r: o } }
+@inline(always) pub fn RMIFilenameToStreamResolver.server_(this: RMIFilenameToStreamResolver, vm: VM) -> TLCServerRMI { TLCServerRMI { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn RMIFilenameToStreamResolver.server_set(this: RMIFilenameToStreamResolver, v: TLCServerRMI, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn RMIFilenameToStreamResolver.fileCache_(this: RMIFilenameToStreamResolver, vm: VM) -> Map { Map { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn RMIFilenameToStreamResolver.fileCache_set(this: RMIFilenameToStreamResolver, v: Map, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn RMIFilenameToStreamResolver.tmpDir_(this: RMIFilenameToStreamResolver, vm: VM) -> Path { Path { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn RMIFilenameToStreamResolver.tmpDir_set(this: RMIFilenameToStreamResolver, v: Path, vm: VM) { vm.putL(this.r, 3, v.r) }
+
+pub fn RMIFilenameToStreamResolver.init(this: RMIFilenameToStreamResolver, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    this.fileCache_set(Map { r: HashMap.new(vm, mut th)?.r }, vm)
+    this.tmpDir_set(RMIFilenameToStreamResolver.newExclusiveTemporaryDirectory(this, vm, mut th)?, vm)
+    th.sp = sf; return ()
+}
+pub fn RMIFilenameToStreamResolver.new(vm: VM, mut th: Th) -> RMIFilenameToStreamResolver needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = RMIFilenameToStreamResolver { r: alloc(C_RMIFilenameToStreamResolver, 4, vm, mut th)? }.keep(sf, vm)
+    this.init(vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn RMIFilenameToStreamResolver.init_Strs(this: RMIFilenameToStreamResolver, libraryPaths: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.fileCache_set(Map { r: HashMap.new(vm, mut th)?.r }, vm)
+    this.tmpDir_set(RMIFilenameToStreamResolver.newExclusiveTemporaryDirectory(this, vm, mut th)?, vm)
+    return ()
+}
+pub fn RMIFilenameToStreamResolver.new_Strs(a0: Arr, vm: VM, mut th: Th) -> RMIFilenameToStreamResolver needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = RMIFilenameToStreamResolver { r: alloc(C_RMIFilenameToStreamResolver, 4, vm, mut th)? }.keep(sf, vm)
+    this.init_Strs(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn RMIFilenameToStreamResolver.setTLCServer(this: RMIFilenameToStreamResolver, aServer: TLCServerRMI, vm: VM) {
+    this.server_set(aServer, vm)
+    return ()
+}
+
+// (non-Javadoc)
+// @see util.FilenameToStream#resolve(java.lang.String, boolean)
+pub fn RMIFilenameToStreamResolver.resolve(this: RMIFilenameToStreamResolver, filename: Str, isModule: bool, vm: VM, mut th: Th) -> File needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    // read the file from the server
+    // strip off path
+    let name: Str = File.getName(File { r: ({ let _ = FilenameToStream_TLAFile.on(vm, mut th)?; FilenameToStream_TLAFile.new_Str_FilenameToStream(filename, FilenameToStream { r: this.r }, vm, mut th)? }).r }.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    let file: File = File.cast(Map.get_v(this.fileCache_(vm), Object { r: name.r }, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+    // not in cache
+    if (file.r == 0) || !File.exists(file.nn()?, vm, mut th)? {
+        // read bytes from server
+        let bs: ByteArr = ByteArr.new(0, vm, mut th)?.keep(sf + 2, vm)
+        try {
+            bs = TLCServer.getFile(TLCServer { r: this.server_(vm).r }.keep(sf + 3, vm).nn()?, name, vm, mut th)?.keep(sf + 2, vm)
+        } catch { ee1 => {
+            th.sp = sf + 5
+            let xx2: Throwable = caught(ee1, sf + 3, vm, mut th)
+            if RemoteException.is(xx2.r, vm) {
+                let e: RemoteException = RemoteException { r: xx2.r }
+                Throwable.printStackTrace(Throwable { r: e.r }.keep(sf + 4, vm).nn()?, vm, mut th)?
+            } else { fail ee1 }
+        } }
+        // write into temp file
+        file = RMIFilenameToStreamResolver.writeToNewTempFile(this, name, bs, vm, mut th)?.keep(sf + 1, vm)
+        // add to local file cache
+        let _ = Map.put_v(this.fileCache_(vm), Object { r: name.r }, Object { r: file.r }, vm, mut th)?
+    }
+    return leave(file, sf, mut th)
+}
+
+/// I am hoping that a resolver of this class is never used to parse
+/// the spec.  If it is, then a module's isStandard field will always
+/// be false in a run of distributed TLC.  This isn't a problem, since
+/// that field was added for use by a version of SANY called by TLAPS.
+///
+/// Added by LL on 24 July 2013.
+pub fn RMIFilenameToStreamResolver.isStandardModule(this: RMIFilenameToStreamResolver, moduleName: Str) -> bool {
+    // The following error message code should be uncommented
+    // if the parser should not be called with an object of
+    // this class.
+    //         String[] foo = new String[] {
+    //           "Parsing called with unexpected FileNameToString implementation."} ;
+    //         MP.printTLCBug(42, foo) ;
+    return false
+}
+
+/// Create a new empty directory owned by this process.  The returned directory
+/// will be deleted when the JVM terminates as described by {@link File#deleteOnExit()}.
+///
+/// @return a new temporary directory
+pub fn RMIFilenameToStreamResolver.newExclusiveTemporaryDirectory(this: RMIFilenameToStreamResolver, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let result: Path = FilenameToStream.getTempDirectory(vm, mut th)?.keep(sf, vm)
+    File.deleteOnExit(Path.toFile(result.nn()?, vm, mut th)?.keep(sf + 1, vm).nn()?, vm, mut th)?
+    return leave(result, sf, mut th)
+}
+
+pub fn RMIFilenameToStreamResolver.writeToNewTempFile(this: RMIFilenameToStreamResolver, name: Str, bs: ByteArr, vm: VM, mut th: Th) -> File needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let f: File = File { r: ({ let _ = FilenameToStream_TLAFile.on(vm, mut th)?; FilenameToStream_TLAFile.new_Str_FilenameToStream(Path.toString(Path.resolve_Str(this.tmpDir_(vm).nn()?, name, vm, mut th)?.nn()?, vm).keep(sf, vm), FilenameToStream { r: this.r }, vm, mut th)? }).r }.keep(sf, vm)
+    File.deleteOnExit(f.nn()?, vm, mut th)?
+    let outputStream: FileOutputStream = FileOutputStream.null.keep(sf + 1, vm)
+    try {
+        try {
+            outputStream = FileOutputStream.new_File(f, vm, mut th)?.keep(sf + 1, vm)
+            OutputStream.write_bytes_v(OutputStream { r: outputStream.r }, bs, vm, mut th)?
+        } catch { ee2 => {
+            th.sp = sf + 5
+            let xx3: Throwable = caught(ee2, sf + 2, vm, mut th)
+            if FileNotFoundException.is(xx3.r, vm) {
+                let e: FileNotFoundException = FileNotFoundException { r: xx3.r }
+                Throwable.printStackTrace(Throwable { r: e.r }.keep(sf + 3, vm).nn()?, vm, mut th)?
+            } else if IOException.is(xx3.r, vm) {
+                let e: IOException = IOException { r: xx3.r }
+                Throwable.printStackTrace(Throwable { r: e.r }.keep(sf + 3, vm).nn()?, vm, mut th)?
+            } else { fail ee2 }
+        } }
+    } catch { ee4 => {
+        th.sp = sf + 5
+        vm.st(sf + 2, ee4.ref())
+        {
+            if outputStream.r != 0 {
+                try {
+                    FileOutputStream.close(outputStream.nn()?, vm)?
+                } catch { ee5 => {
+                    th.sp = sf + 5
+                    let xx6: Throwable = caught(ee5, sf + 3, vm, mut th)
+                    if IOException.is(xx6.r, vm) {
+                        let e: IOException = IOException { r: xx6.r }
+                        Throwable.printStackTrace(Throwable { r: e.r }.keep(sf + 4, vm).nn()?, vm, mut th)?
+                    } else { fail ee5 }
+                } }
+            }
+        }
+        fail ee4
+    } }
+    {
+        if outputStream.r != 0 {
+            try {
+                FileOutputStream.close(outputStream.nn()?, vm)?
+            } catch { ee7 => {
+                th.sp = sf + 5
+                let xx8: Throwable = caught(ee7, sf + 2, vm, mut th)
+                if IOException.is(xx8.r, vm) {
+                    let e: IOException = IOException { r: xx8.r }
+                    Throwable.printStackTrace(Throwable { r: e.r }.keep(sf + 3, vm).nn()?, vm, mut th)?
+                } else { fail ee7 }
+            } }
+        }
+    }
+    return leave(f, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn RMIFilenameToStreamResolver.getFullPath(this: RMIFilenameToStreamResolver, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let buf_: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    let strings: Arr = Arr.cast(Collection.toArray_Objects_v(Collection { r: Map.keySet_v(this.fileCache_(vm), vm, mut th)?.r }.keep(sf + 2, vm), Arr.new(Map.size_v(this.fileCache_(vm), vm, mut th)?, C_Str, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.r, C_Str, vm)?.keep(sf + 1, vm)
+    {
+        let i: i32 = 0
+        while i < strings.len(vm)? {
+            let string: Str = Str { r: strings.at(i, vm)? }.keep(sf + 2, vm)
+            let _ = StringBuffer.append_Str(buf_.nn()?, string, vm, mut th)?
+            if i < (Str.length(string.nn()?, vm)? - 1) {
+                let _ = StringBuffer.append_Str(buf_.nn()?, S__c683, vm, mut th)?
+            }
+            i = i + 1
+        }
+    }
+    return leave(StringBuffer.toString(buf_.nn()?, vm, mut th)?, sf, mut th)
+}

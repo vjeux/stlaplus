@@ -1,0 +1,1949 @@
+namespace stla
+
+// Translated from com/google/gson/stream/JsonReader.java
+
+// Copyright (C) 2010 Google Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+// Reads a JSON (<a href="https://www.ietf.org/rfc/rfc8259.txt">RFC 8259</a>) encoded value as a
+// stream of tokens. This stream includes both literal values (strings, numbers, booleans, and
+// nulls) as well as the begin and end delimiters of objects and arrays. The tokens are traversed in
+// depth-first order, the same order that they appear in the JSON document. Within JSON objects,
+// name/value pairs are represented by a single token.
+//
+// <h2>Parsing JSON</h2>
+//
+// To create a recursive descent parser for your own JSON streams, first create an entry point
+// method that creates a {@code JsonReader}.
+//
+// <p>Next, create handler methods for each structure in your JSON text. You'll need a method for
+// each object type and for each array type.
+//
+// <ul>
+//   <li>Within <strong>array handling</strong> methods, first call {@link #beginArray} to consume
+//       the array's opening bracket. Then create a while loop that accumulates values, terminating
+//       when {@link #hasNext} is false. Finally, read the array's closing bracket by calling {@link
+//       #endArray}.
+//   <li>Within <strong>object handling</strong> methods, first call {@link #beginObject} to consume
+//       the object's opening brace. Then create a while loop that assigns values to local variables
+//       based on their name. This loop should terminate when {@link #hasNext} is false. Finally,
+//       read the object's closing brace by calling {@link #endObject}.
+// </ul>
+//
+// <p>When a nested object or array is encountered, delegate to the corresponding handler method.
+//
+// <p>When an unknown name is encountered, strict parsers should fail with an exception. Lenient
+// parsers should call {@link #skipValue()} to recursively skip the value's nested tokens, which may
+// otherwise conflict.
+//
+// <p>If a value may be null, you should first check using {@link #peek()}. Null literals can be
+// consumed using either {@link #nextNull()} or {@link #skipValue()}.
+//
+// <h2>Configuration</h2>
+//
+// The behavior of this reader can be customized with the following methods:
+//
+// <ul>
+//   <li>{@link #setStrictness(Strictness)}, the default is {@link Strictness#LEGACY_STRICT}
+//   <li>{@link #setNestingLimit(int)}, the default is {@value #DEFAULT_NESTING_LIMIT}
+// </ul>
+//
+// The default configuration of {@code JsonReader} instances used internally by the {@link
+// com.google.gson.Gson} class differs, and can be adjusted with the various {@link
+// com.google.gson.GsonBuilder} methods.
+//
+// <h2>Example</h2>
+//
+// Suppose we'd like to parse a stream of messages such as the following:
+//
+// <pre>{@code
+// [
+//   {
+//     "id": 912345678901,
+//     "text": "How do I read a JSON stream in Java?",
+//     "geo": null,
+//     "user": {
+//       "name": "json_newb",
+//       "followers_count": 41
+//      }
+//   },
+//   {
+//     "id": 912345678902,
+//     "text": "@json_newb just use JsonReader!",
+//     "geo": [50.454722, -104.606667],
+//     "user": {
+//       "name": "jesse",
+//       "followers_count": 2
+//     }
+//   }
+// ]
+// }</pre>
+//
+// This code implements the parser for the above structure:
+//
+// <pre>{@code
+// public List<Message> readJsonStream(InputStream in) throws IOException {
+//   JsonReader reader = new JsonReader(new InputStreamReader(in, "UTF-8"));
+//   try {
+//     return readMessagesArray(reader);
+//   } finally {
+//     reader.close();
+//   }
+// }
+//
+// public List<Message> readMessagesArray(JsonReader reader) throws IOException {
+//   List<Message> messages = new ArrayList<>();
+//
+//   reader.beginArray();
+//   while (reader.hasNext()) {
+//     messages.add(readMessage(reader));
+//   }
+//   reader.endArray();
+//   return messages;
+// }
+//
+// public Message readMessage(JsonReader reader) throws IOException {
+//   long id = -1;
+//   String text = null;
+//   User user = null;
+//   List<Double> geo = null;
+//
+//   reader.beginObject();
+//   while (reader.hasNext()) {
+//     String name = reader.nextName();
+//     if (name.equals("id")) {
+//       id = reader.nextLong();
+//     } else if (name.equals("text")) {
+//       text = reader.nextString();
+//     } else if (name.equals("geo") && reader.peek() != JsonToken.NULL) {
+//       geo = readDoublesArray(reader);
+//     } else if (name.equals("user")) {
+//       user = readUser(reader);
+//     } else {
+//       reader.skipValue();
+//     }
+//   }
+//   reader.endObject();
+//   return new Message(id, text, user, geo);
+// }
+//
+// public List<Double> readDoublesArray(JsonReader reader) throws IOException {
+//   List<Double> doubles = new ArrayList<>();
+//
+//   reader.beginArray();
+//   while (reader.hasNext()) {
+//     doubles.add(reader.nextDouble());
+//   }
+//   reader.endArray();
+//   return doubles;
+// }
+//
+// public User readUser(JsonReader reader) throws IOException {
+//   String username = null;
+//   int followersCount = -1;
+//
+//   reader.beginObject();
+//   while (reader.hasNext()) {
+//     String name = reader.nextName();
+//     if (name.equals("name")) {
+//       username = reader.nextString();
+//     } else if (name.equals("followers_count")) {
+//       followersCount = reader.nextInt();
+//     } else {
+//       reader.skipValue();
+//     }
+//   }
+//   reader.endObject();
+//   return new User(username, followersCount);
+// }
+// }</pre>
+//
+// <h2>Number Handling</h2>
+//
+// This reader permits numeric values to be read as strings and string values to be read as numbers.
+// For example, both elements of the JSON array {@code [1, "1"]} may be read using either {@link
+// #nextInt} or {@link #nextString}. This behavior is intended to prevent lossy numeric conversions:
+// double is JavaScript's only numeric type and very large values like {@code 9007199254740993}
+// cannot be represented exactly on that platform. To minimize precision loss, extremely large
+// values should be written and read as strings in JSON.
+//
+// <h2 id="nonexecuteprefix">Non-Execute Prefix</h2>
+//
+// Web servers that serve private data using JSON may be vulnerable to <a
+// href="http://en.wikipedia.org/wiki/JSON#Cross-site_request_forgery">Cross-site request
+// forgery</a> attacks. In such an attack, a malicious site gains access to a private JSON file by
+// executing it with an HTML {@code <script>} tag.
+//
+// <p>Prefixing JSON files with <code>")]}'\n"</code> makes them non-executable by {@code <script>}
+// tags, disarming the attack. Since the prefix is malformed JSON, strict parsing fails when it is
+// encountered. This class permits the non-execute prefix when {@linkplain
+// #setStrictness(Strictness) lenient parsing} is enabled.
+//
+// <p>Each {@code JsonReader} may be used to read a single JSON stream. Instances of this class are
+// not thread safe.
+//
+// @author Jesse Wilson
+// @since 1.6
+// class com.google.gson.stream.JsonReader implements java.io.Closeable
+@derive(Copy, Eq) pub struct JsonReader { pub r: u32 }
+pub const JsonReader.null: JsonReader = JsonReader { r: 0 }
+@inline(always) pub fn JsonReader.nn(this: JsonReader) -> JsonReader fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn JsonReader.keep(this: JsonReader, at: u32, vm: VM) -> JsonReader { vm.st(at, this.r); this }
+@inline(always) pub fn JsonReader.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_JsonReader && k <= 57 }
+@inline(always) pub fn JsonReader.cast(o: u32, vm: VM) -> JsonReader fails { Ex } { if o != 0 && !JsonReader.is(o, vm) { fail badCast(o, C_JsonReader, vm) }; JsonReader { r: o } }
+pub const JsonReader.MIN_INCOMPLETE_INTEGER: i64 = -922337203685477580i64
+pub const JsonReader.PEEKED_NONE: i32 = 0
+pub const JsonReader.PEEKED_BEGIN_OBJECT: i32 = 1
+pub const JsonReader.PEEKED_END_OBJECT: i32 = 2
+pub const JsonReader.PEEKED_BEGIN_ARRAY: i32 = 3
+pub const JsonReader.PEEKED_END_ARRAY: i32 = 4
+pub const JsonReader.PEEKED_TRUE: i32 = 5
+pub const JsonReader.PEEKED_FALSE: i32 = 6
+pub const JsonReader.PEEKED_NULL: i32 = 7
+pub const JsonReader.PEEKED_SINGLE_QUOTED: i32 = 8
+pub const JsonReader.PEEKED_DOUBLE_QUOTED: i32 = 9
+pub const JsonReader.PEEKED_UNQUOTED: i32 = 10
+pub const JsonReader.PEEKED_BUFFERED: i32 = 11
+pub const JsonReader.PEEKED_SINGLE_QUOTED_NAME: i32 = 12
+pub const JsonReader.PEEKED_DOUBLE_QUOTED_NAME: i32 = 13
+pub const JsonReader.PEEKED_UNQUOTED_NAME: i32 = 14
+pub const JsonReader.PEEKED_LONG: i32 = 15
+pub const JsonReader.PEEKED_NUMBER: i32 = 16
+pub const JsonReader.PEEKED_EOF: i32 = 17
+pub const JsonReader.NUMBER_CHAR_NONE: i32 = 0
+pub const JsonReader.NUMBER_CHAR_SIGN: i32 = 1
+pub const JsonReader.NUMBER_CHAR_DIGIT: i32 = 2
+pub const JsonReader.NUMBER_CHAR_DECIMAL: i32 = 3
+pub const JsonReader.NUMBER_CHAR_FRACTION_DIGIT: i32 = 4
+pub const JsonReader.NUMBER_CHAR_EXP_E: i32 = 5
+pub const JsonReader.NUMBER_CHAR_EXP_SIGN: i32 = 6
+pub const JsonReader.NUMBER_CHAR_EXP_DIGIT: i32 = 7
+@inline(always) pub fn JsonReader.in__(this: JsonReader, vm: VM) -> Reader { Reader { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn JsonReader.in__set(this: JsonReader, v: Reader, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn JsonReader.strictness_(this: JsonReader, vm: VM) -> Strictness { Strictness { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn JsonReader.strictness_set(this: JsonReader, v: Strictness, vm: VM) { vm.putL(this.r, 2, v.r) }
+pub const JsonReader.DEFAULT_NESTING_LIMIT: i32 = 255
+@inline(always) pub fn JsonReader.nestingLimit_(this: JsonReader, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn JsonReader.nestingLimit_set(this: JsonReader, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+pub const JsonReader.BUFFER_SIZE: i32 = 1024
+@inline(always) pub fn JsonReader.buffer_(this: JsonReader, vm: VM) -> CharArr { CharArr { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn JsonReader.buffer_set(this: JsonReader, v: CharArr, vm: VM) { vm.putL(this.r, 4, v.r) }
+@inline(always) pub fn JsonReader.pos_(this: JsonReader, vm: VM) -> i32 { vm.getI(this.r, 5) }
+@inline(always) pub fn JsonReader.pos_set(this: JsonReader, v: i32, vm: VM) { vm.putI(this.r, 5, v) }
+@inline(always) pub fn JsonReader.limit_(this: JsonReader, vm: VM) -> i32 { vm.getI(this.r, 6) }
+@inline(always) pub fn JsonReader.limit_set(this: JsonReader, v: i32, vm: VM) { vm.putI(this.r, 6, v) }
+@inline(always) pub fn JsonReader.lineNumber_(this: JsonReader, vm: VM) -> i32 { vm.getI(this.r, 7) }
+@inline(always) pub fn JsonReader.lineNumber_set(this: JsonReader, v: i32, vm: VM) { vm.putI(this.r, 7, v) }
+@inline(always) pub fn JsonReader.lineStart_(this: JsonReader, vm: VM) -> i32 { vm.getI(this.r, 8) }
+@inline(always) pub fn JsonReader.lineStart_set(this: JsonReader, v: i32, vm: VM) { vm.putI(this.r, 8, v) }
+@inline(always) pub fn JsonReader.peeked_(this: JsonReader, vm: VM) -> i32 { vm.getI(this.r, 9) }
+@inline(always) pub fn JsonReader.peeked_set(this: JsonReader, v: i32, vm: VM) { vm.putI(this.r, 9, v) }
+@inline(always) pub fn JsonReader.peekedLong_(this: JsonReader, vm: VM) -> i64 { vm.getJ(this.r, 10) }
+@inline(always) pub fn JsonReader.peekedLong_set(this: JsonReader, v: i64, vm: VM) { vm.putJ(this.r, 10, v) }
+@inline(always) pub fn JsonReader.peekedNumberLength_(this: JsonReader, vm: VM) -> i32 { vm.getI(this.r, 12) }
+@inline(always) pub fn JsonReader.peekedNumberLength_set(this: JsonReader, v: i32, vm: VM) { vm.putI(this.r, 12, v) }
+@inline(always) pub fn JsonReader.peekedString_(this: JsonReader, vm: VM) -> Str { Str { r: vm.getL(this.r, 13) } }
+@inline(always) pub fn JsonReader.peekedString_set(this: JsonReader, v: Str, vm: VM) { vm.putL(this.r, 13, v.r) }
+@inline(always) pub fn JsonReader.stack_(this: JsonReader, vm: VM) -> IntArr { IntArr { r: vm.getL(this.r, 14) } }
+@inline(always) pub fn JsonReader.stack_set(this: JsonReader, v: IntArr, vm: VM) { vm.putL(this.r, 14, v.r) }
+@inline(always) pub fn JsonReader.stackSize_(this: JsonReader, vm: VM) -> i32 { vm.getI(this.r, 15) }
+@inline(always) pub fn JsonReader.stackSize_set(this: JsonReader, v: i32, vm: VM) { vm.putI(this.r, 15, v) }
+@inline(always) pub fn JsonReader.pathNames_(this: JsonReader, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 16) } }
+@inline(always) pub fn JsonReader.pathNames_set(this: JsonReader, v: Arr, vm: VM) { vm.putL(this.r, 16, v.r) }
+@inline(always) pub fn JsonReader.pathIndices_(this: JsonReader, vm: VM) -> IntArr { IntArr { r: vm.getL(this.r, 17) } }
+@inline(always) pub fn JsonReader.pathIndices_set(this: JsonReader, v: IntArr, vm: VM) { vm.putL(this.r, 17, v.r) }
+
+// When this is returned, the string value is stored in peekedString.
+// When this is returned, the integer value is stored in peekedLong.
+// State machine when parsing numbers
+// The input JSON.
+// Default nesting limit is based on
+// https://github.com/square/moshi/blob/parent-1.15.0/moshi/src/main/java/com/squareup/moshi/JsonReader.java#L228-L230
+// Use a manual buffer to easily read and unread upcoming characters, and also so we can create
+// strings without an intermediate StringBuilder. We decode literals directly out of this buffer,
+// so it must be at least as long as the longest token that can be reported as a number.
+// A peeked value that was composed entirely of digits with an optional leading dash. Positive
+// values may not have a leading 0.
+// The number of characters in a peeked number literal. Increment 'pos' by this after reading a
+// number.
+// A peeked string that should be parsed on the next double, long or string. This is populated
+// before a numeric value is parsed and used if that parsing fails.
+// The nesting stack. Using a manual array rather than an ArrayList saves 20%.
+// The path members. It corresponds directly to stack: At indices where the
+// stack contains an object (EMPTY_OBJECT, DANGLING_NAME or NONEMPTY_OBJECT),
+// pathNames contains the name at this scope. Where it contains an array
+// (EMPTY_ARRAY, NONEMPTY_ARRAY) pathIndices contains the current index in
+// that array. Otherwise the value is undefined, and we take advantage of that
+// by incrementing pathIndices when doing so isn't useful.
+/// Creates a new instance that reads a JSON-encoded stream from {@code in}.
+@overflow(wrap)
+pub fn JsonReader.init(this: JsonReader, in_: Reader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    this.strictness_set(Strictness.LEGACY_STRICT_(Strictness.on(vm, mut th)?), vm)
+    this.nestingLimit_set(JsonReader.DEFAULT_NESTING_LIMIT, vm)
+    this.buffer_set(CharArr.new(JsonReader.BUFFER_SIZE, vm, mut th)?, vm)
+    this.pos_set(0, vm)
+    this.limit_set(0, vm)
+    this.lineNumber_set(0, vm)
+    this.lineStart_set(0, vm)
+    this.peeked_set(JsonReader.PEEKED_NONE, vm)
+    this.stack_set(IntArr.new(32, vm, mut th)?, vm)
+    this.stackSize_set(0, vm)
+    {
+        this.stack_(vm).set({ let t1: i32 = this.stackSize_(vm); this.stackSize_set(t1 + 1, vm); t1 }, JsonScope.EMPTY_DOCUMENT, vm)?
+    }
+    this.pathNames_set(Arr.new(32, C_Str, vm, mut th)?, vm)
+    this.pathIndices_set(IntArr.new(32, vm, mut th)?, vm)
+    this.in__set(Reader.cast(Objects.requireNonNull_Object_Str(Object { r: in_.r }, S_in_null, vm, mut th)?.r, vm)?, vm)
+    th.sp = sf; return ()
+}
+pub fn JsonReader.new(a0: Reader, vm: VM, mut th: Th) -> JsonReader needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = JsonReader { r: alloc(C_JsonReader, 18, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+/// Sets the strictness of this reader.
+///
+/// @deprecated Please use {@link #setStrictness(Strictness)} instead. {@code
+///     JsonReader.setLenient(true)} should be replaced by {@code
+///     JsonReader.setStrictness(Strictness.LENIENT)} and {@code JsonReader.setLenient(false)}
+///     should be replaced by {@code JsonReader.setStrictness(Strictness.LEGACY_STRICT)}.<br>
+///     However, if you used {@code setLenient(false)} before, you might prefer {@link
+///     Strictness#STRICT} now instead.
+/// @param lenient whether this reader should be lenient. If true, the strictness is set to {@link
+///     Strictness#LENIENT}. If false, the strictness is set to {@link Strictness#LEGACY_STRICT}.
+/// @see #setStrictness(Strictness)
+pub fn JsonReader.setLenient(this: JsonReader, lenient: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    JsonReader.setStrictness(this, if lenient { Strictness.LENIENT_(Strictness.on(vm, mut th)?) } else { Strictness.LEGACY_STRICT_(Strictness.on(vm, mut th)?) }, vm, mut th)?
+    return ()
+}
+
+// Don't specify @InlineMe, so caller with `setLenient(false)` becomes aware of new
+// Strictness.STRICT
+/// Returns true if the {@link Strictness} of this reader is equal to {@link Strictness#LENIENT}.
+///
+/// @see #getStrictness()
+pub fn JsonReader.isLenient(this: JsonReader, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(this.strictness_(vm).keep(sf, vm).r == Strictness.LENIENT_(Strictness.on(vm, mut th)?).r, sf, mut th)
+}
+
+/// Configures how liberal this parser is in what it accepts.
+///
+/// <p>In {@linkplain Strictness#STRICT strict} mode, the parser only accepts JSON in accordance
+/// with <a href="https://www.ietf.org/rfc/rfc8259.txt">RFC 8259</a>. In {@linkplain
+/// Strictness#LEGACY_STRICT legacy strict} mode (the default), only JSON in accordance with the
+/// RFC 8259 is accepted, with a few exceptions denoted below for backwards compatibility reasons.
+/// In {@linkplain Strictness#LENIENT lenient} mode, all sort of non-spec compliant JSON is
+/// accepted (see below).
+///
+/// <dl>
+///   <dt>{@link Strictness#STRICT}
+///   <dd>In strict mode, only input compliant with RFC 8259 is accepted.
+///   <dt>{@link Strictness#LEGACY_STRICT}
+///   <dd>In legacy strict mode, the following departures from RFC 8259 are accepted:
+///       <ul>
+///         <li>JsonReader allows the literals {@code true}, {@code false} and {@code null} to have
+///             any capitalization, for example {@code fAlSe} or {@code NULL}
+///         <li>JsonReader supports the escape sequence {@code \'}, representing a {@code '}
+///             (single-quote)
+///         <li>JsonReader supports the escape sequence <code>\<i>LF</i></code> (with {@code LF}
+///             being the Unicode character {@code U+000A}), resulting in a {@code LF} within the
+///             read JSON string
+///         <li>JsonReader allows unescaped control characters ({@code U+0000} through {@code
+///             U+001F})
+///       </ul>
+///   <dt>{@link Strictness#LENIENT}
+///   <dd>In lenient mode, all input that is accepted in legacy strict mode is accepted in addition
+///       to the following departures from RFC 8259:
+///       <ul>
+///         <li>Streams that start with the <a href="#nonexecuteprefix">non-execute prefix</a>,
+///             {@code ")]}'\n"}
+///         <li>Streams that include multiple top-level values. With legacy strict or strict
+///             parsing, each stream must contain exactly one top-level value.
+///         <li>Numbers may be {@link Double#isNaN() NaNs} or {@link Double#isInfinite()
+///             infinities} represented by {@code NaN} and {@code (-)Infinity} respectively.
+///         <li>End of line comments starting with {@code //} or {@code #} and ending with a
+///             newline character.
+///         <li>C-style comments starting with {@code /*} and ending with {@code *}{@code /}. Such
+///             comments may not be nested.
+///         <li>Names that are unquoted or {@code 'single quoted'}.
+///         <li>Strings that are unquoted or {@code 'single quoted'}.
+///         <li>Array elements separated by {@code ;} instead of {@code ,}.
+///         <li>Unnecessary array separators. These are interpreted as if null was the omitted
+///             value.
+///         <li>Names and values separated by {@code =} or {@code =>} instead of {@code :}.
+///         <li>Name/value pairs separated by {@code ;} instead of {@code ,}.
+///       </ul>
+/// </dl>
+///
+/// @param strictness the new strictness value of this reader. May not be {@code null}.
+/// @see #getStrictness()
+/// @since 2.11.0
+pub fn JsonReader.setStrictness(this: JsonReader, strictness: Strictness, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let _ = Objects.requireNonNull_Object(Object { r: strictness.r }, vm, mut th)?
+    this.strictness_set(strictness, vm)
+    th.sp = sf; return ()
+}
+
+/// Returns the {@linkplain Strictness strictness} of this reader.
+///
+/// @see #setStrictness(Strictness)
+/// @since 2.11.0
+pub fn JsonReader.getStrictness(this: JsonReader, vm: VM) -> Strictness {
+    return this.strictness_(vm)
+}
+
+/// Sets the nesting limit of this reader.
+///
+/// <p>The nesting limit defines how many JSON arrays or objects may be open at the same time. For
+/// example a nesting limit of 0 means no arrays or objects may be opened at all, a nesting limit
+/// of 1 means one array or object may be open at the same time, and so on. So a nesting limit of 3
+/// allows reading the JSON data <code>[{"a":[true]}]</code>, but for a nesting limit of 2 it would
+/// fail at the inner {@code [true]}.
+///
+/// <p>The nesting limit can help to protect against a {@link StackOverflowError} when recursive
+/// {@link com.google.gson.TypeAdapter} implementations process deeply nested JSON data.
+///
+/// <p>The default nesting limit is {@value #DEFAULT_NESTING_LIMIT}.
+///
+/// @throws IllegalArgumentException if the nesting limit is negative.
+/// @since 2.12.0
+/// @see #getNestingLimit()
+pub fn JsonReader.setNestingLimit(this: JsonReader, limit: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    if limit < 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_Invalid_nesting_limit, Str.valueOf_int(limit, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+    }
+    this.nestingLimit_set(limit, vm)
+    th.sp = sf; return ()
+}
+
+/// Returns the nesting limit of this reader.
+///
+/// @since 2.12.0
+/// @see #setNestingLimit(int)
+pub fn JsonReader.getNestingLimit(this: JsonReader, vm: VM) -> i32 {
+    return this.nestingLimit_(vm)
+}
+
+/// Consumes the next token from the JSON stream and asserts that it is the beginning of a new
+/// array.
+///
+/// @throws IllegalStateException if the next token is not the beginning of an array.
+@overflow(wrap)
+pub fn JsonReader.beginArray(this: JsonReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let p: i32 = this.peeked_(vm)
+    if p == JsonReader.PEEKED_NONE {
+        p = JsonReader.doPeek(this, vm, mut th)?
+    }
+    if p == JsonReader.PEEKED_BEGIN_ARRAY {
+        JsonReader.push(this, JsonScope.EMPTY_ARRAY, vm, mut th)?
+        this.pathIndices_(vm).set(this.stackSize_(vm) - 1, 0, vm)?
+        this.peeked_set(JsonReader.PEEKED_NONE, vm)
+    } else {
+        fail thrown(JsonReader.unexpectedTokenError(this, S_BEGIN_ARRAY, vm, mut th)?.nn()?.r)
+    }
+    th.sp = sf; return ()
+}
+
+/// Consumes the next token from the JSON stream and asserts that it is the end of the current
+/// array.
+///
+/// @throws IllegalStateException if the next token is not the end of an array.
+@overflow(wrap)
+pub fn JsonReader.endArray(this: JsonReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let p: i32 = this.peeked_(vm)
+    if p == JsonReader.PEEKED_NONE {
+        p = JsonReader.doPeek(this, vm, mut th)?
+    }
+    if p == JsonReader.PEEKED_END_ARRAY {
+        this.stackSize_set(this.stackSize_(vm) - 1, vm)
+        let t1: IntArr = this.pathIndices_(vm); let t2: i32 = this.stackSize_(vm) - 1; t1.set(t2, t1.at(t2, vm)? + 1, vm)?
+        this.peeked_set(JsonReader.PEEKED_NONE, vm)
+    } else {
+        fail thrown(JsonReader.unexpectedTokenError(this, S_END_ARRAY, vm, mut th)?.nn()?.r)
+    }
+    th.sp = sf; return ()
+}
+
+/// Consumes the next token from the JSON stream and asserts that it is the beginning of a new
+/// object.
+///
+/// @throws IllegalStateException if the next token is not the beginning of an object.
+pub fn JsonReader.beginObject(this: JsonReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let p: i32 = this.peeked_(vm)
+    if p == JsonReader.PEEKED_NONE {
+        p = JsonReader.doPeek(this, vm, mut th)?
+    }
+    if p == JsonReader.PEEKED_BEGIN_OBJECT {
+        JsonReader.push(this, JsonScope.EMPTY_OBJECT, vm, mut th)?
+        this.peeked_set(JsonReader.PEEKED_NONE, vm)
+    } else {
+        fail thrown(JsonReader.unexpectedTokenError(this, S_BEGIN_OBJECT, vm, mut th)?.nn()?.r)
+    }
+    th.sp = sf; return ()
+}
+
+/// Consumes the next token from the JSON stream and asserts that it is the end of the current
+/// object.
+///
+/// @throws IllegalStateException if the next token is not the end of an object.
+@overflow(wrap)
+pub fn JsonReader.endObject(this: JsonReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let p: i32 = this.peeked_(vm)
+    if p == JsonReader.PEEKED_NONE {
+        p = JsonReader.doPeek(this, vm, mut th)?
+    }
+    if p == JsonReader.PEEKED_END_OBJECT {
+        this.stackSize_set(this.stackSize_(vm) - 1, vm)
+        this.pathNames_(vm).set(this.stackSize_(vm), Str.null.r, vm)?
+        // Free the last path name so that it can be garbage collected!
+        let t1: IntArr = this.pathIndices_(vm); let t2: i32 = this.stackSize_(vm) - 1; t1.set(t2, t1.at(t2, vm)? + 1, vm)?
+        this.peeked_set(JsonReader.PEEKED_NONE, vm)
+    } else {
+        fail thrown(JsonReader.unexpectedTokenError(this, S_END_OBJECT, vm, mut th)?.nn()?.r)
+    }
+    th.sp = sf; return ()
+}
+
+/// Returns true if the current array or object has another element.
+pub fn JsonReader.hasNext(this: JsonReader, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let p: i32 = this.peeked_(vm)
+    if p == JsonReader.PEEKED_NONE {
+        p = JsonReader.doPeek(this, vm, mut th)?
+    }
+    return leave(((p != JsonReader.PEEKED_END_OBJECT) && (p != JsonReader.PEEKED_END_ARRAY)) && (p != JsonReader.PEEKED_EOF), sf, mut th)
+}
+
+/// Returns the type of the next token without consuming it.
+pub fn JsonReader.peek(this: JsonReader, vm: VM, mut th: Th) -> JsonToken needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let p: i32 = this.peeked_(vm)
+    if p == JsonReader.PEEKED_NONE {
+        p = JsonReader.doPeek(this, vm, mut th)?
+    }
+    match p {
+        JsonReader.PEEKED_BEGIN_OBJECT => {
+            return leave(JsonToken.BEGIN_OBJECT_(JsonToken.on(vm, mut th)?), sf, mut th)
+        }
+        JsonReader.PEEKED_END_OBJECT => {
+            return leave(JsonToken.END_OBJECT_(JsonToken.on(vm, mut th)?), sf, mut th)
+        }
+        JsonReader.PEEKED_BEGIN_ARRAY => {
+            return leave(JsonToken.BEGIN_ARRAY_(JsonToken.on(vm, mut th)?), sf, mut th)
+        }
+        JsonReader.PEEKED_END_ARRAY => {
+            return leave(JsonToken.END_ARRAY_(JsonToken.on(vm, mut th)?), sf, mut th)
+        }
+        JsonReader.PEEKED_SINGLE_QUOTED_NAME | JsonReader.PEEKED_DOUBLE_QUOTED_NAME | JsonReader.PEEKED_UNQUOTED_NAME => {
+            return leave(JsonToken.NAME_(JsonToken.on(vm, mut th)?), sf, mut th)
+        }
+        JsonReader.PEEKED_TRUE | JsonReader.PEEKED_FALSE => {
+            return leave(JsonToken.BOOLEAN_(JsonToken.on(vm, mut th)?), sf, mut th)
+        }
+        JsonReader.PEEKED_NULL => {
+            return leave(JsonToken.NULL_(JsonToken.on(vm, mut th)?), sf, mut th)
+        }
+        JsonReader.PEEKED_SINGLE_QUOTED | JsonReader.PEEKED_DOUBLE_QUOTED | JsonReader.PEEKED_UNQUOTED | JsonReader.PEEKED_BUFFERED => {
+            return leave(JsonToken.STRING_(JsonToken.on(vm, mut th)?), sf, mut th)
+        }
+        JsonReader.PEEKED_LONG | JsonReader.PEEKED_NUMBER => {
+            return leave(JsonToken.NUMBER_(JsonToken.on(vm, mut th)?), sf, mut th)
+        }
+        JsonReader.PEEKED_EOF => {
+            return leave(JsonToken.END_DOCUMENT_(JsonToken.on(vm, mut th)?), sf, mut th)
+        }
+        _ => {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        }
+    }
+    return JsonToken.null
+}
+
+@overflow(wrap)
+pub fn JsonReader.doPeek(this: JsonReader, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let peekStack: i32 = this.stack_(vm).at(this.stackSize_(vm) - 1, vm)?
+    if peekStack == JsonScope.EMPTY_ARRAY {
+        this.stack_(vm).set(this.stackSize_(vm) - 1, JsonScope.NONEMPTY_ARRAY, vm)?
+    } else if peekStack == JsonScope.NONEMPTY_ARRAY {
+        // Look for a comma before the next element.
+        let c: i32 = JsonReader.nextNonWhitespace(this, true, vm, mut th)?
+        let gogo1: i32 = match c { 93 => 0, 59 => 1, 44 => 2, _ => 3 }
+        loop {
+            if gogo1 <= 0 {
+                this.peeked_set(JsonReader.PEEKED_END_ARRAY, vm)
+                return leave(this.peeked_(vm), sf, mut th)
+            }
+            if gogo1 == 1 {
+                JsonReader.checkLenient(this, vm, mut th)?
+            }
+            if gogo1 <= 2 {
+                // fall-through
+                break
+            }
+            if gogo1 == 3 {
+                fail thrown(JsonReader.syntaxError(this, S_Unterminated_array, vm, mut th)?.nn()?.r)
+            }
+            break
+        }
+    } else if (peekStack == JsonScope.EMPTY_OBJECT) || (peekStack == JsonScope.NONEMPTY_OBJECT) {
+        this.stack_(vm).set(this.stackSize_(vm) - 1, JsonScope.DANGLING_NAME, vm)?
+        // Look for a comma before the next element.
+        if peekStack == JsonScope.NONEMPTY_OBJECT {
+            let c: i32 = JsonReader.nextNonWhitespace(this, true, vm, mut th)?
+            let gogo2: i32 = match c { 125 => 0, 59 => 1, 44 => 2, _ => 3 }
+            loop {
+                if gogo2 <= 0 {
+                    this.peeked_set(JsonReader.PEEKED_END_OBJECT, vm)
+                    return leave(this.peeked_(vm), sf, mut th)
+                }
+                if gogo2 == 1 {
+                    JsonReader.checkLenient(this, vm, mut th)?
+                }
+                if gogo2 <= 2 {
+                    // fall-through
+                    break
+                }
+                if gogo2 == 3 {
+                    fail thrown(JsonReader.syntaxError(this, S_Unterminated_object, vm, mut th)?.nn()?.r)
+                }
+                break
+            }
+        }
+        let c: i32 = JsonReader.nextNonWhitespace(this, true, vm, mut th)?
+        match c {
+            34 => {
+                this.peeked_set(JsonReader.PEEKED_DOUBLE_QUOTED_NAME, vm)
+                return leave(this.peeked_(vm), sf, mut th)
+            }
+            39 => {
+                JsonReader.checkLenient(this, vm, mut th)?
+                this.peeked_set(JsonReader.PEEKED_SINGLE_QUOTED_NAME, vm)
+                return leave(this.peeked_(vm), sf, mut th)
+            }
+            125 => {
+                if peekStack != JsonScope.NONEMPTY_OBJECT {
+                    this.peeked_set(JsonReader.PEEKED_END_OBJECT, vm)
+                    return leave(this.peeked_(vm), sf, mut th)
+                } else {
+                    fail thrown(JsonReader.syntaxError(this, S_Expected_name, vm, mut th)?.nn()?.r)
+                }
+            }
+            _ => {
+                JsonReader.checkLenient(this, vm, mut th)?
+                this.pos_set(this.pos_(vm) - 1, vm)
+                // Don't consume the first character in an unquoted string.
+                if JsonReader.isLiteral(this, c.to_u16(), vm, mut th)? {
+                    this.peeked_set(JsonReader.PEEKED_UNQUOTED_NAME, vm)
+                    return leave(this.peeked_(vm), sf, mut th)
+                } else {
+                    fail thrown(JsonReader.syntaxError(this, S_Expected_name, vm, mut th)?.nn()?.r)
+                }
+            }
+        }
+    } else if peekStack == JsonScope.DANGLING_NAME {
+        this.stack_(vm).set(this.stackSize_(vm) - 1, JsonScope.NONEMPTY_OBJECT, vm)?
+        // Look for a colon before the value.
+        let c: i32 = JsonReader.nextNonWhitespace(this, true, vm, mut th)?
+        match c {
+            58 => {
+            }
+            61 => {
+                JsonReader.checkLenient(this, vm, mut th)?
+                if ((this.pos_(vm) < this.limit_(vm)) || JsonReader.fillBuffer(this, 1, vm, mut th)?) && (this.buffer_(vm).at(this.pos_(vm), vm)? == '>') {
+                    this.pos_set(this.pos_(vm) + 1, vm)
+                }
+            }
+            _ => {
+                fail thrown(JsonReader.syntaxError(this, S_Expected__d1c4, vm, mut th)?.nn()?.r)
+            }
+        }
+    } else if peekStack == JsonScope.EMPTY_DOCUMENT {
+        if this.strictness_(vm).keep(sf, vm).r == Strictness.LENIENT_(Strictness.on(vm, mut th)?).r {
+            JsonReader.consumeNonExecutePrefix(this, vm, mut th)?
+        }
+        this.stack_(vm).set(this.stackSize_(vm) - 1, JsonScope.NONEMPTY_DOCUMENT, vm)?
+    } else if peekStack == JsonScope.NONEMPTY_DOCUMENT {
+        let c: i32 = JsonReader.nextNonWhitespace(this, false, vm, mut th)?
+        if c == (-1) {
+            this.peeked_set(JsonReader.PEEKED_EOF, vm)
+            return leave(this.peeked_(vm), sf, mut th)
+        } else {
+            JsonReader.checkLenient(this, vm, mut th)?
+            this.pos_set(this.pos_(vm) - 1, vm)
+        }
+    } else if peekStack == JsonScope.CLOSED {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_JsonReader_is_closed, vm, mut th)? }).r)
+    }
+    let c: i32 = JsonReader.nextNonWhitespace(this, true, vm, mut th)?
+    let gogo3: i32 = match c { 93 => 0, 59 | 44 => 1, 39 => 2, 34 => 3, 91 => 4, 123 => 5, _ => 6 }
+    loop {
+        if gogo3 <= 0 {
+            if peekStack == JsonScope.EMPTY_ARRAY {
+                this.peeked_set(JsonReader.PEEKED_END_ARRAY, vm)
+                return leave(this.peeked_(vm), sf, mut th)
+            }
+        }
+        if gogo3 <= 1 {
+            // fall-through to handle ",]"
+            // In lenient mode, a 0-length literal in an array means 'null'.
+            if (peekStack == JsonScope.EMPTY_ARRAY) || (peekStack == JsonScope.NONEMPTY_ARRAY) {
+                JsonReader.checkLenient(this, vm, mut th)?
+                this.pos_set(this.pos_(vm) - 1, vm)
+                this.peeked_set(JsonReader.PEEKED_NULL, vm)
+                return leave(this.peeked_(vm), sf, mut th)
+            } else {
+                fail thrown(JsonReader.syntaxError(this, S_Unexpected_value, vm, mut th)?.nn()?.r)
+            }
+        }
+        if gogo3 == 2 {
+            JsonReader.checkLenient(this, vm, mut th)?
+            this.peeked_set(JsonReader.PEEKED_SINGLE_QUOTED, vm)
+            return leave(this.peeked_(vm), sf, mut th)
+        }
+        if gogo3 == 3 {
+            this.peeked_set(JsonReader.PEEKED_DOUBLE_QUOTED, vm)
+            return leave(this.peeked_(vm), sf, mut th)
+        }
+        if gogo3 == 4 {
+            this.peeked_set(JsonReader.PEEKED_BEGIN_ARRAY, vm)
+            return leave(this.peeked_(vm), sf, mut th)
+        }
+        if gogo3 == 5 {
+            this.peeked_set(JsonReader.PEEKED_BEGIN_OBJECT, vm)
+            return leave(this.peeked_(vm), sf, mut th)
+        }
+        if gogo3 == 6 {
+            this.pos_set(this.pos_(vm) - 1, vm)
+        }
+        break
+    }
+    // Don't consume the first character in a literal value.
+    let result: i32 = JsonReader.peekKeyword(this, vm, mut th)?
+    if result != JsonReader.PEEKED_NONE {
+        return leave(result, sf, mut th)
+    }
+    result = JsonReader.peekNumber(this, vm, mut th)?
+    if result != JsonReader.PEEKED_NONE {
+        return leave(result, sf, mut th)
+    }
+    if !JsonReader.isLiteral(this, this.buffer_(vm).at(this.pos_(vm), vm)?, vm, mut th)? {
+        fail thrown(JsonReader.syntaxError(this, S_Expected_value, vm, mut th)?.nn()?.r)
+    }
+    JsonReader.checkLenient(this, vm, mut th)?
+    this.peeked_set(JsonReader.PEEKED_UNQUOTED, vm)
+    return leave(this.peeked_(vm), sf, mut th)
+}
+
+@overflow(wrap)
+pub fn JsonReader.peekKeyword(this: JsonReader, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    // Figure out which keyword we're matching against by its first character.
+    let c: u16 = this.buffer_(vm).at(this.pos_(vm), vm)?
+    let keyword: Str = Str.null
+    let keywordUpper: Str = Str.null
+    let peeking: i32 = 0
+    // Look at the first letter to determine what keyword we are trying to match.
+    if (c == 't') || (c == 'T') {
+        keyword = S_true__c8b9.keep(sf, vm)
+        keywordUpper = S_TRUE__eb8c.keep(sf + 1, vm)
+        peeking = JsonReader.PEEKED_TRUE
+    } else if (c == 'f') || (c == 'F') {
+        keyword = S_false__00d2.keep(sf, vm)
+        keywordUpper = S_FALSE__717f.keep(sf + 1, vm)
+        peeking = JsonReader.PEEKED_FALSE
+    } else if (c == 'n') || (c == 'N') {
+        keyword = S_null__5e29.keep(sf, vm)
+        keywordUpper = S_NULL.keep(sf + 1, vm)
+        peeking = JsonReader.PEEKED_NULL
+    } else {
+        return leave(JsonReader.PEEKED_NONE, sf, mut th)
+    }
+    // Uppercased keywords are not allowed in STRICT mode
+    let allowsUpperCased: bool = this.strictness_(vm).keep(sf + 2, vm).r != Strictness.STRICT_(Strictness.on(vm, mut th)?).r
+    // Confirm that chars [0..length) match the keyword.
+    let length: i32 = Str.length(keyword.nn()?, vm)?
+    {
+        let i: i32 = 0
+        while i < length {
+            if ((this.pos_(vm) + i) >= this.limit_(vm)) && !JsonReader.fillBuffer(this, i + 1, vm, mut th)? {
+                return leave(JsonReader.PEEKED_NONE, sf, mut th)
+            }
+            c = this.buffer_(vm).at(this.pos_(vm) + i, vm)?
+            let matched: bool = (c == Str.charAt(keyword.nn()?, i, vm, mut th)?) || (allowsUpperCased && (c == Str.charAt(keywordUpper.nn()?, i, vm, mut th)?))
+            if !matched {
+                return leave(JsonReader.PEEKED_NONE, sf, mut th)
+            }
+            i = i + 1
+        }
+    }
+    if (((this.pos_(vm) + length) < this.limit_(vm)) || JsonReader.fillBuffer(this, length + 1, vm, mut th)?) && JsonReader.isLiteral(this, this.buffer_(vm).at(this.pos_(vm) + length, vm)?, vm, mut th)? {
+        return leave(JsonReader.PEEKED_NONE, sf, mut th)
+        // Don't match trues, falsey or nullsoft!
+    }
+    // We've found the keyword followed either by EOF or by a non-literal character.
+    this.pos_set(this.pos_(vm) + length, vm)
+    this.peeked_set(peeking, vm)
+    return leave(this.peeked_(vm), sf, mut th)
+}
+
+@overflow(wrap)
+pub fn JsonReader.peekNumber(this: JsonReader, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // Like nextNonWhitespace, this uses locals 'p' and 'l' to save inner-loop field access.
+    let buffer: CharArr = this.buffer_(vm).keep(sf, vm)
+    let p: i32 = this.pos_(vm)
+    let l: i32 = this.limit_(vm)
+    let value: i64 = 0i64
+    // Negative to accommodate Long.MIN_VALUE more easily.
+    let negative: bool = false
+    let fitsInLong: bool = true
+    let last: i32 = JsonReader.NUMBER_CHAR_NONE
+    let i: i32 = 0
+    loop {
+        if (p + i) == l {
+            if i == buffer.len(vm)? {
+                // Though this looks like a well-formed number, it's too long to continue reading. Give up
+                // and let the application handle this as an unquoted literal.
+                return leave(JsonReader.PEEKED_NONE, sf, mut th)
+            }
+            if !JsonReader.fillBuffer(this, i + 1, vm, mut th)? {
+                break
+            }
+            p = this.pos_(vm)
+            l = this.limit_(vm)
+        }
+        let c: u16 = buffer.at(p + i, vm)?
+        match c {
+            '-' => {
+                if last == JsonReader.NUMBER_CHAR_NONE {
+                    negative = true
+                    last = JsonReader.NUMBER_CHAR_SIGN
+                    i = i + 1
+                    continue
+                } else if last == JsonReader.NUMBER_CHAR_EXP_E {
+                    last = JsonReader.NUMBER_CHAR_EXP_SIGN
+                    i = i + 1
+                    continue
+                }
+                return leave(JsonReader.PEEKED_NONE, sf, mut th)
+            }
+            '+' => {
+                if last == JsonReader.NUMBER_CHAR_EXP_E {
+                    last = JsonReader.NUMBER_CHAR_EXP_SIGN
+                    i = i + 1
+                    continue
+                }
+                return leave(JsonReader.PEEKED_NONE, sf, mut th)
+            }
+            'e' | 'E' => {
+                if (last == JsonReader.NUMBER_CHAR_DIGIT) || (last == JsonReader.NUMBER_CHAR_FRACTION_DIGIT) {
+                    last = JsonReader.NUMBER_CHAR_EXP_E
+                    i = i + 1
+                    continue
+                }
+                return leave(JsonReader.PEEKED_NONE, sf, mut th)
+            }
+            '.' => {
+                if last == JsonReader.NUMBER_CHAR_DIGIT {
+                    last = JsonReader.NUMBER_CHAR_DECIMAL
+                    i = i + 1
+                    continue
+                }
+                return leave(JsonReader.PEEKED_NONE, sf, mut th)
+            }
+            _ => {
+                if (c < '0') || (c > '9') {
+                    if !JsonReader.isLiteral(this, c, vm, mut th)? {
+                        break
+                    }
+                    return leave(JsonReader.PEEKED_NONE, sf, mut th)
+                }
+                if (last == JsonReader.NUMBER_CHAR_SIGN) || (last == JsonReader.NUMBER_CHAR_NONE) {
+                    value = (-(c.to_i32() - 48)).to_i64()
+                    last = JsonReader.NUMBER_CHAR_DIGIT
+                } else if last == JsonReader.NUMBER_CHAR_DIGIT {
+                    if value == 0i64 {
+                        return leave(JsonReader.PEEKED_NONE, sf, mut th)
+                        // Leading '0' prefix is not allowed (since it could be octal).
+                    }
+                    let newValue: i64 = (value * 10i64) - (c.to_i32() - 48).to_i64()
+                    fitsInLong = band(fitsInLong, (value > JsonReader.MIN_INCOMPLETE_INTEGER) || ((value == JsonReader.MIN_INCOMPLETE_INTEGER) && (newValue < value)))
+                    value = newValue
+                } else if last == JsonReader.NUMBER_CHAR_DECIMAL {
+                    last = JsonReader.NUMBER_CHAR_FRACTION_DIGIT
+                } else if (last == JsonReader.NUMBER_CHAR_EXP_E) || (last == JsonReader.NUMBER_CHAR_EXP_SIGN) {
+                    last = JsonReader.NUMBER_CHAR_EXP_DIGIT
+                }
+            }
+        }
+        i = i + 1
+    }
+    // We've read a complete number. Decide if it's a PEEKED_LONG or a PEEKED_NUMBER.
+    // Don't store -0 as long; user might want to read it as double -0.0
+    // Don't try to convert Long.MIN_VALUE to positive long; it would overflow MAX_VALUE
+    if (((last == JsonReader.NUMBER_CHAR_DIGIT) && fitsInLong) && ((value != Long.MIN_VALUE) || negative)) && ((value != 0i64) || !negative) {
+        this.peekedLong_set(if negative { value } else { -value }, vm)
+        this.pos_set(this.pos_(vm) + i, vm)
+        this.peeked_set(JsonReader.PEEKED_LONG, vm)
+        return leave(this.peeked_(vm), sf, mut th)
+    } else if ((last == JsonReader.NUMBER_CHAR_DIGIT) || (last == JsonReader.NUMBER_CHAR_FRACTION_DIGIT)) || (last == JsonReader.NUMBER_CHAR_EXP_DIGIT) {
+        this.peekedNumberLength_set(i, vm)
+        this.peeked_set(JsonReader.PEEKED_NUMBER, vm)
+        return leave(this.peeked_(vm), sf, mut th)
+    } else {
+        return leave(JsonReader.PEEKED_NONE, sf, mut th)
+    }
+}
+
+pub fn JsonReader.isLiteral(this: JsonReader, c: u16, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let gogo1: i32 = match c { '/' | '\\' | ';' | '#' | '=' => 0, '{' | '}' | '[' | ']' | ':' | ',' | ' ' | '\t' | 12u16 | '\r' | '\n' => 1, _ => 2 }
+    loop {
+        if gogo1 <= 0 {
+            JsonReader.checkLenient(this, vm, mut th)?
+        }
+        if gogo1 <= 1 {
+            // fall-through
+            return leave(false, sf, mut th)
+        }
+        if gogo1 == 2 {
+            return leave(true, sf, mut th)
+        }
+        break
+    }
+    return false
+}
+
+/// Returns the next token, a {@link JsonToken#NAME property name}, and consumes it.
+///
+/// @throws IllegalStateException if the next token is not a property name.
+@overflow(wrap)
+pub fn JsonReader.nextName(this: JsonReader, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let p: i32 = this.peeked_(vm)
+    if p == JsonReader.PEEKED_NONE {
+        p = JsonReader.doPeek(this, vm, mut th)?
+    }
+    let result: Str = Str.null
+    if p == JsonReader.PEEKED_UNQUOTED_NAME {
+        result = JsonReader.nextUnquotedValue(this, vm, mut th)?.keep(sf, vm)
+    } else if p == JsonReader.PEEKED_SINGLE_QUOTED_NAME {
+        result = JsonReader.nextQuotedValue(this, '\'', vm, mut th)?.keep(sf, vm)
+    } else if p == JsonReader.PEEKED_DOUBLE_QUOTED_NAME {
+        result = JsonReader.nextQuotedValue(this, '"', vm, mut th)?.keep(sf, vm)
+    } else {
+        fail thrown(JsonReader.unexpectedTokenError(this, S_a_name, vm, mut th)?.nn()?.r)
+    }
+    this.peeked_set(JsonReader.PEEKED_NONE, vm)
+    this.pathNames_(vm).set(this.stackSize_(vm) - 1, result.r, vm)?
+    return leave(result, sf, mut th)
+}
+
+/// Returns the {@link JsonToken#STRING string} value of the next token, consuming it. If the next
+/// token is a number, this method will return its string form.
+///
+/// @throws IllegalStateException if the next token is not a string.
+@overflow(wrap)
+pub fn JsonReader.nextString(this: JsonReader, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let p: i32 = this.peeked_(vm)
+    if p == JsonReader.PEEKED_NONE {
+        p = JsonReader.doPeek(this, vm, mut th)?
+    }
+    let result: Str = Str.null
+    if p == JsonReader.PEEKED_UNQUOTED {
+        result = JsonReader.nextUnquotedValue(this, vm, mut th)?.keep(sf, vm)
+    } else if p == JsonReader.PEEKED_SINGLE_QUOTED {
+        result = JsonReader.nextQuotedValue(this, '\'', vm, mut th)?.keep(sf, vm)
+    } else if p == JsonReader.PEEKED_DOUBLE_QUOTED {
+        result = JsonReader.nextQuotedValue(this, '"', vm, mut th)?.keep(sf, vm)
+    } else if p == JsonReader.PEEKED_BUFFERED {
+        result = this.peekedString_(vm).keep(sf, vm)
+        this.peekedString_set(Str.null, vm)
+    } else if p == JsonReader.PEEKED_LONG {
+        result = Long.toString_long(this.peekedLong_(vm), Long.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    } else if p == JsonReader.PEEKED_NUMBER {
+        result = ({ let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(this.buffer_(vm), this.pos_(vm), this.peekedNumberLength_(vm), vm, mut th)? }).keep(sf, vm)
+        this.pos_set(this.pos_(vm) + this.peekedNumberLength_(vm), vm)
+    } else {
+        fail thrown(JsonReader.unexpectedTokenError(this, S_a_string, vm, mut th)?.nn()?.r)
+    }
+    this.peeked_set(JsonReader.PEEKED_NONE, vm)
+    let t1: IntArr = this.pathIndices_(vm); let t2: i32 = this.stackSize_(vm) - 1; t1.set(t2, t1.at(t2, vm)? + 1, vm)?
+    return leave(result, sf, mut th)
+}
+
+/// Returns the {@link JsonToken#BOOLEAN boolean} value of the next token, consuming it.
+///
+/// @throws IllegalStateException if the next token is not a boolean.
+@overflow(wrap)
+pub fn JsonReader.nextBoolean(this: JsonReader, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let p: i32 = this.peeked_(vm)
+    if p == JsonReader.PEEKED_NONE {
+        p = JsonReader.doPeek(this, vm, mut th)?
+    }
+    if p == JsonReader.PEEKED_TRUE {
+        this.peeked_set(JsonReader.PEEKED_NONE, vm)
+        let t1: IntArr = this.pathIndices_(vm); let t2: i32 = this.stackSize_(vm) - 1; t1.set(t2, t1.at(t2, vm)? + 1, vm)?
+        return leave(true, sf, mut th)
+    } else if p == JsonReader.PEEKED_FALSE {
+        this.peeked_set(JsonReader.PEEKED_NONE, vm)
+        let t3: IntArr = this.pathIndices_(vm); let t4: i32 = this.stackSize_(vm) - 1; t3.set(t4, t3.at(t4, vm)? + 1, vm)?
+        return leave(false, sf, mut th)
+    }
+    fail thrown(JsonReader.unexpectedTokenError(this, S_a_boolean, vm, mut th)?.nn()?.r)
+}
+
+/// Consumes the next token from the JSON stream and asserts that it is a literal null.
+///
+/// @throws IllegalStateException if the next token is not a JSON null.
+@overflow(wrap)
+pub fn JsonReader.nextNull(this: JsonReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let p: i32 = this.peeked_(vm)
+    if p == JsonReader.PEEKED_NONE {
+        p = JsonReader.doPeek(this, vm, mut th)?
+    }
+    if p == JsonReader.PEEKED_NULL {
+        this.peeked_set(JsonReader.PEEKED_NONE, vm)
+        let t1: IntArr = this.pathIndices_(vm); let t2: i32 = this.stackSize_(vm) - 1; t1.set(t2, t1.at(t2, vm)? + 1, vm)?
+    } else {
+        fail thrown(JsonReader.unexpectedTokenError(this, S_null__5e29, vm, mut th)?.nn()?.r)
+    }
+    th.sp = sf; return ()
+}
+
+/// Returns the {@link JsonToken#NUMBER double} value of the next token, consuming it. If the next
+/// token is a string, this method will attempt to parse it as a double using {@link
+/// Double#parseDouble(String)}.
+///
+/// @throws IllegalStateException if the next token is neither a number nor a string.
+/// @throws NumberFormatException if the next literal value cannot be parsed as a double.
+/// @throws MalformedJsonException if the next literal value is NaN or Infinity and this reader is
+///     not {@link #setStrictness(Strictness) lenient}.
+@overflow(wrap)
+pub fn JsonReader.nextDouble(this: JsonReader, vm: VM, mut th: Th) -> f64 needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let p: i32 = this.peeked_(vm)
+    if p == JsonReader.PEEKED_NONE {
+        p = JsonReader.doPeek(this, vm, mut th)?
+    }
+    if p == JsonReader.PEEKED_LONG {
+        this.peeked_set(JsonReader.PEEKED_NONE, vm)
+        let t1: IntArr = this.pathIndices_(vm); let t2: i32 = this.stackSize_(vm) - 1; t1.set(t2, t1.at(t2, vm)? + 1, vm)?
+        return leave(this.peekedLong_(vm).to_f64(), sf, mut th)
+    }
+    if p == JsonReader.PEEKED_NUMBER {
+        this.peekedString_set({ let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(this.buffer_(vm), this.pos_(vm), this.peekedNumberLength_(vm), vm, mut th)? }, vm)
+        this.pos_set(this.pos_(vm) + this.peekedNumberLength_(vm), vm)
+    } else if (p == JsonReader.PEEKED_SINGLE_QUOTED) || (p == JsonReader.PEEKED_DOUBLE_QUOTED) {
+        this.peekedString_set(JsonReader.nextQuotedValue(this, if p == JsonReader.PEEKED_SINGLE_QUOTED { '\'' } else { '"' }, vm, mut th)?, vm)
+    } else if p == JsonReader.PEEKED_UNQUOTED {
+        this.peekedString_set(JsonReader.nextUnquotedValue(this, vm, mut th)?, vm)
+    } else if p != JsonReader.PEEKED_BUFFERED {
+        fail thrown(JsonReader.unexpectedTokenError(this, S_a_double, vm, mut th)?.nn()?.r)
+    }
+    this.peeked_set(JsonReader.PEEKED_BUFFERED, vm)
+    let result: f64 = Double.parseDouble(this.peekedString_(vm).keep(sf, vm), Double.on(vm, mut th)?, mut th)?
+    // don't catch this NumberFormatException.
+    if ((this.strictness_(vm).keep(sf, vm).r != Strictness.LENIENT_(Strictness.on(vm, mut th)?).r) && (({ let _ = Double.on(vm, mut th)?; Double.isNaN_double(result) }) || ({ let _ = Double.on(vm, mut th)?; Double.isInfinite_double(result) }))) {
+        fail thrown(JsonReader.syntaxError(this, cat2(S_JSON_forbids_NaN_and_infinities, Str.valueOf_double(result, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.nn()?.r)
+    }
+    this.peekedString_set(Str.null, vm)
+    this.peeked_set(JsonReader.PEEKED_NONE, vm)
+    let t3: IntArr = this.pathIndices_(vm); let t4: i32 = this.stackSize_(vm) - 1; t3.set(t4, t3.at(t4, vm)? + 1, vm)?
+    return leave(result, sf, mut th)
+}
+
+/// Returns the {@link JsonToken#NUMBER long} value of the next token, consuming it. If the next
+/// token is a string, this method will attempt to parse it as a long. If the next token's numeric
+/// value cannot be exactly represented by a Java {@code long}, this method throws.
+///
+/// @throws IllegalStateException if the next token is neither a number nor a string.
+/// @throws NumberFormatException if the next literal value cannot be parsed as a number, or
+///     exactly represented as a long.
+@overflow(wrap)
+pub fn JsonReader.nextLong(this: JsonReader, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let p: i32 = this.peeked_(vm)
+    if p == JsonReader.PEEKED_NONE {
+        p = JsonReader.doPeek(this, vm, mut th)?
+    }
+    if p == JsonReader.PEEKED_LONG {
+        this.peeked_set(JsonReader.PEEKED_NONE, vm)
+        let t1: IntArr = this.pathIndices_(vm); let t2: i32 = this.stackSize_(vm) - 1; t1.set(t2, t1.at(t2, vm)? + 1, vm)?
+        return leave(this.peekedLong_(vm), sf, mut th)
+    }
+    if p == JsonReader.PEEKED_NUMBER {
+        this.peekedString_set({ let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(this.buffer_(vm), this.pos_(vm), this.peekedNumberLength_(vm), vm, mut th)? }, vm)
+        this.pos_set(this.pos_(vm) + this.peekedNumberLength_(vm), vm)
+    } else if ((p == JsonReader.PEEKED_SINGLE_QUOTED) || (p == JsonReader.PEEKED_DOUBLE_QUOTED)) || (p == JsonReader.PEEKED_UNQUOTED) {
+        if p == JsonReader.PEEKED_UNQUOTED {
+            this.peekedString_set(JsonReader.nextUnquotedValue(this, vm, mut th)?, vm)
+        } else {
+            this.peekedString_set(JsonReader.nextQuotedValue(this, if p == JsonReader.PEEKED_SINGLE_QUOTED { '\'' } else { '"' }, vm, mut th)?, vm)
+        }
+        JsonReader.validateAscii(this, this.peekedString_(vm).keep(sf, vm), vm, mut th)?
+        try {
+            let result: i64 = Long.parseLong_Str(this.peekedString_(vm).keep(sf, vm), Long.on(vm, mut th)?, mut th)?
+            this.peeked_set(JsonReader.PEEKED_NONE, vm)
+            let t3: IntArr = this.pathIndices_(vm); let t4: i32 = this.stackSize_(vm) - 1; t3.set(t4, t3.at(t4, vm)? + 1, vm)?
+            return leave(result, sf, mut th)
+        } catch { ee1 => {
+            th.sp = sf + 3
+            let xx2: Throwable = caught(ee1, sf, vm, mut th)
+            if NumberFormatException.is(xx2.r, vm) {
+                let ignored: NumberFormatException = NumberFormatException { r: xx2.r }
+                // Fall back to parse as a double below.
+            } else { fail ee1 }
+        } }
+    } else {
+        fail thrown(JsonReader.unexpectedTokenError(this, S_a_long, vm, mut th)?.nn()?.r)
+    }
+    this.peeked_set(JsonReader.PEEKED_BUFFERED, vm)
+    let asDouble: f64 = Double.parseDouble(this.peekedString_(vm).keep(sf, vm), Double.on(vm, mut th)?, mut th)?
+    // don't catch this NumberFormatException.
+    let result: i64 = asDouble.to_i64()
+    if result.to_f64() != asDouble {
+        // Make sure no precision was lost casting to 'long'.
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NumberFormatException.new_Str(cat3(S_Expected_a_long_but_was, this.peekedString_(vm).keep(sf + 1, vm), JsonReader.locationString_v(this, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+    }
+    this.peekedString_set(Str.null, vm)
+    this.peeked_set(JsonReader.PEEKED_NONE, vm)
+    let t5: IntArr = this.pathIndices_(vm); let t6: i32 = this.stackSize_(vm) - 1; t5.set(t6, t5.at(t6, vm)? + 1, vm)?
+    return leave(result, sf, mut th)
+}
+
+/// Returns the string up to but not including {@code quote}, unescaping any character escape
+/// sequences encountered along the way. The opening quote should have already been read. This
+/// consumes the closing quote, but does not include it in the returned string.
+///
+/// @param quote either ' or ".
+@overflow(wrap)
+pub fn JsonReader.nextQuotedValue(this: JsonReader, quote_: u16, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    // Like nextNonWhitespace, this uses locals 'p' and 'l' to save inner-loop field access.
+    let buffer: CharArr = this.buffer_(vm).keep(sf, vm)
+    let builder: StringBuilder = StringBuilder.null.keep(sf + 1, vm)
+    loop {
+        let p: i32 = this.pos_(vm)
+        let l: i32 = this.limit_(vm)
+        // the index of the first character not yet appended to the builder.
+        let start: i32 = p
+        while p < l {
+            let c: i32 = buffer.at({ let t1: i32 = p; p = t1 + 1; t1 }, vm)?.to_i32()
+            // In strict mode, throw an exception when meeting unescaped control characters (U+0000
+            // through U+001F)
+            if (this.strictness_(vm).keep(sf + 2, vm).r == Strictness.STRICT_(Strictness.on(vm, mut th)?).r) && (c < 32) {
+                fail thrown(JsonReader.syntaxError(this, S_Unescaped_control_characters_u0000_u00, vm, mut th)?.nn()?.r)
+            } else if c == quote_.to_i32() {
+                this.pos_set(p, vm)
+                let len: i32 = (p - start) - 1
+                if builder.r == 0 {
+                    return leave({ let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(buffer, start, len, vm, mut th)? }, sf, mut th)
+                } else {
+                    let _ = StringBuilder.append_chars_int_int(builder.nn()?, buffer, start, len, vm, mut th)?
+                    return leave(StringBuilder.toString(builder.nn()?, vm, mut th)?, sf, mut th)
+                }
+            } else if c == 92 {
+                this.pos_set(p, vm)
+                let len: i32 = (p - start) - 1
+                if builder.r == 0 {
+                    let estimatedLength: i32 = (len + 1) * 2
+                    builder = StringBuilder.new_int(Math.max_int_int(estimatedLength, 16), vm, mut th)?.keep(sf + 1, vm)
+                }
+                let _ = StringBuilder.append_chars_int_int(builder.nn()?, buffer, start, len, vm, mut th)?
+                let _ = { let t2: StringBuilder = builder; let t3: u16 = JsonReader.readEscapeCharacter(this, vm, mut th)?; StringBuilder.append_char(t2.nn()?, t3, vm, mut th)? }
+                p = this.pos_(vm)
+                l = this.limit_(vm)
+                start = p
+            } else if c == 10 {
+                this.lineNumber_set(this.lineNumber_(vm) + 1, vm)
+                this.lineStart_set(p, vm)
+            }
+        }
+        if builder.r == 0 {
+            let estimatedLength: i32 = (p - start) * 2
+            builder = StringBuilder.new_int(Math.max_int_int(estimatedLength, 16), vm, mut th)?.keep(sf + 1, vm)
+        }
+        let _ = StringBuilder.append_chars_int_int(builder.nn()?, buffer, start, p - start, vm, mut th)?
+        this.pos_set(p, vm)
+        if !JsonReader.fillBuffer(this, 1, vm, mut th)? {
+            fail thrown(JsonReader.syntaxError(this, S_Unterminated_string, vm, mut th)?.nn()?.r)
+        }
+    }
+    return Str.null
+}
+
+/// Returns an unquoted value as a string.
+@overflow(wrap)
+pub fn JsonReader.nextUnquotedValue(this: JsonReader, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let jmp: i32 = 0
+    let builder: StringBuilder = StringBuilder.null.keep(sf, vm)
+    let i: i32 = 0
+    loop {
+        while (this.pos_(vm) + i) < this.limit_(vm) {
+            let gogo1: i32 = match this.buffer_(vm).at(this.pos_(vm) + i, vm)? { '/' | '\\' | ';' | '#' | '=' => 0, '{' | '}' | '[' | ']' | ':' | ',' | ' ' | '\t' | 12u16 | '\r' | '\n' => 1, _ => 2 }
+            loop {
+                if gogo1 <= 0 {
+                    JsonReader.checkLenient(this, vm, mut th)?
+                }
+                if gogo1 <= 1 {
+                    // fall-through
+                    jmp = 1
+                    break
+                }
+                if gogo1 == 2 {
+                }
+                break
+            }
+            if jmp == 1 {
+                break
+            }
+            // skip character to be included in string value
+            i = i + 1
+        }
+        if jmp == 1 {
+            jmp = 0
+            break
+        }
+        // Attempt to load the entire literal into the buffer at once.
+        if i < this.buffer_(vm).len(vm)? {
+            if JsonReader.fillBuffer(this, i + 1, vm, mut th)? {
+                continue
+            } else {
+                break
+            }
+        }
+        // use a StringBuilder when the value is too long. This is too long to be a number!
+        if builder.r == 0 {
+            builder = StringBuilder.new_int(Math.max_int_int(i, 16), vm, mut th)?.keep(sf, vm)
+        }
+        let _ = StringBuilder.append_chars_int_int(builder.nn()?, this.buffer_(vm), this.pos_(vm), i, vm, mut th)?
+        this.pos_set(this.pos_(vm) + i, vm)
+        i = 0
+        if !JsonReader.fillBuffer(this, 1, vm, mut th)? {
+            break
+        }
+    }
+    let result: Str = if builder.r == 0 { { let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(this.buffer_(vm), this.pos_(vm), i, vm, mut th)? } } else { StringBuilder.toString(StringBuilder.append_chars_int_int(builder.nn()?, this.buffer_(vm), this.pos_(vm), i, vm, mut th)?.keep(sf + 1, vm).nn()?, vm, mut th)? }
+    this.pos_set(this.pos_(vm) + i, vm)
+    return leave(result, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn JsonReader.skipQuotedValue(this: JsonReader, quote_: u16, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // Like nextNonWhitespace, this uses locals 'p' and 'l' to save inner-loop field access.
+    let buffer: CharArr = this.buffer_(vm).keep(sf, vm)
+    loop {
+        let p: i32 = this.pos_(vm)
+        let l: i32 = this.limit_(vm)
+        // the index of the first character not yet appended to the builder.
+        while p < l {
+            let c: i32 = buffer.at({ let t1: i32 = p; p = t1 + 1; t1 }, vm)?.to_i32()
+            if c == quote_.to_i32() {
+                this.pos_set(p, vm)
+                th.sp = sf; return ()
+            } else if c == 92 {
+                this.pos_set(p, vm)
+                let unused: u16 = JsonReader.readEscapeCharacter(this, vm, mut th)?
+                p = this.pos_(vm)
+                l = this.limit_(vm)
+            } else if c == 10 {
+                this.lineNumber_set(this.lineNumber_(vm) + 1, vm)
+                this.lineStart_set(p, vm)
+            }
+        }
+        this.pos_set(p, vm)
+        if !(JsonReader.fillBuffer(this, 1, vm, mut th)?) { break }
+    }
+    fail thrown(JsonReader.syntaxError(this, S_Unterminated_string, vm, mut th)?.nn()?.r)
+}
+
+@overflow(wrap)
+pub fn JsonReader.skipUnquotedValue(this: JsonReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    loop {
+        let i: i32 = 0
+        while (this.pos_(vm) + i) < this.limit_(vm) {
+            let gogo1: i32 = match this.buffer_(vm).at(this.pos_(vm) + i, vm)? { '/' | '\\' | ';' | '#' | '=' => 0, '{' | '}' | '[' | ']' | ':' | ',' | ' ' | '\t' | 12u16 | '\r' | '\n' => 1, _ => 2 }
+            loop {
+                if gogo1 <= 0 {
+                    JsonReader.checkLenient(this, vm, mut th)?
+                }
+                if gogo1 <= 1 {
+                    // fall-through
+                    this.pos_set(this.pos_(vm) + i, vm)
+                    return ()
+                }
+                if gogo1 == 2 {
+                }
+                break
+            }
+            // skip the character
+            i = i + 1
+        }
+        this.pos_set(this.pos_(vm) + i, vm)
+        if !(JsonReader.fillBuffer(this, 1, vm, mut th)?) { break }
+    }
+    return ()
+}
+
+/// Returns the {@link JsonToken#NUMBER int} value of the next token, consuming it. If the next
+/// token is a string, this method will attempt to parse it as an int. If the next token's numeric
+/// value cannot be exactly represented by a Java {@code int}, this method throws.
+///
+/// @throws IllegalStateException if the next token is neither a number nor a string.
+/// @throws NumberFormatException if the next literal value cannot be parsed as a number, or
+///     exactly represented as an int.
+@overflow(wrap)
+pub fn JsonReader.nextInt(this: JsonReader, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let p: i32 = this.peeked_(vm)
+    if p == JsonReader.PEEKED_NONE {
+        p = JsonReader.doPeek(this, vm, mut th)?
+    }
+    let result: i32 = 0
+    if p == JsonReader.PEEKED_LONG {
+        result = this.peekedLong_(vm).to_i32()
+        if this.peekedLong_(vm) != result.to_i64() {
+            // Make sure no precision was lost casting to 'int'.
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; NumberFormatException.new_Str(cat3(S_Expected_an_int_but_was, Str.valueOf_long(this.peekedLong_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), JsonReader.locationString_v(this, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        }
+        this.peeked_set(JsonReader.PEEKED_NONE, vm)
+        let t1: IntArr = this.pathIndices_(vm); let t2: i32 = this.stackSize_(vm) - 1; t1.set(t2, t1.at(t2, vm)? + 1, vm)?
+        return leave(result, sf, mut th)
+    }
+    if p == JsonReader.PEEKED_NUMBER {
+        this.peekedString_set({ let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(this.buffer_(vm), this.pos_(vm), this.peekedNumberLength_(vm), vm, mut th)? }, vm)
+        this.pos_set(this.pos_(vm) + this.peekedNumberLength_(vm), vm)
+    } else if ((p == JsonReader.PEEKED_SINGLE_QUOTED) || (p == JsonReader.PEEKED_DOUBLE_QUOTED)) || (p == JsonReader.PEEKED_UNQUOTED) {
+        if p == JsonReader.PEEKED_UNQUOTED {
+            this.peekedString_set(JsonReader.nextUnquotedValue(this, vm, mut th)?, vm)
+        } else {
+            this.peekedString_set(JsonReader.nextQuotedValue(this, if p == JsonReader.PEEKED_SINGLE_QUOTED { '\'' } else { '"' }, vm, mut th)?, vm)
+        }
+        JsonReader.validateAscii(this, this.peekedString_(vm).keep(sf, vm), vm, mut th)?
+        try {
+            result = Integer.parseInt_Str(this.peekedString_(vm).keep(sf, vm), Integer.on(vm, mut th)?, mut th)?
+            this.peeked_set(JsonReader.PEEKED_NONE, vm)
+            let t3: IntArr = this.pathIndices_(vm); let t4: i32 = this.stackSize_(vm) - 1; t3.set(t4, t3.at(t4, vm)? + 1, vm)?
+            return leave(result, sf, mut th)
+        } catch { ee1 => {
+            th.sp = sf + 3
+            let xx2: Throwable = caught(ee1, sf, vm, mut th)
+            if NumberFormatException.is(xx2.r, vm) {
+                let ignored: NumberFormatException = NumberFormatException { r: xx2.r }
+                // Fall back to parse as a double below.
+            } else { fail ee1 }
+        } }
+    } else {
+        fail thrown(JsonReader.unexpectedTokenError(this, S_an_int, vm, mut th)?.nn()?.r)
+    }
+    this.peeked_set(JsonReader.PEEKED_BUFFERED, vm)
+    let asDouble: f64 = Double.parseDouble(this.peekedString_(vm).keep(sf, vm), Double.on(vm, mut th)?, mut th)?
+    // don't catch this NumberFormatException.
+    result = asDouble.to_i32()
+    if result.to_f64() != asDouble {
+        // Make sure no precision was lost casting to 'int'.
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NumberFormatException.new_Str(cat3(S_Expected_an_int_but_was, this.peekedString_(vm).keep(sf + 1, vm), JsonReader.locationString_v(this, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+    }
+    this.peekedString_set(Str.null, vm)
+    this.peeked_set(JsonReader.PEEKED_NONE, vm)
+    let t5: IntArr = this.pathIndices_(vm); let t6: i32 = this.stackSize_(vm) - 1; t5.set(t6, t5.at(t6, vm)? + 1, vm)?
+    return leave(result, sf, mut th)
+}
+
+/// Closes this JSON reader and the underlying {@link Reader}.
+///
+/// <p>Using the JSON reader after it has been closed will throw an {@link IllegalStateException}
+/// in most cases.
+pub fn JsonReader.close(this: JsonReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    this.peeked_set(JsonReader.PEEKED_NONE, vm)
+    this.stack_(vm).set(0, JsonScope.CLOSED, vm)?
+    this.stackSize_set(1, vm)
+    Reader.close_v(this.in__(vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+/// Skips the next value recursively. This method is intended for use when the JSON token stream
+/// contains unrecognized or unhandled values.
+///
+/// <p>The behavior depends on the type of the next JSON token:
+///
+/// <ul>
+///   <li>Start of a JSON array or object: It and all of its nested values are skipped.
+///   <li>Primitive value (for example a JSON number): The primitive value is skipped.
+///   <li>Property name: Only the name but not the value of the property is skipped. {@code
+///       skipValue()} has to be called again to skip the property value as well.
+///   <li>End of a JSON array or object: Only this end token is skipped.
+///   <li>End of JSON document: Skipping has no effect, the next token continues to be the end of
+///       the document.
+/// </ul>
+@overflow(wrap)
+pub fn JsonReader.skipValue(this: JsonReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let count: i32 = 0
+    loop {
+        let p: i32 = this.peeked_(vm)
+        if p == JsonReader.PEEKED_NONE {
+            p = JsonReader.doPeek(this, vm, mut th)?
+        }
+        match p {
+            JsonReader.PEEKED_BEGIN_ARRAY => {
+                JsonReader.push(this, JsonScope.EMPTY_ARRAY, vm, mut th)?
+                count = count + 1
+            }
+            JsonReader.PEEKED_BEGIN_OBJECT => {
+                JsonReader.push(this, JsonScope.EMPTY_OBJECT, vm, mut th)?
+                count = count + 1
+            }
+            JsonReader.PEEKED_END_ARRAY => {
+                this.stackSize_set(this.stackSize_(vm) - 1, vm)
+                count = count - 1
+            }
+            JsonReader.PEEKED_END_OBJECT => {
+                // Only update when object end is explicitly skipped, otherwise stack is not updated
+                // anyways
+                if count == 0 {
+                    // Free the last path name so that it can be garbage collected
+                    this.pathNames_(vm).set(this.stackSize_(vm) - 1, Str.null.r, vm)?
+                }
+                this.stackSize_set(this.stackSize_(vm) - 1, vm)
+                count = count - 1
+            }
+            JsonReader.PEEKED_UNQUOTED => {
+                JsonReader.skipUnquotedValue(this, vm, mut th)?
+            }
+            JsonReader.PEEKED_SINGLE_QUOTED => {
+                JsonReader.skipQuotedValue(this, '\'', vm, mut th)?
+            }
+            JsonReader.PEEKED_DOUBLE_QUOTED => {
+                JsonReader.skipQuotedValue(this, '"', vm, mut th)?
+            }
+            JsonReader.PEEKED_UNQUOTED_NAME => {
+                JsonReader.skipUnquotedValue(this, vm, mut th)?
+                // Only update when name is explicitly skipped, otherwise stack is not updated anyways
+                if count == 0 {
+                    this.pathNames_(vm).set(this.stackSize_(vm) - 1, S_skipped.r, vm)?
+                }
+            }
+            JsonReader.PEEKED_SINGLE_QUOTED_NAME => {
+                JsonReader.skipQuotedValue(this, '\'', vm, mut th)?
+                // Only update when name is explicitly skipped, otherwise stack is not updated anyways
+                if count == 0 {
+                    this.pathNames_(vm).set(this.stackSize_(vm) - 1, S_skipped.r, vm)?
+                }
+            }
+            JsonReader.PEEKED_DOUBLE_QUOTED_NAME => {
+                JsonReader.skipQuotedValue(this, '"', vm, mut th)?
+                // Only update when name is explicitly skipped, otherwise stack is not updated anyways
+                if count == 0 {
+                    this.pathNames_(vm).set(this.stackSize_(vm) - 1, S_skipped.r, vm)?
+                }
+            }
+            JsonReader.PEEKED_NUMBER => {
+                this.pos_set(this.pos_(vm) + this.peekedNumberLength_(vm), vm)
+            }
+            JsonReader.PEEKED_EOF => {
+                // Do nothing
+                return ()
+            }
+            _ => {
+            }
+        }
+        // For all other tokens there is nothing to do; token has already been consumed from
+        // underlying reader
+        this.peeked_set(JsonReader.PEEKED_NONE, vm)
+        if !(count > 0) { break }
+    }
+    let t1: IntArr = this.pathIndices_(vm); let t2: i32 = this.stackSize_(vm) - 1; t1.set(t2, t1.at(t2, vm)? + 1, vm)?
+    return ()
+}
+
+@overflow(wrap)
+pub fn JsonReader.push(this: JsonReader, newTop: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    // - 1 because stack contains as first element either EMPTY_DOCUMENT or NONEMPTY_DOCUMENT
+    if (this.stackSize_(vm) - 1) >= this.nestingLimit_(vm) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; MalformedJsonException.new_Str(cat4(S_Nesting_limit, Str.valueOf_int(this.nestingLimit_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_reached, JsonReader.locationString_v(this, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+    }
+    if this.stackSize_(vm) == this.stack_(vm).len(vm)? {
+        let newLength: i32 = this.stackSize_(vm) * 2
+        this.stack_set(Arrays.copyOf_ints_int(this.stack_(vm).keep(sf, vm), newLength, vm, mut th)?, vm)
+        this.pathIndices_set(Arrays.copyOf_ints_int(this.pathIndices_(vm).keep(sf, vm), newLength, vm, mut th)?, vm)
+        this.pathNames_set(Arr.cast(Arrays.copyOf_Objects_int(this.pathNames_(vm).keep(sf, vm), newLength, vm, mut th)?.r, C_Str, vm)?, vm)
+    }
+    this.stack_(vm).set({ let t1: i32 = this.stackSize_(vm); this.stackSize_set(t1 + 1, vm); t1 }, newTop, vm)?
+    th.sp = sf; return ()
+}
+
+/// Returns true once {@code limit - pos >= minimum}. If the data is exhausted before that many
+/// characters are available, this returns false.
+@overflow(wrap)
+pub fn JsonReader.fillBuffer(this: JsonReader, minimum: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let minimum: i32 = minimum
+    let buffer: CharArr = this.buffer_(vm).keep(sf, vm)
+    this.lineStart_set(this.lineStart_(vm) - this.pos_(vm), vm)
+    if this.limit_(vm) != this.pos_(vm) {
+        this.limit_set(this.limit_(vm) - this.pos_(vm), vm)
+        System.arraycopy(Object { r: buffer.r }, this.pos_(vm), Object { r: buffer.r }, 0, this.limit_(vm), System.on(vm, mut th)?, mut th)?
+    } else {
+        this.limit_set(0, vm)
+    }
+    this.pos_set(0, vm)
+    let total: i32 = 0
+    while (({ total = Reader.read_chars_int_int_v(this.in__(vm), buffer, this.limit_(vm), buffer.len(vm)? - this.limit_(vm), vm, mut th)?; total }) != (-1)) {
+        this.limit_set(this.limit_(vm) + total, vm)
+        // if this is the first read, consume an optional byte order mark (BOM) if it exists
+        if (((this.lineNumber_(vm) == 0) && (this.lineStart_(vm) == 0)) && (this.limit_(vm) > 0)) && (buffer.at(0, vm)? == 65279u16) {
+            this.pos_set(this.pos_(vm) + 1, vm)
+            this.lineStart_set(this.lineStart_(vm) + 1, vm)
+            minimum = minimum + 1
+        }
+        if this.limit_(vm) >= minimum {
+            return leave(true, sf, mut th)
+        }
+    }
+    return leave(false, sf, mut th)
+}
+
+/// Returns the next character in the stream that is neither whitespace nor a part of a comment.
+/// When this returns, the returned character is always at {@code buffer[pos-1]}; this means the
+/// caller can always push back the returned character by decrementing {@code pos}.
+@overflow(wrap)
+pub fn JsonReader.nextNonWhitespace(this: JsonReader, throwOnEof: bool, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    // This code uses ugly local variables 'p' and 'l' representing the 'pos'
+    // and 'limit' fields respectively. Using locals rather than fields saves
+    // a few field reads for each whitespace character in a pretty-printed
+    // document, resulting in a 5% speedup. We need to flush 'p' to its field
+    // before any (potentially indirect) call to fillBuffer() and reread both
+    // 'p' and 'l' after any (potentially indirect) call to the same method.
+    let buffer: CharArr = this.buffer_(vm).keep(sf, vm)
+    let p: i32 = this.pos_(vm)
+    let l: i32 = this.limit_(vm)
+    loop {
+        if p == l {
+            this.pos_set(p, vm)
+            if !JsonReader.fillBuffer(this, 1, vm, mut th)? {
+                break
+            }
+            p = this.pos_(vm)
+            l = this.limit_(vm)
+        }
+        let c: i32 = buffer.at({ let t1: i32 = p; p = t1 + 1; t1 }, vm)?.to_i32()
+        if c == 10 {
+            this.lineNumber_set(this.lineNumber_(vm) + 1, vm)
+            this.lineStart_set(p, vm)
+            continue
+        } else if ((c == 32) || (c == 13)) || (c == 9) {
+            continue
+        }
+        if c == 47 {
+            this.pos_set(p, vm)
+            if p == l {
+                this.pos_set(this.pos_(vm) - 1, vm)
+                // push back '/' so it's still in the buffer when this method returns
+                let charsLoaded: bool = JsonReader.fillBuffer(this, 2, vm, mut th)?
+                this.pos_set(this.pos_(vm) + 1, vm)
+                // consume the '/' again
+                if !charsLoaded {
+                    return leave(c, sf, mut th)
+                }
+            }
+            JsonReader.checkLenient(this, vm, mut th)?
+            let peek: u16 = buffer.at(this.pos_(vm), vm)?
+            match peek {
+                '*' => {
+                    // skip a /* c-style comment */
+                    this.pos_set(this.pos_(vm) + 1, vm)
+                    if !JsonReader.skipTo(this, S__ba54, vm, mut th)? {
+                        fail thrown(JsonReader.syntaxError(this, S_Unterminated_comment, vm, mut th)?.nn()?.r)
+                    }
+                    p = this.pos_(vm) + 2
+                    l = this.limit_(vm)
+                    continue
+                }
+                '/' => {
+                    // skip a // end-of-line comment
+                    this.pos_set(this.pos_(vm) + 1, vm)
+                    JsonReader.skipToEndOfLine(this, vm, mut th)?
+                    p = this.pos_(vm)
+                    l = this.limit_(vm)
+                    continue
+                }
+                _ => {
+                    return leave(c, sf, mut th)
+                }
+            }
+        } else if c == 35 {
+            this.pos_set(p, vm)
+            // Skip a # hash end-of-line comment. The JSON RFC doesn't
+            // specify this behaviour, but it's required to parse
+            // existing documents. See http://b/2571423.
+            JsonReader.checkLenient(this, vm, mut th)?
+            JsonReader.skipToEndOfLine(this, vm, mut th)?
+            p = this.pos_(vm)
+            l = this.limit_(vm)
+        } else {
+            this.pos_set(p, vm)
+            return leave(c, sf, mut th)
+        }
+    }
+    if throwOnEof {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EOFException.new_Str(cat2(S_End_of_input, JsonReader.locationString_v(this, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+    } else {
+        return leave(-1, sf, mut th)
+    }
+}
+
+pub fn JsonReader.checkLenient(this: JsonReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if this.strictness_(vm).keep(sf, vm).r != Strictness.LENIENT_(Strictness.on(vm, mut th)?).r {
+        fail thrown(JsonReader.syntaxError(this, S_Use_JsonReader_setStrictness_Strictnes, vm, mut th)?.nn()?.r)
+    }
+    th.sp = sf; return ()
+}
+
+/// Advances the position until after the next newline character. If the line is terminated by
+/// "\r\n", the '\n' must be consumed as whitespace by the caller.
+@overflow(wrap)
+pub fn JsonReader.skipToEndOfLine(this: JsonReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    while (this.pos_(vm) < this.limit_(vm)) || JsonReader.fillBuffer(this, 1, vm, mut th)? {
+        let c: u16 = this.buffer_(vm).at({ let t1: i32 = this.pos_(vm); this.pos_set(t1 + 1, vm); t1 }, vm)?
+        if c == '\n' {
+            this.lineNumber_set(this.lineNumber_(vm) + 1, vm)
+            this.lineStart_set(this.pos_(vm), vm)
+            break
+        } else if c == '\r' {
+            break
+        }
+    }
+    th.sp = sf; return ()
+}
+
+/// @param toFind a string to search for. Must not contain a newline.
+@overflow(wrap)
+pub fn JsonReader.skipTo(this: JsonReader, toFind: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let jmp: i32 = 0
+    let length: i32 = Str.length(toFind.nn()?, vm)?
+    while ((this.pos_(vm) + length) <= this.limit_(vm)) || JsonReader.fillBuffer(this, length, vm, mut th)? {
+        if this.buffer_(vm).at(this.pos_(vm), vm)? == '\n' {
+            this.lineNumber_set(this.lineNumber_(vm) + 1, vm)
+            this.lineStart_set(this.pos_(vm) + 1, vm)
+            this.pos_set(this.pos_(vm) + 1, vm)
+            continue
+        }
+        {
+            let c: i32 = 0
+            while c < length {
+                if this.buffer_(vm).at(this.pos_(vm) + c, vm)? != Str.charAt(toFind.nn()?, c, vm, mut th)? {
+                    jmp = 1
+                    break
+                }
+                c = c + 1
+            }
+            if jmp == 1 {
+                jmp = 0
+                this.pos_set(this.pos_(vm) + 1, vm)
+                continue
+            }
+        }
+        return leave(true, sf, mut th)
+    }
+    return leave(false, sf, mut th)
+}
+
+pub fn JsonReader.toString(this: JsonReader, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    return leave(cat2(Class.getSimpleName(Object.getClass(Object { r: this.r }, vm, mut th)?.keep(sf, vm).nn()?, vm, mut th)?.keep(sf + 2, vm), JsonReader.locationString_v(this, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn JsonReader.locationString(this: JsonReader, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let line: i32 = this.lineNumber_(vm) + 1
+    let column: i32 = (this.pos_(vm) - this.lineStart_(vm)) + 1
+    return leave(cat6(S_at_line__2e64, Str.valueOf_int(line, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_column__42a7, Str.valueOf_int(column, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_path__4862, JsonReader.getPath_v(this, vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn JsonReader.getPath_boolean(this: JsonReader, usePreviousPath: bool, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let result: StringBuilder = StringBuilder.append_char(StringBuilder.new(vm, mut th)?.keep(sf, vm), '$', vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while i < this.stackSize_(vm) {
+            let scope_: i32 = this.stack_(vm).at(i, vm)?
+            match scope_ {
+                JsonScope.EMPTY_ARRAY | JsonScope.NONEMPTY_ARRAY => {
+                    let pathIndex: i32 = this.pathIndices_(vm).at(i, vm)?
+                    // If index is last path element it points to next array element; have to decrement
+                    if (usePreviousPath && (pathIndex > 0)) && (i == (this.stackSize_(vm) - 1)) {
+                        pathIndex = pathIndex - 1
+                    }
+                    let _ = StringBuilder.append_char(StringBuilder.append_int(StringBuilder.append_char(result.nn()?, '[', vm, mut th)?.keep(sf + 1, vm).nn()?, pathIndex, vm, mut th)?.keep(sf + 2, vm).nn()?, ']', vm, mut th)?
+                }
+                JsonScope.EMPTY_OBJECT | JsonScope.DANGLING_NAME | JsonScope.NONEMPTY_OBJECT => {
+                    let _ = StringBuilder.append_char(result.nn()?, '.', vm, mut th)?
+                    if (Str { r: this.pathNames_(vm).at(i, vm)? }.r != 0) {
+                        let _ = { let t1: StringBuilder = result; let t2: Str = Str { r: this.pathNames_(vm).at(i, vm)? }.keep(sf + 1, vm); StringBuilder.append_Str(t1.nn()?, t2, vm, mut th)? }
+                    }
+                }
+                JsonScope.NONEMPTY_DOCUMENT | JsonScope.EMPTY_DOCUMENT | JsonScope.CLOSED => {
+                }
+                _ => {
+                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: cat2(S_Unknown_scope_value, Str.valueOf_int(scope_, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)? }).r)
+                }
+            }
+            i = i + 1
+        }
+    }
+    return leave(StringBuilder.toString(result.nn()?, vm, mut th)?, sf, mut th)
+}
+
+/// Returns a <a href="https://goessner.net/articles/JsonPath/">JSONPath</a> in <i>dot-notation</i>
+/// to the next (or current) location in the JSON document. That means:
+///
+/// <ul>
+///   <li>For JSON arrays the path points to the index of the next element (even if there are no
+///       further elements).
+///   <li>For JSON objects the path points to the last property, or to the current property if its
+///       name has already been consumed.
+/// </ul>
+///
+/// <p>This method can be useful to add additional context to exception messages <i>before</i> a
+/// value is consumed, for example when the {@linkplain #peek() peeked} token is unexpected.
+pub fn JsonReader.getPath(this: JsonReader, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(JsonReader.getPath_boolean(this, false, vm, mut th)?, sf, mut th)
+}
+
+/// Returns a <a href="https://goessner.net/articles/JsonPath/">JSONPath</a> in <i>dot-notation</i>
+/// to the previous (or current) location in the JSON document. That means:
+///
+/// <ul>
+///   <li>For JSON arrays the path points to the index of the previous element.<br>
+///       If no element has been consumed yet it uses the index 0 (even if there are no elements).
+///   <li>For JSON objects the path points to the last property, or to the current property if its
+///       name has already been consumed.
+/// </ul>
+///
+/// <p>This method can be useful to add additional context to exception messages <i>after</i> a
+/// value has been consumed.
+pub fn JsonReader.getPreviousPath(this: JsonReader, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    return JsonReader.getPath_boolean(this, true, vm, mut th)?
+}
+
+/// Unescapes the character identified by the character or characters that immediately follow a
+/// backslash. The backslash '\' should have already been read. This supports both Unicode escapes
+/// "u000A" and two-character escapes "\n".
+///
+/// @throws MalformedJsonException if the escape sequence is malformed
+@overflow(wrap)
+pub fn JsonReader.readEscapeCharacter(this: JsonReader, vm: VM, mut th: Th) -> u16 needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    if (this.pos_(vm) == this.limit_(vm)) && !JsonReader.fillBuffer(this, 1, vm, mut th)? {
+        fail thrown(JsonReader.syntaxError(this, S_Unterminated_escape_sequence, vm, mut th)?.nn()?.r)
+    }
+    let escaped: u16 = this.buffer_(vm).at({ let t1: i32 = this.pos_(vm); this.pos_set(t1 + 1, vm); t1 }, vm)?
+    let gogo1: i32 = match escaped { 'u' => 0, 't' => 1, 'b' => 2, 'n' => 3, 'r' => 4, 'f' => 5, '\n' => 6, '\'' => 7, '"' | '\\' | '/' => 8, _ => 9 }
+    loop {
+        if gogo1 <= 0 {
+            if ((this.pos_(vm) + 4) > this.limit_(vm)) && !JsonReader.fillBuffer(this, 4, vm, mut th)? {
+                fail thrown(JsonReader.syntaxError(this, S_Unterminated_escape_sequence, vm, mut th)?.nn()?.r)
+            }
+            // Equivalent to Integer.parseInt(stringPool.get(buffer, pos, 4), 16);
+            let result: i32 = 0
+            {
+                let i: i32 = this.pos_(vm)
+                let end: i32 = i + 4
+                while i < end {
+                    let c: u16 = this.buffer_(vm).at(i, vm)?
+                    result = result << 4
+                    if (c >= '0') && (c <= '9') {
+                        result = result + (c.to_i32() - 48)
+                    } else if (c >= 'a') && (c <= 'f') {
+                        result = result + ((c.to_i32() - 97) + 10)
+                    } else if (c >= 'A') && (c <= 'F') {
+                        result = result + ((c.to_i32() - 65) + 10)
+                    } else {
+                        fail thrown(JsonReader.syntaxError(this, cat2(S_Malformed_Unicode_escape_u, ({ let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(this.buffer_(vm), this.pos_(vm), 4, vm, mut th)? }).keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.nn()?.r)
+                    }
+                    i = i + 1
+                }
+            }
+            this.pos_set(this.pos_(vm) + 4, vm)
+            return leave(result.to_u16(), sf, mut th)
+        }
+        if gogo1 == 1 {
+            return leave('\t', sf, mut th)
+        }
+        if gogo1 == 2 {
+            return leave(8u16, sf, mut th)
+        }
+        if gogo1 == 3 {
+            return leave('\n', sf, mut th)
+        }
+        if gogo1 == 4 {
+            return leave('\r', sf, mut th)
+        }
+        if gogo1 == 5 {
+            return leave(12u16, sf, mut th)
+        }
+        if gogo1 == 6 {
+            if this.strictness_(vm).keep(sf, vm).r == Strictness.STRICT_(Strictness.on(vm, mut th)?).r {
+                fail thrown(JsonReader.syntaxError(this, S_Cannot_escape_a_newline_character_in_s, vm, mut th)?.nn()?.r)
+            }
+            this.lineNumber_set(this.lineNumber_(vm) + 1, vm)
+            this.lineStart_set(this.pos_(vm), vm)
+        }
+        if gogo1 <= 7 {
+            // fall-through
+            if this.strictness_(vm).keep(sf, vm).r == Strictness.STRICT_(Strictness.on(vm, mut th)?).r {
+                fail thrown(JsonReader.syntaxError(this, S_Invalid_escaped_character_in_strict_mo, vm, mut th)?.nn()?.r)
+            }
+        }
+        if gogo1 <= 8 {
+            return leave(escaped, sf, mut th)
+        }
+        if gogo1 == 9 {
+            // throw error when none of the above cases are matched
+            fail thrown(JsonReader.syntaxError(this, S_Invalid_escape_sequence, vm, mut th)?.nn()?.r)
+        }
+        break
+    }
+    return 0
+}
+
+/// Throws a new {@link MalformedJsonException} with the given message and information about the
+/// current location.
+pub fn JsonReader.syntaxError(this: JsonReader, message: Str, vm: VM, mut th: Th) -> MalformedJsonException needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; MalformedJsonException.new_Str(cat4(message, JsonReader.locationString_v(this, vm, mut th)?.keep(sf + 1, vm), S_See, TroubleshootingGuide.createUrl(S_malformed_json, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+}
+
+pub fn JsonReader.unexpectedTokenError(this: JsonReader, expected: Str, vm: VM, mut th: Th) -> IllegalStateException needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    let peeked: JsonToken = JsonReader.peek_v(this, vm, mut th)?
+    let troubleshootingId: Str = (if peeked.keep(sf, vm).r == JsonToken.NULL_(JsonToken.on(vm, mut th)?).r { S_adapter_not_null_safe } else { S_unexpected_json_structure }).keep(sf, vm)
+    return leave({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(cat7(S_Expected__a58e, expected, S_but_was, Str.valueOf_Object(Object { r: JsonReader.peek_v(this, vm, mut th)?.r }.keep(sf + 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), JsonReader.locationString_v(this, vm, mut th)?.keep(sf + 3, vm), S_See, TroubleshootingGuide.createUrl(troubleshootingId, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 5, vm), vm, mut th)? }, sf, mut th)
+}
+
+/// Consumes the non-execute prefix if it exists.
+@overflow(wrap)
+pub fn JsonReader.consumeNonExecutePrefix(this: JsonReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // fast-forward through the leading whitespace
+    let unused: i32 = JsonReader.nextNonWhitespace(this, true, vm, mut th)?
+    this.pos_set(this.pos_(vm) - 1, vm)
+    if ((this.pos_(vm) + 5) > this.limit_(vm)) && !JsonReader.fillBuffer(this, 5, vm, mut th)? {
+        th.sp = sf; return ()
+    }
+    let p: i32 = this.pos_(vm)
+    let buf_: CharArr = this.buffer_(vm)
+    if ((((buf_.at(p, vm)? != ')') || (buf_.at(p + 1, vm)? != ']')) || (buf_.at(p + 2, vm)? != '}')) || (buf_.at(p + 3, vm)? != '\'')) || (buf_.at(p + 4, vm)? != '\n') {
+        th.sp = sf; return ()
+        // not a security token!
+    }
+    // we consumed a security token!
+    this.pos_set(this.pos_(vm) + 5, vm)
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn JsonReader.validateAscii(this: JsonReader, s: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    {
+        let i: i32 = 0
+        while i < Str.length(s.nn()?, vm)? {
+            if Str.charAt(s.nn()?, i, vm, mut th)? > 127u16 {
+                fail thrown(JsonReader.syntaxError(this, cat2(S_String_contains_non_ASCII_characters, s, vm, mut th)?.keep(sf, vm), vm, mut th)?.nn()?.r)
+            }
+            i = i + 1
+        }
+    }
+    th.sp = sf; return ()
+}
+
+// Static initializers
+pub fn JsonReader.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    {
+        JsonReaderInternalAccess.INSTANCE_set(JsonReaderInternalAccess { r: JsonReader_1.new(vm, mut th)?.r }, vm)
+    }
+    return ()
+}
+@inline(always) pub fn JsonReader.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(273) { return vm }; JsonReader.start(vm, mut th)?; vm }
+@cold pub fn JsonReader.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(273, C_JsonReader, vm, mut th)? { return () }
+    try {
+        JsonReader.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(273, C_JsonReader, e, vm, mut th) } }
+    initEnd(273, vm)
+}
+
+// class com.google.gson.stream.JsonReader$1 extends com.google.gson.internal.JsonReaderInternalAccess
+@derive(Copy, Eq) pub struct JsonReader_1 { pub r: u32 }
+pub const JsonReader_1.null: JsonReader_1 = JsonReader_1 { r: 0 }
+@inline(always) pub fn JsonReader_1.nn(this: JsonReader_1) -> JsonReader_1 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn JsonReader_1.keep(this: JsonReader_1, at: u32, vm: VM) -> JsonReader_1 { vm.st(at, this.r); this }
+@inline(always) pub fn JsonReader_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_JsonReader_1 }
+@inline(always) pub fn JsonReader_1.cast(o: u32, vm: VM) -> JsonReader_1 fails { Ex } { if o != 0 && !JsonReader_1.is(o, vm) { fail badCast(o, C_JsonReader_1, vm) }; JsonReader_1 { r: o } }
+
+pub fn JsonReader_1.init(this: JsonReader_1) {
+    JsonReaderInternalAccess.init(JsonReaderInternalAccess { r: this.r })
+    return ()
+}
+pub fn JsonReader_1.new(vm: VM, mut th: Th) -> JsonReader_1 needs { Os } fails { Ex } {
+    let this = JsonReader_1 { r: alloc(C_JsonReader_1, 1, vm, mut th)? }
+    this.init()
+    return this
+}
+
+pub fn JsonReader_1.promoteNameToValue(this: JsonReader_1, reader: JsonReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if JsonTreeReader.is(reader.r, vm) {
+        JsonTreeReader.promoteNameToValue(JsonTreeReader.cast(reader.r, vm)?.nn()?, vm, mut th)?
+        return ()
+    }
+    let p: i32 = reader.nn()?.peeked_(vm)
+    if p == JsonReader.PEEKED_NONE {
+        p = JsonReader.doPeek(reader.nn()?, vm, mut th)?
+    }
+    if p == JsonReader.PEEKED_DOUBLE_QUOTED_NAME {
+        reader.nn()?.peeked_set(JsonReader.PEEKED_DOUBLE_QUOTED, vm)
+    } else if p == JsonReader.PEEKED_SINGLE_QUOTED_NAME {
+        reader.nn()?.peeked_set(JsonReader.PEEKED_SINGLE_QUOTED, vm)
+    } else if p == JsonReader.PEEKED_UNQUOTED_NAME {
+        reader.nn()?.peeked_set(JsonReader.PEEKED_UNQUOTED, vm)
+    } else {
+        fail thrown(JsonReader.unexpectedTokenError(reader.nn()?, S_a_name, vm, mut th)?.nn()?.r)
+    }
+    return ()
+}

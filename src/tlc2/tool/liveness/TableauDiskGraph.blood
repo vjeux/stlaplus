@@ -1,0 +1,655 @@
+namespace stla
+
+// Translated from tlc2/tool/liveness/TableauDiskGraph.java
+
+// Copyright (c) 2015 Microsoft Research. All rights reserved.
+//
+// The MIT License (MIT)
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+// of the Software, and to permit persons to whom the Software is furnished to do
+// so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+// FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+// COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+// AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+// WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+// Contributors:
+//   Markus Alexander Kuppe - initial API and implementation
+// class tlc2.tool.liveness.TableauDiskGraph extends tlc2.tool.liveness.AbstractDiskGraph
+@derive(Copy, Eq) pub struct TableauDiskGraph { pub r: u32 }
+pub const TableauDiskGraph.null: TableauDiskGraph = TableauDiskGraph { r: 0 }
+@inline(always) pub fn TableauDiskGraph.nn(this: TableauDiskGraph) -> TableauDiskGraph fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn TableauDiskGraph.keep(this: TableauDiskGraph, at: u32, vm: VM) -> TableauDiskGraph { vm.st(at, this.r); this }
+@inline(always) pub fn TableauDiskGraph.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_TableauDiskGraph && k <= 2073 }
+@inline(always) pub fn TableauDiskGraph.cast(o: u32, vm: VM) -> TableauDiskGraph fails { Ex } { if o != 0 && !TableauDiskGraph.is(o, vm) { fail badCast(o, C_TableauDiskGraph, vm) }; TableauDiskGraph { r: o } }
+pub const TableauDiskGraph.INIT_STATE: i64 = 4611686018427387905i64
+@inline(always) pub fn TableauDiskGraph.nodePtrTbl_(this: TableauDiskGraph, vm: VM) -> TableauNodePtrTable { TableauNodePtrTable { r: vm.getL(this.r, 10) } }
+@inline(always) pub fn TableauDiskGraph.nodePtrTbl_set(this: TableauDiskGraph, v: TableauNodePtrTable, vm: VM) { vm.putL(this.r, 10, v.r) }
+
+pub fn TableauDiskGraph.init(this: TableauDiskGraph, metadir: Str, soln: i32, graphStats: IBucketStatistics, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    AbstractDiskGraph.init(AbstractDiskGraph { r: this.r }, metadir, soln, graphStats, vm, mut th)?
+    this.nodePtrTbl_set(TableauNodePtrTable.new(255, vm, mut th)?, vm)
+    return ()
+}
+pub fn TableauDiskGraph.new(a0: Str, a1: i32, a2: IBucketStatistics, vm: VM, mut th: Th) -> TableauDiskGraph needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = TableauDiskGraph { r: alloc(C_TableauDiskGraph, 11, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, a2, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn TableauDiskGraph.getPtr(this: TableauDiskGraph, fp: i64, tidx: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if !vm.noAssert && !(tidx >= 0) && vm.asserts(C_TableauDiskGraph) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    return leave(TableauNodePtrTable.get(this.nodePtrTbl_(vm).keep(sf, vm).nn()?, fp, tidx, vm, mut th)?, sf, mut th)
+}
+
+pub fn TableauDiskGraph.getElemLength(this: TableauDiskGraph, vm: VM) -> i32 fails { Ex } {
+    return TableauNodePtrTable.getElemLength_v(this.nodePtrTbl_(vm), vm)?
+}
+
+/// @param fp The fingerprint which should be checked for its done state.
+/// @return true iff the node is done, false otherwise.
+///
+/// @see TableauDiskGraph#setDone(long)
+/// @see TableauDiskGraph#recordNode(long, int)
+pub fn TableauDiskGraph.isDone(this: TableauDiskGraph, fp: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(TableauNodePtrTable.isDone(this.nodePtrTbl_(vm).keep(sf, vm).nn()?, fp, vm, mut th)?, sf, mut th)
+}
+
+/// Mark the fingerprint fp as being done. A fingerprint is undone for as
+/// long as it has been recorded with recordNode().
+/// <p>
+/// A node is logically undone when it's an initial state and added via
+/// {@link LiveCheck#addInitState(ITool, tlc2.tool.TLCState, long)} but not yet
+/// added via
+/// {@link LiveCheck#addNextState(tlc2.tool.TLCState, long, tlc2.tool.StateVec, LongVec)}
+/// . A second case is when a successor node in the behavior graph is added
+/// via
+/// {@link LiveCheck#addNextState(tlc2.tool.TLCState, long, tlc2.tool.StateVec, LongVec)}
+/// . However, in this case it can happen that the successor in fact has
+/// already been done. Then adding the successor node requires computing the
+/// children (see private TableauLiveChecker#addNextNode(..)).
+///
+/// @param fp
+///            The fingerprint to mark as done
+/// @return The location at which the corresponding node can be looked up
+///         with {@link TableauDiskGraph#getNodesByLoc(int)}.
+///
+/// @see TableauDiskGraph#recordNode(long, int)
+/// @see TableauDiskGraph#isDone(long)
+/// @see TableauDiskGraph#getNodesByLoc(int)
+pub fn TableauDiskGraph.setDone(this: TableauDiskGraph, fp: i64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(TableauNodePtrTable.setDone(this.nodePtrTbl_(vm).keep(sf, vm).nn()?, fp, vm, mut th)?, sf, mut th)
+}
+
+/// This method records that the node, whose fingerprint is fp, is reachable.
+/// The node itself is not added into the graph (see
+/// {@link LiveCheck#addNextState(tlc2.tool.TLCState, long, tlc2.tool.StateVec, LongVec)}.
+///
+/// @see TableauDiskGraph#isDone(long)
+/// @see TableauDiskGraph#setDone(long)
+pub fn TableauDiskGraph.recordNode(this: TableauDiskGraph, fp: i64, tidx: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if !vm.noAssert && !(tidx >= 0) && vm.asserts(C_TableauDiskGraph) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    TableauNodePtrTable.put_long_int(this.nodePtrTbl_(vm).keep(sf, vm).nn()?, fp, tidx, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+/// @see TableauDiskGraph#setDone(long)
+pub fn TableauDiskGraph.getNodesByLoc(this: TableauDiskGraph, loc: i32, vm: VM) -> IntArr fails { Ex } {
+    return TableauNodePtrTable.getNodesByLoc(this.nodePtrTbl_(vm).nn()?, loc, vm)?
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.AbstractDiskGraph#putNode(tlc2.tool.liveness.GraphNode, long)
+pub fn TableauDiskGraph.putNode(this: TableauDiskGraph, node: GraphNode, ptr: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    { let t1: i64 = node.nn()?.stateFP_(vm); let t2: i32 = node.nn()?.tindex_(vm); let t3: i64 = ptr; TableauNodePtrTable.put_long_int_long(this.nodePtrTbl_(vm).keep(sf, vm).nn()?, t1, t2, t3, vm, mut th)? }
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.AbstractDiskGraph#checkDuplicate(tlc2.tool.liveness.GraphNode)
+pub fn TableauDiskGraph.checkDuplicate(this: TableauDiskGraph, node: GraphNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(({ let t1: i64 = node.nn()?.stateFP_(vm); let t2: i32 = node.nn()?.tindex_(vm); TableauNodePtrTable.get(this.nodePtrTbl_(vm).keep(sf, vm).nn()?, t1, t2, vm, mut th)? }) != (-1i64), sf, mut th)
+}
+
+/// Get the graph node. Returns a new GraphNode if the node is not in this.
+///
+/// @param fp
+/// @param tidx
+/// @return A new GraphNode instance or an existing GraphNode instance read
+///         from the graph (technically either cache or disk).
+///         <p>
+///         The latter case is only used in simulation mode to add a new
+///         (outgoing) transition to an existing GraphNode. In simulation
+///         mode a trace can be such that the same state occurs multiple
+///         times (due to random selection of next state), but each time with
+///         a different successor. This is not possible in regular model
+///         checking, because the complete set of successors is calculated
+///         the first time a state is generated.
+///         <p>
+///         For an GraphNode update to produce a valid result, the nodePtr
+///         files have to be read from start to end to make sure the
+///         reconstruction correctly updates the GraphNode data in the
+///         nodeptrtbl. //TODO Add test case to TableauDiskGraph that adds
+///         the same GraphNode multiple times with different outgoing
+///         transitions.
+///
+/// @throws IOException
+pub fn TableauDiskGraph.getNode(this: TableauDiskGraph, fp: i64, tidx: i32, vm: VM, mut th: Th) -> GraphNode needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if !vm.noAssert && !(tidx >= 0) && vm.asserts(C_TableauDiskGraph) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    let ptr: i64 = TableauNodePtrTable.get(this.nodePtrTbl_(vm).keep(sf, vm).nn()?, fp, tidx, vm, mut th)?
+    if ptr < 0i64 {
+        return leave({ let _ = GraphNode.on(vm, mut th)?; GraphNode.new_long_int(fp, tidx, vm, mut th)? }, sf, mut th)
+    }
+    if (AbstractDiskGraph { r: this.r }.gnodes_(vm).r == 0) {
+        // No cache, get directly from disk.
+        return leave(AbstractDiskGraph.getNodeFromDisk(AbstractDiskGraph { r: this.r }, fp, tidx, ptr, vm, mut th)?, sf, mut th)
+    }
+    return leave(AbstractDiskGraph.getNode_long_int_long(AbstractDiskGraph { r: this.r }, fp, tidx, ptr, vm, mut th)?, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.AbstractDiskGraph#getLink(long, int)
+pub fn TableauDiskGraph.getLink(this: TableauDiskGraph, state: i64, tidx: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if !vm.noAssert && !(tidx >= 0) && vm.asserts(C_TableauDiskGraph) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    return leave(TableauNodePtrTable.get(this.nodePtrTbl_(vm).keep(sf, vm).nn()?, state, tidx, vm, mut th)?, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.AbstractDiskGraph#putLink(long, int, long)
+pub fn TableauDiskGraph.putLink(this: TableauDiskGraph, state: i64, tidx: i32, link: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    if !vm.noAssert && !(tidx >= 0) && vm.asserts(C_TableauDiskGraph) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    if !vm.noAssert && !((AbstractDiskGraph.MAX_PTR <= link) && (link < AbstractDiskGraph.MAX_LINK)) && vm.asserts(C_TableauDiskGraph) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    let node: IntArr = TableauNodePtrTable.getNodes(this.nodePtrTbl_(vm).keep(sf, vm).nn()?, state, vm, mut th)?.keep(sf, vm)
+    let cloc: i32 = TableauNodePtrTable.getIdx(this.nodePtrTbl_(vm).keep(sf + 1, vm).nn()?, node, tidx, vm, mut th)?
+    let oldLink: i64 = TableauNodePtrTable.getElem(node, cloc, vm)?
+    if !AbstractDiskGraph.isFilePointer(oldLink) {
+        return leave(oldLink, sf, mut th)
+    }
+    TableauNodePtrTable.putElem_ints_long_int(node, link, cloc, vm)?
+    return leave(-1i64, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.AbstractDiskGraph#setMaxLink(long, int)
+pub fn TableauDiskGraph.setMaxLink(this: TableauDiskGraph, state: i64, tidx: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if !vm.noAssert && !(tidx >= 0) && vm.asserts(C_TableauDiskGraph) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    TableauNodePtrTable.put_long_int_long(this.nodePtrTbl_(vm).keep(sf, vm).nn()?, state, tidx, AbstractDiskGraph.MAX_LINK, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn TableauDiskGraph.reset(this: TableauDiskGraph, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    BufferedRandomAccessFile.setLength(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, 0i64, vm, mut th)?
+    BufferedRandomAccessFile.setLength(AbstractDiskGraph { r: this.r }.nodeRAF_(vm).nn()?, 0i64, vm, mut th)?
+    this.nodePtrTbl_set(TableauNodePtrTable.new(255, vm, mut th)?, vm)
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.AbstractDiskGraph#size()
+pub fn TableauDiskGraph.size(this: TableauDiskGraph, vm: VM) -> i64 fails { Ex } {
+    return TableauNodePtrTable.size(this.nodePtrTbl_(vm).nn()?, vm).to_i64()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.AbstractDiskGraph#makeNodePtrTbl(long)
+pub fn TableauDiskGraph.makeNodePtrTbl_long(this: TableauDiskGraph, ptr: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    TableauDiskGraph.makeNodePtrTbl_long_TableauNodePtrTable(this, ptr, this.nodePtrTbl_(vm).keep(sf, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn TableauDiskGraph.makeNodePtrTbl_long_TableauNodePtrTable(this: TableauDiskGraph, ptr: i64, aTable: TableauNodePtrTable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    BufferedRandomAccessFile.seek(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, 0i64, vm, mut th)?
+    while (BufferedRandomAccessFile.getFilePointer(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)? < ptr) {
+        let fp: i64 = RandomAccessFile_java.readLong(RandomAccessFile_java { r: AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).r }.nn()?, vm, mut th)?
+        let tidx: i32 = RandomAccessFile_java.readInt(RandomAccessFile_java { r: AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).r }.nn()?, vm, mut th)?
+        let loc: i64 = BufferedRandomAccessFile.readLongNat(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)?
+        TableauNodePtrTable.put_long_int_long(aTable.nn()?, fp, tidx, loc, vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see java.lang.Object#toString()
+@overflow(wrap)
+pub fn TableauDiskGraph.toString(this: TableauDiskGraph, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    // The following code relies on gnodes not being null, thus safeguard
+    // against accidental invocations.
+    // Essentially one has to wrap the toString call with
+    // createCache/destroyCache
+    // for gnodes to be initialized.
+    if (AbstractDiskGraph { r: this.r }.gnodes_(vm).r == 0) {
+        return leave(S__00000, sf, mut th)
+    }
+    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    try {
+        let nodePtr: i64 = BufferedRandomAccessFile.getFilePointer(AbstractDiskGraph { r: this.r }.nodeRAF_(vm).nn()?, vm, mut th)?
+        let nodePtrPtr: i64 = BufferedRandomAccessFile.getFilePointer(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)?
+        let len: i64 = BufferedRandomAccessFile.length(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)?
+        BufferedRandomAccessFile.seek(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, 0i64, vm, mut th)?
+        while (BufferedRandomAccessFile.getFilePointer(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)? < len) {
+            let fp: i64 = RandomAccessFile_java.readLong(RandomAccessFile_java { r: AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).r }.nn()?, vm, mut th)?
+            let tidx: i32 = RandomAccessFile_java.readInt(RandomAccessFile_java { r: AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).r }.nn()?, vm, mut th)?
+            let loc: i64 = BufferedRandomAccessFile.readLongNat(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)?
+            let _ = { let t1: StringBuffer = sb; let t2: Str = cat5(S__1500, Str.valueOf_long(fp, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S__3188, Str.valueOf_int(tidx, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__651e, vm, mut th)?.keep(sf + 3, vm); StringBuffer.append_Str(t1.nn()?, t2, vm, mut th)? }
+            let gnode: GraphNode = AbstractDiskGraph.getNode_long_int_long(AbstractDiskGraph { r: this.r }, fp, tidx, loc, vm, mut th)?.keep(sf + 1, vm)
+            let sz: i32 = GraphNode.succSize(gnode.nn()?, vm)?
+            {
+                let i: i32 = 0
+                while i < sz {
+                    let _ = { let t3: StringBuffer = sb; let t4: Str = cat5(S__1500, Str.valueOf_long(GraphNode.getStateFP(gnode.nn()?, i, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S__3188, Str.valueOf_int(GraphNode.getTidx(gnode.nn()?, i, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S__a36e, vm, mut th)?.keep(sf + 4, vm); StringBuffer.append_Str(t3.nn()?, t4, vm, mut th)? }
+                    i = i + 1
+                }
+            }
+            let _ = StringBuffer.append_Str(sb.nn()?, S__2e2a, vm, mut th)?
+        }
+        BufferedRandomAccessFile.seek(AbstractDiskGraph { r: this.r }.nodeRAF_(vm).nn()?, nodePtr, vm, mut th)?
+        BufferedRandomAccessFile.seek(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, nodePtrPtr, vm, mut th)?
+    } catch { ee1 => {
+        th.sp = sf + 5
+        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if IOException.is(xx2.r, vm) {
+            let e: IOException = IOException { r: xx2.r }
+            let _ = MP.printError_int_Throwable(EC.SYSTEM_DISKGRAPH_ACCESS, Throwable { r: e.r }.keep(sf + 2, vm), MP.on(vm, mut th)?, mut th)?
+            System.exit_(1, System.on(vm, mut th)?, mut th)?
+        } else { fail ee1 }
+    } }
+    return leave(StringBuffer.toString(sb.nn()?, vm, mut th)?, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.AbstractDiskGraph#toDotViz(tlc2.tool.liveness.OrderOfSolution)
+pub fn TableauDiskGraph.toDotViz(this: TableauDiskGraph, oos: OrderOfSolution, labels: Map, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let slen: i32 = OrderOfSolution.getCheckState(oos.nn()?, vm).len(vm)?
+    let alen: i32 = OrderOfSolution.getCheckAction(oos.nn()?, vm).len(vm)?
+    // The following code relies on gnodes not being null, thus safeguard
+    // against accidental invocations.
+    // Essentially one has to wrap the toDotViz call with
+    // createCache/destroyCache
+    // for gnodes to be initialized.
+    if (AbstractDiskGraph { r: this.r }.gnodes_(vm).r == 0) {
+        return leave(S__00000, sf, mut th)
+    }
+    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    try {
+        let _ = StringBuffer.append_Str(sb.nn()?, S_digraph_DiskGraph, vm, mut th)?
+        let _ = StringBuffer.append_Str(sb.nn()?, S_nodesep_0_7, vm, mut th)?
+        let _ = StringBuffer.append_Str(sb.nn()?, S_rankdir_LR, vm, mut th)?
+        // Left to right rather than top to bottom
+        let _ = { let t1: StringBuffer = sb; let t2: Str = AbstractDiskGraph.toDotVizLegend(AbstractDiskGraph { r: this.r }, oos, vm, mut th)?.keep(sf + 1, vm); StringBuffer.append_Str(t1.nn()?, t2, vm, mut th)? }
+        let _ = { let t3: StringBuffer = sb; let t4: Str = TableauNodePtrTable.toDotViz(this.nodePtrTbl_(vm).keep(sf + 1, vm).nn()?, vm, mut th)?.keep(sf + 2, vm); StringBuffer.append_Str(t3.nn()?, t4, vm, mut th)? }
+        let _ = StringBuffer.append_Str(sb.nn()?, S_subgraph_cluster_graph, vm, mut th)?
+        let _ = StringBuffer.append_Str(sb.nn()?, S_color_white, vm, mut th)?
+        // no border.
+        // TODO Reading the file front to end potentially yields node duplicates in the output. Better to create a (temporary) nodeptrtable and traverse it instead.
+        let nodePtr: i64 = BufferedRandomAccessFile.getFilePointer(AbstractDiskGraph { r: this.r }.nodeRAF_(vm).nn()?, vm, mut th)?
+        let nodePtrPtr: i64 = BufferedRandomAccessFile.getFilePointer(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)?
+        let len: i64 = BufferedRandomAccessFile.length(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)?
+        BufferedRandomAccessFile.seek(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, 0i64, vm, mut th)?
+        while (BufferedRandomAccessFile.getFilePointer(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)? < len) {
+            let fp: i64 = RandomAccessFile_java.readLong(RandomAccessFile_java { r: AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).r }.nn()?, vm, mut th)?
+            let tidx: i32 = RandomAccessFile_java.readInt(RandomAccessFile_java { r: AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).r }.nn()?, vm, mut th)?
+            let loc: i64 = BufferedRandomAccessFile.readLongNat(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)?
+            let gnode: GraphNode = AbstractDiskGraph.getNode_long_int_long(AbstractDiskGraph { r: this.r }, fp, tidx, loc, vm, mut th)?
+            let _ = { let t11: StringBuffer = sb; let t12: Str = ({ let t5: GraphNode = gnode.keep(sf + 2, vm); let t6: bool = AbstractDiskGraph.isInitState(AbstractDiskGraph { r: this.r }, gnode.keep(sf + 1, vm), vm, mut th)?; let t7: i32 = slen; let t8: i32 = alen; let t9: OrderOfSolution = oos; let t10: Map = labels; GraphNode.toDotViz_boolean_boolean_int_int_OrderOfSolution_Map(t5.nn()?, t6, true, t7, t8, t9, t10, vm, mut th)? }).keep(sf + 3, vm); StringBuffer.append_Str(t11.nn()?, t12, vm, mut th)? }
+        }
+        let _ = StringBuffer.append_Str(sb.nn()?, S__22cd, vm, mut th)?
+        BufferedRandomAccessFile.seek(AbstractDiskGraph { r: this.r }.nodeRAF_(vm).nn()?, nodePtr, vm, mut th)?
+        BufferedRandomAccessFile.seek(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, nodePtrPtr, vm, mut th)?
+    } catch { ee1 => {
+        th.sp = sf + 4
+        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if IOException.is(xx2.r, vm) {
+            let e: IOException = IOException { r: xx2.r }
+            let _ = MP.printError_int_Throwable(EC.SYSTEM_DISKGRAPH_ACCESS, Throwable { r: e.r }.keep(sf + 2, vm), MP.on(vm, mut th)?, mut th)?
+            System.exit_(1, System.on(vm, mut th)?, mut th)?
+        } else { fail ee1 }
+    } }
+    return leave(StringBuffer.toString(sb.nn()?, vm, mut th)?, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.AbstractDiskGraph#getPath(long, int)
+@overflow(wrap)
+pub fn TableauDiskGraph.getPath(this: TableauDiskGraph, state: i64, tidx: i32, vm: VM, mut th: Th) -> LongVec needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    // If path requested just consists of an init node, return the single
+    // init node. This is the trivial case.
+    let numOfInits: i32 = LongVec.size(AbstractDiskGraph { r: this.r }.initNodes_(vm).nn()?, vm)
+    {
+        let i: i32 = 0
+        while i < numOfInits {
+            let state0: i64 = LongVec.elementAt(AbstractDiskGraph { r: this.r }.initNodes_(vm).nn()?, i, vm, mut th)?
+            // Comparing the tidx here makes sure we only return a path iff the
+            // node matches what is actually requested (the returned path of
+            // just the initial state's fingerprint would be indistinguishable
+            // anyway).
+            let tidx0: i32 = LongVec.elementAt(AbstractDiskGraph { r: this.r }.initNodes_(vm).nn()?, i + 1, vm, mut th)?.to_i32()
+            if (state0 == state) && (tidx0 == tidx) {
+                let res: LongVec = LongVec.new_int(1, vm, mut th)?.keep(sf, vm)
+                LongVec.addElement(res.nn()?, state0, vm, mut th)?
+                return leave(res, sf, mut th)
+            }
+            i = i + 2
+        }
+    }
+    // ...the path consists of more than just a single init node:
+    // Restore the nodePtrTbl. The implementation uses the efficient
+    // NodePtrTable because it is doing a breadth-first search and thus
+    // potentially traversing many many nodes:
+    // Restoring/Resetting the NodePtrTable is crucial as we are going to
+    // store elements exclusively used for the reverse path reconstruction.
+    // They are incompatible with the way other parts of the code use the
+    // NodePtrTable.
+    let reversablePtrTable: TableauNodePtrTable = TableauNodePtrTable { r: TableauDiskGraph_ReverseTraversableTableauNodePtrTable.new(this, 255, vm, mut th)?.r }.keep(sf, vm)
+    TableauDiskGraph.makeNodePtrTbl_long_TableauNodePtrTable(this, BufferedRandomAccessFile.length(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)?, reversablePtrTable, vm, mut th)?
+    // Do breadth-first search (BFS guarantees we find the *shortest* path
+    // which is most comprehensible):
+    let queue: MemIntQueue = MemIntQueue.new_Str_Str(AbstractDiskGraph { r: this.r }.metadir_(vm), Str.null, vm, mut th)?.keep(sf + 1, vm)
+    // Add all init states to nodePtrTable (some might already be in
+    // nodePtrTable) and mark all init states in nodePtrTable as such. Note
+    // that a nodes init state property does not solely depend on its
+    // fingerprint. It depends on the fingerprint *and* tableau idx.:
+    {
+        let i: i32 = 0
+        while i < numOfInits {
+            let state0: i64 = LongVec.elementAt(AbstractDiskGraph { r: this.r }.initNodes_(vm).nn()?, i, vm, mut th)?
+            let tidx0: i32 = LongVec.elementAt(AbstractDiskGraph { r: this.r }.initNodes_(vm).nn()?, i + 1, vm, mut th)?.to_i32()
+            // Can get from reversablePtrTable because at this point it is an
+            // exact copy of nodePtrTable
+            let ptr: i64 = TableauNodePtrTable.get(reversablePtrTable.nn()?, state0, tidx0, vm, mut th)?
+            // Skip initial states without successors:
+            // An initial state with a -1 (disk) pointer means that is has *no*
+            // successors. Thus, it can safely be omitted from the path search
+            // below. If the init state is the very state searched for, the
+            // previous for loop will have caught it already.
+            // Adding an init with negative pointer to the queue manifests in
+            // an exception in the while loop below. This is because the
+            // DiskGraph won't be able to return a GraphNode instance.
+            if ptr != (-1i64) {
+                MemIntQueue.enqueueLong(queue.nn()?, state0, vm, mut th)?
+                MemIntQueue.enqueueInt(queue.nn()?, tidx0, vm, mut th)?
+                MemIntQueue.enqueueLong(queue.nn()?, ptr, vm, mut th)?
+                // Marker the node as an init state in nodePtrTable. This is used
+                // below when the reverse path gets reconstructed as a termination
+                // condition.
+                TableauNodePtrTable.put_long_int_long(reversablePtrTable.nn()?, state0, tidx0, AbstractDiskGraph.MAX_PTR, vm, mut th)?
+            }
+            i = i + 2
+        }
+    }
+    // While queue has elements, but not longer! while(true)... can get stuck
+    while (MemBasedSet.hasElements(MemBasedSet { r: queue.r }.nn()?, vm)) {
+        let curState: i64 = MemIntQueue.dequeueLong(queue.nn()?, vm, mut th)?
+        let curTidx: i32 = MemIntQueue.dequeueInt(queue.nn()?, vm, mut th)?
+        let curPtr: i64 = MemIntQueue.dequeueLong(queue.nn()?, vm, mut th)?
+        let curNode: GraphNode = AbstractDiskGraph.getNode_long_int_long(AbstractDiskGraph { r: this.r }, curState, curTidx, curPtr, vm, mut th)?.keep(sf + 2, vm)
+        let succCnt: i32 = GraphNode.succSize(curNode.nn()?, vm)?
+        {
+            let i: i32 = 0
+            while i < succCnt {
+                let nextState: i64 = GraphNode.getStateFP(curNode.nn()?, i, vm)?
+                let nextTidx: i32 = GraphNode.getTidx(curNode.nn()?, i, vm)?
+                if (nextState == curState) && (nextTidx == curTidx) {
+                    // No point to explore a successor state
+                    // that is the current state. It is a successor
+                    // due to a direct cycle in the graph.
+                    i = i + 1
+                    continue
+                }
+                if (nextState == state) && (nextTidx == tidx) {
+                    // Stop BFS (see MemIntQUEUE above), we found a path to
+                    // state. The path might not necessarily be the shortest one
+                    // possible. A non-optimal path is returned if the BFS
+                    // search happens to produce a path <<fp1, fp2, fp3>> first
+                    // before it finds <<fp1, fp1, fp2>> (the first two elements
+                    // share the same fingerprint and only differ in the
+                    // discarded tableau id). The caller LiveWorker#printTrace
+                    // collapses contiguous segments (identical fingerprint) in
+                    // the path into a single state. E.g. the second example
+                    // above will be printed as two states: <<State(fp1),
+                    // State(fp2)>>. Hence, it is shorter than <<State(fp1),
+                    // State(fp2), State(fp3)>>. Note that the search does *not*
+                    // stop after the second node from the end in <<fp1, fp1, fp2>>
+                    // because this node - due to its tableau id - does not
+                    // correspond to an initial state in reversablePtrTable.
+                    return leave(TableauDiskGraph.reconstructReversePath(this, reversablePtrTable, curState, curTidx, nextState, nextTidx, vm, mut th)?, sf, mut th)
+                }
+                // Lookup the successor nodes of nextState (curState -> nextState ->
+                // successor nodes).
+                let nextLoc: i32 = TableauNodePtrTable.getNodesLoc(reversablePtrTable.nn()?, nextState, vm, mut th)?
+                if nextLoc == (-1) {
+                    // nextState is not on disk.
+                    //
+                    // Iff nextState itself is not on disk, it's successor nodes
+                    // won't be either (or we don't know its successors yet).
+                    // This scenario occurs when liveness checking is executed
+                    // on a *partial* graph only. The model checker has added
+                    // curState with nextState as its successor, nextState has
+                    // not been added yet though. Basically this is where the
+                    // partial graph has its border to the unknown.
+                    //
+                    // Continuing the for loop is fine. But we might as well add
+                    // nextState to the queue. Once it gets picked up by the outer
+                    // while loop, it will be skipped anyway as its succCnt is 0.
+                    //
+                    // If this case happens when LiveCheck is doing its
+                    // finalCheck (complete graph), it is most probably a bug.
+                    // Unfortunately, I don't know a proper assertion to check.
+                    i = i + 1
+                    continue
+                }
+                let nextNodes: IntArr = TableauNodePtrTable.getNodesByLoc(reversablePtrTable.nn()?, nextLoc, vm)?.keep(sf + 3, vm)
+                let cloc: i32 = TableauNodePtrTable.getIdx(reversablePtrTable.nn()?, nextNodes, nextTidx, vm, mut th)?
+                let nextPtr: i64 = TableauNodePtrTable.getElem(nextNodes, cloc, vm)?
+                // Add nextState to the queue if its successor node are still on disk.
+                if AbstractDiskGraph.isFilePointer(nextPtr) {
+                    // nextState is not visited: enqueue it, mark it
+                    // visited, and memorize its parent.
+                    MemIntQueue.enqueueLong(queue.nn()?, nextState, vm, mut th)?
+                    MemIntQueue.enqueueInt(queue.nn()?, nextTidx, vm, mut th)?
+                    MemIntQueue.enqueueLong(queue.nn()?, nextPtr, vm, mut th)?
+                    let curLoc: i32 = TableauNodePtrTable.getNodesLoc(reversablePtrTable.nn()?, curState, vm, mut th)?
+                    // Add extra information to the back-pointer pointing to the
+                    // predecessor to not just map to the state, but
+                    // additionally to the specific tableau idx.
+                    TableauNodePtrTable.putElem_ints_long_int_int_v(reversablePtrTable, nextNodes, TableauDiskGraph.INIT_STATE + curLoc.to_i64(), curTidx, cloc, vm, mut th)?
+                }
+                i = i + 1
+            }
+        }
+    }
+    return leave(AbstractDiskGraph.getPath(AbstractDiskGraph { r: this.r }, state, tidx, vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn TableauDiskGraph.reconstructReversePath(this: TableauDiskGraph, reversablePtrTable: TableauNodePtrTable, startState: i64, startTidx: i32, finalState: i64, finalTidx: i32, vm: VM, mut th: Th) -> LongVec needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    // Add the target/final state to the result. Reverse path construction
+    // does not start at the final state that the getPath(..) is searching
+    // for, but at its immediate predecessor alias startState.
+    let res: LongVec = LongVec.new_int(2, vm, mut th)?.keep(sf, vm)
+    LongVec.addElement(res.nn()?, finalState, vm, mut th)?
+    // Traverse the graph backwards from currentState using
+    // the NodePtrTable. The NodePtrTable contains the back
+    // pointers from a successor to its predecessor.
+    let lastTidx: i32 = finalTidx
+    let currentState: i64 = startState
+    let currentTidx: i32 = startTidx
+    let currentLoc: i32 = TableauNodePtrTable.getNodesLoc(reversablePtrTable.nn()?, currentState, vm, mut th)?
+    let nodes: IntArr = TableauNodePtrTable.getNodesByLoc(reversablePtrTable.nn()?, currentLoc, vm)?.keep(sf + 1, vm)
+    loop {
+        // res never empty due to addElement call with final
+        // state.
+        // The tableau index has to be taken into account if the predecessor
+        // of res.lastElement() happens to be a state with an identical
+        // fingerprint and only differ in the tableau idx.
+        if (LongVec.lastElement(res.nn()?, vm)? == currentState) && (lastTidx == currentTidx) {
+            // The new state is the last state in res, we are about
+            // to follow a cycle, thus exit.
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Str(S_Self_loop_in_trace_path_reconstruction, vm, mut th)? }).r)
+        }
+        LongVec.addElement(res.nn()?, currentState, vm, mut th)?
+        lastTidx = currentTidx
+        let predecessorLocation: i64 = -1i64
+        let predecessorTidx: i32 = -1
+        {
+            let j: i32 = 2
+            while j < nodes.len(vm)? {
+                // a) The node's tableau idx has to match the one we
+                // are interested in.
+                // b) All nodes have been read from disk during the
+                // outer BFS. If the node is still on disk, it can't
+                // be part of the path, thus ignore.
+                let candidateLocation: i64 = TableauNodePtrTable.getElem(nodes, j, vm)?
+                let candidateTidx: i32 = TableauNodePtrTable.getTidx(nodes, j, vm)?
+                if (currentTidx == candidateTidx) && !AbstractDiskGraph.isFilePointer(candidateLocation) {
+                    predecessorLocation = candidateLocation
+                    predecessorTidx = TableauNodePtrTable.getElemTidx_v(reversablePtrTable, nodes, j, vm)?
+                    if candidateLocation == AbstractDiskGraph.MAX_PTR {
+                        // The predecessor is an init state and thus the best
+                        // match (on our search for the shortest path) out of
+                        // all possible predecessors. No need to continue the
+                        // search...
+                        break
+                    }
+                    // ...else we continue looping over all predecessors
+                    // returning the last match (not an init state though).
+                }
+                // Ignore the else case, because the outer while
+                // loop would have read the node from disk if it
+                // came across it in the BFS. Since it didn't read
+                // during BFS, it won't be part of the path anyway.
+                j = j + TableauNodePtrTable.getElemLength_v(reversablePtrTable, vm)?
+            }
+        }
+        // MAX_PTR indicates that this is an init state. Since
+        // getPath is looking for the shortest path from the
+        // given state back to *an* initial state, we are done.
+        if predecessorLocation == AbstractDiskGraph.MAX_PTR {
+            break
+        }
+        // Lookup the predecessor in the ptr table. (ploc -
+        // offset) is the index of the predecessor in the
+        // nodePtrTbl. See offset below at putByLoc(..).
+        currentLoc = (predecessorLocation - TableauDiskGraph.INIT_STATE).to_i32()
+        nodes = TableauNodePtrTable.getNodesByLoc(reversablePtrTable.nn()?, currentLoc, vm)?.keep(sf + 1, vm)
+        currentState = TableauNodePtrTable.getKey(nodes, vm)?
+        currentTidx = predecessorTidx
+    }
+    return leave(res, sf, mut th)
+}
+
+// This implementation extends {@link TableauNodePtrTable} to additionally
+// store the tableau index of the predecessor node. It is needed to traverse
+// the {@link ReverseTraversableTableauNodePtrTable} backwards once a error
+// trace path has been created.
+// class tlc2.tool.liveness.TableauDiskGraph$ReverseTraversableTableauNodePtrTable extends tlc2.tool.liveness.TableauNodePtrTable
+@derive(Copy, Eq) pub struct TableauDiskGraph_ReverseTraversableTableauNodePtrTable { pub r: u32 }
+pub const TableauDiskGraph_ReverseTraversableTableauNodePtrTable.null: TableauDiskGraph_ReverseTraversableTableauNodePtrTable = TableauDiskGraph_ReverseTraversableTableauNodePtrTable { r: 0 }
+@inline(always) pub fn TableauDiskGraph_ReverseTraversableTableauNodePtrTable.nn(this: TableauDiskGraph_ReverseTraversableTableauNodePtrTable) -> TableauDiskGraph_ReverseTraversableTableauNodePtrTable fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn TableauDiskGraph_ReverseTraversableTableauNodePtrTable.keep(this: TableauDiskGraph_ReverseTraversableTableauNodePtrTable, at: u32, vm: VM) -> TableauDiskGraph_ReverseTraversableTableauNodePtrTable { vm.st(at, this.r); this }
+@inline(always) pub fn TableauDiskGraph_ReverseTraversableTableauNodePtrTable.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TableauDiskGraph_ReverseTraversableTableauNodePtrTable }
+@inline(always) pub fn TableauDiskGraph_ReverseTraversableTableauNodePtrTable.cast(o: u32, vm: VM) -> TableauDiskGraph_ReverseTraversableTableauNodePtrTable fails { Ex } { if o != 0 && !TableauDiskGraph_ReverseTraversableTableauNodePtrTable.is(o, vm) { fail badCast(o, C_TableauDiskGraph_ReverseTraversableTableauNodePtrTable, vm) }; TableauDiskGraph_ReverseTraversableTableauNodePtrTable { r: o } }
+
+pub fn TableauDiskGraph_ReverseTraversableTableauNodePtrTable.init(this: TableauDiskGraph_ReverseTraversableTableauNodePtrTable, this_0: TableauDiskGraph, size: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    TableauNodePtrTable.init(TableauNodePtrTable { r: this.r }, size, vm, mut th)?
+    return ()
+}
+pub fn TableauDiskGraph_ReverseTraversableTableauNodePtrTable.new(a0: TableauDiskGraph, a1: i32, vm: VM, mut th: Th) -> TableauDiskGraph_ReverseTraversableTableauNodePtrTable needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = TableauDiskGraph_ReverseTraversableTableauNodePtrTable { r: alloc(C_TableauDiskGraph_ReverseTraversableTableauNodePtrTable, 5, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.TableauNodePtrTable#getElemTidx(int[], int)
+@overflow(wrap)
+pub fn TableauDiskGraph_ReverseTraversableTableauNodePtrTable.getElemTidx(this: TableauDiskGraph_ReverseTraversableTableauNodePtrTable, node: IntArr, loc: i32, vm: VM) -> i32 fails { Ex } {
+    return node.at(loc + 3, vm)?
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.TableauNodePtrTable#putElem(int[], long, int, int)
+@overflow(wrap)
+pub fn TableauDiskGraph_ReverseTraversableTableauNodePtrTable.putElem(this: TableauDiskGraph_ReverseTraversableTableauNodePtrTable, node: IntArr, elem: i64, tableauIdx: i32, loc: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    TableauNodePtrTable.putElem_ints_long_int_int(TableauNodePtrTable { r: this.r }, node, elem, tableauIdx, loc, vm, mut th)?
+    node.set(loc + 3, tableauIdx, vm)?
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.TableauNodePtrTable#getElemLength()
+@overflow(wrap)
+pub fn TableauDiskGraph_ReverseTraversableTableauNodePtrTable.getElemLength(this: TableauDiskGraph_ReverseTraversableTableauNodePtrTable) -> i32 {
+    // This implementation stores the predecessor's tableau index
+    // additionally to its location in this ptr table.
+    return TableauNodePtrTable.getElemLength(TableauNodePtrTable { r: this.r }) + 1
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.TableauNodePtrTable#addElem(long, int, long)
+pub fn TableauDiskGraph_ReverseTraversableTableauNodePtrTable.addElem(this: TableauDiskGraph_ReverseTraversableTableauNodePtrTable, key: i64, tidx: i32, elem: i64, vm: VM, mut th: Th) -> IntArr needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let node: IntArr = TableauNodePtrTable.addElem(TableauNodePtrTable { r: this.r }, key, tidx, elem, vm, mut th)?
+    node.set(5, -1, vm)?
+    // later updated to store predecessor's tidx
+    return leave(node, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.TableauNodePtrTable#appendElem(int[], int, long)
+@overflow(wrap)
+pub fn TableauDiskGraph_ReverseTraversableTableauNodePtrTable.appendElem(this: TableauDiskGraph_ReverseTraversableTableauNodePtrTable, node: IntArr, tidx: i32, elem: i64, vm: VM, mut th: Th) -> IntArr needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let len: i32 = node.len(vm)?
+    let newNode: IntArr = IntArr.new(len + TableauDiskGraph_ReverseTraversableTableauNodePtrTable.getElemLength(this), vm, mut th)?.keep(sf, vm)
+    System.arraycopy(Object { r: node.r }, 0, Object { r: newNode.r }, 0, len, System.on(vm, mut th)?, mut th)?
+    newNode.set(len, tidx, vm)?
+    newNode.set(len + 1, (elem.to_u64() >> 32i64.to_u64()).to_i64().to_i32(), vm)?
+    newNode.set(len + 2, (elem & 4294967295i64).to_i32(), vm)?
+    newNode.set(len + 3, -1, vm)?
+    // later used to store predecessor's tidx
+    return leave(newNode, sf, mut th)
+}

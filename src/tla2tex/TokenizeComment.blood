@@ -1,0 +1,946 @@
+namespace stla
+
+// Translated from tla2tex/TokenizeComment.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// CLASS TokenizeComment                                                    *
+//                                                                          *
+// This class contains a a single method, Tokenize, that takes as argument  *
+// a multiline comment represented as a Vector whose elements are strings.  *
+// Its result is an array of arrays of CTokens obtained by tokenizing the   *
+// comment.  Each element of the vector produces one row of the array.      *
+//                                                                          *
+// Note: in formatting comments, we don't treat PlusCal built-in tokens     *
+// specially because they are mostly strings like "if", "with", and "while" *
+// that are very common English words.  As a result, we don't try to format *
+// PlusCal code as such in comments.                                        *
+//                                                                          *
+// The tokenizing algorithm is described below.  The description has the    *
+// following BNF syntax:                                                    *
+//                                                                          *
+//    <Description> ::=                                                     *
+//        <State_Action> | <State_Action> <Description>                     *
+//                                                                          *
+//    <State_Action>    ::=  <State_Name> ":" <Action_Sequence>             *
+//                                                                          *
+//    <Action_Sequence> ::=  <Action> | <Action> <Action_Sequence>          *
+//                                                                          *
+//    <Action> ::=                                                          *
+//         <Precondition> <Step_Sequence> "-->" <State_Name>                *
+//                                                                          *
+//    <Step_Sequence> ::= <Step> | <Step> ";" <StepSequence>                *
+//                                                                          *
+// The algorithm has a current state, which is initially START. When in     *
+// a state S, the algorithm executes the <Action_Sequence> for the          *
+// <State_Action> whose <State_Name> is S. It executes an                   *
+// <Action_Sequence> by going through its actions in order until it         *
+// finds one whose <Precondition> is true.  It then executes the <Step>s    *
+// in that <Action>'s <Step_Sequence>, and then sets the current state      *
+// to the <Action>'s <State_Name>.  However, the special <State_Name>s      *
+// DONE and ERROR indicate that the algorithm is finished, either           *
+// normally or with an error.                                               *
+//                                                                          *
+// The algorithm uses the following variables:                              *
+//                                                                          *
+//    token :    The part of the token found so far.                        *
+//                                                                          *
+//    nextChar : The next character from the input stream                   *
+//                                                                          *
+//    inDQuote : True iff left double-quote has been encountered            *
+//               and the matching right double-quote has not                *
+//               been.                                                      *
+//    inSQuote : True iff a left single-quote has been encountered          *
+//               and the matching right single-quote has not                *
+//               been.                                                      *
+//                                                                          *
+// A <Precondition> has the form [exp], where exp is an ordinary            *
+// expression, except the following conventions are used in it:             *
+//                                                                          *
+//   (S) asserts that nextChar equals S if S is a character, or             *
+//     that nextChar is an element of S if S is a set of characters.        *
+//     LegalStringChar is the set of all legal non-escaped characters       *
+//     in a TLA+ string.                                                    *
+//                                                                          *
+//   token+ is the string obtained by appending nextChar to token.          *
+//                                                                          *
+//   BuiltIns is the set of all strings that are recognized by              *
+//     TLA+ as operators or keywords.                                       *
+//                                                                          *
+//   BuiltInPrefix is the set of prefixes of all strings in                 *
+//     BuiltIns except all-letter strings or strings consisting             *
+//     of a "\\" (a backslash) followed by a sequence of letters.           *
+//                                                                          *
+//   OTHER equals TRUE.                                                     *
+//                                                                          *
+// I write (S) instead of [(S)].                                            *
+//                                                                          *
+// The following notation for steps is used.                                *
+//                                                                          *
+//   + means to append nextChar to token and set nextChar to the            *
+//     next character in the input stream.                                  *
+//                                                                          *
+//   - means to set nextChar to the next character in the input             *
+//     stream.                                                              *
+//                                                                          *
+//   CTokenOut(type) outputs  token as a CToken of the indicated            *
+//   type and resets token to the empty string.                             *
+//                                                                          *
+// Here is the algorithm.                                                   *
+//                                                                          *
+// START:                                                                   *
+//   (Space_Char)        -                      --> START                   *
+//   (Letter)            +                      --> ID                      *
+//   (Digit)             +                      --> NUM_OR_ID               *
+//   ("\n")              -                      --> START                   *
+//   ("\\")              +                      --> BS                      *
+//   (\in RepeatChars)   repChar = nextChar; +                              *
+//                       repMin  = min repetition number                    *
+//                                 of nextChar;                             *
+//                                              --> REPEAT_CHAR             *
+//   ("\"" /\ ~inDQuote) -                      --> STRING                  *
+//   ("\"")              +                      --> RIGHT_DQUOTE            *
+//   ("`")               +                      --> LEFT_SQUOTE             *
+//   ("'" /\ inSQuote)   - ; inSQuote = false   --> START                   *
+//   ("'")               +                      --> RIGHT_SQUOTE            *
+//   (BuiltInPrefix)     +                      --> BUILT_IN                *
+//   ("\t")                                     --> DONE                    *
+//   [OTHER]             + ; CTokenOut(OTHER)   --> START                   *
+//                                                                          *
+// ID:                                                                      *
+//   [token = "WF_" or "SF_"]  CTokenOut(BUILTIN)    --> START              *
+//   (Letter or Digit)         +                     --> ID                 *
+//   [token \in BuiltIns]      CTokenOut(BUILTIN)    --> START              *
+//   [OTHER]                   CTokenOut(IDENT)      --> START              *
+//                                                                          *
+// NUM_OR_ID:                                                               *
+//   (Digit)   +                  --> NUM_OR_ID                             *
+//   (Letter)  +                  --> ID                                    *
+//   [OTHER]   CTokenOut(NUMBER)  --> START                                 *
+//                                                                          *
+// BS:                                                                      *
+//   ("b", "B", "o", "O", "h", or "H") +                --> NUM_OR_BI       *
+//   (Letter)                                           --> BSBUILT_IN      *
+//   [OTHER]                                            --> BUILT_IN        *
+//                                                                          *
+// NUM_OR_BI                                                                *
+//   (Digit)   --> NUM                                                      *
+//   [OTHER]   --> BSBUILT_IN                                               *
+//                                                                          *
+// NUM:                                                                     *
+//   (Digit)  +                       --> NUM                               *
+//   (Letter /\ token[1] != '\')  +   --> ID                                *
+//   [OTHER]  CTokenOut(NUMBER)       --> START                             *
+//                                                                          *
+// BSBUILT_IN:                                                              *
+//   (Letter)              +                   --> BSBUILT_IN               *
+//   [token \in BuiltIns]  CTokenOut(BUILTIN)  --> START                    *
+//   [OTHER]               CTokenOut(OTHER)    --> START                    *
+//                                                                          *
+// BUILT_IN:                                                                *
+//   [token+ \in BuiltInPrefix]  +                  --> BUILT_IN            *
+//   [OTHER]   while (token \notin BuiltIn)                                 *
+//               {move last char in token back                              *
+//                to the CharReader};                                       *
+//             CTokenOut(BUILTIN)                   --> START               *
+//                                                                          *
+// REPEAT_CHAR:                                                             *
+//   (repChar)   +                                  --> REPEAT_CHAR         *
+//   [Len(token) \geq getRepeatCharMin(repChar)]                            *
+//                  CTokenOut(REP_CHAR)             --> START               *
+//   [OTHER]                                        --> BUILT_IN            *
+//                                                                          *
+// (**********************************************************)             *
+// (* Note that we leave in the string the "\" of an escape  *)             *
+// (* character like "\n".                                   *)             *
+// (**********************************************************)             *
+// STRING:                                                                  *
+//   ("\\")             +                           --> ESC_STRING          *
+//   ("\"" /\ (token in stringHashTable \/ inSQuote)                        *
+//                   (*****************************************)            *
+//                   (* Note: `\/ inSQuote' added 30 Jan 2001 *)
+//                   (*****************************************)            *
+//                     - ; CTokenOut(STRING)         --> START              *
+//   (LegalStringChar)  +                           --> STRING              *
+//   [OTHER]  --> LEFT_DQUOTE                                               *
+//                                                                          *
+// ESC_STRING:                                                              *
+//   ("\"", "\\", "t", "n", "f", or "r")  +        --> STRING               *
+//   [OTHER] --> LEFT_DQUOTE                                                *
+//                                                                          *
+// LEFT_DQUOTE:                                                             *
+//   [OTHER] Backspace(Len(token)+1); token = "\"";                         *
+//           CTokenOut(LEFT_DQUOTE); inDQuote = true --> START              *
+//                                                                          *
+// RIGHT_DQUOTE:                                                            *
+//   [OTHER] CTokenOut(RIGHT_DQUOTE); inDQuote = false --> START            *
+//                                                                          *
+// LEFT_SQUOTE:                                                             *
+//   (`)  + CTokenOut(OTHER);                --> START                      *
+//   (^)  - ; token = "" ;                   --> TEX                        *
+//   (~)  - ; token = "" ;                   --> THROW_AWAY                 *
+//   (.)  - ; token = "  "                   --> VERB                       *
+//       (************************************************************)     *
+//       (* Note: we replace the "`." by spaces in first VERB token. *)     *
+//       (************************************************************)     *
+//   [OTHER]  token = ""; inSQuote = true    --> START                      *
+//         (************************************************************)   *
+//         (* Note: we add a hack here to decrement col so, if there   *)   *
+//         (* is no space between the "`" and the next token, then the *)   *
+//         (* starting column of that token is the column of the "`".  *)   *
+//         (* This gets alignments right if a line in a multi-line     *)   *
+//         (* comment begins with `token'.  However, it introduces the *)   *
+//         (* following bug: if the ' is immediately followed by a     *)   *
+//         (* character, as in "`token'.", then it will appear as if   *)   *
+//         (* there is a space before the ".", so TLATeX inserts a     *)   *
+//         (* spurious space in the output.  One way to fix this is to *)   *
+//         (* add 1 to the length of a token immediately following a ` *)   *
+//         (* and add 1 to the length of a token immediately preceding *)   *
+//         (* a '.  The latter requires some kludgery.                 *)   *
+//         (************************************************************)   *
+//                                                                          *
+// RIGHT_SQUOTE:                                                            *
+//   (')      + ; CTokenOut(OTHER)   --> START                              *
+//   [OTHER]                         --> BUILT_IN                           *
+//                                                                          *
+// TEX:                                                                     *
+//   (^)      -                        ---> TEX_CARET                       *
+//   ("\n")   IF token = ""                                                 *
+//              THEN token = " " ;                                          *
+//            CTokenOut(TEX);                                               *
+//            token = ""               ---> TEX                             *
+//   ("\t")   IF token nonblank                                             *
+//              THEN CTokenOut(TEX)    ---> DONE                            *
+//   [OTHER]  +                        ---> TEX                             *
+//                                                                          *
+// TEX_CARET :                                                              *
+//   (')     - ; IF token nonblank                                          *
+//                 THEN CTokenOut(TEX)     ---> START                       *
+//   [OTHER] token = token + ".";          ---> TEX                         *
+//                                                                          *
+// THROW_AWAY:                                                              *
+//   (~)      -    ---> THROW_AWAY_TILDE                                    *
+//   (\n)     -    ---> THROW_AWAY                                          *
+//   ("\t")   -    ---> DONE                                                *
+//   [OTHER]  -    ---> THROW_AWAY                                          *
+//                                                                          *
+// THROW_AWAY_TILDE:                                                        *
+//   (')      -    ---> START                                               *
+//   [OTHER]  -    ---> THROW_AWAY                                          *
+//                                                                          *
+// VERB:                                                                    *
+//   (.)      -                        ---> VERB_DOT                        *
+//   ("\n")   IF token nonblank                                             *
+//              THEN CTokenOut(VERB);                                       *
+//            token = ""               ---> VERB                            *
+//   ("\t")   IF token nonblank                                             *
+//              THEN CTokenOut(VERB)   ---> DONE                            *
+//   [OTHER]  +                        ---> VERB                            *
+//                                                                          *
+// VERB_DOT:                                                                *
+//   (')     - ; CTokenOut(VERB)    ---> START                              *
+//   [OTHER] token = token + ".";   ---> VERB                               *
+// class tla2tex.TokenizeComment
+@derive(Copy, Eq) pub struct TokenizeComment { pub r: u32 }
+pub const TokenizeComment.null: TokenizeComment = TokenizeComment { r: 0 }
+@inline(always) pub fn TokenizeComment.nn(this: TokenizeComment) -> TokenizeComment fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn TokenizeComment.keep(this: TokenizeComment, at: u32, vm: VM) -> TokenizeComment { vm.st(at, this.r); this }
+@inline(always) pub fn TokenizeComment.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TokenizeComment }
+@inline(always) pub fn TokenizeComment.cast(o: u32, vm: VM) -> TokenizeComment fails { Ex } { if o != 0 && !TokenizeComment.is(o, vm) { fail badCast(o, C_TokenizeComment, vm) }; TokenizeComment { r: o } }
+@inline(always) pub fn TokenizeComment.vspec_(vm: VM) -> Vector_java { Vector_java { r: vm.getL(1386, 0) } }
+@inline(always) pub fn TokenizeComment.vspec_set(v: Vector_java, vm: VM) { vm.putL(1386, 0, v.r) }
+@inline(always) pub fn TokenizeComment.linev_(vm: VM) -> Vector_java { Vector_java { r: vm.getL(1387, 0) } }
+@inline(always) pub fn TokenizeComment.linev_set(v: Vector_java, vm: VM) { vm.putL(1387, 0, v.r) }
+@inline(always) pub fn TokenizeComment.argVec_(vm: VM) -> Vector_java { Vector_java { r: vm.getL(1388, 0) } }
+@inline(always) pub fn TokenizeComment.argVec_set(v: Vector_java, vm: VM) { vm.putL(1388, 0, v.r) }
+@inline(always) pub fn TokenizeComment.nextChar_(vm: VM) -> u16 { vm.getC(1389, 0) }
+@inline(always) pub fn TokenizeComment.nextChar_set(v: u16, vm: VM) { vm.putC(1389, 0, v) }
+@inline(always) pub fn TokenizeComment.token_(vm: VM) -> Str { Str { r: vm.getL(1390, 0) } }
+@inline(always) pub fn TokenizeComment.token_set(v: Str, vm: VM) { vm.putL(1390, 0, v.r) }
+@inline(always) pub fn TokenizeComment.inDQuote_(vm: VM) -> bool { vm.getZ(1391, 0) }
+@inline(always) pub fn TokenizeComment.inDQuote_set(v: bool, vm: VM) { vm.putZ(1391, 0, v) }
+@inline(always) pub fn TokenizeComment.inSQuote_(vm: VM) -> bool { vm.getZ(1392, 0) }
+@inline(always) pub fn TokenizeComment.inSQuote_set(v: bool, vm: VM) { vm.putZ(1392, 0, v) }
+@inline(always) pub fn TokenizeComment.col_(vm: VM) -> i32 { vm.getI(1393, 0) }
+@inline(always) pub fn TokenizeComment.col_set(v: i32, vm: VM) { vm.putI(1393, 0, v) }
+@inline(always) pub fn TokenizeComment.ncol_(vm: VM) -> i32 { vm.getI(1394, 0) }
+@inline(always) pub fn TokenizeComment.ncol_set(v: i32, vm: VM) { vm.putI(1394, 0, v) }
+@inline(always) pub fn TokenizeComment.line_(vm: VM) -> i32 { vm.getI(1395, 0) }
+@inline(always) pub fn TokenizeComment.line_set(v: i32, vm: VM) { vm.putI(1395, 0, v) }
+@inline(always) pub fn TokenizeComment.curString_(vm: VM) -> Str { Str { r: vm.getL(1396, 0) } }
+@inline(always) pub fn TokenizeComment.curString_set(v: Str, vm: VM) { vm.putL(1396, 0, v.r) }
+pub const TokenizeComment.START: i32 = 1
+pub const TokenizeComment.ID: i32 = 2
+pub const TokenizeComment.NUM_OR_ID: i32 = 3
+pub const TokenizeComment.BS: i32 = 4
+pub const TokenizeComment.NUM_OR_BI: i32 = 5
+pub const TokenizeComment.NUM: i32 = 6
+pub const TokenizeComment.BSBUILT_IN: i32 = 7
+pub const TokenizeComment.BUILT_IN: i32 = 8
+pub const TokenizeComment.REPEAT_CHAR: i32 = 9
+pub const TokenizeComment.STRING: i32 = 10
+pub const TokenizeComment.ESC_STRING: i32 = 11
+pub const TokenizeComment.LEFT_DQUOTE: i32 = 12
+pub const TokenizeComment.RIGHT_DQUOTE: i32 = 13
+pub const TokenizeComment.LEFT_SQUOTE: i32 = 14
+pub const TokenizeComment.RIGHT_SQUOTE: i32 = 15
+pub const TokenizeComment.TEX: i32 = 16
+pub const TokenizeComment.TEX_CARET: i32 = 17
+pub const TokenizeComment.THROW_AWAY: i32 = 18
+pub const TokenizeComment.THROW_AWAY_TILDE: i32 = 19
+pub const TokenizeComment.VERB: i32 = 20
+pub const TokenizeComment.VERB_DOT: i32 = 21
+pub const TokenizeComment.DONE: i32 = 22
+@inline(always) pub fn TokenizeComment.state_(vm: VM) -> i32 { vm.getI(1397, 0) }
+@inline(always) pub fn TokenizeComment.state_set(v: i32, vm: VM) { vm.putI(1397, 0, v) }
+
+pub fn TokenizeComment.init(this: TokenizeComment) {
+    return ()
+}
+pub fn TokenizeComment.new(vm: VM, mut th: Th) -> TokenizeComment needs { Os } fails { Ex } {
+    let this = TokenizeComment { r: alloc(C_TokenizeComment, 1, vm, mut th)? }
+    this.init()
+    return this
+}
+
+// The vector that will eventually be turned into the array returned  *
+// by the Tokenize method.                                            *
+// The following private class variables are used in the                *
+// implementation of the Tokenize method.  They are made class          *
+// variables so they can be accessed in procedures used by Tokenize     *
+// (which are defined as private class methods).                        *
+// Vector linev contains the tokens found so far on the current   *
+// line.                                                          *
+// The argument with which the Tokenize method is called, "exposed"   *
+// so that other methods, which are actually subprocedures of         *
+// Tokenize, can access it.  This hackery is needed because Java      *
+// apparently doesn't support static methods within a static method.  *
+// As someone once said, "I always program in the same language,      *
+// regardless of the compiler I happen to be using."                  *
+// nextChar is the next input character to be processed.          *
+// token is the string containing the part of the current token   *
+// found so far.                                                  *
+// True iff have found the first of a presumed pair of '"'            *
+// characters.                                                        *
+// True iff have found the first of a presumed "`...'" expression,    *
+// which indicates that the expression is to be parsed as part of a   *
+// TLA spec.                                                          *
+// col is the column from which the first character of token      *
+// came.                                                          *
+//                                                                *
+// ncol is the column from which nextChar came.                   *
+// The line of comment (the element of the Vector argument of         *
+// Tokenize) currently being processed.                               *
+// This is the line of the comment currently being processed.  It     *
+// equals vec.elementAt(line), where vec is the argument to           *
+// Tokenize.                                                          *
+// Here are all the states for the tokenizing algorithm.                *
+/// The state in the tokenizing algorithm.                         *
+/// The following private methods are all procedures for use by the      *
+/// Tokenize method.                                                     *
+@overflow(wrap)
+pub fn TokenizeComment.isAllUnderscores(vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let i: i32 = 0
+    let result: bool = true
+    while result && (i < Str.length(TokenizeComment.token_(vm).nn()?, vm)?) {
+        if Str.charAt(TokenizeComment.token_(vm).keep(sf, vm).nn()?, i, vm, mut th)? != '_' {
+            result = false
+        }
+        i = i + 1
+    }
+    return leave(result, sf, mut th)
+}
+
+// True iff token is a string consisting only of "_" characters.      *
+@overflow(wrap)
+pub fn TokenizeComment.skipNextChar(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    TokenizeComment.ncol_set(TokenizeComment.ncol_(vm) + 1, vm)
+    if TokenizeComment.ncol_(vm) < Str.length(TokenizeComment.curString_(vm).nn()?, vm)? {
+        TokenizeComment.nextChar_set(Str.charAt(TokenizeComment.curString_(vm).keep(sf, vm).nn()?, TokenizeComment.ncol_(vm), vm, mut th)?, vm)
+    } else if TokenizeComment.ncol_(vm) == Str.length(TokenizeComment.curString_(vm).nn()?, vm)? {
+        TokenizeComment.nextChar_set('\n', vm)
+    } else {
+        TokenizeComment.line_set(TokenizeComment.line_(vm) + 1, vm)
+        if TokenizeComment.line_(vm) < Vector_java.size(TokenizeComment.argVec_(vm).keep(sf, vm).nn()?, vm, mut th)? {
+            TokenizeComment.curString_set(Str.cast(Vector_java.elementAt(TokenizeComment.argVec_(vm).keep(sf + 1, vm).nn()?, TokenizeComment.line_(vm), vm, mut th)?.r, vm)?, vm)
+            if TokenizeComment.curString_(vm).r == 0 {
+                TokenizeComment.curString_set(S__00000, vm)
+            }
+        } else {
+            TokenizeComment.curString_set(S__8ff3, vm)
+        }
+        TokenizeComment.ncol_set(0, vm)
+        if Str.length(TokenizeComment.curString_(vm).nn()?, vm)? == 0 {
+            TokenizeComment.nextChar_set('\n', vm)
+        } else {
+            TokenizeComment.nextChar_set(Str.charAt(TokenizeComment.curString_(vm).keep(sf, vm).nn()?, 0, vm, mut th)?, vm)
+        }
+    }
+    th.sp = sf; return ()
+}
+
+// Sets nextChar to the next character in the input stream, and sets  *
+// ncol to its column.                                                *
+pub fn TokenizeComment.addNextChar(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    TokenizeComment.token_set(cat2(TokenizeComment.token_(vm).keep(sf + 1, vm), Str.valueOf_char(TokenizeComment.nextChar_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?, vm)
+    TokenizeComment.skipNextChar(vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// Appends nextChar to token, sets nextChar to the next character in  *
+// the input stream, and sets ncol to its column.                     *
+@overflow(wrap)
+pub fn TokenizeComment.Backspace(n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    TokenizeComment.ncol_set(TokenizeComment.ncol_(vm) - n, vm)
+    if TokenizeComment.ncol_(vm) < 0 {
+        Debug.ReportBug(S_TokenizeComment_Backspacing_off_end_of, vm, mut th)?
+    }
+    return ()
+}
+
+// Decrements ncol by n.  (The result should be non-negative.)        *
+pub fn TokenizeComment.gotoStart(vm: VM) {
+    TokenizeComment.state_set(TokenizeComment.START, vm)
+    TokenizeComment.col_set(TokenizeComment.ncol_(vm), vm)
+    return ()
+}
+
+// Set the state to START. Since this means that we are at or before  *
+// the beginning of the next token, we set col equal to ncol.         *
+pub fn TokenizeComment.CTokenOut(type_: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    if (!Str.equals(TokenizeComment.token_(vm).keep(sf, vm).nn()?, Object { r: S__00000.r }, vm, mut th)? || (type_ == CToken.STRING)) {
+        // CTokenOut can be called with a null argument if the user       *
+        // types "", or if she types ".'" at the beginning of a line or   *
+        // immediately after "`.".  I'm not sure if there are other       *
+        // cases as well.                                                 *
+        let tla: bool = false
+        let amb: bool = false
+        if TokenizeComment.inSQuote_(vm) && (type_ != CToken.VERB) {
+            tla = true
+        } else {
+            match type_ {
+                CToken.BUILTIN => {
+                    if FormatComments.isAmbiguous(TokenizeComment.token_(vm).keep(sf + 1, vm), FormatComments.on(vm, mut th)?, mut th)? {
+                        // We set the isAmbiguous flag for an ambiguous     *
+                        // token only if that token actually appears in     *
+                        // the spec.  This may be overly pessimistic,       *
+                        // since it causes TLATeX to mess up the            *
+                        // typesetting of a symbol fairly often.  Perhaps   *
+                        // one should add an additional table for           *
+                        // ambiguous tokens that should be considered       *
+                        // ambiguous even if they don't appear in the spec  *
+                        // because they're still more likely than not to    *
+                        // be TLA symbols.  That table include "#".         *
+                        if TokenizeSpec.isUsedBuiltin(TokenizeComment.token_(vm).keep(sf + 2, vm), TokenizeSpec.on(vm, mut th)?, mut th)? {
+                            amb = true
+                        }
+                    } else {
+                        tla = true
+                    }
+                }
+                CToken.NUMBER => {
+                    if Str.charAt(TokenizeComment.token_(vm).keep(sf + 1, vm).nn()?, 0, vm, mut th)? == '\\' {
+                        tla = true
+                    } else {
+                        amb = true
+                    }
+                }
+                CToken.STRING => {
+                    tla = true
+                }
+                CToken.IDENT => {
+                    if FormatComments.IsWord(TokenizeComment.token_(vm).keep(sf + 1, vm), FormatComments.on(vm, mut th)?, mut th)? {
+                        if TokenizeSpec.isIdent(TokenizeComment.token_(vm).keep(sf + 2, vm), TokenizeSpec.on(vm, mut th)?, mut th)? {
+                            amb = true
+                        }
+                    } else if TokenizeSpec.isIdent(TokenizeComment.token_(vm).keep(sf + 2, vm), TokenizeSpec.on(vm, mut th)?, mut th)? {
+                        //   || (token.length() == 1)
+                        // At first, it seemed like a good idea
+                        // to consider any 1-character non-word
+                        // IDENT like "i" to be a symbol.  However,
+                        // a comment could include something like
+                        //   "There are two cases: (i)..."
+                        tla = true
+                    } else {
+                        amb = true
+                    }
+                }
+                CToken.VERB => {
+                    if Str.indexOf_Str(TokenizeComment.token_(vm).nn()?, S_end_verbatim__9d84, vm)? != (-1) {
+                        // This is highly unlikely, but I discovered the      *
+                        // problem when testing, so ...                       *
+                        Debug.ReportError(S_Sorry_but_you_can_t_put_the_string_end, vm, mut th)?
+                    }
+                }
+                CToken.OTHER | CToken.REP_CHAR | CToken.LEFT_DQUOTE | CToken.RIGHT_DQUOTE | CToken.TEX => {
+                }
+                _ => {
+                    Debug.ReportBug(S_TokenizeComment_CTokenOut_called_with_i, vm, mut th)?
+                }
+            }
+        }
+        { let t1: Object = Object { r: ({ let _ = CToken.on(vm, mut th)?; CToken.new_Str_int_int_boolean_boolean(TokenizeComment.token_(vm).keep(sf + 1, vm), TokenizeComment.col_(vm), type_, tla, amb, vm, mut th)? }).r }.keep(sf + 2, vm); Vector_java.addElement(TokenizeComment.linev_(vm).keep(sf + 3, vm).nn()?, t1, vm, mut th)? }
+    }
+    TokenizeComment.token_set(S__00000, vm)
+    th.sp = sf; return ()
+}
+
+// Add the token to linev and reset token to the empty string.        *
+pub fn TokenizeComment.startNewLine(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    Vector_java.addElement(TokenizeComment.vspec_(vm).keep(sf + 1, vm).nn()?, Object { r: TokenizeComment.linev_(vm).r }.keep(sf, vm), vm, mut th)?
+    TokenizeComment.linev_set(Vector_java.new_int_int(30, 30, vm, mut th)?, vm)
+    TokenizeComment.col_set(0, vm)
+    TokenizeComment.ncol_set(0, vm)
+    th.sp = sf; return ()
+}
+
+// Append linev to vspec, reset linev, and set curString to the next  *
+// line of input.  This should be called whenever a \n character is   *
+// removed from the input stream.                                     *
+@overflow(wrap)
+pub fn TokenizeComment.vspecToArray(vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let aspec: Arr = Arr.new(Vector_java.size(TokenizeComment.vspec_(vm).keep(sf, vm).nn()?, vm, mut th)?, C_CToken + 65536, vm, mut th)?.keep(sf, vm)
+    let n: i32 = 0
+    while n < Vector_java.size(TokenizeComment.vspec_(vm).keep(sf + 1, vm).nn()?, vm, mut th)? {
+        aspec.set(n, Arr.new(Vector_java.size(Vector_java.cast(Vector_java.elementAt(TokenizeComment.vspec_(vm).keep(sf + 2, vm).nn()?, n, vm, mut th)?.r, vm)?.keep(sf + 3, vm).nn()?, vm, mut th)?, C_CToken, vm, mut th)?.r, vm)?
+        let m: i32 = 0
+        while (m < Arr { r: aspec.at(n, vm)? }.len(vm)?) {
+            Arr { r: aspec.at(n, vm)? }.keep(sf + 4, vm).set(m, CToken.cast(Vector_java.elementAt(Vector_java.cast(Vector_java.elementAt(TokenizeComment.vspec_(vm).keep(sf + 2, vm).nn()?, n, vm, mut th)?.r, vm)?.keep(sf + 3, vm).nn()?, m, vm, mut th)?.r, vm)?.r, vm)?
+            m = m + 1
+        }
+        n = n + 1
+    }
+    TokenizeComment.vspec_set(Vector_java.new_int_int(50, 50, vm, mut th)?, vm)
+    return leave(aspec, sf, mut th)
+}
+
+// Turns vspec into an array, and re-initializes it.                  *
+@overflow(wrap)
+pub fn TokenizeComment.Tokenize(vec: Vector_java, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    if (vec.r == 0) || (Vector_java.size(vec.nn()?, vm, mut th)? == 0) {
+        return leave(Arr.null, sf, mut th)
+    }
+    // A zero-length or null vector returns null.  Any caller who     *
+    // provides such an argument had better be ready to deal with     *
+    // the null result.                                               *
+    TokenizeComment.argVec_set(vec, vm)
+    // Expose the argument to all the innocent methods in the         *
+    // neighborhood.                                                  *
+    TokenizeComment.line_set(0, vm)
+    // Initialize curString and nextChar, col, and ncol.                *
+    if Vector_java.elementAt(TokenizeComment.argVec_(vm).keep(sf, vm).nn()?, TokenizeComment.line_(vm), vm, mut th)?.r == 0 {
+        TokenizeComment.curString_set(S__00000, vm)
+    } else {
+        TokenizeComment.curString_set(Str.cast(Vector_java.elementAt(TokenizeComment.argVec_(vm).keep(sf + 1, vm).nn()?, TokenizeComment.line_(vm), vm, mut th)?.r, vm)?, vm)
+    }
+    if (Str.equals(TokenizeComment.curString_(vm).keep(sf, vm).nn()?, Object { r: S__00000.r }, vm, mut th)?) {
+        TokenizeComment.nextChar_set('\n', vm)
+    } else {
+        TokenizeComment.nextChar_set(Str.charAt(TokenizeComment.curString_(vm).keep(sf + 1, vm).nn()?, 0, vm, mut th)?, vm)
+    }
+    TokenizeComment.col_set(0, vm)
+    TokenizeComment.ncol_set(0, vm)
+    let repChar: u16 = ' '
+    // The current repetition character.  (It is initialized only to  *
+    // avoid a compiler warning.)                                     *
+    TokenizeComment.state_set(TokenizeComment.START, vm)
+    while TokenizeComment.state_(vm) != TokenizeComment.DONE {
+        // BEGIN while (state != DONE)
+        // Set linev to the vector of tokens in the current line.       *
+        match TokenizeComment.state_(vm) {
+            TokenizeComment.START => {
+                // The following code is a direct translation of the          *
+                // description given in the comments above, with only minor   *
+                // optimizations that are local to a particular case clause.  *
+                if Misc.IsSpace_char(TokenizeComment.nextChar_(vm)) {
+                    TokenizeComment.skipNextChar(vm, mut th)?
+                    TokenizeComment.gotoStart(vm)
+                } else if Misc.IsLetter_char(TokenizeComment.nextChar_(vm)) {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    TokenizeComment.state_set(TokenizeComment.ID, vm)
+                } else if Misc.IsDigit_char(TokenizeComment.nextChar_(vm)) {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    TokenizeComment.state_set(TokenizeComment.NUM_OR_ID, vm)
+                } else if TokenizeComment.nextChar_(vm) == '\n' {
+                    TokenizeComment.skipNextChar(vm, mut th)?
+                    TokenizeComment.startNewLine(vm, mut th)?
+                    TokenizeComment.gotoStart(vm)
+                } else if TokenizeComment.nextChar_(vm) == '\\' {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    TokenizeComment.state_set(TokenizeComment.BS, vm)
+                } else if FormatComments.isRepeatChar(TokenizeComment.nextChar_(vm), FormatComments.on(vm, mut th)?, mut th)? {
+                    repChar = TokenizeComment.nextChar_(vm)
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    TokenizeComment.state_set(TokenizeComment.REPEAT_CHAR, vm)
+                } else if TokenizeComment.nextChar_(vm) == '"' {
+                    // " )
+                    if TokenizeComment.inDQuote_(vm) {
+                        TokenizeComment.addNextChar(vm, mut th)?
+                        TokenizeComment.state_set(TokenizeComment.RIGHT_DQUOTE, vm)
+                    } else {
+                        TokenizeComment.skipNextChar(vm, mut th)?
+                        TokenizeComment.state_set(TokenizeComment.STRING, vm)
+                    }
+                } else if TokenizeComment.nextChar_(vm) == '`' {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    TokenizeComment.state_set(TokenizeComment.LEFT_SQUOTE, vm)
+                } else if TokenizeComment.nextChar_(vm) == '\'' {
+                    if TokenizeComment.inSQuote_(vm) {
+                        TokenizeComment.skipNextChar(vm, mut th)?
+                        TokenizeComment.inSQuote_set(false, vm)
+                        TokenizeComment.gotoStart(vm)
+                    } else {
+                        TokenizeComment.addNextChar(vm, mut th)?
+                        TokenizeComment.state_set(TokenizeComment.RIGHT_SQUOTE, vm)
+                    }
+                } else if BuiltInSymbols.IsBuiltInPrefix_Str(cat2(S__00000, Str.valueOf_char(TokenizeComment.nextChar_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), BuiltInSymbols.on(vm, mut th)?, mut th)? {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    TokenizeComment.state_set(TokenizeComment.BUILT_IN, vm)
+                } else if TokenizeComment.nextChar_(vm) == '\t' {
+                    TokenizeComment.state_set(TokenizeComment.DONE, vm)
+                } else {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    TokenizeComment.CTokenOut(CToken.OTHER, vm, mut th)?
+                    TokenizeComment.gotoStart(vm)
+                }
+            }
+            TokenizeComment.ID => {
+                if ((Str.length(TokenizeComment.token_(vm).nn()?, vm)? == 3) && (Str.equals(TokenizeComment.token_(vm).keep(sf, vm).nn()?, Object { r: S_WF__d083.r }, vm, mut th)? || Str.equals(TokenizeComment.token_(vm).keep(sf + 1, vm).nn()?, Object { r: S_SF__1784.r }, vm, mut th)?)) {
+                    TokenizeComment.CTokenOut(CToken.BUILTIN, vm, mut th)?
+                    TokenizeComment.gotoStart(vm)
+                } else if Misc.IsLetter_char(TokenizeComment.nextChar_(vm)) || Misc.IsDigit_char(TokenizeComment.nextChar_(vm)) {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    // state = ID ;
+                } else if BuiltInSymbols.IsBuiltInSymbol_Str(TokenizeComment.token_(vm).keep(sf + 2, vm), BuiltInSymbols.on(vm, mut th)?, mut th)? {
+                    // don't want to handle PCal tokens specially
+                    TokenizeComment.CTokenOut(CToken.BUILTIN, vm, mut th)?
+                    TokenizeComment.gotoStart(vm)
+                } else {
+                    if TokenizeComment.isAllUnderscores(vm, mut th)? {
+                        TokenizeComment.CTokenOut(CToken.REP_CHAR, vm, mut th)?
+                    } else {
+                        TokenizeComment.CTokenOut(CToken.IDENT, vm, mut th)?
+                    }
+                    TokenizeComment.gotoStart(vm)
+                }
+            }
+            TokenizeComment.NUM_OR_ID => {
+                if Misc.IsDigit_char(TokenizeComment.nextChar_(vm)) {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    TokenizeComment.state_set(TokenizeComment.NUM_OR_ID, vm)
+                } else if Misc.IsLetter_char(TokenizeComment.nextChar_(vm)) {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    TokenizeComment.state_set(TokenizeComment.ID, vm)
+                } else {
+                    TokenizeComment.CTokenOut(CToken.NUMBER, vm, mut th)?
+                    TokenizeComment.gotoStart(vm)
+                }
+            }
+            TokenizeComment.BS => {
+                if (((((TokenizeComment.nextChar_(vm) == 'b') || (TokenizeComment.nextChar_(vm) == 'B')) || (TokenizeComment.nextChar_(vm) == 'o')) || (TokenizeComment.nextChar_(vm) == 'O')) || (TokenizeComment.nextChar_(vm) == 'h')) || (TokenizeComment.nextChar_(vm) == 'H') {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    TokenizeComment.state_set(TokenizeComment.NUM_OR_BI, vm)
+                } else if Misc.IsLetter_char(TokenizeComment.nextChar_(vm)) {
+                    TokenizeComment.state_set(TokenizeComment.BSBUILT_IN, vm)
+                } else {
+                    TokenizeComment.state_set(TokenizeComment.BUILT_IN, vm)
+                }
+            }
+            TokenizeComment.NUM_OR_BI => {
+                if Misc.IsDigit_char(TokenizeComment.nextChar_(vm)) {
+                    TokenizeComment.state_set(TokenizeComment.NUM, vm)
+                } else {
+                    TokenizeComment.state_set(TokenizeComment.BSBUILT_IN, vm)
+                }
+            }
+            TokenizeComment.NUM => {
+                if Misc.IsDigit_char(TokenizeComment.nextChar_(vm)) {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    TokenizeComment.state_set(TokenizeComment.NUM, vm)
+                } else if Misc.IsLetter_char(TokenizeComment.nextChar_(vm)) && (Str.charAt(TokenizeComment.token_(vm).keep(sf, vm).nn()?, 0, vm, mut th)? != '\\') {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    TokenizeComment.state_set(TokenizeComment.ID, vm)
+                } else {
+                    TokenizeComment.CTokenOut(CToken.NUMBER, vm, mut th)?
+                    TokenizeComment.gotoStart(vm)
+                }
+            }
+            TokenizeComment.BSBUILT_IN => {
+                if Misc.IsLetter_char(TokenizeComment.nextChar_(vm)) {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    TokenizeComment.state_set(TokenizeComment.BSBUILT_IN, vm)
+                } else if BuiltInSymbols.IsBuiltInSymbol_Str(TokenizeComment.token_(vm).keep(sf, vm), BuiltInSymbols.on(vm, mut th)?, mut th)? {
+                    // "\" built-in never a PCal symbol
+                    TokenizeComment.CTokenOut(CToken.BUILTIN, vm, mut th)?
+                    TokenizeComment.gotoStart(vm)
+                } else {
+                    TokenizeComment.CTokenOut(CToken.OTHER, vm, mut th)?
+                    TokenizeComment.gotoStart(vm)
+                }
+            }
+            TokenizeComment.BUILT_IN => {
+                if BuiltInSymbols.IsBuiltInPrefix_Str(cat2(TokenizeComment.token_(vm).keep(sf + 1, vm), Str.valueOf_char(TokenizeComment.nextChar_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), BuiltInSymbols.on(vm, mut th)?, mut th)? {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    // state = BUILT_IN;
+                } else {
+                    if !BuiltInSymbols.IsBuiltInSymbol_Str(TokenizeComment.token_(vm).keep(sf + 3, vm), BuiltInSymbols.on(vm, mut th)?, mut th)? {
+                        // don't want to handle PCal tokens specially
+                        while !BuiltInSymbols.IsBuiltInSymbol_Str(TokenizeComment.token_(vm).keep(sf + 4, vm), BuiltInSymbols.on(vm, mut th)?, mut th)? {
+                            // don't want to handle PCal tokens specially
+                            TokenizeComment.Backspace(1, vm, mut th)?
+                            if Str.length(TokenizeComment.token_(vm).nn()?, vm)? == 0 {
+                                Debug.ReportBug(S_Error_tokenizing_built_in_symbol, vm, mut th)?
+                            }
+                            TokenizeComment.token_set({ let t1: i32 = Str.length(TokenizeComment.token_(vm).nn()?, vm)? - 1; Str.substring_int_int(TokenizeComment.token_(vm).keep(sf + 5, vm).nn()?, 0, t1, vm, mut th)? }, vm)
+                        }
+                        TokenizeComment.nextChar_set(Str.charAt(TokenizeComment.curString_(vm).keep(sf + 4, vm).nn()?, TokenizeComment.ncol_(vm), vm, mut th)?, vm)
+                    }
+                    TokenizeComment.CTokenOut(CToken.BUILTIN, vm, mut th)?
+                    TokenizeComment.gotoStart(vm)
+                }
+            }
+            TokenizeComment.REPEAT_CHAR => {
+                if TokenizeComment.nextChar_(vm) == repChar {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    // state = REPEAT_CHAR ;
+                } else if Str.length(TokenizeComment.token_(vm).nn()?, vm)? >= FormatComments.getRepeatCharMin(repChar, FormatComments.on(vm, mut th)?, mut th)? {
+                    TokenizeComment.CTokenOut(CToken.REP_CHAR, vm, mut th)?
+                    TokenizeComment.state_set(TokenizeComment.START, vm)
+                } else {
+                    TokenizeComment.state_set(TokenizeComment.BUILT_IN, vm)
+                }
+            }
+            TokenizeComment.STRING => {
+                if TokenizeComment.nextChar_(vm) == '\\' {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    TokenizeComment.state_set(TokenizeComment.ESC_STRING, vm)
+                } else if BuiltInSymbols.IsStringChar(TokenizeComment.nextChar_(vm), BuiltInSymbols.on(vm, mut th)?, mut th)? {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    TokenizeComment.state_set(TokenizeComment.STRING, vm)
+                } else if (TokenizeComment.nextChar_(vm) == '"') && (TokenizeSpec.isString(TokenizeComment.token_(vm).keep(sf, vm), TokenizeSpec.on(vm, mut th)?, mut th)? || TokenizeComment.inSQuote_(vm)) {
+                    // " )
+                    TokenizeComment.skipNextChar(vm, mut th)?
+                    TokenizeComment.CTokenOut(CToken.STRING, vm, mut th)?
+                    TokenizeComment.gotoStart(vm)
+                } else {
+                    TokenizeComment.state_set(TokenizeComment.LEFT_DQUOTE, vm)
+                }
+            }
+            TokenizeComment.ESC_STRING => {
+                if (((((TokenizeComment.nextChar_(vm) == '"') || (TokenizeComment.nextChar_(vm) == '\\')) || (TokenizeComment.nextChar_(vm) == 't')) || (TokenizeComment.nextChar_(vm) == 'n')) || (TokenizeComment.nextChar_(vm) == 'f')) || (TokenizeComment.nextChar_(vm) == 'r') {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    TokenizeComment.state_set(TokenizeComment.STRING, vm)
+                } else {
+                    TokenizeComment.state_set(TokenizeComment.LEFT_DQUOTE, vm)
+                }
+            }
+            TokenizeComment.LEFT_DQUOTE => {
+                TokenizeComment.Backspace(Str.length(TokenizeComment.token_(vm).nn()?, vm)? + 1, vm, mut th)?
+                TokenizeComment.token_set(S__035e, vm)
+                TokenizeComment.CTokenOut(CToken.LEFT_DQUOTE, vm, mut th)?
+                TokenizeComment.inDQuote_set(true, vm)
+                TokenizeComment.skipNextChar(vm, mut th)?
+                TokenizeComment.gotoStart(vm)
+            }
+            TokenizeComment.RIGHT_DQUOTE => {
+                TokenizeComment.CTokenOut(CToken.RIGHT_DQUOTE, vm, mut th)?
+                TokenizeComment.inDQuote_set(false, vm)
+                TokenizeComment.gotoStart(vm)
+            }
+            TokenizeComment.LEFT_SQUOTE => {
+                if TokenizeComment.nextChar_(vm) == '`' {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    TokenizeComment.CTokenOut(CToken.OTHER, vm, mut th)?
+                    TokenizeComment.gotoStart(vm)
+                } else if TokenizeComment.nextChar_(vm) == '^' {
+                    TokenizeComment.skipNextChar(vm, mut th)?
+                    TokenizeComment.token_set(S__dde6, vm)
+                    TokenizeComment.state_set(TokenizeComment.TEX, vm)
+                } else if TokenizeComment.nextChar_(vm) == '~' {
+                    TokenizeComment.skipNextChar(vm, mut th)?
+                    TokenizeComment.token_set(S__dde6, vm)
+                    TokenizeComment.state_set(TokenizeComment.THROW_AWAY, vm)
+                } else if TokenizeComment.nextChar_(vm) == '.' {
+                    TokenizeComment.skipNextChar(vm, mut th)?
+                    TokenizeComment.token_set(S__dde6, vm)
+                    TokenizeComment.state_set(TokenizeComment.VERB, vm)
+                } else {
+                    TokenizeComment.token_set(S__00000, vm)
+                    TokenizeComment.inSQuote_set(true, vm)
+                    // gotoStart();
+                    TokenizeComment.col_set(TokenizeComment.ncol_(vm) - 1, vm)
+                    TokenizeComment.state_set(TokenizeComment.START, vm)
+                }
+            }
+            TokenizeComment.RIGHT_SQUOTE => {
+                if TokenizeComment.nextChar_(vm) == '\'' {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    TokenizeComment.CTokenOut(CToken.OTHER, vm, mut th)?
+                    TokenizeComment.gotoStart(vm)
+                } else {
+                    TokenizeComment.state_set(TokenizeComment.BUILT_IN, vm)
+                }
+            }
+            TokenizeComment.TEX => {
+                if TokenizeComment.nextChar_(vm) == '^' {
+                    TokenizeComment.skipNextChar(vm, mut th)?
+                    TokenizeComment.state_set(TokenizeComment.TEX_CARET, vm)
+                } else if TokenizeComment.nextChar_(vm) == '\n' {
+                    TokenizeComment.skipNextChar(vm, mut th)?
+                    if (Str.equals(TokenizeComment.token_(vm).keep(sf, vm).nn()?, Object { r: S__00000.r }, vm, mut th)?) {
+                        TokenizeComment.token_set(S__c6ef, vm)
+                    }
+                    TokenizeComment.CTokenOut(CToken.TEX, vm, mut th)?
+                    TokenizeComment.startNewLine(vm, mut th)?
+                    // state = TEX
+                } else if TokenizeComment.nextChar_(vm) == '\t' {
+                    if !Misc.isBlank(TokenizeComment.token_(vm).keep(sf, vm), vm, mut th)? {
+                        TokenizeComment.CTokenOut(CToken.TEX, vm, mut th)?
+                    }
+                    TokenizeComment.token_set(S__00000, vm)
+                    TokenizeComment.state_set(TokenizeComment.DONE, vm)
+                } else {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    // state = TEX ;
+                }
+            }
+            TokenizeComment.TEX_CARET => {
+                if TokenizeComment.nextChar_(vm) == '\'' {
+                    TokenizeComment.skipNextChar(vm, mut th)?
+                    if !Misc.isBlank(TokenizeComment.token_(vm).keep(sf, vm), vm, mut th)? {
+                        TokenizeComment.CTokenOut(CToken.TEX, vm, mut th)?
+                    }
+                    TokenizeComment.token_set(S__00000, vm)
+                    TokenizeComment.gotoStart(vm)
+                } else {
+                    TokenizeComment.token_set(cat2(TokenizeComment.token_(vm).keep(sf, vm), S__185e, vm, mut th)?, vm)
+                    TokenizeComment.state_set(TokenizeComment.TEX, vm)
+                }
+            }
+            TokenizeComment.THROW_AWAY => {
+                if TokenizeComment.nextChar_(vm) == '~' {
+                    TokenizeComment.skipNextChar(vm, mut th)?
+                    TokenizeComment.state_set(TokenizeComment.THROW_AWAY_TILDE, vm)
+                } else if TokenizeComment.nextChar_(vm) == '\n' {
+                    TokenizeComment.skipNextChar(vm, mut th)?
+                    if Vector_java.size(TokenizeComment.linev_(vm).keep(sf, vm).nn()?, vm, mut th)? != 0 {
+                        // Start new line iff there is some actual output    *
+                        // on the line.                                      *
+                        TokenizeComment.startNewLine(vm, mut th)?
+                    }
+                    TokenizeComment.col_set(0, vm)
+                    TokenizeComment.ncol_set(0, vm)
+                    // state = THROW_AWAY
+                } else if TokenizeComment.nextChar_(vm) == '\t' {
+                    TokenizeComment.state_set(TokenizeComment.DONE, vm)
+                } else {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    // state = THROW_AWAY ;
+                }
+            }
+            TokenizeComment.THROW_AWAY_TILDE => {
+                if TokenizeComment.nextChar_(vm) == '\'' {
+                    TokenizeComment.skipNextChar(vm, mut th)?
+                    TokenizeComment.token_set(S__00000, vm)
+                    TokenizeComment.gotoStart(vm)
+                } else {
+                    TokenizeComment.skipNextChar(vm, mut th)?
+                    TokenizeComment.state_set(TokenizeComment.THROW_AWAY, vm)
+                }
+            }
+            TokenizeComment.VERB => {
+                if TokenizeComment.nextChar_(vm) == '.' {
+                    TokenizeComment.skipNextChar(vm, mut th)?
+                    TokenizeComment.state_set(TokenizeComment.VERB_DOT, vm)
+                } else if TokenizeComment.nextChar_(vm) == '\n' {
+                    TokenizeComment.skipNextChar(vm, mut th)?
+                    if !Misc.isBlank(TokenizeComment.token_(vm).keep(sf, vm), vm, mut th)? {
+                        TokenizeComment.CTokenOut(CToken.VERB, vm, mut th)?
+                    }
+                    TokenizeComment.token_set(S__00000, vm)
+                    TokenizeComment.startNewLine(vm, mut th)?
+                    // state = VERB ;
+                } else if TokenizeComment.nextChar_(vm) == '\t' {
+                    if !Misc.isBlank(TokenizeComment.token_(vm).keep(sf, vm), vm, mut th)? {
+                        TokenizeComment.CTokenOut(CToken.VERB, vm, mut th)?
+                    }
+                    TokenizeComment.state_set(TokenizeComment.DONE, vm)
+                } else {
+                    TokenizeComment.addNextChar(vm, mut th)?
+                    // state = VERB ;
+                }
+            }
+            TokenizeComment.VERB_DOT => {
+                if TokenizeComment.nextChar_(vm) == '\'' {
+                    TokenizeComment.skipNextChar(vm, mut th)?
+                    TokenizeComment.CTokenOut(CToken.VERB, vm, mut th)?
+                    TokenizeComment.gotoStart(vm)
+                } else {
+                    TokenizeComment.token_set(cat2(TokenizeComment.token_(vm).keep(sf, vm), S__6df7, vm, mut th)?, vm)
+                    TokenizeComment.state_set(TokenizeComment.VERB, vm)
+                }
+            }
+            _ => {
+                Debug.ReportBug(S_Unexpected_state_in_comment_parsing_al, vm, mut th)?
+            }
+        }
+        // break;
+        // END switch (state)
+    }
+    // END while (state != DONE)
+    // Return the contents of vspec, converted to an array.             *
+    return leave(TokenizeComment.vspecToArray(vm, mut th)?, sf, mut th)
+}
+
+// Tokenize the comment represented by vec, which must be a vector    *
+// of strings.                                                        *
+@overflow(wrap)
+pub fn TokenizeComment.TeXTokenize(vec: Vector_java, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    if (vec.r == 0) || (Vector_java.size(vec.nn()?, vm, mut th)? == 0) {
+        return leave(Arr.null, sf, mut th)
+    }
+    // A zero-length or null vector returns null.  Any caller who     *
+    // provides such an argument had better be ready to deal with     *
+    // the null result.                                               *
+    let result: Arr = Arr.new(Vector_java.size(vec.nn()?, vm, mut th)?, C_CToken + 65536, vm, mut th)?.keep(sf, vm)
+    TokenizeComment.line_set(0, vm)
+    while TokenizeComment.line_(vm) < Vector_java.size(vec.nn()?, vm, mut th)? {
+        let curString: Str = S__00000.keep(sf + 1, vm)
+        if Vector_java.elementAt(vec.nn()?, TokenizeComment.line_(vm), vm, mut th)?.r != 0 {
+            curString = Str.cast(Vector_java.elementAt(vec.nn()?, TokenizeComment.line_(vm), vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+        }
+        result.set(TokenizeComment.line_(vm), Arr.new(1, C_CToken, vm, mut th)?.r, vm)?
+        Arr { r: result.at(TokenizeComment.line_(vm), vm)? }.keep(sf + 2, vm).set(0, ({ let _ = CToken.on(vm, mut th)?; CToken.new_Str_int_int_boolean_boolean(curString, 0, CToken.TEX, false, false, vm, mut th)? }).r, vm)?
+        TokenizeComment.line_set(TokenizeComment.line_(vm) + 1, vm)
+    }
+    return leave(result, sf, mut th)
+}
+
+// Static initializers
+pub fn TokenizeComment.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    TokenizeComment.vspec_set(Vector_java.new_int_int(50, 50, vm, mut th)?, vm)
+    TokenizeComment.linev_set(Vector_java.new_int_int(40, 40, vm, mut th)?, vm)
+    TokenizeComment.token_set(S__00000, vm)
+    TokenizeComment.inDQuote_set(false, vm)
+    TokenizeComment.inSQuote_set(false, vm)
+    TokenizeComment.ncol_set(0, vm)
+    TokenizeComment.line_set(0, vm)
+    TokenizeComment.curString_set(S__00000, vm)
+    TokenizeComment.state_set(TokenizeComment.START, vm)
+    return ()
+}
+@inline(always) pub fn TokenizeComment.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(1385) { return vm }; TokenizeComment.start(vm, mut th)?; vm }
+@cold pub fn TokenizeComment.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(1385, C_TokenizeComment, vm, mut th)? { return () }
+    try {
+        TokenizeComment.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(1385, C_TokenizeComment, e, vm, mut th) } }
+    initEnd(1385, vm)
+}

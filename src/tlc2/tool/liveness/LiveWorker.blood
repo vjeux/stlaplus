@@ -1,0 +1,1841 @@
+namespace stla
+
+// Translated from tlc2/tool/liveness/LiveWorker.java
+
+// Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Wed 17 September 2008 at  4:35:32 PST by lamport
+//      modified on Thu Jan 10 18:41:04 PST 2002 by yuanyu
+// {@link LiveWorker} is doing the heavy lifting of liveness checking:
+// <ul>
+// <li>Searches for strongly connected components (SCC) a.k.a. cycles in the
+// liveness/behavior graph.</li>
+// <li>Checks each SCC if it violates the liveness properties.</li>
+// <li>In case of a violation, reconstructs and prints the error trace.</li>
+// </ul>
+// class tlc2.tool.liveness.LiveWorker implements java.util.concurrent.Callable
+@derive(Copy, Eq) pub struct LiveWorker { pub r: u32 }
+pub const LiveWorker.null: LiveWorker = LiveWorker { r: 0 }
+@inline(always) pub fn LiveWorker.nn(this: LiveWorker) -> LiveWorker fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn LiveWorker.keep(this: LiveWorker, at: u32, vm: VM) -> LiveWorker { vm.st(at, this.r); this }
+@inline(always) pub fn LiveWorker.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_LiveWorker }
+@inline(always) pub fn LiveWorker.cast(o: u32, vm: VM) -> LiveWorker fails { Ex } { if o != 0 && !LiveWorker.is(o, vm) { fail badCast(o, C_LiveWorker, vm) }; LiveWorker { r: o } }
+pub const LiveWorker.SCC_MARKER: i64 = -42i64
+@inline(always) pub fn LiveWorker.STATS_(vm: VM) -> IBucketStatistics { IBucketStatistics { r: vm.getL(1795, 0) } }
+@inline(always) pub fn LiveWorker.STATS_set(v: IBucketStatistics, vm: VM) { vm.putL(1795, 0, v.r) }
+@inline(always) pub fn LiveWorker.errFoundByThread_(vm: VM) -> i32 { vm.getI(1796, 0) }
+@inline(always) pub fn LiveWorker.errFoundByThread_set(v: i32, vm: VM) { vm.putI(1796, 0, v) }
+@inline(always) pub fn LiveWorker.workerLock_(vm: VM) -> Object { Object { r: vm.getL(1797, 0) } }
+@inline(always) pub fn LiveWorker.workerLock_set(v: Object, vm: VM) { vm.putL(1797, 0, v.r) }
+@inline(always) pub fn LiveWorker.oos_(this: LiveWorker, vm: VM) -> OrderOfSolution { OrderOfSolution { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn LiveWorker.oos_set(this: LiveWorker, v: OrderOfSolution, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn LiveWorker.dg_(this: LiveWorker, vm: VM) -> AbstractDiskGraph { AbstractDiskGraph { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn LiveWorker.dg_set(this: LiveWorker, v: AbstractDiskGraph, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn LiveWorker.pem_(this: LiveWorker, vm: VM) -> PossibleErrorModel { PossibleErrorModel { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn LiveWorker.pem_set(this: LiveWorker, v: PossibleErrorModel, vm: VM) { vm.putL(this.r, 3, v.r) }
+@inline(always) pub fn LiveWorker.liveCheck_(this: LiveWorker, vm: VM) -> ILiveCheck { ILiveCheck { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn LiveWorker.liveCheck_set(this: LiveWorker, v: ILiveCheck, vm: VM) { vm.putL(this.r, 4, v.r) }
+@inline(always) pub fn LiveWorker.queue_(this: LiveWorker, vm: VM) -> BlockingQueue { BlockingQueue { r: vm.getL(this.r, 5) } }
+@inline(always) pub fn LiveWorker.queue_set(this: LiveWorker, v: BlockingQueue, vm: VM) { vm.putL(this.r, 5, v.r) }
+@inline(always) pub fn LiveWorker.isFinalCheck_(this: LiveWorker, vm: VM) -> bool { vm.getZ(this.r, 6) }
+@inline(always) pub fn LiveWorker.isFinalCheck_set(this: LiveWorker, v: bool, vm: VM) { vm.putZ(this.r, 6, v) }
+@inline(always) pub fn LiveWorker.numWorkers_(this: LiveWorker, vm: VM) -> i32 { vm.getI(this.r, 7) }
+@inline(always) pub fn LiveWorker.numWorkers_set(this: LiveWorker, v: i32, vm: VM) { vm.putI(this.r, 7, v) }
+@inline(always) pub fn LiveWorker.tool_(this: LiveWorker, vm: VM) -> ITool { ITool { r: vm.getL(this.r, 8) } }
+@inline(always) pub fn LiveWorker.tool_set(this: LiveWorker, v: ITool, vm: VM) { vm.putL(this.r, 8, v.r) }
+@inline(always) pub fn LiveWorker.id_(this: LiveWorker, vm: VM) -> i32 { vm.getI(this.r, 9) }
+@inline(always) pub fn LiveWorker.id_set(this: LiveWorker, v: i32, vm: VM) { vm.putI(this.r, 9, v) }
+
+// A marker that is pushed onto the dfsStack during SCC depth-first-search
+// to marker an explored nodes on the stack.
+// <p>
+// A node with a marker is on the comStack.
+// Total number of LiveWorkers simultaneously checking liveness.
+pub fn LiveWorker.init(this: LiveWorker, tool: ITool, id: i32, numWorkers: i32, liveCheck: ILiveCheck, queue: BlockingQueue, finalCheck: bool, vm: VM) {
+    this.oos_set(OrderOfSolution.null, vm)
+    this.dg_set(AbstractDiskGraph.null, vm)
+    this.pem_set(PossibleErrorModel.null, vm)
+    this.id_set(id, vm)
+    this.tool_set(tool, vm)
+    this.numWorkers_set(numWorkers, vm)
+    this.liveCheck_set(liveCheck, vm)
+    this.queue_set(queue, vm)
+    this.isFinalCheck_set(finalCheck, vm)
+    return ()
+}
+pub fn LiveWorker.new(a0: ITool, a1: i32, a2: i32, a3: ILiveCheck, a4: BlockingQueue, a5: bool, vm: VM, mut th: Th) -> LiveWorker needs { Os } fails { Ex } {
+    let this = LiveWorker { r: alloc(C_LiveWorker, 10, vm, mut th)? }
+    this.init(a0, a1, a2, a3, a4, a5, vm)
+    return this
+}
+
+/// Returns true iff an error has already been found.
+pub fn LiveWorker.hasErrFound(vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let mm1: Object = LiveWorker.workerLock_(vm)
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    {
+        {
+            let rr3: bool = LiveWorker.errFoundByThread_(vm) != (-1)
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return rr3
+        }
+    }
+    return false
+}
+
+// True iff this LiveWorker found a liveness violation.zs
+pub fn LiveWorker.hasErrFound_int(id: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let mm1: Object = LiveWorker.workerLock_(vm)
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    {
+        {
+            let rr3: bool = LiveWorker.errFoundByThread_(vm) == id
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return rr3
+        }
+    }
+    return false
+}
+
+/// Returns true iff either an error has not been found or the error is found
+/// by this thread.
+/// <p>
+/// This is used so that only one of the threads which have found an error
+/// prints it.
+pub fn LiveWorker.setErrFound(this: LiveWorker, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let mm1: Object = LiveWorker.workerLock_(vm)
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    {
+        {
+            if LiveWorker.errFoundByThread_(vm) == (-1) {
+                LiveWorker.errFoundByThread_set(this.id_(vm), vm)
+                // GetId();
+                ff2 = true
+                mm1.exit(vm, mut th)
+                return true
+            } else if LiveWorker.errFoundByThread_(vm) == this.id_(vm) {
+                // (* GetId()) {
+                ff2 = true
+                mm1.exit(vm, mut th)
+                return true
+            }
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return false
+        }
+    }
+    return false
+}
+
+// static synchronized
+/// The main routine that computes strongly connected components (SCCs) (see
+/// http://en.wikipedia.org/wiki/Strongly_connected_component), and checks
+/// each of them to see if it contains a counterexample.
+/// <p>
+/// It is Tarjan's SCC algorithm at work:
+/// <p>
+/// The notable differences to the text book algorithm are:
+/// <ul>
+/// <li>It is implemented iteratively (probably to prevent StackOverflows)
+/// </li>
+/// <li>The lowLink number gets pushed onto the DFS stack</li>
+/// <li>If a node is on the DFS stack is determined by checking if it has a
+/// link number assigned</li>
+/// <li>Once an SCC has been found, it is checked immediately for liveness
+/// violations (there is no point it searching all SCCs if the first SCC
+/// found already violates liveness)</li>
+/// <li>Not all states are added to the set of unexplored nodes initially,
+/// but only the model checking init states (all successors are known to be
+/// reachable from the init states).</li>
+/// <li>Liveness is checked periodically during model checking and thus
+/// checkSccs runs on a partial graph. Thus some nodes are marked undone.
+/// Those nodes are skipped by the SCC search.</li>
+/// </ul>
+/// @throws ExecutionException
+/// @throws InterruptedException
+///
+/// @see http://en.wikipedia.org/wiki/Tarjan'
+///      s_strongly_connected_components_algorithm
+/// @see http://dx.doi.org/10.1137%2F0201010
+@overflow(wrap)
+pub fn LiveWorker.checkSccs(this: LiveWorker, tool: ITool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(8, vm)?
+    // Initialize this.dg:
+    AbstractDiskGraph.makeNodePtrTbl(this.dg_(vm).keep(sf, vm).nn()?, vm, mut th)?
+    // Initialize nodeQueue with initial states. The initial states stored
+    // separately in the DiskGraph are resolved to their pointer location
+    // in the on-disk part of the DiskGraph.
+    // The pointer location generally is obviously used to:
+    // * Speed up disk lookups in the RandomAccessFile(s) backing up the DiskGraph
+    // * Is replaced by the SCC link number the moment the node's successors
+    //   are explored during DFS search. At this point the ptr location isn't
+    //   needed anymore. The successors have been resolved.
+    //
+    // From each node in nodeQueue the SCC search is started down below,
+    // which can subsequently add additional nodes into nodeQueue.
+    //
+    // Contrary to plain Tarjan, not all vertices are added to the
+    // nodeQueue of unexplored states, but only the initial states. Since we
+    // know that all non-initial states are reachable from the set of
+    // initial states, this is sufficient to start with.
+    let initNodes: LongVec = AbstractDiskGraph.getInitNodes(this.dg_(vm).nn()?, vm).keep(sf, vm)
+    let numOfInits: i32 = LongVec.size(initNodes.nn()?, vm)
+    // Allocate space for all initial states, assuming the majority of
+    // initial nodes will be done. Multiplied by 5 because of
+    // <<long, int, long>> per "record.
+    let nodeQueue: MemIntQueue = MemIntQueue.new_Str_Str_int(ILiveCheck.getMetaDir_v(this.liveCheck_(vm), vm)?.keep(sf + 1, vm), S_root, (numOfInits / 2) * 5, vm, mut th)?.keep(sf + 1, vm)
+    {
+        let j: i32 = 0
+        while j < numOfInits {
+            let state: i64 = LongVec.elementAt(initNodes.nn()?, j, vm, mut th)?
+            let tidx: i32 = LongVec.elementAt(initNodes.nn()?, j + 1, vm, mut th)?.to_i32()
+            let ptr: i64 = AbstractDiskGraph.getLink_v(this.dg_(vm).keep(sf + 2, vm), state, tidx, vm, mut th)?
+            // Check if the node <<state, tidx>> s is done. A node s is undone
+            // if it is an initial state which hasn't been explored yet. This is
+            // the case if s has been added via LiveChecker#addInitState but not
+            // yet via LiveChecker#addNextState. LiveChecker#addNextState fully
+            // explores the given init state s because it has access to s'
+            // successors.
+            if ptr >= 0i64 {
+                // Make sure none of the init states has already been assigned a
+                // link number. That would indicate a bug in makeNodePtrTbl
+                // which is supposed to reset all link numbers to file ptrs.
+                if !vm.noAssert && !AbstractDiskGraph.isFilePointer(ptr) && vm.asserts(C_LiveWorker) {
+                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+                }
+                MemIntQueue.enqueueLong(nodeQueue.nn()?, state, vm, mut th)?
+                MemIntQueue.enqueueInt(nodeQueue.nn()?, tidx, vm, mut th)?
+                MemIntQueue.enqueueLong(nodeQueue.nn()?, ptr, vm, mut th)?
+            } else {
+                // If this is the final check on the complete graph, no node is
+                // allowed to be undone. If it's not the final check, ptr has to
+                // be UNDONE (a non-UNDONE negative pointer is probably a bug).
+                // isFinalCheck => ptr # UNDONE
+                if !vm.noAssert && !(!this.isFinalCheck_(vm) || ((ptr != TableauNodePtrTable.UNDONE) && (ptr != TableauNodePtrTable.DONE))) && vm.asserts(C_LiveWorker) {
+                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+                }
+            }
+            j = j + 2
+        }
+    }
+    let eaaction: IntArr = this.pem_(vm).nn()?.EAAction_(vm).keep(sf + 2, vm)
+    let slen: i32 = OrderOfSolution.getCheckState(this.oos_(vm).nn()?, vm).len(vm)?
+    let alen: i32 = OrderOfSolution.getCheckAction(this.oos_(vm).nn()?, vm).len(vm)?
+    // Synchronize all LiveWorker instances to consistently read free
+    // memory. This method is only called during initialization of SCC
+    // search, thus synchronization should not cause significant thread
+    // contention. We want a single LW to successfully allocate both
+    // dfsStack *and* comStack.
+    let dfsStack: IntStack = IntStack.null
+    let comStack: IntStack = IntStack.null
+    let mm1: Object = Object { r: classOf(C_LiveWorker).r }
+    mm1.enter(vm, mut th)?
+    try {
+        {
+            // Tarjan's stack
+            // Append thread id to name for unique disk files during concurrent SCC search
+            dfsStack = LiveWorker.getStack(this, ILiveCheck.getMetaDir_v(this.liveCheck_(vm), vm)?.keep(sf + 7, vm), cat2(S_dfs, Str.valueOf_int(this.id_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), vm, mut th)?.keep(sf + 6, vm), vm, mut th)?.keep(sf + 3, vm)
+            // comStack is only being added to during the deep first search. It is passed
+            // to the checkComponent method while in DFS though. Note that the nodes pushed
+            // onto comStack don't necessarily form a strongly connected component (see
+            // comment above this.checkComponent(...) below for more details).
+            //
+            // See tlc2.tool.liveness.LiveWorker.DetailedFormatter.toString(MemIntStack)
+            // which is useful during debugging.
+            comStack = LiveWorker.getStack(this, ILiveCheck.getMetaDir_v(this.liveCheck_(vm), vm)?.keep(sf + 7, vm), cat2(S_com, Str.valueOf_int(this.id_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), vm, mut th)?.keep(sf + 6, vm), vm, mut th)?.keep(sf + 4, vm)
+        }
+    } catch { ee3 => {
+        th.sp = sf + 8
+        vm.st(sf + 5, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    // Generate the SCCs and check if they contain a "bad" cycle.
+    while (MemBasedSet.size(MemBasedSet { r: nodeQueue.r }.nn()?, vm) > 0i64) {
+        // Pick one of the unexplored nodes as root and start searching the
+        // reachable SCCs from it.
+        let state: i64 = MemIntQueue.dequeueLong(nodeQueue.nn()?, vm, mut th)?
+        let tidx: i32 = MemIntQueue.dequeueInt(nodeQueue.nn()?, vm, mut th)?
+        let loc: i64 = MemIntQueue.dequeueLong(nodeQueue.nn()?, vm, mut th)?
+        // Reset (remove all elements) the stack. Logically a new SCC search
+        // is being started unrelated to the previous one.
+        IntStack.reset_v(dfsStack, vm)?
+        // Push the first node onto the DFS stack which makes it the node
+        // from which the depth-first-search is being started.
+        IntStack.pushLong_v(dfsStack, state, vm, mut th)?
+        IntStack.pushInt_v(dfsStack, tidx, vm, mut th)?
+        IntStack.pushLong_v(dfsStack, loc, vm, mut th)?
+        // Push the smallest possible link number (confusingly called
+        // MAX_PTR here but only because file pointers are < MAX_PTR) as the
+        // first link number.
+        // [0, MAX_PTR) for file pointers
+        // [MAX_PTR, MAX_LINK] for links
+        IntStack.pushLong_v(dfsStack, AbstractDiskGraph.MAX_PTR, vm, mut th)?
+        let newLink: i64 = AbstractDiskGraph.MAX_PTR
+        while IntStack.size_v(dfsStack, vm)? >= 7i64 {
+            let lowLink: i64 = IntStack.popLong_v(dfsStack, vm, mut th)?
+            let curLoc: i64 = IntStack.popLong_v(dfsStack, vm, mut th)?
+            let curTidx: i32 = IntStack.popInt_v(dfsStack, vm, mut th)?
+            let curState: i64 = IntStack.popLong_v(dfsStack, vm, mut th)?
+            // At this point curLoc is still a file pointer (small MAX_PTR)
+            // and not yet replaced by a link (MAX_PTR < curLoc < MAX_LINK).
+            if !vm.noAssert && !AbstractDiskGraph.isFilePointer(curLoc) && vm.asserts(C_LiveWorker) {
+                fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+            }
+            // The current node is explored iff curLoc < 0. If it is indeed fully explored,
+            // it means it has potentially found an SCC. Thus, check if this is the case
+            // for the current GraphNode.
+            // A node is fully explored if the nested loop over its
+            // successors down below in the else branch has not revealed any
+            // unexplored successors.
+            if curLoc == LiveWorker.SCC_MARKER {
+                // Check if the current node's link is lowLink which
+                // indicates that the nodes on comStack up to <<curState,
+                // curTidx>> form an SCC.
+                // If curLink # lowLink, continue by pop'ing the next node
+                // from dfsStack. It can either be:
+                // - unexplored in which case the else branch is taken and
+                //   DFS continues.
+                // - be an intermediate node of the SCC and thus curLink #
+                //   lowLink for it too.
+                // - can be the start of the SCC (curLink = lowLink).
+                let curLink: i64 = AbstractDiskGraph.getLink_v(this.dg_(vm).keep(sf + 5, vm), curState, curTidx, vm, mut th)?
+                if !vm.noAssert && !(curLink < AbstractDiskGraph.MAX_LINK) && vm.asserts(C_LiveWorker) {
+                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+                }
+                if curLink == lowLink {
+                    // The states on the comStack from "top" to <<curState,
+                    // curTidx>> form an SCC, thus check for "bad" cycle.
+                    //
+                    // The cycle does not necessarily include all states in
+                    // comStack. "top" might very well be curState in which
+                    // case only a single state is checked by
+                    // checkComponent.
+                    //
+                    // The aforementioned case happens regularly when the
+                    // behaviors to check don't have cycles at all (leaving
+                    // single node cycles aside for the moment). The DFS
+                    // followed each behavior from its initial state (see
+                    // nodeQueue) all the way to the behavior's end state at
+                    // which point DFS halts. Since DFS cannot continue
+                    // (there are no successors) it calls checkComponent now
+                    // with the current comStack and the end state as
+                    // <<curState, curTidx>> effectively checking the
+                    // topmost element of comStack. Unless this single state
+                    // violates any liveness properties, it gets removed
+                    // from comStack and DFS continues. Iff DFS still cannot
+                    // continue because the predecessor to endstate
+                    // (endstate - 1) has no more successors to explore
+                    // either, it again calls checkComponent for the single
+                    // element (endstate - 1). This goes on until either the
+                    // initial state is reached or an intermediate state has
+                    // unexplored successors with DFS.
+                    let isOK: bool = LiveWorker.checkComponent(this, tool, curState, curTidx, comStack, vm, mut th)?
+                    if !isOK {
+                        // Found a "bad" cycle of one to comStack.size()
+                        // nodes, no point in searching for more SCCs as we
+                        // are only interested in one counter-example at a
+                        // time.
+                        // checkComponent will have printed the
+                        // counter-example by now.
+                        th.sp = sf; return ()
+                    }
+                }
+                // Replace previous lowLink (plowLink) with the minimum of
+                // the current lowLink and plowLink on the stack.
+                let plowLink: i64 = IntStack.popLong_v(dfsStack, vm, mut th)?
+                IntStack.pushLong_v(dfsStack, Math.min_long_long(plowLink, lowLink), vm, mut th)?
+                // No SCC found yet
+            } else {
+                // Assign newLink to curState:
+                let link: i64 = AbstractDiskGraph.putLink_v(this.dg_(vm).keep(sf + 5, vm), curState, curTidx, newLink, vm, mut th)?
+                // link is -1 if newLink has been assigned to pair
+                // <<curState, curTidx>>. If the pair had been assigned a
+                // link before, the previous link in range [MAX_PTR,
+                // MAX_LINK] is returned. If the link is not -1, it means
+                // the node has been explored by this DFS search before.
+                if link == (-1i64) {
+                    // Push curState back onto dfsStack, but make curState
+                    // explored:
+                    IntStack.pushLong_v(dfsStack, lowLink, vm, mut th)?
+                    IntStack.pushLong_v(dfsStack, curState, vm, mut th)?
+                    IntStack.pushInt_v(dfsStack, curTidx, vm, mut th)?
+                    // Push a marker onto the stack that, if pop'ed as
+                    // curLoc above causes branching to enter the true case
+                    // of the if block.
+                    IntStack.pushLong_v(dfsStack, LiveWorker.SCC_MARKER, vm, mut th)?
+                    // Add the tuple <<curState, curTidx, curLoc>> to comStack:
+                    IntStack.pushLong_v(comStack, curLoc, vm, mut th)?
+                    IntStack.pushInt_v(comStack, curTidx, vm, mut th)?
+                    IntStack.pushLong_v(comStack, curState, vm, mut th)?
+                    // Look at all the successors of curState:
+                    let gnode: GraphNode = AbstractDiskGraph.getNode_long_int_long(this.dg_(vm).keep(sf + 5, vm).nn()?, curState, curTidx, curLoc, vm, mut th)?.keep(sf + 5, vm)
+                    let succCnt: i32 = GraphNode.succSize(gnode.nn()?, vm)?
+                    let nextLowLink: i64 = newLink
+                    // DFS moved on to a new node, thus increment the newLink
+                    // number by 1 for subsequent exploration.
+                    newLink = newLink + 1i64
+                    {
+                        let i: i32 = 0
+                        while i < succCnt {
+                            let nextState: i64 = GraphNode.getStateFP(gnode.nn()?, i, vm)?
+                            let nextTidx: i32 = GraphNode.getTidx(gnode.nn()?, i, vm)?
+                            let nextLink: i64 = AbstractDiskGraph.getLink_v(this.dg_(vm).keep(sf + 6, vm), nextState, nextTidx, vm, mut th)?
+                            // If <<nextState, nextTidx>> node's link is < 0 it
+                            // means the node isn't "done" yet (see
+                            // tlc2.tool.liveness.TableauNodePtrTable.UNDONE).
+                            // A successor node t of gnode is undone if it is:
+                            // - An initial state which hasn't been explored yet
+                            // - t has not been added to the liveness disk graph
+                            //   itself (only as the successor (transition) of
+                            //   gnode).
+                            //
+                            // If it is >= 0, it either is a:
+                            // - file pointer location
+                            // - a previously assigned link (>= MAX_PTR)
+                            //
+                            // Iff nextLink == MAX_PTR, it means that the
+                            // <<nextState, nextTidx>> successor node has been
+                            // processed by checkComponent. The checks below
+                            // will result in the successor node being skipped.
+                            //
+                            // It is possible that <<nextState, nextTidx>> =
+                            // <<curState, curTid>> due to self loops. This is
+                            // intended, as checkAction has to be evaluated for
+                            // self loops too.
+                            if nextLink >= 0i64 {
+                                // Check if the arc/transition from <<curState,
+                                // curTidx>> to <<nextState, nextTidx>>
+                                // satisfies ("P-satisfiable" MP page 422ff)
+                                // its PEM's EAAction. If it does, 1/3 of the
+                                // conditions for P-satisfiability are
+                                // satisfied. Thus it makes sense to check the
+                                // other 2/3 in checkComponent (AEAction &
+                                // Fulfilling promises). If the EAAction does
+                                // not hold, there is no point in checking the
+                                // other 2/3. All must hold for
+                                // P-satisfiability.
+                                //
+                                // This check is related to the fairness spec.
+                                // Skip to check the other conjuncts of the PossibleErrorModel (PEM) if the
+                                // action check is false (thus does not satisfy the PEM).
+                                if (AbstractGraphNode.getCheckAction_int_int_int_ints(AbstractGraphNode { r: gnode.r }.nn()?, slen, alen, i, eaaction, vm)?) {
+                                    // If the node's nextLink still points to
+                                    // disk, it means it has no link assigned
+                                    // yet which is the case if this node gets
+                                    // explored during DFS search the first
+                                    // time. Since it is new, add it to dfsStack
+                                    // to have it explored subsequently by DFS.
+                                    if AbstractDiskGraph.isFilePointer(nextLink) {
+                                        IntStack.pushLong_v(dfsStack, nextState, vm, mut th)?
+                                        IntStack.pushInt_v(dfsStack, nextTidx, vm, mut th)?
+                                        IntStack.pushLong_v(dfsStack, nextLink, vm, mut th)?
+                                        // nextLink is logically a ptr/loc here
+                                        // One would expect a (logical) lowLink
+                                        // being pushed (additionally to the
+                                        // ptr/loc in previous line) onto the
+                                        // stack here. However, it is pushed
+                                        // down below after all successors are
+                                        // on the stack and valid for the
+                                        // topmost successor. For the other
+                                        // successors below the topmost, a link
+                                        // number will be assigned subsequently.
+                                    } else {
+                                        // The node has been processed
+                                        // already, thus use the minimum of its link
+                                        // (nextLink) and nextLowLink.
+                                        nextLowLink = Math.min_long_long(nextLowLink, nextLink)
+                                    }
+                                } else {
+                                    // The transition from <<curState, curTidx>>
+                                    // to <<nextState, nextTidx>> is not
+                                    // P-satisfiable and thus does not need to
+                                    // be checkComponent'ed. However, since we
+                                    // only added initial but no intermediate
+                                    // states to nodeQueue above, we have to add
+                                    // <<nextState, nextTidx>> to nodeQueue if
+                                    // it's still unprocessed (indicated by its
+                                    // on disk state). The current path
+                                    // potentially might be the only one by
+                                    // which DFS can reach it.
+                                    if AbstractDiskGraph.isFilePointer(nextLink) {
+                                        MemIntQueue.enqueueLong(nodeQueue.nn()?, nextState, vm, mut th)?
+                                        MemIntQueue.enqueueInt(nodeQueue.nn()?, nextTidx, vm, mut th)?
+                                        MemIntQueue.enqueueLong(nodeQueue.nn()?, nextLink, vm, mut th)?
+                                        // nextLink is logically a ptr/loc here
+                                    }
+                                }
+                            } else {
+                                // If this is the final check on the complete
+                                // graph, no node is allowed to be undone. If
+                                // it's not the final check, nextLink has to be
+                                // UNDONE (a non-UNDONE negative nextLink is
+                                // probably a bug).
+                                // isFinalCheck => nextLink # UNDONE
+                                // This assertion will be violated if TLC terminates prematurely triggered by TLCSet("exit", TRUE).
+                                if !vm.noAssert && !(!this.isFinalCheck_(vm) || (nextLink != TableauNodePtrTable.UNDONE)) && vm.asserts(C_LiveWorker) {
+                                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+                                }
+                            }
+                            i = i + 1
+                        }
+                    }
+                    // Push the next lowLink onto stack on top of all
+                    // successors. It is assigned to the topmost
+                    // successor only though.
+                    IntStack.pushLong_v(dfsStack, nextLowLink, vm, mut th)?
+                } else {
+                    // link above wasn't "-1", thus it has to be a valid
+                    // link in the known interval.
+                    if !vm.noAssert && !((AbstractDiskGraph.MAX_PTR <= link) && (link <= AbstractDiskGraph.MAX_LINK)) && vm.asserts(C_LiveWorker) {
+                        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+                    }
+                    // Push the minimum of the two links onto the stack. If
+                    // link == DiskGraph.MAX_PTR lowLink will always be the
+                    // minimum (unless this graph has a gigantic amount of
+                    // SCCs exceeding (MAX_LINK - MAX_PTR).
+                    IntStack.pushLong_v(dfsStack, Math.min_long_long(lowLink, link), vm, mut th)?
+                }
+            }
+        }
+    }
+    // Make sure all nodes on comStack have been checkComponent()'ed
+    if !vm.noAssert && !(IntStack.size_v(comStack, vm)? == 0i64) && vm.asserts(C_LiveWorker) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn LiveWorker.getStack(this: LiveWorker, metaDir: Str, name: Str, vm: VM, mut th: Th) -> IntStack needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    // It is unlikely that the stacks will fit into memory if the
+    // size of the behavior graph is larger relative to the available
+    // memory. Also take the total number of simultaneously running
+    // workers into account that have to share the available memory
+    // among each other.
+    try {
+        let freeMemoryInBytes: f64 = Runtime.freeMemory(Runtime.getRuntime(Runtime.on(vm, mut th)?).nn()?, vm).to_f64() / (this.numWorkers_(vm).to_f64() * 1.0f64)
+        let graphSizeInBytes: i64 = AbstractDiskGraph.getSizeOnDisk(this.dg_(vm).keep(sf, vm).nn()?, vm, mut th)?
+        let ratio: f64 = graphSizeInBytes.to_f64() / freeMemoryInBytes
+        if ratio > TLCGlobals.livenessGraphSizeThreshold_(TLCGlobals.on(vm, mut th)?) {
+            // Double SDIS's bufSize/pageSize by how much the graph size
+            // overshoots the free memory size, but limit page size to 1gb.
+            // Also, don't allocate more than what is available.
+            let capacityInBytes: i32 = SynchronousDiskIntStack.BufSize << Math.min_int_int(ratio.to_i32(), 5)
+            if capacityInBytes.to_f64() < freeMemoryInBytes {
+                return leave(IntStack { r: SynchronousDiskIntStack.new_Str_Str_int(metaDir, name, capacityInBytes, vm, mut th)?.r }, sf, mut th)
+            } else {
+                // Use default SDIS which is 32mb of in-memory size
+                return leave(IntStack { r: SynchronousDiskIntStack.new_Str_Str(metaDir, name, vm, mut th)?.r }, sf, mut th)
+            }
+        }
+        // If the disk graph as a whole fits into memory, do not use a
+        // disk-backed SynchronousDiskIntStack.
+        return leave(IntStack { r: MemIntStack.new(metaDir, name, vm, mut th)?.r }, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 2
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if OutOfMemoryError.is(xx2.r, vm) {
+            let oom: OutOfMemoryError = OutOfMemoryError { r: xx2.r }
+            System.gc(System.on(vm, mut th)?, mut th)?
+            // If the allocation above failed, be more conservative. If it fails to
+            // allocate even 16mb, TLC will subsequently terminate with a message about insufficient
+            // memory.
+            let sdis: SynchronousDiskIntStack = SynchronousDiskIntStack.new_Str_Str_int(metaDir, name, 4194304, vm, mut th)?.keep(sf + 1, vm)
+            MP.printWarning_int_Str(EC.GENERAL, S_Liveness_checking_will_be_extremely_sl, MP.on(vm, mut th)?, mut th)?
+            return leave(IntStack { r: sdis.r }, sf, mut th)
+        } else { fail ee1 }
+    } }
+    return IntStack.null
+}
+
+/// For currentPEM, this method checks if the current SCC satisfies its AEs
+/// and is fulfilling (we know the current SCC satisfies the PEM's EA by the
+/// nested EAaction in checkSccs() above.) If satisfiable, this PEM
+/// contains a counterexample, and this method then calls printErrorTrace to
+/// print an error trace and returns false.
+/// <p>
+/// Speaking in words of Manna & Pnueli (Page 422ff), it checks if ~&#966;
+/// (which is PEM) is "P-satisfiable" (i.e. is there a computation that
+/// satisfies &#968;). ~&#966; (called &#968; by MP) is the negation of the
+/// liveness formula &#966; which has to be "P-valid" for the liveness
+/// properties to be valid.
+/// @throws ExecutionException
+/// @throws InterruptedException
+@overflow(wrap)
+pub fn LiveWorker.checkComponent(this: LiveWorker, tool: ITool, state: i64, tidx: i32, comStack: IntStack, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(9, vm)?
+    let comStackSize: i64 = IntStack.size_v(comStack, vm)?
+    // There is something to pop and each is a well formed tuple <<fp, tidx, loc>>
+    if !vm.noAssert && !((comStackSize >= 5i64) && ((comStackSize % 5i64) == 0i64)) && vm.asserts(C_LiveWorker) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    // long + int + long
+    let state1: i64 = IntStack.popLong_v(comStack, vm, mut th)?
+    let tidx1: i32 = IntStack.popInt_v(comStack, vm, mut th)?
+    let loc1: i64 = IntStack.popLong_v(comStack, vm, mut th)?
+    // Simply return if the component is trivial: It is trivial iff the component
+    // has a single node AND this node is *no* stuttering node.
+    if ((state1 == state) && (tidx1 == tidx)) && !LiveWorker.isStuttering(this, state1, tidx1, loc1, vm, mut th)? {
+        AbstractDiskGraph.setMaxLink_v(this.dg_(vm).keep(sf, vm), state, tidx, vm, mut th)?
+        return leave(true, sf, mut th)
+    }
+    // Now, we know we are working on a non-trivial component
+    // We first put all the nodes in this component in a hashtable.
+    // The nodes in this component do not correspond to
+    // all elements on the comStack though. Only the nodes up to
+    // the given one are copied to NodePtrTable.
+    //
+    // The NodePtrTable would ideally be initialized with the number of
+    // nodes in the comStack. This is the upper limit of elements going
+    // to be kept in com. However, it would destroy NodePtrTable's
+    // collision handling. NodePtrTable uses open addressing (see
+    // http://en.wikipedia.org/wiki/Open_addressing).
+    //
+    // Initializing the TNPT with 128 buckets/slots is a significant memory
+    // overhead (especially when comStack contains < 10 elements) which
+    // regularly results in OutOfMemoryErrors being thrown. To alleviate the
+    // problem the key-space of the comStack elements could be checked and
+    // the minimum possible collision-free TNPT size be calculated.
+    // (Btw. the implementation uses a TNPT in the first place because it is
+    // passed on to printTrace iff an error is found. The implementation
+    // here could use a simple java.util.Map or HashTable technically.)
+    let com: TableauNodePtrTable = TableauNodePtrTable.new(128, vm, mut th)?.keep(sf, vm)
+    loop {
+        // Add <state1, tidx1> into com:
+        TableauNodePtrTable.put_long_int_long(com.nn()?, state1, tidx1, loc1, vm, mut th)?
+        if !vm.noAssert && !AbstractDiskGraph.isFilePointer(loc1) && vm.asserts(C_LiveWorker) {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        }
+        AbstractDiskGraph.setMaxLink_v(this.dg_(vm).keep(sf + 1, vm), state1, tidx1, vm, mut th)?
+        // Get the next node of the component:
+        if (state == state1) && (tidx == tidx1) {
+            break
+        }
+        state1 = IntStack.popLong_v(comStack, vm, mut th)?
+        tidx1 = IntStack.popInt_v(comStack, vm, mut th)?
+        loc1 = IntStack.popLong_v(comStack, vm, mut th)?
+    }
+    // Just parameter node in com OR com subset of comStack
+    if !vm.noAssert && !(TableauNodePtrTable.size(com.nn()?, vm).to_i64() <= (comStackSize / 5i64)) && vm.asserts(C_LiveWorker) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    IBucketStatistics.addSample_v(LiveWorker.STATS_(vm), TableauNodePtrTable.size(com.nn()?, vm), vm, mut th)?
+    // Check this component:
+    let slen: i32 = OrderOfSolution.getCheckState(this.oos_(vm).nn()?, vm).len(vm)?
+    let alen: i32 = OrderOfSolution.getCheckAction(this.oos_(vm).nn()?, vm).len(vm)?
+    let aeslen: i32 = this.pem_(vm).nn()?.AEState_(vm).len(vm)?
+    let aealen: i32 = this.pem_(vm).nn()?.AEAction_(vm).len(vm)?
+    let plen: i32 = OrderOfSolution.getPromises(this.oos_(vm).nn()?, vm).len(vm)?
+    let v_AEStateRes: BoolArr = BoolArr.new(aeslen, vm, mut th)?.keep(sf + 1, vm)
+    let v_AEActionRes: BoolArr = BoolArr.new(aealen, vm, mut th)?.keep(sf + 2, vm)
+    let promiseRes: BoolArr = BoolArr.new(plen, vm, mut th)?.keep(sf + 3, vm)
+    let eaaction: IntArr = this.pem_(vm).nn()?.EAAction_(vm).keep(sf + 4, vm)
+    // Extract a node from the nodePtrTable "com".
+    // Note the upper limit is NodePtrTable#getSize() instead of
+    // the more obvious NodePtrTable#size().
+    // NodePtrTable internally hashes the elements to buckets
+    // and isn't filled start to end. Thus, the code
+    // below iterates NodePtrTable front to end skipping null buckets.
+    //
+    // Note that the nodes are processed in random order (depending on a
+    // node's hash in TableauNodePtrTbl) and not in the order given by
+    // comStack. This is fine because the all checks have been evaluated
+    // eagerly during insertion into the liveness graph long before the
+    // SCC search started. Thus, the code here only has to check the
+    // check results which can happen in any order.
+    let tsz: i32 = TableauNodePtrTable.getSize(com.nn()?, vm)
+    {
+        let ci: i32 = 0
+        while ci < tsz {
+            let nodes: IntArr = TableauNodePtrTable.getNodesByLoc(com.nn()?, ci, vm)?.keep(sf + 5, vm)
+            if nodes.r == 0 {
+                // miss in NotePtrTable (null bucket)
+                ci = ci + 1
+                continue
+            }
+            state1 = TableauNodePtrTable.getKey(nodes, vm)?
+            {
+                let nidx: i32 = 2
+                while nidx < nodes.len(vm)? {
+                    // nidx starts with 2 because [0][1] are the long fingerprint state1.
+                    tidx1 = TableauNodePtrTable.getTidx(nodes, nidx, vm)?
+                    loc1 = TableauNodePtrTable.getElem(nodes, nidx, vm)?
+                    let curNode: GraphNode = AbstractDiskGraph.getNode_long_int_long(this.dg_(vm).keep(sf + 6, vm).nn()?, state1, tidx1, loc1, vm, mut th)?.keep(sf + 6, vm)
+                    // Check AEState:
+                    {
+                        let i: i32 = 0
+                        while i < aeslen {
+                            // Only ever set AEStateRes[i] to true, but never to false
+                            // once it was true. It only matters if one state in com
+                            // satisfies PEM's liveness property due to []<>~p (which is
+                            // the inversion of <>[]p).
+                            //
+                            // It obviously has to check all nodes in the component
+                            // (com) if either of them violates AEState unless all
+                            // elements of AEStateRes are true. From that point onwards,
+                            // checking further states wouldn't make a difference.
+                            if !v_AEStateRes.at(i, vm)? {
+                                let idx: i32 = this.pem_(vm).nn()?.AEState_(vm).at(i, vm)?
+                                v_AEStateRes.set(i, AbstractGraphNode.getCheckState(AbstractGraphNode { r: curNode.r }.nn()?, idx, vm)?, vm)?
+                                // Can stop checking AEStates the moment AEStateRes
+                                // is completely set to true. However, most of the time
+                                // aeslen is small and the compiler will probably optimize
+                                // out.
+                            }
+                            i = i + 1
+                        }
+                    }
+                    // Check AEAction: A TLA+ action represents the relationship
+                    // between the current node and a successor state. The current
+                    // node has n successor states. For each pair, see iff the
+                    // successor is in the "com" NodePtrTablecheck, check actions
+                    // and store the results in AEActionRes(ult). Note that the
+                    // actions have long been checked in advance when the node was
+                    // added to the graph and the actual state and not just its
+                    // fingerprint was available. Here, the result is just being
+                    // looked up.
+                    let succCnt: i32 = if aealen > 0 { GraphNode.succSize(curNode.nn()?, vm)? } else { 0 }
+                    // No point in looping successors if there are no AEActions to check on them.
+                    {
+                        let i: i32 = 0
+                        while i < succCnt {
+                            let nextState: i64 = GraphNode.getStateFP(curNode.nn()?, i, vm)?
+                            let nextTidx: i32 = GraphNode.getTidx(curNode.nn()?, i, vm)?
+                            // For each successor <<nextState, nextTdix>> of curNode's
+                            // successors check, if it is part of the currently
+                            // processed SCC (com). Successors, which are not part of
+                            // the current SCC have obviously no relevance here. After
+                            // all, we check the SCC.
+                            if TableauNodePtrTable.getLoc(com.nn()?, nextState, nextTidx, vm, mut th)? == (-1) {
+                                i = i + 1
+                                continue
+                            }
+                            // MAK 10/23/2018:
+                            // Line 380 above "if(gnode.getCheckAction)" causes a transition A from state s
+                            // -> t to be skipped even if a belongs to an SCC iff the transition A does not
+                            // satisfy the EA action of the PossibleErrorModel (if the EA action(s) is not
+                            // satisfied, the PEM cannot hold at all).
+                            // However, some state graphs are such that there exists not just the transition
+                            // A from s -> t but a second transition A' from t -> s - which satisfies the EA
+                            // action(s) of the PEM. In the case of a "bidirectional" transition, the states
+                            // s and t will be in the set of states 'com' (which make up the SCC). Thus, the
+                            // transition A from s -> t will be incorrectly traversed here unless it is
+                            // skipped (again). Not skipping the transition A will result in TLC reporting a
+                            // (bogus) counterexample even if the liveness is not violated.
+                            //
+                            // Consider the spec BT for which TLC incorrectly reports a liveness property
+                            // violation and prints a bogus counterexample:
+                            //
+                            // ---- BT -----
+                            // EXTENDS Naturals
+                            // VARIABLE x
+                            // A == \/ x' = (x + 1) % 3
+                            // B == x' \in 0..2
+                            // Spec == (x=0) /\ [][A \/ B]_x/\ WF_x(A)
+                            // Prop == Spec /\ WF_x(A) /\ []<><<A>>_x
+                            // =============
+                            //
+                            // > Temporal properties were violated.
+                            // > The following behavior constitutes a counter-example:
+                            // > 1: <Initial predicate>
+                            // > x = 0
+                            // > 2: <A line xx...BT>
+                            // > x = 1
+                            // > 1: Back to state: <B line xx... BT>
+                            //
+                            // (see tlc2.tool.BidirectionalTransitions1Test and BidirectionalTransitions2Test)
+                            if (!AbstractGraphNode.getCheckAction_int_int_int_ints(AbstractGraphNode { r: curNode.r }.nn()?, slen, alen, i, eaaction, vm)?) {
+                                i = i + 1
+                                continue
+                            }
+                            {
+                                let j: i32 = 0
+                                while j < aealen {
+                                    // Only set false to true, but never true to false.
+                                    if !v_AEActionRes.at(j, vm)? {
+                                        let idx: i32 = this.pem_(vm).nn()?.AEAction_(vm).at(j, vm)?
+                                        v_AEActionRes.set(j, AbstractGraphNode.getCheckAction_int_int_int_int(AbstractGraphNode { r: curNode.r }.nn()?, slen, alen, i, idx, vm)?, vm)?
+                                    }
+                                    j = j + 1
+                                }
+                            }
+                            i = i + 1
+                        }
+                    }
+                    // Check that the component is fulfilling. (See MP page 453.)
+                    // Note that the promises are precomputed and stored in oos.
+                    {
+                        let i: i32 = 0
+                        while i < plen {
+                            let promise: LNEven = LNEven { r: OrderOfSolution.getPromises(this.oos_(vm).nn()?, vm).at(i, vm)? }
+                            let par: TBPar = TBGraphNode.getPar(({ let t1: GraphNode = curNode; let t2: TBGraph = OrderOfSolution.getTableau(this.oos_(vm).nn()?, vm); GraphNode.getTNode(t1.nn()?, t2, vm)? }).nn()?, vm)
+                            if TBPar.isFulfilling(par.keep(sf + 8, vm).nn()?, promise.keep(sf + 7, vm), vm, mut th)? {
+                                promiseRes.set(i, true, vm)?
+                            }
+                            i = i + 1
+                        }
+                    }
+                    nidx = nidx + TableauNodePtrTable.getElemLength_v(com, vm)?
+                }
+            }
+            ci = ci + 1
+        }
+    }
+    // We find a counterexample if all three conditions are satisfied. If
+    // either of the conditions is false, it means the PEM does not hold and
+    // thus the liveness properties are not violated by the SCC.
+    //
+    // All AEState properties, AEActions and promises of PEM must be
+    // satisfied. If a single one isn't satisfied, the PEM as a whole isn't
+    // P-satisfiable. That's why it returns on the first false. As stated
+    // before, EAAction have already been checked if satisfiable.
+    // checkComponent is only called if the EA actions are satisfiable.
+    //
+    // Technically: No error is found if any of the AEStateRes, AEActionRes
+    // or promiseRes booleans is false.
+    {
+        let i: i32 = 0
+        while i < aeslen {
+            if !v_AEStateRes.at(i, vm)? {
+                //                writeDotViz(state, tidx, com, new java.io.File(liveCheck.getMetaDir() + java.io.File.separator
+                //                        + "pValidSCC" + System.currentTimeMillis() + ".dot"));
+                return leave(true, sf, mut th)
+            }
+            i = i + 1
+        }
+    }
+    {
+        let i: i32 = 0
+        while i < aealen {
+            if !v_AEActionRes.at(i, vm)? {
+                //                writeDotViz(state, tidx, com, new java.io.File(liveCheck.getMetaDir() + java.io.File.separator
+                //                        + "pValidSCC" + System.currentTimeMillis() + ".dot"));
+                return leave(true, sf, mut th)
+            }
+            i = i + 1
+        }
+    }
+    {
+        let i: i32 = 0
+        while i < plen {
+            if !promiseRes.at(i, vm)? {
+                //                writeDotViz(state, tidx, com, new java.io.File(liveCheck.getMetaDir() + java.io.File.separator
+                //                        + "pValidSCC" + System.currentTimeMillis() + ".dot"));
+                return leave(true, sf, mut th)
+            }
+            i = i + 1
+        }
+    }
+    // This component must contain a counter-example because all three
+    // conditions are satisfied. So, print a counter-example (if this thread
+    // is the first one to find a counter-example)!
+    if LiveWorker.setErrFound(this, vm, mut th)? {
+        LiveWorker.printTrace(this, tool, state, tidx, com, vm, mut th)?
+    }
+    return leave(false, sf, mut th)
+}
+
+// Check if the node <state, tidx> stutters.
+@overflow(wrap)
+pub fn LiveWorker.isStuttering(this: LiveWorker, state: i64, tidx: i32, loc: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let slen: i32 = OrderOfSolution.getCheckState(this.oos_(vm).nn()?, vm).len(vm)?
+    let alen: i32 = OrderOfSolution.getCheckAction(this.oos_(vm).nn()?, vm).len(vm)?
+    // Find the self loop and check its <>[]action
+    let gnode: GraphNode = AbstractDiskGraph.getNode_long_int_long(this.dg_(vm).keep(sf, vm).nn()?, state, tidx, loc, vm, mut th)?
+    let succCnt: i32 = GraphNode.succSize(gnode.nn()?, vm)?
+    {
+        let i: i32 = 0
+        while i < succCnt {
+            let nextState: i64 = GraphNode.getStateFP(gnode.nn()?, i, vm)?
+            let nextTidx: i32 = GraphNode.getTidx(gnode.nn()?, i, vm)?
+            if (state == nextState) && (tidx == nextTidx) {
+                return leave({ let t1: AbstractGraphNode = AbstractGraphNode { r: gnode.r }; let t2: i32 = slen; let t3: i32 = alen; let t4: i32 = i; let t5: IntArr = this.pem_(vm).nn()?.EAAction_(vm); AbstractGraphNode.getCheckAction_int_int_int_ints(t1.nn()?, t2, t3, t4, t5, vm)? }, sf, mut th)
+            }
+            i = i + 1
+        }
+    }
+    // <state, tidx> has no self loop, thus cannot stutter
+    return leave(false, sf, mut th)
+}
+
+/// Print out the error state trace by finding a cycle in the given SCC. The
+/// method first generates a "bad" cycle from the current scc, and then
+/// generates a prefix path from some initial state to the "bad" cycle in the
+/// state graph. The prefix path and the "bad" cycle together forms a
+/// counter-example.
+/// <p>
+/// Additionally, the first part can be divided into the two while loops A)
+/// and B). A) re-creates the sub-path of the error trace starting at the
+/// start state of the SCC as given by the parameters and ends when all
+/// states have be accumulated that -combined- violate the liveness
+/// properties. Iff the last state after termination of A) is not equal to
+/// the start state, there is a gap in the cycle. Thus, B) task is to close
+/// the gap.
+/// <p>
+///
+/// @see tlatools/test-model/symmetry/ErrorTraceConstructionPhases.png for a
+///      sketch.
+/// @see tlc2.tool.liveness.ErrorTraceConstructionTest which runs a spec that
+///      exemplifies the three staged error trace composition
+///
+/// @param state
+///            fingerprint of the state which is the "starting" state of the
+///            SCC in nodeTbl.
+/// @param tidx
+///            tableau index pointing to the {@link TBGraph}. Corresponds to
+///            the state fingerprint. Combined <<state, tidx>> unique
+///            identify a node in the liveness/behavior graph.
+/// @param nodeTbl
+///            The current SCC which is known to satisfy the
+///            {@link PossibleErrorModel} and thus violates the liveness
+///            properties.
+/// @throws ExecutionException
+/// @throws InterruptedException
+@overflow(wrap)
+pub fn LiveWorker.printTrace(this: LiveWorker, tool: ITool, state: i64, tidx: i32, nodeTbl: TableauNodePtrTable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(13, vm)?
+    //        writeDotViz(state, tidx, nodeTbl, new java.io.File(liveCheck.getMetaDir() + java.io.File.separator
+    //                + "pSatisfiableSCC_" + System.currentTimeMillis() + ".dot"));
+    // Collect alias-processed states for deferred printing so that we can
+    // perform post-hoc property attribution before emitting any output.
+    let printableStates: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
+    // Use a dedicated thread to concurrently search a prefix-path from some
+    // initial node to the state identified by <<state, tidx>>.
+    let executor: ExecutorService = Executors.newFixedThreadPool_int(1, Executors.on(vm, mut th)?, mut th)?.keep(sf + 1, vm)
+    let future: Future = ({ let t1: ThreadPoolExecutor = ThreadPoolExecutor { r: executor.r }; let t2: Callable = Callable { r: LiveWorker_1.new(this, state, tidx, tool, printableStates, vm, mut th)?.r }.keep(sf + 2, vm); ThreadPoolExecutor.submit_Callable(t1.nn()?, t2, vm, mut th)? }).keep(sf + 2, vm)
+    // (non-Javadoc)
+    // @see java.util.concurrent.Callable#call()
+    // We first construct the prefix that led to the bad cycle. The
+    // nodes on prefix and cycleStack then form the complete counter
+    // example.
+    // Recover the initial state:
+    // TODO This throws an ArrayIndexOutOfBounds if getPath returned a
+    // LongVec with just a single element. This happens when the parameter
+    // state is one of the init states already.
+    // Recover the successor states:
+    // The prefix might contain duplicates if the path happens to walk
+    // along two (or more distinct states which differ in the tableau
+    // idx only (same fingerprint). From the counterexample perspective,
+    // this is irrelevant iff the identical fingerprints are contiguous.
+    // It won't be correct to shorten a path <<fp1,fp2,fp1>> to
+    // <<fp2,fp1>> though.
+    // Process prefix states through evalAlias for deferred printing:
+    // With the executor concurrently working on the prefix, let this thread
+    // work on the postfix (cycle).
+    let cycleStack: MemIntStack = MemIntStack.new(ILiveCheck.getMetaDir_v(this.liveCheck_(vm), vm)?.keep(sf + 3, vm), S_cycle, vm, mut th)?.keep(sf + 3, vm)
+    let curNode: GraphNode = LiveWorker.dfsPostFix(this, state, tidx, nodeTbl, cycleStack, vm, mut th)?
+    // If the cycle is not closed/completed (complete when startState ==
+    // state), continue from the curNode at which the previous while loop
+    // terminated and follow its successors until the start state shows up.
+    let postfix: LongVec = LiveWorker.bfsPostFix(this, state, tidx, nodeTbl, curNode.keep(sf + 4, vm), vm, mut th)?.keep(sf + 4, vm)
+    // At this point the cycle part of the error trace has been constructed.
+    // cycleStack contains the states from the start state of the SCC up to
+    // the state that violates all liveness properties. postfix contains the
+    // suffix from the violating state back to the start state of the SCC.
+    // Thus, append the reversed cycleStack onto postfix (cycleStack has the
+    // last state at the top). Postfix then contains the minimal path in the
+    // SCC that violates the liveness property.
+    while (MemBasedSet.size(MemBasedSet { r: cycleStack.r }.nn()?, vm) > 0i64) {
+        // Do not filter successive <<fp,tidx,permId>> here but do it below
+        // when the actual states get printed. See Test3.tla for reason why.
+        let fp: i64 = MemIntStack.popLong(cycleStack.nn()?, vm, mut th)?
+        if LongVec.isEmpty(postfix.nn()?, vm) || (LongVec.lastElement(postfix.nn()?, vm)? != fp) {
+            // See comment 4723xdf below.  This here just a minor optimization.
+            LongVec.addElement(postfix.nn()?, fp, vm, mut th)?
+        }
+        let _ = MemIntStack.popInt(cycleStack.nn()?, vm, mut th)?
+        // ignore tableau idx. The tableau idx is
+        // irrelevant as <<fpA, tidx1>> and <<fpA,
+        // tidx2>> both map to the same state in the
+        // error trace.
+    }
+    // Wait for the prefix-path to be searched/generated.
+    // get() is a blocking call that makes this thread wait for the executor
+    // to finish its job of searching the prefix-path.
+    let states: List_java = List_java.null
+    try {
+        try {
+            states = List_java.cast(Future.get_v(future, vm, mut th)?.r, vm)?.keep(sf + 5, vm)
+        } catch { ee2 => {
+            th.sp = sf + 13
+            let xx3: Throwable = caught(ee2, sf + 6, vm, mut th)
+            if ExecutionException.is(xx3.r, vm) {
+                let ee_: ExecutionException = ExecutionException { r: xx3.r }.keep(sf + 7, vm)
+                // Do not "leak" ExecutionException to user if root cause is actually an
+                // EvalException.
+                if (EvalException.is(Throwable.getCause_v(Throwable { r: ee_.r }, vm, mut th)?.r, vm)) {
+                    fail thrown(EvalException.cast(Throwable.getCause_v(Throwable { r: ee_.r }, vm, mut th)?.r, vm)?.nn()?.r)
+                }
+                fail thrown(ee_.nn()?.r)
+            } else { fail ee2 }
+        } }
+    } catch { ee4 => {
+        th.sp = sf + 13
+        vm.st(sf + 6, ee4.ref())
+        {
+            ThreadPoolExecutor.shutdown(ThreadPoolExecutor { r: executor.r }.nn()?, vm, mut th)?
+        }
+        fail ee4
+    } }
+    {
+        ThreadPoolExecutor.shutdown(ThreadPoolExecutor { r: executor.r }.nn()?, vm, mut th)?
+    }
+    // Obtain the last state from the prefix (which corresponds to
+    // <<state, tidx>>) to use it to generate the next state.
+    let cycleState: TLCStateInfo = TLCStateInfo.cast(List_java.get_v(states, Collection.size_v(Collection { r: states.r }, vm, mut th)? - 1, vm, mut th)?.r, vm)?.keep(sf + 6, vm)
+    let sinfo: TLCStateInfo = cycleState.keep(sf + 7, vm)
+    // Remember where the cycle begins before appending cycle states.
+    let cyclePos: i32 = Collection.size_v(Collection { r: states.r }, vm, mut th)? - 1
+    // 4723xdf:
+    // Only print the state if it differs from its predecessor. We don't
+    // want to print an identical state twice. This can happen if the
+    // loops A) and B) above added an identical state multiple times
+    // into cycleStack/postfix.
+    // The reason we don't simply compare the actual states is for
+    // efficiency reason. Regenerating the next state might be
+    // expensive.
+    if LongVec.isEmpty(postfix.nn()?, vm) {
+        let _ = List_java.add_Object_v(printableStates, Object { r: ({ let t3: Tool = Tool { r: ITool.getDebugger(tool.nn()?, vm, mut th)?.r }.keep(sf + 9, vm); let t4: TLCStateInfo = cycleState; let t5: TLCState = cycleState.nn()?.state_(vm); let t6: Supplier = Supplier { r: LiveWorker_L1.new(states, vm, mut th)?.r }.keep(sf + 8, vm); Tool.evalAlias_TLCStateInfo_TLCState_Supplier(t3.nn()?, t4, t5, t6, vm, mut th)? }).r }.keep(sf + 10, vm), vm, mut th)?
+    } else {
+        let _ = { let t7: LongVec = LongVec.pack(postfix.nn()?, vm, mut th)?.keep(sf + 8, vm); let t8: i64 = TLCStateInfo.fingerPrint(cycleState.nn()?, vm, mut th)?; LongVec.removeLastIf(t7.nn()?, t8, vm)? }
+        {
+            let i: i32 = LongVec.size(postfix.nn()?, vm) - 1
+            while i >= 0 {
+                let curFP: i64 = LongVec.elementAt(postfix.nn()?, i, vm, mut th)?
+                let sucinfo: TLCStateInfo = Tool.getState_long_TLCStateInfo(Tool { r: tool.r }.nn()?, curFP, sinfo, vm, mut th)?.keep(sf + 8, vm)
+                let _ = List_java.add_Object_v(printableStates, Object { r: ({ let t9: Tool = Tool { r: ITool.getDebugger(tool.nn()?, vm, mut th)?.r }.keep(sf + 10, vm); let t10: TLCStateInfo = sinfo; let t11: TLCState = sucinfo.nn()?.state_(vm); let t12: Supplier = Supplier { r: LiveWorker_L2.new(states, vm, mut th)?.r }.keep(sf + 9, vm); Tool.evalAlias_TLCStateInfo_TLCState_Supplier(t9.nn()?, t10, t11, t12, vm, mut th)? }).r }.keep(sf + 11, vm), vm, mut th)?
+                let _ = List_java.add_Object_v(states, Object { r: sucinfo.r }, vm, mut th)?
+                sinfo = sucinfo.keep(sf + 7, vm)
+                i = i - 1
+            }
+        }
+        let _ = List_java.add_Object_v(printableStates, Object { r: ({ let t13: Tool = Tool { r: ITool.getDebugger(tool.nn()?, vm, mut th)?.r }.keep(sf + 9, vm); let t14: TLCStateInfo = sinfo; let t15: TLCState = cycleState.nn()?.state_(vm); let t16: Supplier = Supplier { r: LiveWorker_L3.new(states, vm, mut th)?.r }.keep(sf + 8, vm); Tool.evalAlias_TLCStateInfo_TLCState_Supplier(t13.nn()?, t14, t15, t16, vm, mut th)? }).r }.keep(sf + 10, vm), vm, mut th)?
+    }
+    // The full lasso is now available. Perform post-hoc property
+    // attribution to determine which property/properties are violated.
+    let stateNumber: i32 = cycleState.nn()?.stateNumber_(vm).to_i32()
+    // if the cast causes problems the trace won't be comprehensible anyway.
+    let violated: Set_java = Liveness.findViolatedProperties_ITool_List_java_int(tool, List_java.cast(({ let t19: Stream = ({ let t17: Stream = Collection.stream(Collection { r: states.r }.nn()?, vm, mut th)?.keep(sf + 9, vm); let t18: Function = Function { r: LiveWorker_L4.new(vm, mut th)?.r }.keep(sf + 8, vm); Stream.map(t17.nn()?, t18, vm, mut th)? }).keep(sf + 11, vm); let t20: Collector = Collectors.toList(vm, mut th)?.keep(sf + 10, vm); Stream.collect_Collector(t19.nn()?, t20, vm, mut th)? }).r, vm)?.keep(sf + 12, vm), cyclePos, vm, mut th)?
+    let _ = MP.printError_int_Strs(EC.TLC_TEMPORAL_PROPERTY_VIOLATED, Arr.cast(({ let t21: Collection = Collection { r: violated.r }.keep(sf + 9, vm); let t22: IntFunction = IntFunction { r: LiveWorker_L5.new(vm, mut th)?.r }.keep(sf + 8, vm); Collection.toArray_IntFunction(t21.nn()?, t22, vm, mut th)? }).r, C_Str, vm)?.keep(sf + 10, vm), MP.on(vm, mut th)?, mut th)?
+    let _ = MP.printError_int(EC.TLC_COUNTER_EXAMPLE, MP.on(vm, mut th)?, mut th)?
+    // Print all trace states (prefix + cycle).
+    {
+        let i: i32 = 0
+        while (i < Collection.size_v(Collection { r: printableStates.r }, vm, mut th)?) {
+            let printable: TLCStateInfo = TLCStateInfo.cast(List_java.get_v(printableStates, i, vm, mut th)?.r, vm)?.keep(sf + 8, vm)
+            StatePrinter.printInvariantViolationStateTraceState_TLCStateInfo_TLCState_int(printable, StatePrinter.getPreviousState(printable, (if i == 0 { TLCStateInfo.null } else { TLCStateInfo.cast(List_java.get_v(printableStates, i - 1, vm, mut th)?.r, vm)? }).keep(sf + 9, vm), StatePrinter.on(vm, mut th)?)?.keep(sf + 10, vm), printable.nn()?.stateNumber_(vm).to_i32(), StatePrinter.on(vm, mut th)?, mut th)?
+            i = i + 1
+        }
+    }
+    // What is left is to print either the stuttering or the
+    // back-to-cyclePos marker.
+    if TLCStateInfo.fingerPrint(sinfo.nn()?, vm, mut th)? == TLCStateInfo.fingerPrint(cycleState.nn()?, vm, mut th)? {
+        StatePrinter.printStutteringState(stateNumber, StatePrinter.on(vm, mut th)?, mut th)?
+        if !OrderOfSolution.hasEmptyPEMAndBoxFreePromises(this.oos_(vm).nn()?, vm)? {
+            Liveness.printStutteringCounterExampleWarning(tool, vm, mut th)?
+        }
+    } else {
+        // The new sinfo.state is equivalent to cycleState after getState(..). The
+        // sinfo.info has the name of the action that closes the loop of the lasso/takes
+        // us back to cycleState.
+        sinfo = ({ let t23: Tool = Tool { r: tool.r }; let t24: i64 = TLCStateInfo.fingerPrint(cycleState.nn()?, vm, mut th)?; let t25: TLCStateInfo = sinfo; Tool.getState_long_TLCStateInfo(t23.nn()?, t24, t25, vm, mut th)? }).keep(sf + 7, vm)
+        // The print stmts below claim there is a cycle, thus assert that
+        // there is indeed one. Index-based lookup into states array is
+        // reduced by one because cyclePos is human-readable.
+        // The assertions has been disabled if a VIEW is present because of Github issue
+        // #1045 (https://github.com/tlaplus/tlaplus/issues/1045): "Lasso-Shaped
+        // counterexample fails to reconstruct when VIEW present".
+        if (!vm.noAssert && !((Spec.getViewSpec(Spec { r: tool.r }.nn()?, vm, mut th)?.r != 0) || Object.equals_v(Object { r: cycleState.nn()?.state_(vm).r }, Object { r: sinfo.nn()?.state_(vm).r }, vm, mut th)?)) && vm.asserts(C_LiveWorker) {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        }
+        StatePrinter.printBackToState(sinfo, stateNumber, StatePrinter.on(vm, mut th)?, mut th)?
+    }
+    let _ = { let t26: Tool = Tool { r: ITool.getDebugger(tool.nn()?, vm, mut th)?.r }.keep(sf + 10, vm); let t27: IValue = IValue { r: ({ let _ = CounterExample.on(vm, mut th)?; CounterExample.new_List_java_Action_int(states, TLCStateInfo.getAction_v(sinfo, vm, mut th)?.keep(sf + 8, vm), stateNumber, vm, mut th)? }).r }.keep(sf + 9, vm); Tool.checkPostConditionWithCounterExample(t26.nn()?, t27, vm, mut th)? }
+    th.sp = sf; return ()
+}
+
+// BFS search
+@overflow(wrap)
+pub fn LiveWorker.bfsPostFix(this: LiveWorker, state: i64, tidx: i32, nodeTbl: TableauNodePtrTable, curNode: GraphNode, vm: VM, mut th: Th) -> LongVec needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    let jmp: i32 = 0
+    let curNode: GraphNode = curNode.keep(sf, vm)
+    let slen: i32 = OrderOfSolution.getCheckState(this.oos_(vm).nn()?, vm).len(vm)?
+    let alen: i32 = OrderOfSolution.getCheckAction(this.oos_(vm).nn()?, vm).len(vm)?
+    let eaaction: IntArr = this.pem_(vm).nn()?.EAAction_(vm).keep(sf + 1, vm)
+    let postfix: LongVec = LongVec.new_int(16, vm, mut th)?.keep(sf + 2, vm)
+    let startState: i64 = curNode.nn()?.stateFP_(vm)
+    let startTidx: i64 = curNode.nn()?.tindex_(vm).to_i64()
+    // B)
+    if (startState != state) || (startTidx != tidx.to_i64()) {
+        let queue: MemIntQueue = MemIntQueue.new_Str_Str(ILiveCheck.getMetaDir_v(this.liveCheck_(vm), vm)?.keep(sf + 3, vm), Str.null, vm, mut th)?.keep(sf + 3, vm)
+        let curState: i64 = startState
+        let ploc: i32 = TableauNodePtrTable.NO_PARENT
+        let curLoc: i32 = TableauNodePtrTable.getNodesLoc(nodeTbl.nn()?, curState, vm, mut th)?
+        let nodes: IntArr = TableauNodePtrTable.getNodesByLoc(nodeTbl.nn()?, curLoc, vm)?.keep(sf + 4, vm)
+        TableauNodePtrTable.setSeen_ints(nodes, vm)?
+        // B1)
+        loop {
+            // tloc, the index of the various tableau indices in nodes array
+            let tloc: i32 = TableauNodePtrTable.startLoc(nodes, vm)?
+            // Loop over all GraphNodes (differing by tableau indices only)
+            // in nodes until at end. When all GraphNodes are explored, the
+            // next GraphNode to explore is taken from the FIFO/queue and
+            // the search continues. If one GraphNode happens to match the
+            // searched for <<fp, tidx>>, the (forward) search stops and
+            // the reverse path is followed up to the start node (inner
+            // while loop).
+            while tloc != TableauNodePtrTable.END_MARKER {
+                let curTidx: i32 = TableauNodePtrTable.getTidx(nodes, tloc, vm)?
+                let curPtr: i64 = TableauNodePtrTable.getPtr(TableauNodePtrTable.getElem(nodes, tloc, vm)?)
+                curNode = AbstractDiskGraph.getNode_long_int_long(this.dg_(vm).keep(sf + 5, vm).nn()?, curState, curTidx, curPtr, vm, mut th)?.keep(sf, vm)
+                let succCnt: i32 = GraphNode.succSize(curNode.nn()?, vm)?
+                // for each successor of curNode s, check if s is the
+                // destination state.
+                {
+                    let j: i32 = 0
+                    while j < succCnt {
+                        let nextState: i64 = GraphNode.getStateFP(curNode.nn()?, j, vm)?
+                        let nextTidx: i32 = GraphNode.getTidx(curNode.nn()?, j, vm)?
+                        // Ignore self-loop because it cannot close the
+                        // cycle/lasso. The seen state flag partially
+                        // prevents exploring self-loops, but only if
+                        // the tableau idx is the base idx (the seen
+                        // flag ignores the tableau idx entirely).
+                        if (curState == nextState) && (curTidx == nextTidx) {
+                            if !vm.noAssert && !TableauNodePtrTable.isSeen_ints(nodes, vm)? && vm.asserts(C_LiveWorker) {
+                                fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+                            }
+                            j = j + 1
+                            continue
+                        }
+                        // Prevent bogus counterexample: Do not close the loop by taking an action which
+                        // does not satisfy the PossibleErrorModel (read more about it on line 640 in
+                        // checkComponent).
+                        if (!AbstractGraphNode.getCheckAction_int_int_int_ints(AbstractGraphNode { r: curNode.r }.nn()?, slen, alen, j, eaaction, vm)?) {
+                            j = j + 1
+                            continue
+                        }
+                        if (nextState == state) && (nextTidx == tidx) {
+                            // We have found a path from startState to state,
+                            // now backtrack the path the outer loop took to get
+                            // us here and add each state to postfix.
+                            while curState != startState {
+                                LongVec.addElement(postfix.nn()?, curState, vm, mut th)?
+                                nodes = TableauNodePtrTable.getNodesByLoc(nodeTbl.nn()?, ploc, vm)?.keep(sf + 4, vm)
+                                curState = TableauNodePtrTable.getKey(nodes, vm)?
+                                ploc = TableauNodePtrTable.getParent(nodes, vm)?
+                            }
+                            LongVec.addElement(postfix.nn()?, startState, vm, mut th)?
+                            jmp = 1
+                            break
+                        }
+                        // s is not equal to the destination state 'startState'.
+                        // If s's successors are still unseen, add s to the
+                        // queue to later explore it as well. Mark it seen
+                        // to not explore it twice.
+                        let nodes1: IntArr = TableauNodePtrTable.getNodes(nodeTbl.nn()?, nextState, vm, mut th)?
+                        if (nodes1.r != 0) && !TableauNodePtrTable.isSeen_ints(nodes1, vm)? {
+                            TableauNodePtrTable.setSeen_ints(nodes1, vm)?
+                            MemIntQueue.enqueueLong(queue.nn()?, nextState, vm, mut th)?
+                            MemIntQueue.enqueueInt(queue.nn()?, curLoc, vm, mut th)?
+                        }
+                        j = j + 1
+                    }
+                    if jmp == 1 {
+                        break
+                    }
+                }
+                tloc = TableauNodePtrTable.nextLoc(nodes, tloc, vm)?
+            }
+            if jmp == 1 {
+                jmp = 0
+                break
+            }
+            // Create a parent pointer to later reverse the path in B2)
+            TableauNodePtrTable.setParent(nodes, ploc, vm, mut th)?
+            // Dequeue the next unexplored state from the queue.
+            curState = MemIntQueue.dequeueLong(queue.nn()?, vm, mut th)?
+            ploc = MemIntQueue.dequeueInt(queue.nn()?, vm, mut th)?
+            curLoc = TableauNodePtrTable.getNodesLoc(nodeTbl.nn()?, curState, vm, mut th)?
+            nodes = TableauNodePtrTable.getNodesByLoc(nodeTbl.nn()?, curLoc, vm)?.keep(sf + 4, vm)
+        }
+    }
+    return leave(postfix, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn LiveWorker.dfsPostFix(this: LiveWorker, state: i64, tidx: i32, nodeTbl: TableauNodePtrTable, cycleStack: MemIntStack, vm: VM, mut th: Th) -> GraphNode needs { Os } fails { Ex } {
+    let sf = th.enter(9, vm)?
+    let jmp: i32 = 0
+    // First, find a "bad" cycle from the "bad" scc.
+    let slen: i32 = OrderOfSolution.getCheckState(this.oos_(vm).nn()?, vm).len(vm)?
+    let alen: i32 = OrderOfSolution.getCheckAction(this.oos_(vm).nn()?, vm).len(vm)?
+    // The 3 boolean arrays are used to make sure that the same check result
+    // is exactly counted once.
+    let v_AEStateRes: BoolArr = BoolArr.new(this.pem_(vm).nn()?.AEState_(vm).len(vm)?, vm, mut th)?.keep(sf, vm)
+    let v_AEActionRes: BoolArr = BoolArr.new(this.pem_(vm).nn()?.AEAction_(vm).len(vm)?, vm, mut th)?.keep(sf + 1, vm)
+    let promiseRes: BoolArr = BoolArr.new(OrderOfSolution.getPromises(this.oos_(vm).nn()?, vm).len(vm)?, vm, mut th)?.keep(sf + 2, vm)
+    let eaaction: IntArr = this.pem_(vm).nn()?.EAAction_(vm).keep(sf + 3, vm)
+    // The number/count of all liveness checks. The while loop A) terminates
+    // once it has accumulated all states that violate all checks (we know
+    // that the states in nodeTbl have to violate the liveness property
+    // because we are in printTrace already. checkComponent has already
+    // determined that there is a violation).
+    let cnt: i32 = (v_AEStateRes.len(vm)? + v_AEActionRes.len(vm)?) + promiseRes.len(vm)?
+    // Mark state as visited:
+    let nodes: IntArr = TableauNodePtrTable.getNodes(nodeTbl.nn()?, state, vm, mut th)?.keep(sf + 4, vm)
+    let tloc: i32 = TableauNodePtrTable.getIdx(nodeTbl.nn()?, nodes, tidx, vm, mut th)?
+    let ptr: i64 = TableauNodePtrTable.getElem(nodes, tloc, vm)?
+    TableauNodePtrTable.setSeen_ints_int(nodes, tloc, vm)?
+    // A)
+    //
+    // Greedy DFS search for a path satisfying the PossibleErrorModel.
+    let curNode: GraphNode = AbstractDiskGraph.getNode_long_int_long(this.dg_(vm).keep(sf + 5, vm).nn()?, state, tidx, ptr, vm, mut th)?.keep(sf + 5, vm)
+    while cnt > 0 {
+        let cnt0: i32 = cnt
+        loop {
+            // Check AEState:
+            {
+                let i: i32 = 0
+                while i < this.pem_(vm).nn()?.AEState_(vm).len(vm)? {
+                    let idx: i32 = this.pem_(vm).nn()?.AEState_(vm).at(i, vm)?
+                    if (!v_AEStateRes.at(i, vm)? && AbstractGraphNode.getCheckState(AbstractGraphNode { r: curNode.r }.nn()?, idx, vm)?) {
+                        v_AEStateRes.set(i, true, vm)?
+                        cnt = cnt - 1
+                    }
+                    i = i + 1
+                }
+            }
+            // Check if the component is fulfilling. (See MP page 453.)
+            // Note that the promises are precomputed and stored in oos.
+            {
+                let i: i32 = 0
+                while i < OrderOfSolution.getPromises(this.oos_(vm).nn()?, vm).len(vm)? {
+                    let promise: LNEven = LNEven { r: OrderOfSolution.getPromises(this.oos_(vm).nn()?, vm).at(i, vm)? }
+                    let par: TBPar = TBGraphNode.getPar(({ let t1: GraphNode = curNode; let t2: TBGraph = OrderOfSolution.getTableau(this.oos_(vm).nn()?, vm); GraphNode.getTNode(t1.nn()?, t2, vm)? }).nn()?, vm)
+                    if !promiseRes.at(i, vm)? && TBPar.isFulfilling(par.keep(sf + 7, vm).nn()?, promise.keep(sf + 6, vm), vm, mut th)? {
+                        promiseRes.set(i, true, vm)?
+                        cnt = cnt - 1
+                    }
+                    i = i + 1
+                }
+            }
+            if cnt <= 0 {
+                break
+            }
+            // Check AEAction (which is a check of the out-arc of curNode to
+            // one of its successors):
+            let nextState1: i64 = 0i64
+            let nextState2: i64 = 0i64
+            let nextTidx1: i32 = 0
+            let nextTidx2: i32 = 0
+            let tloc1: i32 = -1
+            let tloc2: i32 = -1
+            let nodes1: IntArr = IntArr.null.keep(sf + 6, vm)
+            let nodes2: IntArr = IntArr.null.keep(sf + 7, vm)
+            let hasUnvisitedSucc: bool = false
+            let cnt1: i32 = cnt
+            let succCnt: i32 = GraphNode.succSize(curNode.nn()?, vm)?
+            {
+                let i: i32 = 0
+                while i < succCnt {
+                    let nextState: i64 = GraphNode.getStateFP(curNode.nn()?, i, vm)?
+                    let nextTidx: i32 = GraphNode.getTidx(curNode.nn()?, i, vm)?
+                    nodes = TableauNodePtrTable.getNodes(nodeTbl.nn()?, nextState, vm, mut th)?.keep(sf + 4, vm)
+                    if nodes.r != 0 {
+                        tloc = TableauNodePtrTable.getIdx(nodeTbl.nn()?, nodes, nextTidx, vm, mut th)?
+                        // See checkComponent line 637.
+                        if tloc == (-1) {
+                            i = i + 1
+                            continue
+                        }
+                        // Prevent bogus counterexample: Do not close the loop by taking an action which
+                        // does not satisfy the PossibleErrorModel (read more about it on line 640 in
+                        // checkComponent).
+                        if (!AbstractGraphNode.getCheckAction_int_int_int_ints(AbstractGraphNode { r: curNode.r }.nn()?, slen, alen, i, eaaction, vm)?) {
+                            i = i + 1
+                            continue
+                        }
+                        // <nextState, nextTidx> is in nodeTbl.
+                        nextState1 = nextState
+                        nextTidx1 = nextTidx
+                        tloc1 = tloc
+                        nodes1 = nodes.keep(sf + 6, vm)
+                        {
+                            let j: i32 = 0
+                            while j < this.pem_(vm).nn()?.AEAction_(vm).len(vm)? {
+                                let idx: i32 = this.pem_(vm).nn()?.AEAction_(vm).at(j, vm)?
+                                if (!v_AEActionRes.at(j, vm)? && AbstractGraphNode.getCheckAction_int_int_int_int(AbstractGraphNode { r: curNode.r }.nn()?, slen, alen, i, idx, vm)?) {
+                                    v_AEActionRes.set(j, true, vm)?
+                                    cnt = cnt - 1
+                                }
+                                j = j + 1
+                            }
+                        }
+                    }
+                    if cnt < cnt1 {
+                        // Take curNode -> <nextState, nextTidx>:
+                        { let t3: MemIntStack = cycleStack; let t4: i32 = curNode.nn()?.tindex_(vm); MemIntStack.pushInt(t3.nn()?, t4, vm, mut th)? }
+                        { let t5: MemIntStack = cycleStack; let t6: i64 = curNode.nn()?.stateFP_(vm); MemIntStack.pushLong(t5.nn()?, t6, vm, mut th)? }
+                        let nextPtr: i64 = TableauNodePtrTable.getPtr(TableauNodePtrTable.getElem(nodes, tloc, vm)?)
+                        curNode = AbstractDiskGraph.getNode_long_int_long(this.dg_(vm).keep(sf + 8, vm).nn()?, nextState, nextTidx, nextPtr, vm, mut th)?.keep(sf + 5, vm)
+                        TableauNodePtrTable.resetElems(nodeTbl.nn()?, vm)?
+                        jmp = 1
+                        break
+                    }
+                    if ((nodes.r != 0) && (tloc != (-1))) && !TableauNodePtrTable.isSeen_ints_int(nodes, tloc, vm)? {
+                        // <nextState, nextTidx> is an unvisited successor of
+                        // curNode:
+                        hasUnvisitedSucc = true
+                        nextState2 = nextState
+                        nextTidx2 = nextTidx
+                        tloc2 = tloc
+                        nodes2 = nodes.keep(sf + 7, vm)
+                    }
+                    i = i + 1
+                }
+                if jmp == 1 {
+                    jmp = 0
+                    break
+                }
+            }
+            if cnt < cnt0 {
+                // Take curNode -> <nextState1, nextTidx1>:
+                { let t7: MemIntStack = cycleStack; let t8: i32 = curNode.nn()?.tindex_(vm); MemIntStack.pushInt(t7.nn()?, t8, vm, mut th)? }
+                { let t9: MemIntStack = cycleStack; let t10: i64 = curNode.nn()?.stateFP_(vm); MemIntStack.pushLong(t9.nn()?, t10, vm, mut th)? }
+                let nextPtr: i64 = TableauNodePtrTable.getPtr(TableauNodePtrTable.getElem(nodes1, tloc1, vm)?)
+                curNode = AbstractDiskGraph.getNode_long_int_long(this.dg_(vm).keep(sf + 8, vm).nn()?, nextState1, nextTidx1, nextPtr, vm, mut th)?.keep(sf + 5, vm)
+                TableauNodePtrTable.resetElems(nodeTbl.nn()?, vm)?
+                break
+            }
+            // Backtrack if all successors of curNode have been visited
+            // and no successor can reduce cnt.
+            while !hasUnvisitedSucc {
+                let curState: i64 = MemIntStack.popLong(cycleStack.nn()?, vm, mut th)?
+                let curTidx: i32 = MemIntStack.popInt(cycleStack.nn()?, vm, mut th)?
+                let curPtr: i64 = TableauNodePtrTable.getPtr(TableauNodePtrTable.get(nodeTbl.nn()?, curState, curTidx, vm, mut th)?)
+                curNode = AbstractDiskGraph.getNode_long_int_long(this.dg_(vm).keep(sf + 8, vm).nn()?, curState, curTidx, curPtr, vm, mut th)?.keep(sf + 5, vm)
+                succCnt = GraphNode.succSize(curNode.nn()?, vm)?
+                {
+                    let i: i32 = 0
+                    while i < succCnt {
+                        nextState2 = GraphNode.getStateFP(curNode.nn()?, i, vm)?
+                        nextTidx2 = GraphNode.getTidx(curNode.nn()?, i, vm)?
+                        nodes2 = TableauNodePtrTable.getNodes(nodeTbl.nn()?, nextState2, vm, mut th)?.keep(sf + 7, vm)
+                        if nodes2.r != 0 {
+                            tloc2 = TableauNodePtrTable.getIdx(nodeTbl.nn()?, nodes2, nextTidx2, vm, mut th)?
+                            if (tloc2 != (-1)) && !TableauNodePtrTable.isSeen_ints_int(nodes2, tloc2, vm)? {
+                                hasUnvisitedSucc = true
+                                break
+                            }
+                        }
+                        i = i + 1
+                    }
+                }
+            }
+            // Take curNode -> <nextState2, nextTidx2>. Set nextState2
+            // visited.
+            { let t11: MemIntStack = cycleStack; let t12: i32 = curNode.nn()?.tindex_(vm); MemIntStack.pushInt(t11.nn()?, t12, vm, mut th)? }
+            { let t13: MemIntStack = cycleStack; let t14: i64 = curNode.nn()?.stateFP_(vm); MemIntStack.pushLong(t13.nn()?, t14, vm, mut th)? }
+            let nextPtr: i64 = TableauNodePtrTable.getPtr(TableauNodePtrTable.getElem(nodes2, tloc2, vm)?)
+            curNode = AbstractDiskGraph.getNode_long_int_long(this.dg_(vm).keep(sf + 8, vm).nn()?, nextState2, nextTidx2, nextPtr, vm, mut th)?.keep(sf + 5, vm)
+            TableauNodePtrTable.setSeen_ints_int(nodes2, tloc2, vm)?
+        }
+    }
+    // All the conditions are satisfied.
+    // 1. curNode has not been pushed on cycleStack.
+    // 2. nodeTbl is trashed after this operation, thus reset. Trashed means
+    // that some nodes are still marked seen being left-overs from the
+    // Depth-First search.
+    TableauNodePtrTable.resetElems(nodeTbl.nn()?, vm)?
+    return leave(curNode, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn LiveWorker.call(this: LiveWorker, vm: VM, mut th: Th) -> Boolean needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    loop {
+        // Use poll() to get the next checker from the queue or null if
+        // there is none. Do *not* block when there are no more checkers
+        // available. Nobody is going to add new checkers to the queue.
+        let checker: ILiveChecker = ILiveChecker.cast(Queue.poll_v(Queue { r: this.queue_(vm).r }, vm, mut th)?.r, vm)?.keep(sf, vm)
+        if (checker.r == 0) || LiveWorker.hasErrFound(vm, mut th)? {
+            // Another thread has either found an error (violation of a
+            // liveness property) OR there is no more work (checker) to
+            // be done.
+            break
+        }
+        this.oos_set(LiveCheck_AbstractLiveChecker.getSolution(LiveCheck_AbstractLiveChecker { r: checker.r }.nn()?, vm), vm)
+        this.dg_set(ILiveChecker.getDiskGraph_v(checker, vm)?, vm)
+        AbstractDiskGraph.createCache(this.dg_(vm).keep(sf + 1, vm).nn()?, vm, mut th)?
+        let pems: Arr = OrderOfSolution.getPems(this.oos_(vm).nn()?, vm).keep(sf + 1, vm)
+        // checkSccs must run separately per PEM because each PEM's EAAction
+        // prunes different edges during the Tarjan DFS (see the
+        // gnode.getCheckAction guard in checkSccs), yielding different SCCs.
+        // EAAction entries are <>[] conjuncts derived from fairness
+        // constraints.  Since <>[]E requires E on every transition in the
+        // cycle, edges that do not satisfy E cannot appear in a valid
+        // counterexample and are pruned.  Different fairness constraints
+        // produce different EAAction sets and therefore prune different
+        // edges, so there is no single SCC decomposition valid for all PEMs.
+        {
+            let i: i32 = 0
+            while i < pems.len(vm)? {
+                if !LiveWorker.hasErrFound(vm, mut th)? {
+                    this.pem_set(PossibleErrorModel { r: pems.at(i, vm)? }, vm)
+                    LiveWorker.checkSccs(this, this.tool_(vm), vm, mut th)?
+                }
+                i = i + 1
+            }
+        }
+        AbstractDiskGraph.destroyCache(this.dg_(vm).nn()?, vm)
+        // Record the size of the disk graph at the time its checked. This
+        // information is later used to decide if it it makes sense to
+        // run the next check on the larger but still *partial* graph.
+        AbstractDiskGraph.recordSize(this.dg_(vm).nn()?, vm)?
+        // If assertions are on (e.g. during unit testing) make sure
+        // that the disk graph's invariants hold.
+        if (!vm.noAssert && !({ let t1: i32 = OrderOfSolution.getCheckState(this.oos_(vm).nn()?, vm).len(vm)?; let t2: i32 = OrderOfSolution.getCheckAction(this.oos_(vm).nn()?, vm).len(vm)?; AbstractDiskGraph.checkInvariants(this.dg_(vm).keep(sf + 2, vm).nn()?, t1, t2, vm, mut th)? })) && vm.asserts(C_LiveWorker) {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        }
+    }
+    return leave(Boolean.valueOf_boolean(LiveWorker.hasErrFound_int(this.id_(vm), vm, mut th)?, Boolean.on(vm, mut th)?), sf, mut th)
+}
+
+@overflow(wrap)
+pub fn LiveWorker.toDotViz(this: LiveWorker, state: i64, tidx: i32, tnpt: TableauNodePtrTable, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let sb: StringBuffer = StringBuffer.new_int(TableauNodePtrTable.size(tnpt.nn()?, vm) * 10, vm, mut th)?.keep(sf, vm)
+    let _ = StringBuffer.append_Str(sb.nn()?, S_digraph_TableauNodePtrTable, vm, mut th)?
+    let _ = StringBuffer.append_Str(sb.nn()?, S_nodesep_0_7, vm, mut th)?
+    let _ = StringBuffer.append_Str(sb.nn()?, S_rankdir_LR, vm, mut th)?
+    // Left to right rather than top to bottom
+    let tsz: i32 = TableauNodePtrTable.getSize(tnpt.nn()?, vm)
+    {
+        let ci: i32 = 0
+        while ci < tsz {
+            let nodes: IntArr = TableauNodePtrTable.getNodesByLoc(tnpt.nn()?, ci, vm)?.keep(sf + 1, vm)
+            if nodes.r == 0 {
+                // miss in TableauNodePtrTable (null bucket)
+                ci = ci + 1
+                continue
+            }
+            let state1: i64 = TableauNodePtrTable.getKey(nodes, vm)?
+            {
+                let nidx: i32 = 2
+                while nidx < nodes.len(vm)? {
+                    // nidx starts with 2 because [0][1] are the long fingerprint state1.
+                    let tidx1: i32 = TableauNodePtrTable.getTidx(nodes, nidx, vm)?
+                    let loc1: i64 = TableauNodePtrTable.getElem(nodes, nidx, vm)?
+                    let curNode: GraphNode = AbstractDiskGraph.getNode_long_int_long(this.dg_(vm).keep(sf + 2, vm).nn()?, state1, tidx1, loc1, vm, mut th)?
+                    let _ = { let t6: StringBuffer = sb; let t7: Str = ({ let t1: GraphNode = curNode.keep(sf + 3, vm); let t2: bool = (state1 == state) && (tidx1 == tidx); let t3: i32 = OrderOfSolution.getCheckState(this.oos_(vm).nn()?, vm).len(vm)?; let t4: i32 = OrderOfSolution.getCheckAction(this.oos_(vm).nn()?, vm).len(vm)?; let t5: TableauNodePtrTable = tnpt; GraphNode.toDotViz_boolean_boolean_int_int_TableauNodePtrTable_OrderOfSolution(t1.nn()?, t2, true, t3, t4, t5, this.oos_(vm).keep(sf + 2, vm), vm, mut th)? }).keep(sf + 4, vm); StringBuffer.append_Str(t6.nn()?, t7, vm, mut th)? }
+                    nidx = nidx + TableauNodePtrTable.getElemLength_v(tnpt, vm)?
+                }
+            }
+            ci = ci + 1
+        }
+    }
+    let _ = StringBuffer.append_Str(sb.nn()?, S__4116, vm, mut th)?
+    return leave(StringBuffer.toString(sb.nn()?, vm, mut th)?, sf, mut th)
+}
+
+/// Write the output of {@link LiveWorker#toDotViz(long, int, TableauNodePtrTable)} to the given file.
+/// @param state
+/// @param tidx
+/// @param tnpt
+/// @param file
+pub fn LiveWorker.writeDotViz(this: LiveWorker, state: i64, tidx: i32, tnpt: TableauNodePtrTable, file: File, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    // Ignore trivial SCCs consisting of a single node.
+    if TableauNodePtrTable.size(tnpt.nn()?, vm) <= 1 {
+        th.sp = sf; return ()
+    }
+    try {
+        let bwr: BufferedWriter = BufferedWriter.new_Writer(Writer { r: FileWriter.new_File(file, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+        // write contents of StringBuffer to a file
+        Writer.write_Str_v(Writer { r: bwr.r }, LiveWorker.toDotViz(this, state, tidx, tnpt, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
+        // flush the stream
+        BufferedWriter.flush(bwr.nn()?, vm, mut th)?
+        // close the stream
+        BufferedWriter.close(bwr.nn()?, vm, mut th)?
+    } catch { ee1 => {
+        th.sp = sf + 2
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if IOException.is(xx2.r, vm) {
+            let e: IOException = IOException { r: xx2.r }
+            Throwable.printStackTrace(Throwable { r: e.r }.keep(sf + 1, vm).nn()?, vm, mut th)?
+        } else { fail ee1 }
+    } }
+    th.sp = sf; return ()
+}
+
+pub fn LiveWorker.call_(this: LiveWorker, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Object { r: LiveWorker.call(this, vm, mut th)?.r }, sf, mut th)
+}
+
+pub fn LiveWorker.lambda_printTrace_4(x_0: i32, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    return Arr.new(x_0, C_Str, vm, mut th)?
+}
+
+pub fn LiveWorker.lambda_printTrace_3(s: TLCStateInfo, vm: VM) -> TLCState fails { Ex } {
+    return s.nn()?.state_(vm)
+}
+
+pub fn LiveWorker.lambda_printTrace_2(states: List_java, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_Collection(Collection { r: states.r }, vm, mut th)? }).r }, sf, mut th)
+}
+
+pub fn LiveWorker.lambda_printTrace_1(states: List_java, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_Collection(Collection { r: states.r }, vm, mut th)? }).r }, sf, mut th)
+}
+
+pub fn LiveWorker.lambda_printTrace_0(states: List_java, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_Collection(Collection { r: states.r }, vm, mut th)? }).r }, sf, mut th)
+}
+
+// Static initializers
+pub fn LiveWorker.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    LiveWorker.STATS_set(IBucketStatistics { r: BucketStatistics.new_Str_Str_Str(S_Histogram_SCC_sizes, Package.getName(Class.getPackage(classOf(C_LiveWorker), vm, mut th)?.nn()?, vm).keep(sf, vm), S_StronglyConnectedComponent_sizes, vm, mut th)?.r }, vm)
+    LiveWorker.errFoundByThread_set(-1, vm)
+    LiveWorker.workerLock_set(Object.new(vm, mut th)?, vm)
+    th.sp = sf; return ()
+}
+@inline(always) pub fn LiveWorker.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(1794) { return vm }; LiveWorker.start(vm, mut th)?; vm }
+@cold pub fn LiveWorker.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(1794, C_LiveWorker, vm, mut th)? { return () }
+    try {
+        LiveWorker.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(1794, C_LiveWorker, e, vm, mut th) } }
+    initEnd(1794, vm)
+}
+
+// java.util.function.Supplier for tlc2.tool.liveness.LiveWorker.lambda$printTrace$0(Ljava.util.List;)Ljava.util.List;
+@derive(Copy, Eq) pub struct LiveWorker_L1 { pub r: u32 }
+pub const LiveWorker_L1.null: LiveWorker_L1 = LiveWorker_L1 { r: 0 }
+@inline(always) pub fn LiveWorker_L1.nn(this: LiveWorker_L1) -> LiveWorker_L1 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn LiveWorker_L1.keep(this: LiveWorker_L1, at: u32, vm: VM) -> LiveWorker_L1 { vm.st(at, this.r); this }
+@inline(always) pub fn LiveWorker_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_LiveWorker_L1 }
+@inline(always) pub fn LiveWorker_L1.cast(o: u32, vm: VM) -> LiveWorker_L1 fails { Ex } { if o != 0 && !LiveWorker_L1.is(o, vm) { fail badCast(o, C_LiveWorker_L1, vm) }; LiveWorker_L1 { r: o } }
+@inline(always) pub fn LiveWorker_L1.c0_(this: LiveWorker_L1, vm: VM) -> List_java { List_java { r: vm.getL(this.r, 1) } }
+pub fn LiveWorker_L1.new(c0: List_java, vm: VM, mut th: Th) -> LiveWorker_L1 needs { Os } fails { Ex } {
+    let this = LiveWorker_L1 { r: alloc(C_LiveWorker_L1, 2, vm, mut th)? }
+    vm.putL(this.r, 1, c0.r)
+    return this
+}
+pub fn LiveWorker_L1.get(this: LiveWorker_L1, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Object { r: LiveWorker.lambda_printTrace_0(this.c0_(vm), LiveWorker.on(vm, mut th)?, mut th)?.r }, sf, mut th)
+}
+
+// java.util.function.Supplier for tlc2.tool.liveness.LiveWorker.lambda$printTrace$1(Ljava.util.List;)Ljava.util.List;
+@derive(Copy, Eq) pub struct LiveWorker_L2 { pub r: u32 }
+pub const LiveWorker_L2.null: LiveWorker_L2 = LiveWorker_L2 { r: 0 }
+@inline(always) pub fn LiveWorker_L2.nn(this: LiveWorker_L2) -> LiveWorker_L2 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn LiveWorker_L2.keep(this: LiveWorker_L2, at: u32, vm: VM) -> LiveWorker_L2 { vm.st(at, this.r); this }
+@inline(always) pub fn LiveWorker_L2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_LiveWorker_L2 }
+@inline(always) pub fn LiveWorker_L2.cast(o: u32, vm: VM) -> LiveWorker_L2 fails { Ex } { if o != 0 && !LiveWorker_L2.is(o, vm) { fail badCast(o, C_LiveWorker_L2, vm) }; LiveWorker_L2 { r: o } }
+@inline(always) pub fn LiveWorker_L2.c0_(this: LiveWorker_L2, vm: VM) -> List_java { List_java { r: vm.getL(this.r, 1) } }
+pub fn LiveWorker_L2.new(c0: List_java, vm: VM, mut th: Th) -> LiveWorker_L2 needs { Os } fails { Ex } {
+    let this = LiveWorker_L2 { r: alloc(C_LiveWorker_L2, 2, vm, mut th)? }
+    vm.putL(this.r, 1, c0.r)
+    return this
+}
+pub fn LiveWorker_L2.get(this: LiveWorker_L2, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Object { r: LiveWorker.lambda_printTrace_1(this.c0_(vm), LiveWorker.on(vm, mut th)?, mut th)?.r }, sf, mut th)
+}
+
+// java.util.function.Supplier for tlc2.tool.liveness.LiveWorker.lambda$printTrace$2(Ljava.util.List;)Ljava.util.List;
+@derive(Copy, Eq) pub struct LiveWorker_L3 { pub r: u32 }
+pub const LiveWorker_L3.null: LiveWorker_L3 = LiveWorker_L3 { r: 0 }
+@inline(always) pub fn LiveWorker_L3.nn(this: LiveWorker_L3) -> LiveWorker_L3 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn LiveWorker_L3.keep(this: LiveWorker_L3, at: u32, vm: VM) -> LiveWorker_L3 { vm.st(at, this.r); this }
+@inline(always) pub fn LiveWorker_L3.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_LiveWorker_L3 }
+@inline(always) pub fn LiveWorker_L3.cast(o: u32, vm: VM) -> LiveWorker_L3 fails { Ex } { if o != 0 && !LiveWorker_L3.is(o, vm) { fail badCast(o, C_LiveWorker_L3, vm) }; LiveWorker_L3 { r: o } }
+@inline(always) pub fn LiveWorker_L3.c0_(this: LiveWorker_L3, vm: VM) -> List_java { List_java { r: vm.getL(this.r, 1) } }
+pub fn LiveWorker_L3.new(c0: List_java, vm: VM, mut th: Th) -> LiveWorker_L3 needs { Os } fails { Ex } {
+    let this = LiveWorker_L3 { r: alloc(C_LiveWorker_L3, 2, vm, mut th)? }
+    vm.putL(this.r, 1, c0.r)
+    return this
+}
+pub fn LiveWorker_L3.get(this: LiveWorker_L3, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Object { r: LiveWorker.lambda_printTrace_2(this.c0_(vm), LiveWorker.on(vm, mut th)?, mut th)?.r }, sf, mut th)
+}
+
+// java.util.function.Function for tlc2.tool.liveness.LiveWorker.lambda$printTrace$3(Ltlc2.tool.TLCStateInfo;)Ltlc2.tool.TLCState;
+@derive(Copy, Eq) pub struct LiveWorker_L4 { pub r: u32 }
+pub const LiveWorker_L4.null: LiveWorker_L4 = LiveWorker_L4 { r: 0 }
+@inline(always) pub fn LiveWorker_L4.nn(this: LiveWorker_L4) -> LiveWorker_L4 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn LiveWorker_L4.keep(this: LiveWorker_L4, at: u32, vm: VM) -> LiveWorker_L4 { vm.st(at, this.r); this }
+@inline(always) pub fn LiveWorker_L4.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_LiveWorker_L4 }
+@inline(always) pub fn LiveWorker_L4.cast(o: u32, vm: VM) -> LiveWorker_L4 fails { Ex } { if o != 0 && !LiveWorker_L4.is(o, vm) { fail badCast(o, C_LiveWorker_L4, vm) }; LiveWorker_L4 { r: o } }
+pub fn LiveWorker_L4.new(vm: VM, mut th: Th) -> LiveWorker_L4 needs { Os } fails { Ex } {
+    let this = LiveWorker_L4 { r: alloc(C_LiveWorker_L4, 1, vm, mut th)? }
+    return this
+}
+pub fn LiveWorker_L4.apply(this: LiveWorker_L4, a0: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Object { r: LiveWorker.lambda_printTrace_3(TLCStateInfo.cast(a0.r, vm)?, LiveWorker.on(vm, mut th)?)?.r }, sf, mut th)
+}
+
+// java.util.function.IntFunction for tlc2.tool.liveness.LiveWorker.lambda$printTrace$4(I)[Ljava.lang.String;
+@derive(Copy, Eq) pub struct LiveWorker_L5 { pub r: u32 }
+pub const LiveWorker_L5.null: LiveWorker_L5 = LiveWorker_L5 { r: 0 }
+@inline(always) pub fn LiveWorker_L5.nn(this: LiveWorker_L5) -> LiveWorker_L5 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn LiveWorker_L5.keep(this: LiveWorker_L5, at: u32, vm: VM) -> LiveWorker_L5 { vm.st(at, this.r); this }
+@inline(always) pub fn LiveWorker_L5.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_LiveWorker_L5 }
+@inline(always) pub fn LiveWorker_L5.cast(o: u32, vm: VM) -> LiveWorker_L5 fails { Ex } { if o != 0 && !LiveWorker_L5.is(o, vm) { fail badCast(o, C_LiveWorker_L5, vm) }; LiveWorker_L5 { r: o } }
+pub fn LiveWorker_L5.new(vm: VM, mut th: Th) -> LiveWorker_L5 needs { Os } fails { Ex } {
+    let this = LiveWorker_L5 { r: alloc(C_LiveWorker_L5, 1, vm, mut th)? }
+    return this
+}
+pub fn LiveWorker_L5.apply(this: LiveWorker_L5, a0: i32, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Object { r: LiveWorker.lambda_printTrace_4(a0, LiveWorker.on(vm, mut th)?, mut th)?.r }, sf, mut th)
+}
+
+// class tlc2.tool.liveness.LiveWorker$1 implements java.util.concurrent.Callable
+@derive(Copy, Eq) pub struct LiveWorker_1 { pub r: u32 }
+pub const LiveWorker_1.null: LiveWorker_1 = LiveWorker_1 { r: 0 }
+@inline(always) pub fn LiveWorker_1.nn(this: LiveWorker_1) -> LiveWorker_1 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn LiveWorker_1.keep(this: LiveWorker_1, at: u32, vm: VM) -> LiveWorker_1 { vm.st(at, this.r); this }
+@inline(always) pub fn LiveWorker_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_LiveWorker_1 }
+@inline(always) pub fn LiveWorker_1.cast(o: u32, vm: VM) -> LiveWorker_1 fails { Ex } { if o != 0 && !LiveWorker_1.is(o, vm) { fail badCast(o, C_LiveWorker_1, vm) }; LiveWorker_1 { r: o } }
+@inline(always) pub fn LiveWorker_1.this_0_(this: LiveWorker_1, vm: VM) -> LiveWorker { LiveWorker { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn LiveWorker_1.this_0_set(this: LiveWorker_1, v: LiveWorker, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn LiveWorker_1.val_printableStates_(this: LiveWorker_1, vm: VM) -> List_java { List_java { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn LiveWorker_1.val_printableStates_set(this: LiveWorker_1, v: List_java, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn LiveWorker_1.val_tool_(this: LiveWorker_1, vm: VM) -> ITool { ITool { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn LiveWorker_1.val_tool_set(this: LiveWorker_1, v: ITool, vm: VM) { vm.putL(this.r, 3, v.r) }
+@inline(always) pub fn LiveWorker_1.val_tidx_(this: LiveWorker_1, vm: VM) -> i32 { vm.getI(this.r, 4) }
+@inline(always) pub fn LiveWorker_1.val_tidx_set(this: LiveWorker_1, v: i32, vm: VM) { vm.putI(this.r, 4, v) }
+@inline(always) pub fn LiveWorker_1.val_state_(this: LiveWorker_1, vm: VM) -> i64 { vm.getJ(this.r, 5) }
+@inline(always) pub fn LiveWorker_1.val_state_set(this: LiveWorker_1, v: i64, vm: VM) { vm.putJ(this.r, 5, v) }
+
+pub fn LiveWorker_1.init(this: LiveWorker_1, this_0: LiveWorker, val_state: i64, val_tidx: i32, val_tool: ITool, val_printableStates: List_java, vm: VM) {
+    this.this_0_set(this_0, vm)
+    this.val_state_set(val_state, vm)
+    this.val_tidx_set(val_tidx, vm)
+    this.val_tool_set(val_tool, vm)
+    this.val_printableStates_set(val_printableStates, vm)
+    return ()
+}
+pub fn LiveWorker_1.new(a0: LiveWorker, a1: i64, a2: i32, a3: ITool, a4: List_java, vm: VM, mut th: Th) -> LiveWorker_1 needs { Os } fails { Ex } {
+    let this = LiveWorker_1 { r: alloc(C_LiveWorker_1, 7, vm, mut th)? }
+    this.init(a0, a1, a2, a3, a4, vm)
+    return this
+}
+
+@overflow(wrap)
+pub fn LiveWorker_1.call(this: LiveWorker_1, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
+    let sf = th.enter(8, vm)?
+    // We first construct the prefix that led to the bad cycle. The
+    // nodes on prefix and cycleStack then form the complete counter
+    // example.
+    let prefix: LongVec = AbstractDiskGraph.getPath_v(this.this_0_(vm).dg_(vm).keep(sf, vm), this.val_state_(vm), this.val_tidx_(vm), vm, mut th)?.keep(sf, vm)
+    let plen: i32 = LongVec.size(prefix.nn()?, vm)
+    let states: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_int(plen, vm, mut th)? }).r }.keep(sf + 1, vm)
+    // Recover the initial state:
+    // TODO This throws an ArrayIndexOutOfBounds if getPath returned a
+    // LongVec with just a single element. This happens when the parameter
+    // state is one of the init states already.
+    let fp: i64 = LongVec.elementAt(prefix.nn()?, plen - 1, vm, mut th)?
+    let sinfo: TLCStateInfo = Tool.getState_long(Tool { r: this.val_tool_(vm).r }.nn()?, fp, vm, mut th)?.keep(sf + 2, vm)
+    if sinfo.r == 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int(EC.TLC_FAILED_TO_RECOVER_INIT, vm, mut th)? }).r)
+    }
+    let _ = List_java.add_Object_v(states, Object { r: sinfo.r }, vm, mut th)?
+    // Recover the successor states:
+    {
+        let i: i32 = plen - 2
+        while i >= 0 {
+            let curFP: i64 = LongVec.elementAt(prefix.nn()?, i, vm, mut th)?
+            // The prefix might contain duplicates if the path happens to walk
+            // along two (or more distinct states which differ in the tableau
+            // idx only (same fingerprint). From the counterexample perspective,
+            // this is irrelevant iff the identical fingerprints are contiguous.
+            // It won't be correct to shorten a path <<fp1,fp2,fp1>> to
+            // <<fp2,fp1>> though.
+            if curFP != fp {
+                sinfo = Tool.getState_long_TLCStateInfo(Tool { r: this.val_tool_(vm).r }.nn()?, curFP, sinfo, vm, mut th)?.keep(sf + 2, vm)
+                let _ = List_java.add_Object_v(states, Object { r: sinfo.r }, vm, mut th)?
+                fp = curFP
+            }
+            i = i - 1
+        }
+    }
+    // Process prefix states through evalAlias for deferred printing:
+    {
+        let i: i32 = 0
+        while (i < (Collection.size_v(Collection { r: states.r }, vm, mut th)? - 1)) {
+            let j: i32 = i
+            let _ = List_java.add_Object_v(this.val_printableStates_(vm), Object { r: ({ let t1: Tool = Tool { r: ITool.getDebugger(this.val_tool_(vm).nn()?, vm, mut th)?.r }.keep(sf + 6, vm); let t2: TLCStateInfo = TLCStateInfo.cast(List_java.get_v(states, i, vm, mut th)?.r, vm)?.keep(sf + 5, vm); let t3: TLCState = TLCStateInfo.cast(List_java.get_v(states, i + 1, vm, mut th)?.r, vm)?.nn()?.state_(vm).keep(sf + 4, vm); let t4: Supplier = Supplier { r: LiveWorker_1_L1.new(states, j, vm, mut th)?.r }.keep(sf + 3, vm); Tool.evalAlias_TLCStateInfo_TLCState_Supplier(t1.nn()?, t2, t3, t4, vm, mut th)? }).r }.keep(sf + 7, vm), vm, mut th)?
+            i = i + 1
+        }
+    }
+    return leave(states, sf, mut th)
+}
+
+pub fn LiveWorker_1.call_(this: LiveWorker_1, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Object { r: LiveWorker_1.call(this, vm, mut th)?.r }, sf, mut th)
+}
+
+pub fn LiveWorker_1.lambda_call_0(states: List_java, j: i32, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_Collection(Collection { r: List_java.subList_v(states, 0, j, vm, mut th)?.r }.keep(sf, vm), vm, mut th)? }).r }, sf, mut th)
+}
+
+// java.util.function.Supplier for tlc2.tool.liveness.LiveWorker$1.lambda$call$0(Ljava.util.List;I)Ljava.util.List;
+@derive(Copy, Eq) pub struct LiveWorker_1_L1 { pub r: u32 }
+pub const LiveWorker_1_L1.null: LiveWorker_1_L1 = LiveWorker_1_L1 { r: 0 }
+@inline(always) pub fn LiveWorker_1_L1.nn(this: LiveWorker_1_L1) -> LiveWorker_1_L1 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn LiveWorker_1_L1.keep(this: LiveWorker_1_L1, at: u32, vm: VM) -> LiveWorker_1_L1 { vm.st(at, this.r); this }
+@inline(always) pub fn LiveWorker_1_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_LiveWorker_1_L1 }
+@inline(always) pub fn LiveWorker_1_L1.cast(o: u32, vm: VM) -> LiveWorker_1_L1 fails { Ex } { if o != 0 && !LiveWorker_1_L1.is(o, vm) { fail badCast(o, C_LiveWorker_1_L1, vm) }; LiveWorker_1_L1 { r: o } }
+@inline(always) pub fn LiveWorker_1_L1.c0_(this: LiveWorker_1_L1, vm: VM) -> List_java { List_java { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn LiveWorker_1_L1.c1_(this: LiveWorker_1_L1, vm: VM) -> i32 { vm.getI(this.r, 2) }
+pub fn LiveWorker_1_L1.new(c0: List_java, c1: i32, vm: VM, mut th: Th) -> LiveWorker_1_L1 needs { Os } fails { Ex } {
+    let this = LiveWorker_1_L1 { r: alloc(C_LiveWorker_1_L1, 3, vm, mut th)? }
+    vm.putL(this.r, 1, c0.r)
+    vm.putI(this.r, 2, c1)
+    return this
+}
+pub fn LiveWorker_1_L1.get(this: LiveWorker_1_L1, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Object { r: LiveWorker_1.lambda_call_0(this.c0_(vm), this.c1_(vm), vm, mut th)?.r }, sf, mut th)
+}
+
+// The detailed formatter below can be activated in Eclipse's variable view
+// by choosing "New detailed formatter" from the MemIntQueue context menu.
+// Insert "LiveWorker.DetailedFormatter.toString(this);".
+// class tlc2.tool.liveness.LiveWorker$DetailedFormatter
+@derive(Copy, Eq) pub struct LiveWorker_DetailedFormatter { pub r: u32 }
+pub const LiveWorker_DetailedFormatter.null: LiveWorker_DetailedFormatter = LiveWorker_DetailedFormatter { r: 0 }
+@inline(always) pub fn LiveWorker_DetailedFormatter.nn(this: LiveWorker_DetailedFormatter) -> LiveWorker_DetailedFormatter fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn LiveWorker_DetailedFormatter.keep(this: LiveWorker_DetailedFormatter, at: u32, vm: VM) -> LiveWorker_DetailedFormatter { vm.st(at, this.r); this }
+@inline(always) pub fn LiveWorker_DetailedFormatter.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_LiveWorker_DetailedFormatter }
+@inline(always) pub fn LiveWorker_DetailedFormatter.cast(o: u32, vm: VM) -> LiveWorker_DetailedFormatter fails { Ex } { if o != 0 && !LiveWorker_DetailedFormatter.is(o, vm) { fail badCast(o, C_LiveWorker_DetailedFormatter, vm) }; LiveWorker_DetailedFormatter { r: o } }
+
+pub fn LiveWorker_DetailedFormatter.init(this: LiveWorker_DetailedFormatter) {
+    return ()
+}
+pub fn LiveWorker_DetailedFormatter.new(vm: VM, mut th: Th) -> LiveWorker_DetailedFormatter needs { Os } fails { Ex } {
+    let this = LiveWorker_DetailedFormatter { r: alloc(C_LiveWorker_DetailedFormatter, 1, vm, mut th)? }
+    this.init()
+    return this
+}
+
+@overflow(wrap)
+pub fn LiveWorker_DetailedFormatter.toString(comStack: MemIntStack, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let size: i32 = MemBasedSet.size(MemBasedSet { r: comStack.r }.nn()?, vm).to_i32()
+    let buf_: StringBuffer = StringBuffer.new_int(size / 5, vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while (i.to_i64() < MemBasedSet.size(MemBasedSet { r: comStack.r }.nn()?, vm)) {
+            let loc: i64 = MemIntStack.peakLong_int(comStack.nn()?, (size - i) - 5, vm, mut th)?
+            let tidx: i32 = MemIntStack.peakInt_int(comStack.nn()?, (size - i) - 3, vm, mut th)?
+            let state: i64 = MemIntStack.peakLong_int(comStack.nn()?, (size - i) - 2, vm, mut th)?
+            let _ = StringBuffer.append_Str(buf_.nn()?, S_state__5bfa, vm, mut th)?
+            let _ = StringBuffer.append_long(buf_.nn()?, state, vm, mut th)?
+            let _ = StringBuffer.append_Str(buf_.nn()?, S_tidx__34bc, vm, mut th)?
+            let _ = StringBuffer.append_int(buf_.nn()?, tidx, vm, mut th)?
+            let _ = StringBuffer.append_Str(buf_.nn()?, S_loc, vm, mut th)?
+            let _ = StringBuffer.append_long(buf_.nn()?, loc, vm, mut th)?
+            let _ = StringBuffer.append_Str(buf_.nn()?, S__2e2a, vm, mut th)?
+            i = i + 5
+        }
+    }
+    return leave(StringBuffer.toString(buf_.nn()?, vm, mut th)?, sf, mut th)
+}
+
+// The detailed formatter below can be activated in Eclipse's variable view
+// by choosing "New detailed formatter" from the MemIntQueue context menu.
+// Insert "LiveWorker.DFSStackDetailedFormatter.toString(this);".
+// Unfortunately it collides with the comStack DetailedFormatter as both use
+// the same type MemIntStack. So you have to chose what you want to look at
+// while debugging.
+// Note that toString treats pops/pushes of nodes and
+// states atomically. If called during a node is only partially pushed onto
+// the stack, the detailed formatter will crash.
+// class tlc2.tool.liveness.LiveWorker$DFSStackDetailedFormatter
+@derive(Copy, Eq) pub struct LiveWorker_DFSStackDetailedFormatter { pub r: u32 }
+pub const LiveWorker_DFSStackDetailedFormatter.null: LiveWorker_DFSStackDetailedFormatter = LiveWorker_DFSStackDetailedFormatter { r: 0 }
+@inline(always) pub fn LiveWorker_DFSStackDetailedFormatter.nn(this: LiveWorker_DFSStackDetailedFormatter) -> LiveWorker_DFSStackDetailedFormatter fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn LiveWorker_DFSStackDetailedFormatter.keep(this: LiveWorker_DFSStackDetailedFormatter, at: u32, vm: VM) -> LiveWorker_DFSStackDetailedFormatter { vm.st(at, this.r); this }
+@inline(always) pub fn LiveWorker_DFSStackDetailedFormatter.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_LiveWorker_DFSStackDetailedFormatter }
+@inline(always) pub fn LiveWorker_DFSStackDetailedFormatter.cast(o: u32, vm: VM) -> LiveWorker_DFSStackDetailedFormatter fails { Ex } { if o != 0 && !LiveWorker_DFSStackDetailedFormatter.is(o, vm) { fail badCast(o, C_LiveWorker_DFSStackDetailedFormatter, vm) }; LiveWorker_DFSStackDetailedFormatter { r: o } }
+
+pub fn LiveWorker_DFSStackDetailedFormatter.init(this: LiveWorker_DFSStackDetailedFormatter) {
+    return ()
+}
+pub fn LiveWorker_DFSStackDetailedFormatter.new(vm: VM, mut th: Th) -> LiveWorker_DFSStackDetailedFormatter needs { Os } fails { Ex } {
+    let this = LiveWorker_DFSStackDetailedFormatter { r: alloc(C_LiveWorker_DFSStackDetailedFormatter, 1, vm, mut th)? }
+    this.init()
+    return this
+}
+
+@overflow(wrap)
+pub fn LiveWorker_DFSStackDetailedFormatter.toString(dfsStack: MemIntStack, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let size: i32 = MemBasedSet.size(MemBasedSet { r: dfsStack.r }.nn()?, vm).to_i32()
+    let buf_: StringBuffer = StringBuffer.new_int(size / 7, vm, mut th)?.keep(sf, vm)
+    // approximate the size needed (buf will grow or shrink if needed)
+    let i: i32 = 0
+    while (i.to_i64() < MemBasedSet.size(MemBasedSet { r: dfsStack.r }.nn()?, vm)) {
+        // Peak element to see if it's a marker or not
+        let topElement: i64 = MemIntStack.peakLong_int(dfsStack.nn()?, (size - i) - 2, vm, mut th)?
+        if topElement == LiveWorker.SCC_MARKER {
+            // It is the marker element
+            let _ = StringBuffer.append_Str(buf_.nn()?, S_node, vm, mut th)?
+            let _ = StringBuffer.append_Str(buf_.nn()?, S_fp__aee3, vm, mut th)?
+            let _ = { let t1: StringBuffer = buf_; let t2: i64 = MemIntStack.peakLong_int(dfsStack.nn()?, (size - i) - 5, vm, mut th)?; StringBuffer.append_long(t1.nn()?, t2, vm, mut th)? }
+            let _ = StringBuffer.append_Str(buf_.nn()?, S_tidx__34bc, vm, mut th)?
+            let _ = { let t3: StringBuffer = buf_; let t4: i32 = MemIntStack.peakInt_int(dfsStack.nn()?, (size - i) - 3, vm, mut th)?; StringBuffer.append_int(t3.nn()?, t4, vm, mut th)? }
+            let _ = StringBuffer.append_Str(buf_.nn()?, S_lowLink, vm, mut th)?
+            let _ = { let t5: StringBuffer = buf_; let t6: i64 = MemIntStack.peakLong_int(dfsStack.nn()?, (size - i) - 7, vm, mut th)? - AbstractDiskGraph.MAX_PTR; StringBuffer.append_long(t5.nn()?, t6, vm, mut th)? }
+            let _ = StringBuffer.append_Str(buf_.nn()?, S__f8ea, vm, mut th)?
+            // Increase i by the number of elements peaked
+            i = i + 7
+        } else if AbstractDiskGraph.isFilePointer(topElement) {
+            let location: i64 = topElement
+            let _ = StringBuffer.append_Str(buf_.nn()?, S_succ__6d28, vm, mut th)?
+            let _ = StringBuffer.append_Str(buf_.nn()?, S_fp__aee3, vm, mut th)?
+            let _ = { let t7: StringBuffer = buf_; let t8: i64 = MemIntStack.peakLong_int(dfsStack.nn()?, (size - i) - 5, vm, mut th)?; StringBuffer.append_long(t7.nn()?, t8, vm, mut th)? }
+            let _ = StringBuffer.append_Str(buf_.nn()?, S_tidx__34bc, vm, mut th)?
+            let _ = { let t9: StringBuffer = buf_; let t10: i32 = MemIntStack.peakInt_int(dfsStack.nn()?, (size - i) - 3, vm, mut th)?; StringBuffer.append_int(t9.nn()?, t10, vm, mut th)? }
+            let _ = StringBuffer.append_Str(buf_.nn()?, S_location__9c1d, vm, mut th)?
+            let _ = StringBuffer.append_long(buf_.nn()?, location, vm, mut th)?
+            let _ = StringBuffer.append_Str(buf_.nn()?, S__f8ea, vm, mut th)?
+            // Increase i by the number of elements peaked
+            i = i + 5
+        } else if topElement >= AbstractDiskGraph.MAX_PTR {
+            let pLowLink: i64 = topElement - AbstractDiskGraph.MAX_PTR
+            let _ = StringBuffer.append_Str(buf_.nn()?, S_pLowLink, vm, mut th)?
+            let _ = StringBuffer.append_long(buf_.nn()?, pLowLink, vm, mut th)?
+            let _ = StringBuffer.append_Str(buf_.nn()?, S__2e2a, vm, mut th)?
+            i = i + 2
+        }
+    }
+    // Assert all elements are used up
+    if !vm.noAssert && !(i == size) && vm.asserts(C_LiveWorker_DFSStackDetailedFormatter) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    return leave(StringBuffer.toString(buf_.nn()?, vm, mut th)?, sf, mut th)
+}

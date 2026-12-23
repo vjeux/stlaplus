@@ -1,0 +1,608 @@
+namespace stla
+
+// Translated from tlc2/pprint/Parse.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Last modified on Mon 30 Apr 2007 at  9:21:03 PST by lamport
+//      modified on Wed Jun 16 14:39:09 EDT 1999 by tuttle
+//      modified on Fri Jun 11 17:52:19 PDT 1999 by yuanyu
+// class tlc2.pprint.Parse
+@derive(Copy, Eq) pub struct Parse { pub r: u32 }
+pub const Parse.null: Parse = Parse { r: 0 }
+@inline(always) pub fn Parse.nn(this: Parse) -> Parse fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn Parse.keep(this: Parse, at: u32, vm: VM) -> Parse { vm.st(at, this.r); this }
+@inline(always) pub fn Parse.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Parse }
+@inline(always) pub fn Parse.cast(o: u32, vm: VM) -> Parse fails { Ex } { if o != 0 && !Parse.is(o, vm) { fail badCast(o, C_Parse, vm) }; Parse { r: o } }
+pub const Parse.setOpen: u16 = '{'
+pub const Parse.setClose: u16 = '}'
+pub const Parse.seqOpen: u16 = '<'
+pub const Parse.seqClose: u16 = '>'
+pub const Parse.recOpen: u16 = '['
+pub const Parse.recClose: u16 = ']'
+pub const Parse.recDiv: Str = S__e0a5
+pub const Parse.funOpen: u16 = '('
+pub const Parse.funClose: u16 = ')'
+pub const Parse.funDiv: Str = S__8b10
+pub const Parse.funSep: Str = S__bbcd
+pub const Parse.intDiv: Str = S__befb
+pub const Parse.ssDiv: Str = S_SUBSET__c24a
+
+pub fn Parse.init(this: Parse) {
+    return ()
+}
+pub fn Parse.new(vm: VM, mut th: Th) -> Parse needs { Os } fails { Ex } {
+    let this = Parse { r: alloc(C_Parse, 1, vm, mut th)? }
+    this.init()
+    return this
+}
+
+//
+// This class provides a parse method that accepts a string
+// representation of a TLC value and an integer indexing into that
+// string, and the method returns a parse tree for the subvalue starting
+// at the designated index in the string.
+//
+//
+// The following constants aid in parsing the string representation of
+// TLC values.
+//
+// Open and Close give the initial character of the strings like "{" and
+// "}" used as the opening and closing delimters for a value like a set.
+//
+// Sep gives the string that should follow the component of a value to
+// separate it from the next component, like "," between elements of a
+// set or "@@" between pairs of values defining the function.
+//
+// Div gives the string like "|->" separating elements of pairs like the
+// name/value pairs defining a field in a record or like ":>" separating
+// the argument/value pairs defining a function.
+//
+// SZ Jul 13, 2009: not used:
+// private static final String recSep = ",";
+///
+// Parse a TLC value.
+//
+// String is a representation of a TLC value as produced by the toString
+// method, and index is an index pointing to a subvalue of the value
+// given by string.
+///
+@overflow(wrap)
+pub fn Parse.parse(string: Str, index: i32, vm: VM, mut th: Th) -> Node_pprint needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let index: i32 = index
+    if string.r == 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ParseException_pprint.new(S_TLC_Bug_while_formating_output_the_for__c5f9, vm, mut th)? }).r)
+    }
+    if Str.length(string.nn()?, vm)? == 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ParseException_pprint.new(S_TLC_Bug_while_formating_output_the_for__2e97, vm, mut th)? }).r)
+    }
+    if (index < 0) || (index > (Str.length(string.nn()?, vm)? - 1)) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ParseException_pprint.new(cat5(S_TLC_Bug_while_formating_output_the_for__4fd1, string, S_for_a_value_and_an_index, Str.valueOf_int(index, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S_out_of_bounds, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+    }
+    try {
+        index = Parse.skipWhitespace(string, index, vm, mut th)?
+        if Str.charAt(string.nn()?, index, vm, mut th)? == Parse.setOpen {
+            return leave(Parse.parseSet(string, index, vm, mut th)?, sf, mut th)
+        }
+        if Str.charAt(string.nn()?, index, vm, mut th)? == Parse.seqOpen {
+            return leave(Parse.parseSequence(string, index, vm, mut th)?, sf, mut th)
+        }
+        if Str.charAt(string.nn()?, index, vm, mut th)? == Parse.recOpen {
+            return leave(Parse.parseRecord(string, index, vm, mut th)?, sf, mut th)
+        }
+        if Str.charAt(string.nn()?, index, vm, mut th)? == Parse.funOpen {
+            return leave(Parse.parseFunction(string, index, vm, mut th)?, sf, mut th)
+        }
+        if ({ let t1: Str = string; let t2: i32 = index; let t3: i32 = Str.length(Parse.ssDiv, vm)?; Str.regionMatches_int_Str_int_int(t1.nn()?, t2, Parse.ssDiv, 0, t3, vm)? }) {
+            return leave(Parse.parseSubset(string, index, vm, mut th)?, sf, mut th)
+        }
+        return leave(Parse.parseConstant(string, index, vm, mut th)?, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 2
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if ParseException_pprint.is(xx2.r, vm) {
+            let e: ParseException_pprint = ParseException_pprint { r: xx2.r }
+            fail thrown(e.nn()?.r)
+        } else { fail ee1 }
+    } }
+    return Node_pprint.null
+}
+
+///
+// Parse a set.
+//
+// Assume that index points to the setOpen character '{' in string.
+///
+@overflow(wrap)
+pub fn Parse.parseSet(string: Str, index: i32, vm: VM, mut th: Th) -> Node_pprint needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let first: i32 = index
+    let last: i32 = index
+    try {
+        // construct the parse tree node for this set
+        let node: Node_pprint = Node_pprint.new_Str_int_int(string, first, Node_pprint.SET, vm, mut th)?.keep(sf, vm)
+        // initialize the list of parse tree nodes for the elements of this set
+        let firstelement: Node_pprint = Node_pprint.null.keep(sf + 1, vm)
+        let lastelement: Node_pprint = Node_pprint.null.keep(sf + 2, vm)
+        // skip the '{' character and following whitespace
+        last = last + 1
+        last = Parse.skipWhitespace(string, last, vm, mut th)?
+        // parse comma-separated elements in set up to a '}' character
+        while Str.charAt(string.nn()?, last, vm, mut th)? != Parse.setClose {
+            // construct parse tree node for this element
+            let elt: Node_pprint = Parse.parse(string, last, vm, mut th)?
+            // append node for this element to list of set elements
+            if firstelement.r == 0 {
+                firstelement = elt.keep(sf + 1, vm)
+                lastelement = elt.keep(sf + 2, vm)
+            } else {
+                Node_pprint.next_Node_pprint(lastelement.nn()?, elt, vm)
+                lastelement = elt.keep(sf + 2, vm)
+            }
+            // point to character after this element
+            last = Node_pprint.last(elt.nn()?, vm) + 1
+            // skip the comma between elements, and surrounding whitespace
+            last = Parse.skipWhitespace(string, last, vm, mut th)?
+            if Str.charAt(string.nn()?, last, vm, mut th)? == ',' {
+                last = last + 1
+            }
+            last = Parse.skipWhitespace(string, last, vm, mut th)?
+        }
+        Node_pprint.children_Node_pprint(node.nn()?, firstelement, vm)
+        Node_pprint.last_int(node.nn()?, last, vm)
+        return leave(node, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 5
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if StringIndexOutOfBoundsException.is(xx2.r, vm) {
+            let e: StringIndexOutOfBoundsException = StringIndexOutOfBoundsException { r: xx2.r }.keep(sf + 1, vm)
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; ParseException_pprint.new(cat6(S_TLC_Bug_while_formating_output_the_for__1535, Str.valueOf_int(index, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_in_the_value, string, S__2e2a, Throwable.getMessage_v(Throwable { r: e.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        } else if ParseException_pprint.is(xx2.r, vm) {
+            let e: ParseException_pprint = ParseException_pprint { r: xx2.r }
+            fail thrown(e.nn()?.r)
+        } else { fail ee1 }
+    } }
+    return Node_pprint.null
+}
+
+///
+// Parse a set.
+//
+// Assume that index points to the seqOpen character '<' in string.
+///
+@overflow(wrap)
+pub fn Parse.parseSequence(string: Str, index: i32, vm: VM, mut th: Th) -> Node_pprint needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let first: i32 = index
+    let last: i32 = index
+    try {
+        // construct the parse tree node for this sequence
+        let node: Node_pprint = Node_pprint.new_Str_int_int(string, first, Node_pprint.SEQUENCE, vm, mut th)?.keep(sf, vm)
+        // initialize the list of parse tree nodes for the elements of sequence
+        let firstelement: Node_pprint = Node_pprint.null.keep(sf + 1, vm)
+        let lastelement: Node_pprint = Node_pprint.null.keep(sf + 2, vm)
+        // skip the '<<' token and following whitespace
+        last = last + 1
+        last = last + 1
+        last = Parse.skipWhitespace(string, last, vm, mut th)?
+        // parse comma-separated elements in sequence up to a '>>' token
+        while Str.charAt(string.nn()?, last, vm, mut th)? != Parse.seqClose {
+            // construct parse tree node for this element
+            let elt: Node_pprint = Parse.parse(string, last, vm, mut th)?
+            // append node for this element to list of sequence elements
+            if firstelement.r == 0 {
+                firstelement = elt.keep(sf + 1, vm)
+                lastelement = elt.keep(sf + 2, vm)
+            } else {
+                Node_pprint.next_Node_pprint(lastelement.nn()?, elt, vm)
+                lastelement = elt.keep(sf + 2, vm)
+            }
+            // point to character after this element
+            last = Node_pprint.last(elt.nn()?, vm) + 1
+            // skip the comma between elements, and surrounding whitespace
+            last = Parse.skipWhitespace(string, last, vm, mut th)?
+            if Str.charAt(string.nn()?, last, vm, mut th)? == ',' {
+                last = last + 1
+            }
+            last = Parse.skipWhitespace(string, last, vm, mut th)?
+        }
+        // point to the second '>' in the '>>' token
+        last = last + 1
+        Node_pprint.children_Node_pprint(node.nn()?, firstelement, vm)
+        Node_pprint.last_int(node.nn()?, last, vm)
+        return leave(node, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 5
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if StringIndexOutOfBoundsException.is(xx2.r, vm) {
+            let e: StringIndexOutOfBoundsException = StringIndexOutOfBoundsException { r: xx2.r }.keep(sf + 1, vm)
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; ParseException_pprint.new(cat6(S_TLC_Bug_while_formating_output_the_for__8df6, Str.valueOf_int(index, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_in_the_value, string, S__2e2a, Throwable.getMessage_v(Throwable { r: e.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        } else if ParseException_pprint.is(xx2.r, vm) {
+            let e: ParseException_pprint = ParseException_pprint { r: xx2.r }
+            fail thrown(e.nn()?.r)
+        } else { fail ee1 }
+    } }
+    return Node_pprint.null
+}
+
+///
+// Parse a record.
+//
+// Assume that index points to the recOpen character '[' in string.
+// A record is a sequence of comma-separated pairs of the form
+// "name|->value".  This method uses an auxiliary method to parse these
+// pairs.
+///
+@overflow(wrap)
+pub fn Parse.parseRecord(string: Str, index: i32, vm: VM, mut th: Th) -> Node_pprint needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let first: i32 = index
+    let last: i32 = index
+    try {
+        // construct the parse tree node for this record
+        let node: Node_pprint = Node_pprint.new_Str_int_int(string, first, Node_pprint.RECORD, vm, mut th)?.keep(sf, vm)
+        // initialize the list of parse tree nodes for the pairs of this record
+        let firstelement: Node_pprint = Node_pprint.null.keep(sf + 1, vm)
+        let lastelement: Node_pprint = Node_pprint.null.keep(sf + 2, vm)
+        // skip the '[' character and following whitespace
+        last = last + 1
+        last = Parse.skipWhitespace(string, last, vm, mut th)?
+        // parse comma-separated pairs in record up to a ']' character
+        while Str.charAt(string.nn()?, last, vm, mut th)? != Parse.recClose {
+            // construct parse tree node for this element
+            let elt: Node_pprint = Parse.parseRecordPair(string, last, vm, mut th)?
+            // append node for this element to list of record elements
+            if firstelement.r == 0 {
+                firstelement = elt.keep(sf + 1, vm)
+                lastelement = elt.keep(sf + 2, vm)
+            } else {
+                Node_pprint.next_Node_pprint(lastelement.nn()?, elt, vm)
+                lastelement = elt.keep(sf + 2, vm)
+            }
+            // point to character after this element
+            last = Node_pprint.last(elt.nn()?, vm) + 1
+            // skip the comma between elements, and surrounding whitespace
+            last = Parse.skipWhitespace(string, last, vm, mut th)?
+            if Str.charAt(string.nn()?, last, vm, mut th)? == ',' {
+                last = last + 1
+            }
+            last = Parse.skipWhitespace(string, last, vm, mut th)?
+        }
+        Node_pprint.children_Node_pprint(node.nn()?, firstelement, vm)
+        Node_pprint.last_int(node.nn()?, last, vm)
+        return leave(node, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 5
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if StringIndexOutOfBoundsException.is(xx2.r, vm) {
+            let e: StringIndexOutOfBoundsException = StringIndexOutOfBoundsException { r: xx2.r }.keep(sf + 1, vm)
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; ParseException_pprint.new(cat6(S_TLC_Bug_while_formating_output_the_for__7585, Str.valueOf_int(index, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_in_the_value, string, S__2e2a, Throwable.getMessage_v(Throwable { r: e.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        } else if ParseException_pprint.is(xx2.r, vm) {
+            let e: ParseException_pprint = ParseException_pprint { r: xx2.r }
+            fail thrown(e.nn()?.r)
+        } else { fail ee1 }
+    } }
+    return Node_pprint.null
+}
+
+///
+@overflow(wrap)
+pub fn Parse.parseRecordPair(string: Str, index: i32, vm: VM, mut th: Th) -> Node_pprint needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    // Assume that index points to the start of a "field|->value"
+    // record pair in string
+    let first: i32 = index
+    let last: i32 = index
+    try {
+        // construct the parse tree node for this record
+        let node: Node_pprint = Node_pprint.new_Str_int_int(string, first, Node_pprint.RECORDPAIR, vm, mut th)?.keep(sf, vm)
+        let field: Node_pprint = Node_pprint.null.keep(sf + 1, vm)
+        let value: Node_pprint = Node_pprint.null.keep(sf + 2, vm)
+        // get field name
+        field = Parse.parse(string, last, vm, mut th)?.keep(sf + 1, vm)
+        // point to position just past field name in string
+        last = Node_pprint.last(field.nn()?, vm) + 1
+        // skip the '|->' token and the surrounding whitespace
+        last = Parse.skipWhitespace(string, last, vm, mut th)?
+        if (!({ let t1: Str = string; let t2: i32 = last; let t3: i32 = Str.length(Parse.recDiv, vm)?; Str.regionMatches_int_Str_int_int(t1.nn()?, t2, Parse.recDiv, 0, t3, vm)? })) {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; ParseException_pprint.new(cat4(S_TLC_Bug_while_formating_output_the_for__d2ed, Str.valueOf_int(index, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_in_value, string, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        }
+        last = last + Str.length(Parse.recDiv, vm)?
+        last = Parse.skipWhitespace(string, last, vm, mut th)?
+        // get field value
+        value = Parse.parse(string, last, vm, mut th)?.keep(sf + 2, vm)
+        // make field name and value children of the record pair node
+        Node_pprint.next_Node_pprint(field.nn()?, value, vm)
+        Node_pprint.children_Node_pprint(node.nn()?, field, vm)
+        { let t4: Node_pprint = node; let t5: i32 = Node_pprint.last(value.nn()?, vm); Node_pprint.last_int(t4.nn()?, t5, vm) }
+        return leave(node, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 5
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if StringIndexOutOfBoundsException.is(xx2.r, vm) {
+            let e: StringIndexOutOfBoundsException = StringIndexOutOfBoundsException { r: xx2.r }.keep(sf + 1, vm)
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; ParseException_pprint.new(cat6(S_TLC_Bug_while_formating_output_the_for__c33d, Str.valueOf_int(index, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_in_the_value, string, S__2e2a, Throwable.getMessage_v(Throwable { r: e.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        } else if ParseException_pprint.is(xx2.r, vm) {
+            let e: ParseException_pprint = ParseException_pprint { r: xx2.r }
+            fail thrown(e.nn()?.r)
+        } else { fail ee1 }
+    } }
+    return Node_pprint.null
+}
+
+///
+// Parse a function.
+//
+// Assume that index points to the funOpen character '(' in string.  A
+// record is a sequence of @@-separated pairs of the form "arg|->value".
+// This method uses an auxiliary method to parse these pairs.
+///
+@overflow(wrap)
+pub fn Parse.parseFunction(string: Str, index: i32, vm: VM, mut th: Th) -> Node_pprint needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let first: i32 = index
+    let last: i32 = index
+    try {
+        // construct the parse tree node for this function
+        let node: Node_pprint = Node_pprint.new_Str_int_int(string, first, Node_pprint.FUNCTION, vm, mut th)?.keep(sf, vm)
+        // initialize the list of parse tree nodes for the pairs of this function
+        let firstpair: Node_pprint = Node_pprint.null.keep(sf + 1, vm)
+        let lastpair: Node_pprint = Node_pprint.null.keep(sf + 2, vm)
+        // skip the '(' character and following whitespace
+        last = last + 1
+        last = Parse.skipWhitespace(string, last, vm, mut th)?
+        // parse the pairs in function up to a ')' character
+        while Str.charAt(string.nn()?, last, vm, mut th)? != Parse.funClose {
+            // construct parse tree node for this pair
+            let pair: Node_pprint = Parse.parseFunctionPair(string, last, vm, mut th)?
+            // append node for this pair to list of function pairs
+            if firstpair.r == 0 {
+                firstpair = pair.keep(sf + 1, vm)
+                lastpair = pair.keep(sf + 2, vm)
+            } else {
+                Node_pprint.next_Node_pprint(lastpair.nn()?, pair, vm)
+                lastpair = pair.keep(sf + 2, vm)
+            }
+            // point to character after this pair
+            last = Node_pprint.last(pair.nn()?, vm) + 1
+            // skip the separator between pairs, and surrounding whitespace
+            last = Parse.skipWhitespace(string, last, vm, mut th)?
+            if ({ let t1: Str = string; let t2: i32 = last; let t3: i32 = Str.length(Parse.funSep, vm)?; Str.regionMatches_int_Str_int_int(t1.nn()?, t2, Parse.funSep, 0, t3, vm)? }) {
+                last = last + Str.length(Parse.funSep, vm)?
+            }
+            last = Parse.skipWhitespace(string, last, vm, mut th)?
+        }
+        Node_pprint.children_Node_pprint(node.nn()?, firstpair, vm)
+        Node_pprint.last_int(node.nn()?, last, vm)
+        return leave(node, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 5
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if StringIndexOutOfBoundsException.is(xx2.r, vm) {
+            let e: StringIndexOutOfBoundsException = StringIndexOutOfBoundsException { r: xx2.r }.keep(sf + 1, vm)
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; ParseException_pprint.new(cat6(S_TLC_Bug_while_formating_output_the_for__2466, Str.valueOf_int(index, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_in_the_value, string, S__2e2a, Throwable.getMessage_v(Throwable { r: e.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        } else if ParseException_pprint.is(xx2.r, vm) {
+            let e: ParseException_pprint = ParseException_pprint { r: xx2.r }
+            fail thrown(e.nn()?.r)
+        } else { fail ee1 }
+    } }
+    return Node_pprint.null
+}
+
+///
+// Parse a SUBSET.
+//
+// Assume that index points to the start of the substring "SUBSET".
+///
+@overflow(wrap)
+pub fn Parse.parseSubset(string: Str, index: i32, vm: VM, mut th: Th) -> Node_pprint needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let first: i32 = index
+    let last: i32 = index
+    try {
+        let node: Node_pprint = Node_pprint.new_Str_int_int(string, first, Node_pprint.SUBSET, vm, mut th)?.keep(sf, vm)
+        // skip the 'SUBSET' and following whitespace
+        last = last + 6
+        last = Parse.skipWhitespace(string, last, vm, mut th)?
+        let elt: Node_pprint = Parse.parse(string, last, vm, mut th)?
+        Node_pprint.children_Node_pprint(node.nn()?, elt, vm)
+        { let t1: Node_pprint = node; let t2: i32 = Node_pprint.last(elt.nn()?, vm); Node_pprint.last_int(t1.nn()?, t2, vm) }
+        return leave(node, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 5
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if StringIndexOutOfBoundsException.is(xx2.r, vm) {
+            let e: StringIndexOutOfBoundsException = StringIndexOutOfBoundsException { r: xx2.r }.keep(sf + 1, vm)
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; ParseException_pprint.new(cat6(S_TLC_Bug_while_formating_output_the_for__56e4, Str.valueOf_int(index, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_in_the_value, string, S__2e2a, Throwable.getMessage_v(Throwable { r: e.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        } else if ParseException_pprint.is(xx2.r, vm) {
+            let e: ParseException_pprint = ParseException_pprint { r: xx2.r }
+            fail thrown(e.nn()?.r)
+        } else { fail ee1 }
+    } }
+    return Node_pprint.null
+}
+
+///
+@overflow(wrap)
+pub fn Parse.parseFunctionPair(string: Str, index: i32, vm: VM, mut th: Th) -> Node_pprint needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    // Assume that index points to the start of a "domain:>range" pair
+    // in the string defining a function.
+    let first: i32 = index
+    let last: i32 = index
+    try {
+        // construct the parse tree node for this function
+        let node: Node_pprint = Node_pprint.new_Str_int_int(string, first, Node_pprint.FUNCTIONPAIR, vm, mut th)?.keep(sf, vm)
+        let domain: Node_pprint = Node_pprint.null.keep(sf + 1, vm)
+        let range: Node_pprint = Node_pprint.null.keep(sf + 2, vm)
+        // get domain value
+        domain = Parse.parse(string, last, vm, mut th)?.keep(sf + 1, vm)
+        // point to position just past domain value in string
+        last = Node_pprint.last(domain.nn()?, vm) + 1
+        // skip the '|->' token and the surrounding whitespace
+        last = Parse.skipWhitespace(string, last, vm, mut th)?
+        if (!({ let t1: Str = string; let t2: i32 = last; let t3: i32 = Str.length(Parse.funDiv, vm)?; Str.regionMatches_int_Str_int_int(t1.nn()?, t2, Parse.funDiv, 0, t3, vm)? })) {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; ParseException_pprint.new(cat4(S_TLC_Bug_while_formating_output_the_for__9e52, Str.valueOf_int(index, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_in_value, string, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        }
+        last = last + Str.length(Parse.funDiv, vm)?
+        last = Parse.skipWhitespace(string, last, vm, mut th)?
+        // get range value
+        range = Parse.parse(string, last, vm, mut th)?.keep(sf + 2, vm)
+        // make domain and range values children of the function pair node
+        Node_pprint.next_Node_pprint(domain.nn()?, range, vm)
+        Node_pprint.children_Node_pprint(node.nn()?, domain, vm)
+        { let t4: Node_pprint = node; let t5: i32 = Node_pprint.last(range.nn()?, vm); Node_pprint.last_int(t4.nn()?, t5, vm) }
+        return leave(node, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 5
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if StringIndexOutOfBoundsException.is(xx2.r, vm) {
+            let e: StringIndexOutOfBoundsException = StringIndexOutOfBoundsException { r: xx2.r }.keep(sf + 1, vm)
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; ParseException_pprint.new(cat6(S_TLC_Bug_while_formating_output_the_for__495c, Str.valueOf_int(index, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_in_the_value, string, S__2e2a, Throwable.getMessage_v(Throwable { r: e.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        } else if ParseException_pprint.is(xx2.r, vm) {
+            let e: ParseException_pprint = ParseException_pprint { r: xx2.r }
+            fail thrown(e.nn()?.r)
+        } else { fail ee1 }
+    } }
+    return Node_pprint.null
+}
+
+///
+// Parse a constant.
+//
+// The only constants are strings, booleans, integers, and model values.
+///
+@overflow(wrap)
+pub fn Parse.parseConstant(string: Str, index: i32, vm: VM, mut th: Th) -> Node_pprint needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    try {
+        let first: i32 = Parse.skipWhitespace(string, index, vm, mut th)?
+        let last: i32 = first
+        if Str.charAt(string.nn()?, first, vm, mut th)? == '"' {
+            // we are parsing a string constant
+            loop {
+                last = last + 1
+                if !(Str.charAt(string.nn()?, last, vm, mut th)? != '"') { break }
+            }
+            return leave(Node_pprint.new_Str_int_int_int(string, first, last, Node_pprint.CONSTANT, vm, mut th)?, sf, mut th)
+        }
+        if ({ let t1: u16 = Str.charAt(string.nn()?, last, vm, mut th)?; let _ = Character.on(vm, mut th)?; Character.isDigit_char(t1) }) {
+            // we might be parsing an constant inteval i..j
+            let node: Node_pprint = Parse.parseInterval(string, index, vm, mut th)?
+            if node.r != 0 {
+                return leave(node, sf, mut th)
+            }
+        }
+        if Str.charAt(string.nn()?, last, vm, mut th)? == '-' {
+            // we are parsing a negative integer
+            last = last + 1
+            while ({ let t2: u16 = Str.charAt(string.nn()?, last, vm, mut th)?; let _ = Character.on(vm, mut th)?; Character.isDigit_char(t2) }) {
+                last = last + 1
+                if last == Str.length(string.nn()?, vm)? {
+                    break
+                }
+            }
+            last = last - 1
+            return leave(Node_pprint.new_Str_int_int_int(string, first, last, Node_pprint.CONSTANT, vm, mut th)?, sf, mut th)
+        }
+        if ({ let t3: u16 = Str.charAt(string.nn()?, last, vm, mut th)?; let _ = Character.on(vm, mut th)?; Character.isLetterOrDigit_char(t3) }) {
+            // we are parsing an integer, boolean, or model value
+            while ({ let t4: u16 = Str.charAt(string.nn()?, last, vm, mut th)?; let _ = Character.on(vm, mut th)?; Character.isLetterOrDigit_char(t4) }) {
+                last = last + 1
+                if last == Str.length(string.nn()?, vm)? {
+                    break
+                }
+            }
+            last = last - 1
+            return leave(Node_pprint.new_Str_int_int_int(string, first, last, Node_pprint.CONSTANT, vm, mut th)?, sf, mut th)
+        }
+        // we have encountered an illegal character in a constant
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ParseException_pprint.new(cat4(S_TLC_Bug_while_formating_output_the_for__9c27, Str.valueOf_int(first, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S_in_the_value, string, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+    } catch { ee1 => {
+        th.sp = sf + 5
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if StringIndexOutOfBoundsException.is(xx2.r, vm) {
+            let e: StringIndexOutOfBoundsException = StringIndexOutOfBoundsException { r: xx2.r }.keep(sf + 1, vm)
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; ParseException_pprint.new(cat6(S_TLC_Bug_while_formating_output_the_for__25c0, Str.valueOf_int(index, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_in_the_value, string, S__2e2a, Throwable.getMessage_v(Throwable { r: e.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        } else if ParseException_pprint.is(xx2.r, vm) {
+            let e: ParseException_pprint = ParseException_pprint { r: xx2.r }
+            fail thrown(e.nn()?.r)
+        } else { fail ee1 }
+    } }
+    return Node_pprint.null
+}
+
+///
+// Parse a constant interval of the form i..j for integers i and j.
+//
+// Assume that index is pointing to an integer in string.  Return a null
+// pointer if the parsing fails, rather that throwing an exception as
+// other parsing routines do.
+///
+@overflow(wrap)
+pub fn Parse.parseInterval(string: Str, index: i32, vm: VM, mut th: Th) -> Node_pprint needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    try {
+        let first: i32 = index
+        let last: i32 = first
+        // parse the first integer i
+        if (!({ let t1: u16 = Str.charAt(string.nn()?, last, vm, mut th)?; let _ = Character.on(vm, mut th)?; Character.isDigit_char(t1) })) {
+            return leave(Node_pprint.null, sf, mut th)
+        }
+        while ((last < Str.length(string.nn()?, vm)?) && ({ let t2: u16 = Str.charAt(string.nn()?, last, vm, mut th)?; let _ = Character.on(vm, mut th)?; Character.isDigit_char(t2) })) {
+            last = last + 1
+        }
+        // parse the interval constructor ".."
+        if !Str.startsWith_Str_int(string.nn()?, Parse.intDiv, last, vm)? {
+            return leave(Node_pprint.null, sf, mut th)
+        }
+        last = last + 1
+        last = last + 1
+        // parse the second integer j
+        if (!({ let t3: u16 = Str.charAt(string.nn()?, last, vm, mut th)?; let _ = Character.on(vm, mut th)?; Character.isDigit_char(t3) })) {
+            return leave(Node_pprint.null, sf, mut th)
+        }
+        while ({ let t4: u16 = Str.charAt(string.nn()?, last, vm, mut th)?; let _ = Character.on(vm, mut th)?; Character.isDigit_char(t4) }) {
+            last = last + 1
+            if last == Str.length(string.nn()?, vm)? {
+                break
+            }
+        }
+        last = last - 1
+        return leave(Node_pprint.new_Str_int_int_int(string, first, last, Node_pprint.CONSTANT, vm, mut th)?, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 1
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if StringIndexOutOfBoundsException.is(xx2.r, vm) {
+            let e: StringIndexOutOfBoundsException = StringIndexOutOfBoundsException { r: xx2.r }
+            // bail if we run off the string during parsing
+            return leave(Node_pprint.null, sf, mut th)
+        } else { fail ee1 }
+    } }
+    return Node_pprint.null
+}
+
+///
+// Skip whitespace starting at index in string, and return the index of
+// the first non-whitespace character, throwing an exception if we run
+// off the end of the string.
+///
+@overflow(wrap)
+pub fn Parse.skipWhitespace(string: Str, index: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    try {
+        let i: i32 = index
+        while ({ let t1: u16 = Str.charAt(string.nn()?, i, vm, mut th)?; let _ = Character.on(vm, mut th)?; Character.isWhitespace_char(t1) }) {
+            i = i + 1
+        }
+        return leave(i, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 5
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if StringIndexOutOfBoundsException.is(xx2.r, vm) {
+            let e: StringIndexOutOfBoundsException = StringIndexOutOfBoundsException { r: xx2.r }.keep(sf + 1, vm)
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; ParseException_pprint.new(cat6(S_TLC_Bug_while_formating_output_the_for__91fe, Str.valueOf_int(index, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_in_the_value, string, S__2e2a, Throwable.getMessage_v(Throwable { r: e.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        } else { fail ee1 }
+    } }
+    return 0
+}

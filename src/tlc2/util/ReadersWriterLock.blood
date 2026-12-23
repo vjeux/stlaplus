@@ -1,0 +1,125 @@
+namespace stla
+
+// Translated from tlc2/util/ReadersWriterLock.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Mon 30 Apr 2007 at 13:26:39 PST by lamport
+//      modified on Mon Jun 19 14:29:07 PDT 2000 by yuanyu
+// A <code>ReadersWriterLock</code> is a class that can be
+//    used to synchronize multiple readers and a single writer.
+//    There are <code>BeginRead</code> and <code>EndRead</code>
+//    methods that should be called before and after a read-only
+//    critical section, and <code>BeginWrite</code> and <code>EndWrite</code>
+//    methods that should be called before and after a critical
+//    section in which writes are performed. The <code>ReadersWriterLock</code>
+//    guarantees that no writers will be in the critical section
+//    while at least one reader is, and vice-versa. It also guarantees
+//    that at most one writer will be in the critical section at
+//    a time.<p>
+//
+//    This implementation gives priority to writers. That is, if
+//    both writers and readers are blocked waiting to enter the
+//    critical section, then the writer will be given preference.<p>
+//
+//    IMPORTANT NOTE: The methods of a <code>ReadersWriterLock</code>
+//    are unsynchronized. It is the caller's responsibility to ensure
+//    that the mutex associated with a <code>ReadersWriterLock</code>
+//    object <code>rwl</code> is held when any of <code>rwl</code>'s
+//    methods are called. This requirement is denoted in this module
+//    by "REQUIRES LL = SELF".
+//
+//    Written by Allan Heydon and Marc Najork
+// class tlc2.util.ReadersWriterLock implements java.io.Serializable
+@derive(Copy, Eq) pub struct ReadersWriterLock { pub r: u32 }
+pub const ReadersWriterLock.null: ReadersWriterLock = ReadersWriterLock { r: 0 }
+@inline(always) pub fn ReadersWriterLock.nn(this: ReadersWriterLock) -> ReadersWriterLock fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ReadersWriterLock.keep(this: ReadersWriterLock, at: u32, vm: VM) -> ReadersWriterLock { vm.st(at, this.r); this }
+@inline(always) pub fn ReadersWriterLock.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_ReadersWriterLock && k <= 2172 }
+@inline(always) pub fn ReadersWriterLock.cast(o: u32, vm: VM) -> ReadersWriterLock fails { Ex } { if o != 0 && !ReadersWriterLock.is(o, vm) { fail badCast(o, C_ReadersWriterLock, vm) }; ReadersWriterLock { r: o } }
+@inline(always) pub fn ReadersWriterLock.numReaders_(this: ReadersWriterLock, vm: VM) -> i32 { vm.getI(this.r, 1) }
+@inline(always) pub fn ReadersWriterLock.numReaders_set(this: ReadersWriterLock, v: i32, vm: VM) { vm.putI(this.r, 1, v) }
+@inline(always) pub fn ReadersWriterLock.hasWriter_(this: ReadersWriterLock, vm: VM) -> bool { vm.getZ(this.r, 2) }
+@inline(always) pub fn ReadersWriterLock.hasWriter_set(this: ReadersWriterLock, v: bool, vm: VM) { vm.putZ(this.r, 2, v) }
+@inline(always) pub fn ReadersWriterLock.waitingWriters_(this: ReadersWriterLock, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn ReadersWriterLock.waitingWriters_set(this: ReadersWriterLock, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+
+pub fn ReadersWriterLock.init(this: ReadersWriterLock, vm: VM) {
+    this.numReaders_set(0, vm)
+    this.hasWriter_set(false, vm)
+    this.waitingWriters_set(0, vm)
+    return ()
+}
+pub fn ReadersWriterLock.new(vm: VM, mut th: Th) -> ReadersWriterLock needs { Os } fails { Ex } {
+    let this = ReadersWriterLock { r: alloc(C_ReadersWriterLock, 4, vm, mut th)? }
+    this.init(vm)
+    return this
+}
+
+/// Acquire a share of the object's read lock. This call will
+///        block until no writer holds the lock and there are no writers
+///        waiting to acquire the lock.<p>
+///        REQUIRES LL = SELF.
+@overflow(wrap)
+pub fn ReadersWriterLock.BeginRead(this: ReadersWriterLock, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    while this.hasWriter_(vm) || (this.waitingWriters_(vm) > 0) {
+        try {
+            Object.wait(Object { r: this.r }, vm, mut th)?
+        } catch { ee1 => {
+            th.sp = sf + 1
+            let xx2: Throwable = caught(ee1, sf, vm, mut th)
+            if InterruptedException.is(xx2.r, vm) {
+                let e: InterruptedException = InterruptedException { r: xx2.r }
+                Assert_util.fail__int(EC.SYSTEM_INTERRUPTED, vm, mut th)?
+            } else { fail ee1 }
+        } }
+    }
+    this.numReaders_set(this.numReaders_(vm) + 1, vm)
+    th.sp = sf; return ()
+}
+
+/// Release the calling thread's portion of this object's
+///        read lock.<p>
+///        REQUIRES LL = SELF.
+@overflow(wrap)
+pub fn ReadersWriterLock.EndRead(this: ReadersWriterLock, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.numReaders_set(this.numReaders_(vm) - 1, vm)
+    if this.numReaders_(vm) == 0 {
+        Object.notifyAll(Object { r: this.r }, vm, mut th)?
+    }
+    return ()
+}
+
+/// Acquire this object's write lock. This call will block
+///        until all readers release their shares of this object's
+///        read lock.<p>
+///        REQUIRES LL = SELF.
+@overflow(wrap)
+pub fn ReadersWriterLock.BeginWrite(this: ReadersWriterLock, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    while (this.numReaders_(vm) > 0) || this.hasWriter_(vm) {
+        this.waitingWriters_set(this.waitingWriters_(vm) + 1, vm)
+        try {
+            Object.wait(Object { r: this.r }, vm, mut th)?
+        } catch { ee1 => {
+            th.sp = sf + 1
+            let xx2: Throwable = caught(ee1, sf, vm, mut th)
+            if InterruptedException.is(xx2.r, vm) {
+                let e: InterruptedException = InterruptedException { r: xx2.r }
+                Assert_util.fail__int(EC.SYSTEM_INTERRUPTED, vm, mut th)?
+            } else { fail ee1 }
+        } }
+        this.waitingWriters_set(this.waitingWriters_(vm) - 1, vm)
+    }
+    this.hasWriter_set(true, vm)
+    th.sp = sf; return ()
+}
+
+/// Release this object's write lock.<p>
+///        REQUIRES LL = SELF.
+pub fn ReadersWriterLock.EndWrite(this: ReadersWriterLock, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.hasWriter_set(false, vm)
+    Object.notifyAll(Object { r: this.r }, vm, mut th)?
+    return ()
+}

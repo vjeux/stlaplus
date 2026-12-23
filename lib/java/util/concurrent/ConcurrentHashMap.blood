@@ -1,0 +1,890 @@
+namespace stla
+
+// Translated from java/util/concurrent/ConcurrentHashMap.java
+
+// A map for many threads, guarded by one lock, with weakly consistent iterators. Its iteration order is that of OpenJDK's:
+// tables double at three quarters, and a bin that is split comes out partly reversed.
+// class java.util.concurrent.ConcurrentHashMap extends java.util.AbstractMap implements java.util.concurrent.ConcurrentMap, java.io.Serializable
+@derive(Copy, Eq) pub struct ConcurrentHashMap { pub r: u32 }
+pub const ConcurrentHashMap.null: ConcurrentHashMap = ConcurrentHashMap { r: 0 }
+@inline(always) pub fn ConcurrentHashMap.nn(this: ConcurrentHashMap) -> ConcurrentHashMap fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ConcurrentHashMap.keep(this: ConcurrentHashMap, at: u32, vm: VM) -> ConcurrentHashMap { vm.st(at, this.r); this }
+@inline(always) pub fn ConcurrentHashMap.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ConcurrentHashMap }
+@inline(always) pub fn ConcurrentHashMap.cast(o: u32, vm: VM) -> ConcurrentHashMap fails { Ex } { if o != 0 && !ConcurrentHashMap.is(o, vm) { fail badCast(o, C_ConcurrentHashMap, vm) }; ConcurrentHashMap { r: o } }
+@inline(always) pub fn ConcurrentHashMap.table_(this: ConcurrentHashMap, vm: VM) -> Arr { Arr { r: vm.getLv(this.r, 1) } }
+@inline(always) pub fn ConcurrentHashMap.table_set(this: ConcurrentHashMap, v: Arr, vm: VM) { vm.putLv(this.r, 1, v.r) }
+@inline(always) pub fn ConcurrentHashMap.size_(this: ConcurrentHashMap, vm: VM) -> i32 { vm.getIv(this.r, 2) }
+@inline(always) pub fn ConcurrentHashMap.size_set(this: ConcurrentHashMap, v: i32, vm: VM) { vm.putIv(this.r, 2, v) }
+@inline(always) pub fn ConcurrentHashMap.initial_(this: ConcurrentHashMap, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn ConcurrentHashMap.initial_set(this: ConcurrentHashMap, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+
+pub fn ConcurrentHashMap.init(this: ConcurrentHashMap, vm: VM) {
+    ConcurrentHashMap.init_int_long(this, -1, 0i64, vm)
+    return ()
+}
+pub fn ConcurrentHashMap.new(vm: VM, mut th: Th) -> ConcurrentHashMap needs { Os } fails { Ex } {
+    let this = ConcurrentHashMap { r: alloc(C_ConcurrentHashMap, 4, vm, mut th)? }
+    this.init(vm)
+    return this
+}
+
+@overflow(wrap)
+pub fn ConcurrentHashMap.init_int(this: ConcurrentHashMap, cap: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    ConcurrentHashMap.init_int_long(this, ConcurrentHashMap.sizeFor(1.0f64 + (cap.to_f64() / 0.75f64), vm, mut th)?, 0i64, vm)
+    if cap < 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+    }
+    th.sp = sf; return ()
+}
+pub fn ConcurrentHashMap.new_int(a0: i32, vm: VM, mut th: Th) -> ConcurrentHashMap needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = ConcurrentHashMap { r: alloc(C_ConcurrentHashMap, 4, vm, mut th)? }.keep(sf, vm)
+    this.init_int(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn ConcurrentHashMap.init_int_float(this: ConcurrentHashMap, cap: i32, load: f32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    ConcurrentHashMap.init_int_float_int(this, cap, load, 1, vm, mut th)?
+    return ()
+}
+pub fn ConcurrentHashMap.new_int_float(a0: i32, a1: f32, vm: VM, mut th: Th) -> ConcurrentHashMap needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = ConcurrentHashMap { r: alloc(C_ConcurrentHashMap, 4, vm, mut th)? }.keep(sf, vm)
+    this.init_int_float(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn ConcurrentHashMap.init_int_float_int(this: ConcurrentHashMap, cap: i32, load: f32, threads: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    ConcurrentHashMap.init_int_long(this, ConcurrentHashMap.sizeFor(1.0f64 + (Math.max_int_int(cap, threads).to_f32() / load).to_f64(), vm, mut th)?, 0i64, vm)
+    return ()
+}
+pub fn ConcurrentHashMap.new_int_float_int(a0: i32, a1: f32, a2: i32, vm: VM, mut th: Th) -> ConcurrentHashMap needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = ConcurrentHashMap { r: alloc(C_ConcurrentHashMap, 4, vm, mut th)? }.keep(sf, vm)
+    this.init_int_float_int(a0, a1, a2, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn ConcurrentHashMap.init_int_long(this: ConcurrentHashMap, size: i32, unused: i64, vm: VM) {
+    AbstractMap.init(AbstractMap { r: this.r })
+    this.initial_set(if size < 0 { 16 } else { size }, vm)
+    return ()
+}
+pub fn ConcurrentHashMap.new_int_long(a0: i32, a1: i64, vm: VM, mut th: Th) -> ConcurrentHashMap needs { Os } fails { Ex } {
+    let this = ConcurrentHashMap { r: alloc(C_ConcurrentHashMap, 4, vm, mut th)? }
+    this.init_int_long(a0, a1, vm)
+    return this
+}
+
+pub fn ConcurrentHashMap.init_Map(this: ConcurrentHashMap, m: Map, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    ConcurrentHashMap.init_int_long(this, -1, 0i64, vm)
+    AbstractMap.putAll_v(AbstractMap { r: this.r }, m, vm, mut th)?
+    return ()
+}
+pub fn ConcurrentHashMap.new_Map(a0: Map, vm: VM, mut th: Th) -> ConcurrentHashMap needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = ConcurrentHashMap { r: alloc(C_ConcurrentHashMap, 4, vm, mut th)? }.keep(sf, vm)
+    this.init_Map(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn ConcurrentHashMap.newKeySet(vm: VM, mut th: Th) -> Set_java needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Collections.newSetFromMap(Map { r: ConcurrentHashMap.new(vm, mut th)?.r }.keep(sf, vm), Collections.on(vm, mut th)?, mut th)?, sf, mut th)
+}
+
+pub fn ConcurrentHashMap.sizeFor(want: f64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let w: i64 = want.to_i64()
+    return if w >= 1073741824i64 { 1073741824 } else { ConcurrentHashMap.tableSize(w.to_i32(), vm, mut th)? }
+}
+
+@overflow(wrap)
+pub fn ConcurrentHashMap.tableSize(c: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let n: i32 = ((-1i32).to_u32() >> ({ let _ = Integer.on(vm, mut th)?; Integer.numberOfLeadingZeros(c - 1) }).to_u32()).to_i32()
+    return if n < 0 { 1 } else { n + 1 }
+}
+
+@overflow(wrap)
+pub fn ConcurrentHashMap.spread(k: Object, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let h: i32 = Object.hashCode_v(k, vm, mut th)?
+    return leave((h ^ (h.to_u32() >> 16i32.to_u32()).to_i32()) & 2147483647, sf, mut th)
+}
+
+pub fn ConcurrentHashMap.array(n: i32, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    return Arr.new(n, C_ConcurrentHashMap_Node, vm, mut th)?
+}
+
+@overflow(wrap)
+pub fn ConcurrentHashMap.find(this: ConcurrentHashMap, k: Object, vm: VM, mut th: Th) -> ConcurrentHashMap_Node needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let h: i32 = ConcurrentHashMap.spread(k, vm, mut th)?
+    let t: Arr = this.table_(vm)
+    if t.r == 0 {
+        return leave(ConcurrentHashMap_Node.null, sf, mut th)
+    }
+    {
+        let e: ConcurrentHashMap_Node = ConcurrentHashMap_Node { r: t.at(h & (t.len(vm)? - 1), vm)? }.keep(sf, vm)
+        while e.r != 0 {
+            th.poll(vm)
+            if (e.nn()?.hash_(vm) == h) && ((e.nn()?.key_(vm).r == k.r) || Object.equals_v(k, e.nn()?.key_(vm), vm, mut th)?) {
+                return leave(e, sf, mut th)
+            }
+            e = e.nn()?.next_(vm).keep(sf, vm)
+        }
+    }
+    return leave(ConcurrentHashMap_Node.null, sf, mut th)
+}
+
+pub fn ConcurrentHashMap.ready(this: ConcurrentHashMap, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    if this.table_(vm).r == 0 {
+        this.table_set(ConcurrentHashMap.array(this.initial_(vm), vm, mut th)?, vm)
+    }
+    return this.table_(vm)
+}
+
+@overflow(wrap)
+pub fn ConcurrentHashMap.grow(this: ConcurrentHashMap, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(8, vm)?
+    let old: Arr = this.table_(vm).keep(sf, vm)
+    while (old.len(vm)? < 1073741824) && (this.size_(vm) >= (old.len(vm)? - (old.len(vm)?.to_u32() >> 2i32.to_u32()).to_i32())) {
+        let n: i32 = old.len(vm)?
+        let t: Arr = ConcurrentHashMap.array(n * 2, vm, mut th)?.keep(sf + 1, vm)
+        {
+            let i: i32 = 0
+            while i < n {
+                let f: ConcurrentHashMap_Node = ConcurrentHashMap_Node { r: old.at(i, vm)? }.keep(sf + 2, vm)
+                let run: ConcurrentHashMap_Node = f.keep(sf + 3, vm)
+                let lo: ConcurrentHashMap_Node = ConcurrentHashMap_Node.null.keep(sf + 4, vm)
+                let hi: ConcurrentHashMap_Node = ConcurrentHashMap_Node.null.keep(sf + 5, vm)
+                if f.r == 0 {
+                    i = i + 1
+                    continue
+                }
+                // The longest tail that stays together is kept as it is; the nodes before it are copied in front, one by one.
+                {
+                    let p: ConcurrentHashMap_Node = f.nn()?.next_(vm).keep(sf + 6, vm)
+                    while p.r != 0 {
+                        th.poll(vm)
+                        if (p.nn()?.hash_(vm) & n) != (run.nn()?.hash_(vm) & n) {
+                            run = p.keep(sf + 3, vm)
+                        }
+                        p = p.nn()?.next_(vm).keep(sf + 6, vm)
+                    }
+                }
+                if (run.nn()?.hash_(vm) & n) == 0 {
+                    lo = run.keep(sf + 4, vm)
+                } else {
+                    hi = run.keep(sf + 5, vm)
+                }
+                {
+                    let p: ConcurrentHashMap_Node = f.keep(sf + 6, vm)
+                    while p.r != run.r {
+                        if (p.nn()?.hash_(vm) & n) == 0 {
+                            lo = ConcurrentHashMap_Node.new(p.nn()?.hash_(vm), p.nn()?.key_(vm), p.nn()?.value_(vm).keep(sf + 7, vm), lo, vm, mut th)?.keep(sf + 4, vm)
+                        } else {
+                            hi = ConcurrentHashMap_Node.new(p.nn()?.hash_(vm), p.nn()?.key_(vm), p.nn()?.value_(vm).keep(sf + 7, vm), hi, vm, mut th)?.keep(sf + 5, vm)
+                        }
+                        p = p.nn()?.next_(vm).keep(sf + 6, vm)
+                    }
+                }
+                t.set(i, lo.r, vm)?
+                t.set(i + n, hi.r, vm)?
+                i = i + 1
+            }
+        }
+        this.table_set({ old = t.keep(sf, vm); old }, vm)
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn ConcurrentHashMap.append(this: ConcurrentHashMap, k: Object, v: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let h: i32 = ConcurrentHashMap.spread(k, vm, mut th)?
+    let t: Arr = ConcurrentHashMap.ready(this, vm, mut th)?.keep(sf, vm)
+    let i: i32 = h & (t.len(vm)? - 1)
+    let n: ConcurrentHashMap_Node = ConcurrentHashMap_Node.new(h, k, v, ConcurrentHashMap_Node.null, vm, mut th)?.keep(sf + 1, vm)
+    let e: ConcurrentHashMap_Node = ConcurrentHashMap_Node { r: t.at(i, vm)? }.keep(sf + 2, vm)
+    if e.r == 0 {
+        t.set(i, n.r, vm)?
+    } else {
+        while e.nn()?.next_(vm).r != 0 {
+            th.poll(vm)
+            e = e.nn()?.next_(vm).keep(sf + 2, vm)
+        }
+        e.nn()?.next_set(n, vm)
+    }
+    this.size_set(this.size_(vm) + 1, vm)
+    ConcurrentHashMap.grow(this, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn ConcurrentHashMap.drop(this: ConcurrentHashMap, k: Object, match_: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let t: Arr = this.table_(vm).keep(sf, vm)
+    if t.r == 0 {
+        return leave(Object.null, sf, mut th)
+    }
+    let h: i32 = ConcurrentHashMap.spread(k, vm, mut th)?
+    let i: i32 = h & (t.len(vm)? - 1)
+    {
+        let e: ConcurrentHashMap_Node = ConcurrentHashMap_Node { r: t.at(i, vm)? }.keep(sf + 1, vm)
+        let last: ConcurrentHashMap_Node = ConcurrentHashMap_Node.null.keep(sf + 2, vm)
+        while e.r != 0 {
+            th.poll(vm)
+            if (e.nn()?.hash_(vm) != h) || !Object.equals_v(k, e.nn()?.key_(vm), vm, mut th)? {
+                last = e.keep(sf + 2, vm)
+                e = e.nn()?.next_(vm).keep(sf + 1, vm)
+                continue
+            }
+            if (match_.r != 0) && !Object.equals_v(match_, e.nn()?.value_(vm).keep(sf + 3, vm), vm, mut th)? {
+                return leave(Object.null, sf, mut th)
+            }
+            if last.r == 0 {
+                t.set(i, e.nn()?.next_(vm).r, vm)?
+            } else {
+                let t1: ConcurrentHashMap_Node = last; let t2: ConcurrentHashMap_Node = e.nn()?.next_(vm); t1.nn()?.next_set(t2, vm)
+            }
+            this.size_set(this.size_(vm) - 1, vm)
+            return leave(e.nn()?.value_(vm), sf, mut th)
+        }
+    }
+    return leave(Object.null, sf, mut th)
+}
+
+pub fn ConcurrentHashMap.size(this: ConcurrentHashMap, vm: VM) -> i32 {
+    return this.size_(vm)
+}
+
+pub fn ConcurrentHashMap.mappingCount(this: ConcurrentHashMap, vm: VM) -> i64 {
+    return this.size_(vm).to_i64()
+}
+
+pub fn ConcurrentHashMap.get(this: ConcurrentHashMap, k: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let e: ConcurrentHashMap_Node = ConcurrentHashMap.find(this, k, vm, mut th)?
+    return leave(if e.r == 0 { Object.null } else { e.nn()?.value_(vm) }, sf, mut th)
+}
+
+pub fn ConcurrentHashMap.getOrDefault(this: ConcurrentHashMap, k: Object, d: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let e: ConcurrentHashMap_Node = ConcurrentHashMap.find(this, k, vm, mut th)?
+    return leave(if e.r == 0 { d } else { e.nn()?.value_(vm) }, sf, mut th)
+}
+
+pub fn ConcurrentHashMap.containsKey(this: ConcurrentHashMap, k: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(ConcurrentHashMap.find(this, k, vm, mut th)?.r != 0, sf, mut th)
+}
+
+pub fn ConcurrentHashMap.containsValue(this: ConcurrentHashMap, v: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let _ = Objects.requireNonNull_Object(v, vm, mut th)?
+    {
+        let i: Iterator = ConcurrentHashMap.walk(this, vm, mut th)?.keep(sf, vm)
+        while Iterator.hasNext_v(i, vm, mut th)? {
+            if Object.equals_v(v, Map_Entry.getValue_v(Map_Entry.cast(Iterator.next_v(i, vm, mut th)?.r, vm)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? {
+                return leave(true, sf, mut th)
+            }
+        }
+    }
+    return leave(false, sf, mut th)
+}
+
+pub fn ConcurrentHashMap.contains(this: ConcurrentHashMap, v: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return ConcurrentHashMap.containsValue(this, v, vm, mut th)?
+}
+
+pub fn ConcurrentHashMap.put(this: ConcurrentHashMap, k: Object, v: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        if (k.r == 0) || (v.r == 0) {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+        }
+        let e: ConcurrentHashMap_Node = ConcurrentHashMap.find(this, k, vm, mut th)?
+        if e.r != 0 {
+            let o: Object = e.nn()?.value_(vm)
+            e.nn()?.value_set(v, vm)
+            let rr3: Object = o.keep(sf, vm)
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return leave(rr3, sf, mut th)
+        }
+        ConcurrentHashMap.append(this, k, v, vm, mut th)?
+        let rr4: Object = Object.null
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(rr4, sf, mut th)
+    } catch { ee5 => {
+        if ff2 { fail ee5 }
+        th.sp = sf + 1
+        vm.st(sf, ee5.ref())
+        mm1.exit(vm, mut th)
+        fail ee5
+    } }
+    return Object.null
+}
+
+pub fn ConcurrentHashMap.putIfAbsent(this: ConcurrentHashMap, k: Object, v: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        if (k.r == 0) || (v.r == 0) {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+        }
+        let e: ConcurrentHashMap_Node = ConcurrentHashMap.find(this, k, vm, mut th)?
+        if e.r != 0 {
+            let rr3: Object = e.nn()?.value_(vm).keep(sf, vm)
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return leave(rr3, sf, mut th)
+        }
+        ConcurrentHashMap.append(this, k, v, vm, mut th)?
+        let rr4: Object = Object.null
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(rr4, sf, mut th)
+    } catch { ee5 => {
+        if ff2 { fail ee5 }
+        th.sp = sf + 1
+        vm.st(sf, ee5.ref())
+        mm1.exit(vm, mut th)
+        fail ee5
+    } }
+    return Object.null
+}
+
+pub fn ConcurrentHashMap.remove_Object(this: ConcurrentHashMap, k: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        let rr3: Object = ConcurrentHashMap.drop(this, Objects.requireNonNull_Object(k, vm, mut th)?.keep(sf, vm), Object.null, vm, mut th)?.keep(sf + 1, vm)
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(rr3, sf, mut th)
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = sf + 2
+        vm.st(sf, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    return Object.null
+}
+
+pub fn ConcurrentHashMap.remove_Object_Object(this: ConcurrentHashMap, k: Object, v: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        let rr3: bool = (v.r != 0) && (ConcurrentHashMap.drop(this, Objects.requireNonNull_Object(k, vm, mut th)?.keep(sf, vm), v, vm, mut th)?.r != 0)
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(rr3, sf, mut th)
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = sf + 1
+        vm.st(sf, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    return false
+}
+
+pub fn ConcurrentHashMap.replace_Object_Object_Object(this: ConcurrentHashMap, k: Object, a: Object, b: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        let _ = Objects.requireNonNull_Object(a, vm, mut th)?
+        let _ = Objects.requireNonNull_Object(b, vm, mut th)?
+        let e: ConcurrentHashMap_Node = ConcurrentHashMap.find(this, k, vm, mut th)?.keep(sf, vm)
+        if (e.r == 0) || !Object.equals_v(a, e.nn()?.value_(vm).keep(sf + 1, vm), vm, mut th)? {
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return leave(false, sf, mut th)
+        }
+        e.nn()?.value_set(b, vm)
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(true, sf, mut th)
+    } catch { ee3 => {
+        if ff2 { fail ee3 }
+        th.sp = sf + 2
+        vm.st(sf + 1, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    return false
+}
+
+pub fn ConcurrentHashMap.replace_Object_Object(this: ConcurrentHashMap, k: Object, v: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        let _ = Objects.requireNonNull_Object(v, vm, mut th)?
+        let e: ConcurrentHashMap_Node = ConcurrentHashMap.find(this, k, vm, mut th)?
+        if e.r == 0 {
+            let rr3: Object = Object.null
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return leave(rr3, sf, mut th)
+        }
+        let o: Object = e.nn()?.value_(vm)
+        e.nn()?.value_set(v, vm)
+        let rr4: Object = o.keep(sf, vm)
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(rr4, sf, mut th)
+    } catch { ee5 => {
+        if ff2 { fail ee5 }
+        th.sp = sf + 1
+        vm.st(sf, ee5.ref())
+        mm1.exit(vm, mut th)
+        fail ee5
+    } }
+    return Object.null
+}
+
+@overflow(wrap)
+pub fn ConcurrentHashMap.clear(this: ConcurrentHashMap, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    try {
+        if this.table_(vm).r != 0 {
+            {
+                let i: i32 = 0
+                while i < this.table_(vm).len(vm)? {
+                    th.poll(vm)
+                    this.table_(vm).set(i, ConcurrentHashMap_Node.null.r, vm)?
+                    i = i + 1
+                }
+            }
+        }
+        this.size_set(0, vm)
+    } catch { ee3 => {
+        th.sp = sf + 1
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}
+
+pub fn ConcurrentHashMap.computeIfAbsent(this: ConcurrentHashMap, k: Object, f: Function, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        let e: ConcurrentHashMap_Node = ConcurrentHashMap.find(this, k, vm, mut th)?
+        if e.r != 0 {
+            let rr3: Object = e.nn()?.value_(vm).keep(sf, vm)
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return leave(rr3, sf, mut th)
+        }
+        let v: Object = Function.apply_v(f, k, vm, mut th)?.keep(sf, vm)
+        if v.r != 0 {
+            ConcurrentHashMap.append(this, k, v, vm, mut th)?
+        }
+        let rr4: Object = v
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(rr4, sf, mut th)
+    } catch { ee5 => {
+        if ff2 { fail ee5 }
+        th.sp = sf + 2
+        vm.st(sf + 1, ee5.ref())
+        mm1.exit(vm, mut th)
+        fail ee5
+    } }
+    return Object.null
+}
+
+pub fn ConcurrentHashMap.computeIfPresent(this: ConcurrentHashMap, k: Object, f: BiFunction, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        let e: ConcurrentHashMap_Node = ConcurrentHashMap.find(this, k, vm, mut th)?.keep(sf, vm)
+        if e.r == 0 {
+            let rr3: Object = Object.null
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return leave(rr3, sf, mut th)
+        }
+        let v: Object = BiFunction.apply_v(f, k, e.nn()?.value_(vm).keep(sf + 1, vm), vm, mut th)?.keep(sf + 1, vm)
+        if v.r == 0 {
+            let _ = ConcurrentHashMap.drop(this, k, Object.null, vm, mut th)?
+        } else {
+            e.nn()?.value_set(v, vm)
+        }
+        let rr4: Object = v
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(rr4, sf, mut th)
+    } catch { ee5 => {
+        if ff2 { fail ee5 }
+        th.sp = sf + 3
+        vm.st(sf + 2, ee5.ref())
+        mm1.exit(vm, mut th)
+        fail ee5
+    } }
+    return Object.null
+}
+
+pub fn ConcurrentHashMap.compute(this: ConcurrentHashMap, k: Object, f: BiFunction, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        let e: ConcurrentHashMap_Node = ConcurrentHashMap.find(this, k, vm, mut th)?.keep(sf, vm)
+        let v: Object = BiFunction.apply_v(f, k, (if e.r == 0 { Object.null } else { e.nn()?.value_(vm) }).keep(sf + 1, vm), vm, mut th)?.keep(sf + 1, vm)
+        if v.r == 0 {
+            if e.r != 0 {
+                let _ = ConcurrentHashMap.drop(this, k, Object.null, vm, mut th)?
+            }
+        } else if e.r == 0 {
+            ConcurrentHashMap.append(this, k, v, vm, mut th)?
+        } else {
+            e.nn()?.value_set(v, vm)
+        }
+        let rr3: Object = v
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(rr3, sf, mut th)
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = sf + 3
+        vm.st(sf + 2, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    return Object.null
+}
+
+pub fn ConcurrentHashMap.merge(this: ConcurrentHashMap, k: Object, v: Object, f: BiFunction, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        let _ = Objects.requireNonNull_Object(v, vm, mut th)?
+        let e: ConcurrentHashMap_Node = ConcurrentHashMap.find(this, k, vm, mut th)?.keep(sf, vm)
+        if e.r == 0 {
+            ConcurrentHashMap.append(this, k, v, vm, mut th)?
+            let rr3: Object = v
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return leave(rr3, sf, mut th)
+        }
+        let r: Object = BiFunction.apply_v(f, e.nn()?.value_(vm).keep(sf + 1, vm), v, vm, mut th)?.keep(sf + 1, vm)
+        if r.r == 0 {
+            let _ = ConcurrentHashMap.drop(this, k, Object.null, vm, mut th)?
+        } else {
+            e.nn()?.value_set(r, vm)
+        }
+        let rr4: Object = r
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(rr4, sf, mut th)
+    } catch { ee5 => {
+        if ff2 { fail ee5 }
+        th.sp = sf + 3
+        vm.st(sf + 2, ee5.ref())
+        mm1.exit(vm, mut th)
+        fail ee5
+    } }
+    return Object.null
+}
+
+pub fn ConcurrentHashMap.forEach(this: ConcurrentHashMap, f: BiConsumer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    {
+        let i: Iterator = ConcurrentHashMap.walk(this, vm, mut th)?.keep(sf, vm)
+        while Iterator.hasNext_v(i, vm, mut th)? {
+            let e: Map_Entry = Map_Entry.cast(Iterator.next_v(i, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+            BiConsumer.accept_v(f, Map_Entry.getKey_v(e, vm, mut th)?.keep(sf + 3, vm), Map_Entry.getValue_v(e, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+        }
+    }
+    th.sp = sf; return ()
+}
+
+pub fn ConcurrentHashMap.walk(this: ConcurrentHashMap, vm: VM, mut th: Th) -> Iterator needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let t: Arr = this.table_(vm)
+    return leave(Iterator { r: ConcurrentHashMap_1.new(this, t.keep(sf, vm), vm, mut th)?.r }, sf, mut th)
+}
+
+pub fn ConcurrentHashMap.entrySet(this: ConcurrentHashMap, vm: VM, mut th: Th) -> Set_java needs { Os } fails { Ex } {
+    return Set_java { r: ConcurrentHashMap_2.new(this, vm, mut th)?.r }
+}
+
+pub fn ConcurrentHashMap.keySet(this: ConcurrentHashMap, vm: VM, mut th: Th) -> Set_java needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let s: Set_java = AbstractMap.keySet(AbstractMap { r: this.r }, vm, mut th)?
+    return leave(Set_java { r: ConcurrentHashMap_3.new(this, s.keep(sf, vm), vm, mut th)?.r }, sf, mut th)
+}
+
+pub fn ConcurrentHashMap.keys(this: ConcurrentHashMap, vm: VM, mut th: Th) -> Enumeration needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Collections.enumeration(Collection { r: ConcurrentHashMap.keySet(this, vm, mut th)?.r }.keep(sf, vm), Collections.on(vm, mut th)?, mut th)?, sf, mut th)
+}
+
+pub fn ConcurrentHashMap.elements(this: ConcurrentHashMap, vm: VM, mut th: Th) -> Enumeration needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Collections.enumeration(AbstractMap.values_v(AbstractMap { r: this.r }, vm, mut th)?.keep(sf, vm), Collections.on(vm, mut th)?, mut th)?, sf, mut th)
+}
+
+// class java.util.concurrent.ConcurrentHashMap$Node implements java.util.Map$Entry
+@derive(Copy, Eq) pub struct ConcurrentHashMap_Node { pub r: u32 }
+pub const ConcurrentHashMap_Node.null: ConcurrentHashMap_Node = ConcurrentHashMap_Node { r: 0 }
+@inline(always) pub fn ConcurrentHashMap_Node.nn(this: ConcurrentHashMap_Node) -> ConcurrentHashMap_Node fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ConcurrentHashMap_Node.keep(this: ConcurrentHashMap_Node, at: u32, vm: VM) -> ConcurrentHashMap_Node { vm.st(at, this.r); this }
+@inline(always) pub fn ConcurrentHashMap_Node.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ConcurrentHashMap_Node }
+@inline(always) pub fn ConcurrentHashMap_Node.cast(o: u32, vm: VM) -> ConcurrentHashMap_Node fails { Ex } { if o != 0 && !ConcurrentHashMap_Node.is(o, vm) { fail badCast(o, C_ConcurrentHashMap_Node, vm) }; ConcurrentHashMap_Node { r: o } }
+@inline(always) pub fn ConcurrentHashMap_Node.hash_(this: ConcurrentHashMap_Node, vm: VM) -> i32 { vm.getI(this.r, 1) }
+@inline(always) pub fn ConcurrentHashMap_Node.hash_set(this: ConcurrentHashMap_Node, v: i32, vm: VM) { vm.putI(this.r, 1, v) }
+@inline(always) pub fn ConcurrentHashMap_Node.key_(this: ConcurrentHashMap_Node, vm: VM) -> Object { Object { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn ConcurrentHashMap_Node.key_set(this: ConcurrentHashMap_Node, v: Object, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn ConcurrentHashMap_Node.value_(this: ConcurrentHashMap_Node, vm: VM) -> Object { Object { r: vm.getLv(this.r, 3) } }
+@inline(always) pub fn ConcurrentHashMap_Node.value_set(this: ConcurrentHashMap_Node, v: Object, vm: VM) { vm.putLv(this.r, 3, v.r) }
+@inline(always) pub fn ConcurrentHashMap_Node.next_(this: ConcurrentHashMap_Node, vm: VM) -> ConcurrentHashMap_Node { ConcurrentHashMap_Node { r: vm.getLv(this.r, 4) } }
+@inline(always) pub fn ConcurrentHashMap_Node.next_set(this: ConcurrentHashMap_Node, v: ConcurrentHashMap_Node, vm: VM) { vm.putLv(this.r, 4, v.r) }
+
+pub fn ConcurrentHashMap_Node.init(this: ConcurrentHashMap_Node, h: i32, k: Object, v: Object, n: ConcurrentHashMap_Node, vm: VM) {
+    this.hash_set(h, vm)
+    this.key_set(k, vm)
+    this.value_set(v, vm)
+    this.next_set(n, vm)
+    return ()
+}
+pub fn ConcurrentHashMap_Node.new(a0: i32, a1: Object, a2: Object, a3: ConcurrentHashMap_Node, vm: VM, mut th: Th) -> ConcurrentHashMap_Node needs { Os } fails { Ex } {
+    let this = ConcurrentHashMap_Node { r: alloc(C_ConcurrentHashMap_Node, 5, vm, mut th)? }
+    this.init(a0, a1, a2, a3, vm)
+    return this
+}
+
+pub fn ConcurrentHashMap_Node.getKey(this: ConcurrentHashMap_Node, vm: VM) -> Object {
+    return this.key_(vm)
+}
+
+pub fn ConcurrentHashMap_Node.getValue(this: ConcurrentHashMap_Node, vm: VM) -> Object {
+    return this.value_(vm)
+}
+
+pub fn ConcurrentHashMap_Node.setValue(this: ConcurrentHashMap_Node, v: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new(vm, mut th)? }).r)
+}
+
+pub fn ConcurrentHashMap_Node.equals(this: ConcurrentHashMap_Node, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    return leave((Map_Entry.is(o.r, vm) && Object.equals_v(this.key_(vm), Map_Entry.getKey_v(Map_Entry.cast(o.r, vm)?, vm, mut th)?.keep(sf, vm), vm, mut th)?) && Object.equals_v(this.value_(vm).keep(sf + 2, vm), Map_Entry.getValue_v(Map_Entry.cast(o.r, vm)?, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn ConcurrentHashMap_Node.hashCode(this: ConcurrentHashMap_Node, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Object.hashCode_v(this.key_(vm), vm, mut th)? ^ Object.hashCode_v(this.value_(vm).keep(sf, vm), vm, mut th)?, sf, mut th)
+}
+
+pub fn ConcurrentHashMap_Node.toString(this: ConcurrentHashMap_Node, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    return leave(cat3(Str.valueOf_Object(this.key_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S__b337, Str.valueOf_Object(this.value_(vm).keep(sf, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+}
+
+// class java.util.concurrent.ConcurrentHashMap$1 implements java.util.Iterator
+@derive(Copy, Eq) pub struct ConcurrentHashMap_1 { pub r: u32 }
+pub const ConcurrentHashMap_1.null: ConcurrentHashMap_1 = ConcurrentHashMap_1 { r: 0 }
+@inline(always) pub fn ConcurrentHashMap_1.nn(this: ConcurrentHashMap_1) -> ConcurrentHashMap_1 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ConcurrentHashMap_1.keep(this: ConcurrentHashMap_1, at: u32, vm: VM) -> ConcurrentHashMap_1 { vm.st(at, this.r); this }
+@inline(always) pub fn ConcurrentHashMap_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ConcurrentHashMap_1 }
+@inline(always) pub fn ConcurrentHashMap_1.cast(o: u32, vm: VM) -> ConcurrentHashMap_1 fails { Ex } { if o != 0 && !ConcurrentHashMap_1.is(o, vm) { fail badCast(o, C_ConcurrentHashMap_1, vm) }; ConcurrentHashMap_1 { r: o } }
+@inline(always) pub fn ConcurrentHashMap_1.this_0_(this: ConcurrentHashMap_1, vm: VM) -> ConcurrentHashMap { ConcurrentHashMap { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn ConcurrentHashMap_1.this_0_set(this: ConcurrentHashMap_1, v: ConcurrentHashMap, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn ConcurrentHashMap_1.val_t_(this: ConcurrentHashMap_1, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn ConcurrentHashMap_1.val_t_set(this: ConcurrentHashMap_1, v: Arr, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn ConcurrentHashMap_1.at_(this: ConcurrentHashMap_1, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn ConcurrentHashMap_1.at_set(this: ConcurrentHashMap_1, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+@inline(always) pub fn ConcurrentHashMap_1.next__(this: ConcurrentHashMap_1, vm: VM) -> ConcurrentHashMap_Node { ConcurrentHashMap_Node { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn ConcurrentHashMap_1.next__set(this: ConcurrentHashMap_1, v: ConcurrentHashMap_Node, vm: VM) { vm.putL(this.r, 4, v.r) }
+@inline(always) pub fn ConcurrentHashMap_1.last_(this: ConcurrentHashMap_1, vm: VM) -> ConcurrentHashMap_Node { ConcurrentHashMap_Node { r: vm.getL(this.r, 5) } }
+@inline(always) pub fn ConcurrentHashMap_1.last_set(this: ConcurrentHashMap_1, v: ConcurrentHashMap_Node, vm: VM) { vm.putL(this.r, 5, v.r) }
+
+pub fn ConcurrentHashMap_1.init(this: ConcurrentHashMap_1, this_0: ConcurrentHashMap, val_t: Arr, vm: VM) {
+    this.this_0_set(this_0, vm)
+    this.val_t_set(val_t, vm)
+    return ()
+}
+pub fn ConcurrentHashMap_1.new(a0: ConcurrentHashMap, a1: Arr, vm: VM, mut th: Th) -> ConcurrentHashMap_1 needs { Os } fails { Ex } {
+    let this = ConcurrentHashMap_1 { r: alloc(C_ConcurrentHashMap_1, 6, vm, mut th)? }
+    this.init(a0, a1, vm)
+    return this
+}
+
+@overflow(wrap)
+pub fn ConcurrentHashMap_1.hasNext(this: ConcurrentHashMap_1, vm: VM) -> bool fails { Ex } {
+    while ((this.next__(vm).r == 0) && (this.val_t_(vm).r != 0)) && (this.at_(vm) < this.val_t_(vm).len(vm)?) {
+        this.next__set(ConcurrentHashMap_Node { r: this.val_t_(vm).at({ let t1: i32 = this.at_(vm); this.at_set(t1 + 1, vm); t1 }, vm)? }, vm)
+    }
+    return this.next__(vm).r != 0
+}
+
+pub fn ConcurrentHashMap_1.next(this: ConcurrentHashMap_1, vm: VM, mut th: Th) -> Map_Entry needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    if !ConcurrentHashMap_1.hasNext(this, vm)? {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
+    }
+    this.last_set(this.next__(vm), vm)
+    this.next__set(this.last_(vm).nn()?.next_(vm), vm)
+    let e: ConcurrentHashMap_Node = this.last_(vm)
+    return leave(Map_Entry { r: ConcurrentHashMap_1_1.new(this, e.nn()?.key_(vm).keep(sf + 2, vm), e.nn()?.value_(vm).keep(sf + 1, vm), e.keep(sf, vm), vm, mut th)?.r }, sf, mut th)
+}
+
+pub fn ConcurrentHashMap_1.remove(this: ConcurrentHashMap_1, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if this.last_(vm).r == 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new(vm, mut th)? }).r)
+    }
+    let _ = ConcurrentHashMap.remove_Object(this.this_0_(vm), this.last_(vm).nn()?.key_(vm).keep(sf, vm), vm, mut th)?
+    this.last_set(ConcurrentHashMap_Node.null, vm)
+    th.sp = sf; return ()
+}
+
+pub fn ConcurrentHashMap_1.next_(this: ConcurrentHashMap_1, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Object { r: ConcurrentHashMap_1.next(this, vm, mut th)?.r }, sf, mut th)
+}
+
+// class java.util.concurrent.ConcurrentHashMap$1$1 extends java.util.AbstractMap$SimpleEntry
+@derive(Copy, Eq) pub struct ConcurrentHashMap_1_1 { pub r: u32 }
+pub const ConcurrentHashMap_1_1.null: ConcurrentHashMap_1_1 = ConcurrentHashMap_1_1 { r: 0 }
+@inline(always) pub fn ConcurrentHashMap_1_1.nn(this: ConcurrentHashMap_1_1) -> ConcurrentHashMap_1_1 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ConcurrentHashMap_1_1.keep(this: ConcurrentHashMap_1_1, at: u32, vm: VM) -> ConcurrentHashMap_1_1 { vm.st(at, this.r); this }
+@inline(always) pub fn ConcurrentHashMap_1_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ConcurrentHashMap_1_1 }
+@inline(always) pub fn ConcurrentHashMap_1_1.cast(o: u32, vm: VM) -> ConcurrentHashMap_1_1 fails { Ex } { if o != 0 && !ConcurrentHashMap_1_1.is(o, vm) { fail badCast(o, C_ConcurrentHashMap_1_1, vm) }; ConcurrentHashMap_1_1 { r: o } }
+@inline(always) pub fn ConcurrentHashMap_1_1.this_1_(this: ConcurrentHashMap_1_1, vm: VM) -> ConcurrentHashMap_1 { ConcurrentHashMap_1 { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn ConcurrentHashMap_1_1.this_1_set(this: ConcurrentHashMap_1_1, v: ConcurrentHashMap_1, vm: VM) { vm.putL(this.r, 3, v.r) }
+@inline(always) pub fn ConcurrentHashMap_1_1.val_e_(this: ConcurrentHashMap_1_1, vm: VM) -> ConcurrentHashMap_Node { ConcurrentHashMap_Node { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn ConcurrentHashMap_1_1.val_e_set(this: ConcurrentHashMap_1_1, v: ConcurrentHashMap_Node, vm: VM) { vm.putL(this.r, 4, v.r) }
+
+pub fn ConcurrentHashMap_1_1.init(this: ConcurrentHashMap_1_1, this_1: ConcurrentHashMap_1, k: Object, v: Object, val_e: ConcurrentHashMap_Node, vm: VM) {
+    this.this_1_set(this_1, vm)
+    this.val_e_set(val_e, vm)
+    AbstractMap_SimpleEntry.init_Object_Object(AbstractMap_SimpleEntry { r: this.r }, k, v, vm)
+    return ()
+}
+pub fn ConcurrentHashMap_1_1.new(a0: ConcurrentHashMap_1, a1: Object, a2: Object, a3: ConcurrentHashMap_Node, vm: VM, mut th: Th) -> ConcurrentHashMap_1_1 needs { Os } fails { Ex } {
+    let this = ConcurrentHashMap_1_1 { r: alloc(C_ConcurrentHashMap_1_1, 5, vm, mut th)? }
+    this.init(a0, a1, a2, a3, vm)
+    return this
+}
+
+pub fn ConcurrentHashMap_1_1.setValue(this: ConcurrentHashMap_1_1, v: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let _ = ConcurrentHashMap.put(this.this_1_(vm).this_0_(vm), this.val_e_(vm).nn()?.key_(vm), v, vm, mut th)?
+    return leave(AbstractMap_SimpleEntry.setValue(AbstractMap_SimpleEntry { r: this.r }, v, vm), sf, mut th)
+}
+
+// class java.util.concurrent.ConcurrentHashMap$2 extends java.util.AbstractSet
+@derive(Copy, Eq) pub struct ConcurrentHashMap_2 { pub r: u32 }
+pub const ConcurrentHashMap_2.null: ConcurrentHashMap_2 = ConcurrentHashMap_2 { r: 0 }
+@inline(always) pub fn ConcurrentHashMap_2.nn(this: ConcurrentHashMap_2) -> ConcurrentHashMap_2 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ConcurrentHashMap_2.keep(this: ConcurrentHashMap_2, at: u32, vm: VM) -> ConcurrentHashMap_2 { vm.st(at, this.r); this }
+@inline(always) pub fn ConcurrentHashMap_2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ConcurrentHashMap_2 }
+@inline(always) pub fn ConcurrentHashMap_2.cast(o: u32, vm: VM) -> ConcurrentHashMap_2 fails { Ex } { if o != 0 && !ConcurrentHashMap_2.is(o, vm) { fail badCast(o, C_ConcurrentHashMap_2, vm) }; ConcurrentHashMap_2 { r: o } }
+@inline(always) pub fn ConcurrentHashMap_2.this_0_(this: ConcurrentHashMap_2, vm: VM) -> ConcurrentHashMap { ConcurrentHashMap { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn ConcurrentHashMap_2.this_0_set(this: ConcurrentHashMap_2, v: ConcurrentHashMap, vm: VM) { vm.putL(this.r, 1, v.r) }
+
+pub fn ConcurrentHashMap_2.init(this: ConcurrentHashMap_2, this_0: ConcurrentHashMap, vm: VM) {
+    this.this_0_set(this_0, vm)
+    AbstractSet.init(AbstractSet { r: this.r })
+    return ()
+}
+pub fn ConcurrentHashMap_2.new(a0: ConcurrentHashMap, vm: VM, mut th: Th) -> ConcurrentHashMap_2 needs { Os } fails { Ex } {
+    let this = ConcurrentHashMap_2 { r: alloc(C_ConcurrentHashMap_2, 2, vm, mut th)? }
+    this.init(a0, vm)
+    return this
+}
+
+pub fn ConcurrentHashMap_2.size(this: ConcurrentHashMap_2, vm: VM) -> i32 {
+    return this.this_0_(vm).size_(vm)
+}
+
+pub fn ConcurrentHashMap_2.iterator(this: ConcurrentHashMap_2, vm: VM, mut th: Th) -> Iterator needs { Os } fails { Ex } {
+    return ConcurrentHashMap.walk(this.this_0_(vm), vm, mut th)?
+}
+
+pub fn ConcurrentHashMap_2.clear(this: ConcurrentHashMap_2, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    ConcurrentHashMap.clear(this.this_0_(vm), vm, mut th)?
+    return ()
+}
+
+// class java.util.concurrent.ConcurrentHashMap$3 extends java.util.AbstractSet
+@derive(Copy, Eq) pub struct ConcurrentHashMap_3 { pub r: u32 }
+pub const ConcurrentHashMap_3.null: ConcurrentHashMap_3 = ConcurrentHashMap_3 { r: 0 }
+@inline(always) pub fn ConcurrentHashMap_3.nn(this: ConcurrentHashMap_3) -> ConcurrentHashMap_3 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ConcurrentHashMap_3.keep(this: ConcurrentHashMap_3, at: u32, vm: VM) -> ConcurrentHashMap_3 { vm.st(at, this.r); this }
+@inline(always) pub fn ConcurrentHashMap_3.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ConcurrentHashMap_3 }
+@inline(always) pub fn ConcurrentHashMap_3.cast(o: u32, vm: VM) -> ConcurrentHashMap_3 fails { Ex } { if o != 0 && !ConcurrentHashMap_3.is(o, vm) { fail badCast(o, C_ConcurrentHashMap_3, vm) }; ConcurrentHashMap_3 { r: o } }
+@inline(always) pub fn ConcurrentHashMap_3.this_0_(this: ConcurrentHashMap_3, vm: VM) -> ConcurrentHashMap { ConcurrentHashMap { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn ConcurrentHashMap_3.this_0_set(this: ConcurrentHashMap_3, v: ConcurrentHashMap, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn ConcurrentHashMap_3.val_s_(this: ConcurrentHashMap_3, vm: VM) -> Set_java { Set_java { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn ConcurrentHashMap_3.val_s_set(this: ConcurrentHashMap_3, v: Set_java, vm: VM) { vm.putL(this.r, 2, v.r) }
+
+pub fn ConcurrentHashMap_3.init(this: ConcurrentHashMap_3, this_0: ConcurrentHashMap, val_s: Set_java, vm: VM) {
+    this.this_0_set(this_0, vm)
+    this.val_s_set(val_s, vm)
+    AbstractSet.init(AbstractSet { r: this.r })
+    return ()
+}
+pub fn ConcurrentHashMap_3.new(a0: ConcurrentHashMap, a1: Set_java, vm: VM, mut th: Th) -> ConcurrentHashMap_3 needs { Os } fails { Ex } {
+    let this = ConcurrentHashMap_3 { r: alloc(C_ConcurrentHashMap_3, 3, vm, mut th)? }
+    this.init(a0, a1, vm)
+    return this
+}
+
+pub fn ConcurrentHashMap_3.size(this: ConcurrentHashMap_3, vm: VM) -> i32 {
+    return this.this_0_(vm).size_(vm)
+}
+
+pub fn ConcurrentHashMap_3.iterator(this: ConcurrentHashMap_3, vm: VM, mut th: Th) -> Iterator needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Iterable.iterator_v(Iterable { r: this.val_s_(vm).r }, vm, mut th)?, sf, mut th)
+}
+
+pub fn ConcurrentHashMap_3.contains(this: ConcurrentHashMap_3, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(ConcurrentHashMap.containsKey(this.this_0_(vm), o, vm, mut th)?, sf, mut th)
+}
+
+pub fn ConcurrentHashMap_3.remove(this: ConcurrentHashMap_3, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(ConcurrentHashMap.remove_Object(this.this_0_(vm), o, vm, mut th)?.r != 0, sf, mut th)
+}
+
+pub fn ConcurrentHashMap_3.clear(this: ConcurrentHashMap_3, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    ConcurrentHashMap.clear(this.this_0_(vm), vm, mut th)?
+    return ()
+}

@@ -1,0 +1,264 @@
+namespace stla
+
+// Translated from tla2sany/semantic/ExternalModuleTable.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Sat 17 Mar 2007 at 11:28:08 PST by lamport
+// 2 Mar 2007: enum <- Enum                                                 *
+// class tla2sany.semantic.ExternalModuleTable implements tla2sany.explorer.ExploreNode
+@derive(Copy, Eq) pub struct ExternalModuleTable { pub r: u32 }
+pub const ExternalModuleTable.null: ExternalModuleTable = ExternalModuleTable { r: 0 }
+@inline(always) pub fn ExternalModuleTable.nn(this: ExternalModuleTable) -> ExternalModuleTable fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ExternalModuleTable.keep(this: ExternalModuleTable, at: u32, vm: VM) -> ExternalModuleTable { vm.st(at, this.r); this }
+@inline(always) pub fn ExternalModuleTable.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ExternalModuleTable }
+@inline(always) pub fn ExternalModuleTable.cast(o: u32, vm: VM) -> ExternalModuleTable fails { Ex } { if o != 0 && !ExternalModuleTable.is(o, vm) { fail badCast(o, C_ExternalModuleTable, vm) }; ExternalModuleTable { r: o } }
+@inline(always) pub fn ExternalModuleTable.moduleHashTable_(this: ExternalModuleTable, vm: VM) -> Hashtable { Hashtable { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn ExternalModuleTable.moduleHashTable_set(this: ExternalModuleTable, v: Hashtable, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn ExternalModuleTable.moduleNodeVector_(this: ExternalModuleTable, vm: VM) -> Vector_utilities { Vector_utilities { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn ExternalModuleTable.moduleNodeVector_set(this: ExternalModuleTable, v: Vector_utilities, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn ExternalModuleTable.rootModule_(this: ExternalModuleTable, vm: VM) -> ModuleNode { ModuleNode { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn ExternalModuleTable.rootModule_set(this: ExternalModuleTable, v: ModuleNode, vm: VM) { vm.putL(this.r, 3, v.r) }
+
+pub fn ExternalModuleTable.init(this: ExternalModuleTable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    this.moduleHashTable_set(Hashtable.new(vm, mut th)?, vm)
+    this.moduleNodeVector_set({ let _ = ArrayList.on(vm, mut th)?; Vector_utilities.new(vm, mut th)? }, vm)
+    th.sp = sf; return ()
+}
+pub fn ExternalModuleTable.new(vm: VM, mut th: Th) -> ExternalModuleTable needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = ExternalModuleTable { r: alloc(C_ExternalModuleTable, 4, vm, mut th)? }.keep(sf, vm)
+    this.init(vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// the ModuleNode
+// and its full context, including all Builtin ops, ops from EXTENDS and INSTANCE,
+//   and module nodes for inner modules (but NOT its defined ops)
+// end printMTE()
+// walkGraph, levelDataToString, and toString methods to implement ExploreNode interface
+// end walkGraph()
+// end toString()
+// end internal class ModuleTableEntry
+// Each entry in the Hashtable "ht" is a tuple of the form
+//
+//   (moduleName, <context, ModuleNode>)
+//
+// where the moduleName is the hash key.  The modules included are
+// the root module, and all of those other top-level (i.e. external)
+// modules it depends upon, directly or indirectly, by EXTENDS or
+// INSTANCE (but NOT including internal modules)
+// I presume the comment above is really about the HashTable              *
+// moduleHashTable, and that each of its entries has a moduleName as the  *
+// key and a value that's an ExternalModuleTableEntry object.             *
+// Vector moduleVector contains ModuleNodes (the same ones as
+// moduleHashTable), but preserves the order in which they were
+// inserted.  If module A depends on module B, then A has a HIGHER
+// index than B.
+// The nodule node of the root module
+// Set and get the rootModule field
+pub fn ExternalModuleTable.getRootModule(this: ExternalModuleTable, vm: VM) -> ModuleNode {
+    return this.rootModule_(vm)
+}
+
+pub fn ExternalModuleTable.setRootModule(this: ExternalModuleTable, mn: ModuleNode, vm: VM) {
+    this.rootModule_set(mn, vm)
+    return ()
+}
+
+pub fn ExternalModuleTable.getContext(this: ExternalModuleTable, key: UniqueString, vm: VM, mut th: Th) -> Context_semantic needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let p: ExternalModuleTable_ExternalModuleTableEntry = ExternalModuleTable_ExternalModuleTableEntry.cast(Hashtable.get_v(this.moduleHashTable_(vm), Object { r: key.r }, vm, mut th)?.r, vm)?
+    if p.r == 0 {
+        return leave(Context_semantic.null, sf, mut th)
+    }
+    return leave(p.nn()?.ctxt_(vm), sf, mut th)
+}
+
+pub fn ExternalModuleTable.getContextForRootModule(this: ExternalModuleTable, vm: VM, mut th: Th) -> Context_semantic needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(ExternalModuleTable.getContext(this, SymbolNode.getName(SymbolNode { r: ExternalModuleTable.getRootModule(this, vm).r }.nn()?, vm).keep(sf, vm), vm, mut th)?, sf, mut th)
+}
+
+///  Returns a vector of ModuleNodes, one for each outer module (i.e. not
+///  inner modules) in the specification.  InnerModules can be obtained
+///  via getInnerModules() applied to a ModuleNode.
+///
+///  The modules are ordered so that if module A EXTENDS or INSTANCE's
+///  module B, then A has a higher index than B in the array.
+@overflow(wrap)
+pub fn ExternalModuleTable.getModuleNodes(this: ExternalModuleTable, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mods: Arr = Arr.new(ArrayList.size(ArrayList { r: this.moduleNodeVector_(vm).r }.nn()?, vm), C_ModuleNode, vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while i < mods.len(vm)? {
+            mods.set(i, ModuleNode.cast(Vector_utilities.elementAt(this.moduleNodeVector_(vm).nn()?, i, vm, mut th)?.r, vm)?.r, vm)?
+            i = i + 1
+        }
+    }
+    return leave(mods, sf, mut th)
+}
+
+pub fn ExternalModuleTable.getModuleNode_Str(this: ExternalModuleTable, key: Str, vm: VM, mut th: Th) -> ModuleNode needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(ExternalModuleTable.getModuleNode_UniqueString(this, UniqueString.of(key, UniqueString.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+}
+
+pub fn ExternalModuleTable.getModuleNode_UniqueString(this: ExternalModuleTable, key: UniqueString, vm: VM, mut th: Th) -> ModuleNode needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let p: ExternalModuleTable_ExternalModuleTableEntry = ExternalModuleTable_ExternalModuleTableEntry.cast(Hashtable.get_v(this.moduleHashTable_(vm), Object { r: key.r }, vm, mut th)?.r, vm)?
+    if p.r == 0 {
+        return leave(ModuleNode.null, sf, mut th)
+    }
+    return leave(p.nn()?.moduleNode_(vm), sf, mut th)
+}
+
+pub fn ExternalModuleTable.put(this: ExternalModuleTable, key: UniqueString, ctxt: Context_semantic, moduleNode: ModuleNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let c: ExternalModuleTable_ExternalModuleTableEntry = ExternalModuleTable_ExternalModuleTableEntry.cast(Hashtable.get_v(this.moduleHashTable_(vm), Object { r: key.r }, vm, mut th)?.r, vm)?
+    if c.r == 0 {
+        let _ = Hashtable.put_v(this.moduleHashTable_(vm), Object { r: key.r }, Object { r: ExternalModuleTable_ExternalModuleTableEntry.new(this, ctxt, moduleNode, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?
+        Vector_utilities.addElement(this.moduleNodeVector_(vm).nn()?, Object { r: moduleNode.r }, vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+
+pub fn ExternalModuleTable.toString(this: ExternalModuleTable, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let v_Enum: Enumeration = Hashtable.elements_v(this.moduleHashTable_(vm), vm, mut th)?.keep(sf, vm)
+    let ret: Str = S__00000.keep(sf + 1, vm)
+    while Enumeration.hasMoreElements_v(v_Enum, vm, mut th)? {
+        let mte: ExternalModuleTable_ExternalModuleTableEntry = ExternalModuleTable_ExternalModuleTableEntry.cast(Enumeration.nextElement_v(v_Enum, vm, mut th)?.r, vm)?
+        ret = cat2(ret, Object.toString_v(Object { r: mte.r }.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 1, vm)
+    }
+    return leave(cat2(S_Module_Table, Strings_utilities.indent(2, ret, Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn ExternalModuleTable.printExternalModuleTable(this: ExternalModuleTable, depth: i32, b: bool, errors: Errors, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    PrintStream.print_Str_v(System.out_(System.on(vm, mut th)?).keep(sf, vm), S_External_Module_Table, vm, mut th)?
+    {
+        let i: i32 = 0
+        while (i < ArrayList.size(ArrayList { r: this.moduleNodeVector_(vm).r }.nn()?, vm)) {
+            let mn: ModuleNode = ModuleNode.cast(Vector_utilities.elementAt(this.moduleNodeVector_(vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf, vm)
+            if mn.r != 0 {
+                PrintStream.print_Str_v(System.out_(System.on(vm, mut th)?).keep(sf + 2, vm), Strings_utilities.indent(2, S_Module__6591, Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?
+                ModuleNode.print(mn.nn()?, 2, depth, b, errors, vm, mut th)?
+            } else {
+                PrintStream.print_Str_v(System.out_(System.on(vm, mut th)?).keep(sf + 4, vm), Strings_utilities.indent(2, cat2(S_Module__6591, Strings_utilities.indent(2, S_Null_ExternalModuleTable_entry_module_c, Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?
+            }
+            i = i + 1
+        }
+    }
+    th.sp = sf; return ()
+}
+
+/// walkGraph, levelDataToString, and toString methods to implement ExploreNode interface
+pub fn ExternalModuleTable.levelDataToString(this: ExternalModuleTable) -> Str {
+    return S_Dummy_level_string
+}
+
+@overflow(wrap)
+pub fn ExternalModuleTable.toString_int_Errors(this: ExternalModuleTable, depth: i32, errors: Errors, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    if depth <= 0 {
+        return leave(S__00000, sf, mut th)
+    }
+    let ret: Str = S__00000.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while (i < ArrayList.size(ArrayList { r: this.moduleNodeVector_(vm).r }.nn()?, vm)) {
+            let mn: ModuleNode = ModuleNode.cast(Vector_utilities.elementAt(this.moduleNodeVector_(vm).nn()?, i, vm, mut th)?.r, vm)?
+            if mn.r != 0 {
+                ret = cat2(ret, Strings_utilities.indent(2, cat2(S_Module__6591, Strings_utilities.indent(2, ModuleNode.toString(mn.keep(sf + 1, vm).nn()?, depth, errors, vm, mut th)?.keep(sf + 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 4, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), vm, mut th)?.keep(sf, vm)
+            } else {
+                let str: Str = S_Null_ExternalModuleTable_entry_module_c
+                ret = cat2(ret, Strings_utilities.indent(2, cat2(S_Module__6591, Strings_utilities.indent(2, str.keep(sf + 1, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf, vm)
+            }
+            i = i + 1
+        }
+    }
+    return leave(ret, sf, mut th)
+}
+
+pub fn ExternalModuleTable.walkGraph_Hashtable(this: ExternalModuleTable, moduleNodesTable: Hashtable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    ExternalModuleTable.walkGraph_Hashtable_ExplorerVisitor(this, moduleNodesTable, ExplorerVisitor.NoopVisitor_(ExplorerVisitor.on(vm, mut th)?), vm, mut th)?
+    return ()
+}
+
+pub fn ExternalModuleTable.walkGraph_Hashtable_ExplorerVisitor(this: ExternalModuleTable, moduleNodesTable: Hashtable, visitor: ExplorerVisitor, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let v_Enum: Enumeration = Hashtable.elements_v(this.moduleHashTable_(vm), vm, mut th)?.keep(sf, vm)
+    while Enumeration.hasMoreElements_v(v_Enum, vm, mut th)? {
+        let mte: ExternalModuleTable_ExternalModuleTableEntry = ExternalModuleTable_ExternalModuleTableEntry.cast(Enumeration.nextElement_v(v_Enum, vm, mut th)?.r, vm)?
+        ExternalModuleTable_ExternalModuleTableEntry.walkGraph(mte.keep(sf + 1, vm).nn()?, moduleNodesTable, visitor, vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+
+// class tla2sany.semantic.ExternalModuleTable$ExternalModuleTableEntry implements tla2sany.explorer.ExploreNode
+@derive(Copy, Eq) pub struct ExternalModuleTable_ExternalModuleTableEntry { pub r: u32 }
+pub const ExternalModuleTable_ExternalModuleTableEntry.null: ExternalModuleTable_ExternalModuleTableEntry = ExternalModuleTable_ExternalModuleTableEntry { r: 0 }
+@inline(always) pub fn ExternalModuleTable_ExternalModuleTableEntry.nn(this: ExternalModuleTable_ExternalModuleTableEntry) -> ExternalModuleTable_ExternalModuleTableEntry fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ExternalModuleTable_ExternalModuleTableEntry.keep(this: ExternalModuleTable_ExternalModuleTableEntry, at: u32, vm: VM) -> ExternalModuleTable_ExternalModuleTableEntry { vm.st(at, this.r); this }
+@inline(always) pub fn ExternalModuleTable_ExternalModuleTableEntry.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ExternalModuleTable_ExternalModuleTableEntry }
+@inline(always) pub fn ExternalModuleTable_ExternalModuleTableEntry.cast(o: u32, vm: VM) -> ExternalModuleTable_ExternalModuleTableEntry fails { Ex } { if o != 0 && !ExternalModuleTable_ExternalModuleTableEntry.is(o, vm) { fail badCast(o, C_ExternalModuleTable_ExternalModuleTableEntry, vm) }; ExternalModuleTable_ExternalModuleTableEntry { r: o } }
+@inline(always) pub fn ExternalModuleTable_ExternalModuleTableEntry.moduleNode_(this: ExternalModuleTable_ExternalModuleTableEntry, vm: VM) -> ModuleNode { ModuleNode { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn ExternalModuleTable_ExternalModuleTableEntry.moduleNode_set(this: ExternalModuleTable_ExternalModuleTableEntry, v: ModuleNode, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn ExternalModuleTable_ExternalModuleTableEntry.ctxt_(this: ExternalModuleTable_ExternalModuleTableEntry, vm: VM) -> Context_semantic { Context_semantic { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn ExternalModuleTable_ExternalModuleTableEntry.ctxt_set(this: ExternalModuleTable_ExternalModuleTableEntry, v: Context_semantic, vm: VM) { vm.putL(this.r, 2, v.r) }
+
+pub fn ExternalModuleTable_ExternalModuleTableEntry.init(this: ExternalModuleTable_ExternalModuleTableEntry, this_0: ExternalModuleTable, ctxt: Context_semantic, modn: ModuleNode, vm: VM) {
+    this.ctxt_set(ctxt, vm)
+    this.moduleNode_set(modn, vm)
+    return ()
+}
+pub fn ExternalModuleTable_ExternalModuleTableEntry.new(a0: ExternalModuleTable, a1: Context_semantic, a2: ModuleNode, vm: VM, mut th: Th) -> ExternalModuleTable_ExternalModuleTableEntry needs { Os } fails { Ex } {
+    let this = ExternalModuleTable_ExternalModuleTableEntry { r: alloc(C_ExternalModuleTable_ExternalModuleTableEntry, 3, vm, mut th)? }
+    this.init(a0, a1, a2, vm)
+    return this
+}
+
+pub fn ExternalModuleTable_ExternalModuleTableEntry.getModuleNode(this: ExternalModuleTable_ExternalModuleTableEntry, vm: VM) -> ModuleNode {
+    return this.moduleNode_(vm)
+}
+
+pub fn ExternalModuleTable_ExternalModuleTableEntry.printMTE(this: ExternalModuleTable_ExternalModuleTableEntry, depth: i32, b: bool, errors: Errors, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    if this.moduleNode_(vm).r != 0 {
+        PrintStream.print_Str_v(System.out_(System.on(vm, mut th)?).keep(sf + 1, vm), Strings_utilities.indent(2, S_Module__6591, Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?
+        ModuleNode.print(this.moduleNode_(vm).nn()?, 2, depth, b, errors, vm, mut th)?
+    } else {
+        PrintStream.print_Str_v(System.out_(System.on(vm, mut th)?).keep(sf + 3, vm), Strings_utilities.indent(2, cat2(S_Module__6591, Strings_utilities.indent(2, S_Null_ExternalModuleTable_entry_module_c, Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+
+pub fn ExternalModuleTable_ExternalModuleTableEntry.levelDataToString(this: ExternalModuleTable_ExternalModuleTableEntry) -> Str {
+    return S_Dummy_level_string
+}
+
+pub fn ExternalModuleTable_ExternalModuleTableEntry.walkGraph(this: ExternalModuleTable_ExternalModuleTableEntry, moduleNodesTable: Hashtable, visitor: ExplorerVisitor, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if this.moduleNode_(vm).r != 0 {
+        ModuleNode.walkGraph(this.moduleNode_(vm).nn()?, moduleNodesTable, visitor, vm, mut th)?
+    }
+    if this.ctxt_(vm).r != 0 {
+        Context_semantic.walkGraph(this.ctxt_(vm).nn()?, moduleNodesTable, visitor, vm, mut th)?
+    }
+    return ()
+}
+
+pub fn ExternalModuleTable_ExternalModuleTableEntry.toString(this: ExternalModuleTable_ExternalModuleTableEntry, depth: i32, errors: Errors, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    if depth <= 0 {
+        return leave(S__00000, sf, mut th)
+    }
+    if this.moduleNode_(vm).r != 0 {
+        return leave(Strings_utilities.indent(2, cat2(S_Module__6591, Strings_utilities.indent(2, ModuleNode.toString(this.moduleNode_(vm).nn()?, depth, errors, vm, mut th)?.keep(sf, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?, sf, mut th)
+    } else {
+        return leave(Strings_utilities.indent(2, cat2(S_Module__6591, Strings_utilities.indent(2, S_Null_ExternalModuleTable_entry_module_c, Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), Strings_utilities.on(vm, mut th)?, mut th)?, sf, mut th)
+    }
+}

@@ -1,0 +1,392 @@
+namespace stla
+
+// Translated from tlc2/tool/liveness/OrderOfSolution.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Mon 30 Apr 2007 at 13:33:49 PST by lamport
+//      modified on Fri Jul 14 15:40:49 PDT 2000 by yuanyu
+// Roughly speaking, each temporal formula maps 1:1 to OrderOfSolution. Say TLC is set to check
+// the three temporal formulas A, B, C, there will be three OrderOfSolution instances
+// (one for each of formula). More precisely, each conjunct is represented by an OOS.
+//
+// For details, see page 405 to 408 of "Temporal verification of Reactive Systems * safety *"
+// by Manna and Pnueli (abbreviated to "MP book" in most of TLC's code comments).
+//
+// Note that TLC does *not* check if A, B or C are identical formulas. If TLC is set to
+// check A, A, A (it will still create three OrderOfSolutions). It is up to the
+// user to prevent this.
+// class tlc2.tool.liveness.OrderOfSolution
+@derive(Copy, Eq) pub struct OrderOfSolution { pub r: u32 }
+pub const OrderOfSolution.null: OrderOfSolution = OrderOfSolution { r: 0 }
+@inline(always) pub fn OrderOfSolution.nn(this: OrderOfSolution) -> OrderOfSolution fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OrderOfSolution.keep(this: OrderOfSolution, at: u32, vm: VM) -> OrderOfSolution { vm.st(at, this.r); this }
+@inline(always) pub fn OrderOfSolution.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OrderOfSolution }
+@inline(always) pub fn OrderOfSolution.cast(o: u32, vm: VM) -> OrderOfSolution fails { Ex } { if o != 0 && !OrderOfSolution.is(o, vm) { fail badCast(o, C_OrderOfSolution, vm) }; OrderOfSolution { r: o } }
+@inline(always) pub fn OrderOfSolution.tableau_(this: OrderOfSolution, vm: VM) -> TBGraph { TBGraph { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn OrderOfSolution.tableau_set(this: OrderOfSolution, v: TBGraph, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn OrderOfSolution.promises_(this: OrderOfSolution, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn OrderOfSolution.promises_set(this: OrderOfSolution, v: Arr, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn OrderOfSolution.containsBoxInPromise_(this: OrderOfSolution, vm: VM) -> bool { vm.getZ(this.r, 3) }
+@inline(always) pub fn OrderOfSolution.containsBoxInPromise_set(this: OrderOfSolution, v: bool, vm: VM) { vm.putZ(this.r, 3, v) }
+@inline(always) pub fn OrderOfSolution.checkState_(this: OrderOfSolution, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn OrderOfSolution.checkState_set(this: OrderOfSolution, v: Arr, vm: VM) { vm.putL(this.r, 4, v.r) }
+@inline(always) pub fn OrderOfSolution.checkAction_(this: OrderOfSolution, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 5) } }
+@inline(always) pub fn OrderOfSolution.checkAction_set(this: OrderOfSolution, v: Arr, vm: VM) { vm.putL(this.r, 5, v.r) }
+@inline(always) pub fn OrderOfSolution.pems_(this: OrderOfSolution, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 6) } }
+@inline(always) pub fn OrderOfSolution.pems_set(this: OrderOfSolution, v: Arr, vm: VM) { vm.putL(this.r, 6, v.r) }
+
+// The algorithm will decompose the fairness spec /\ ~check into a
+// disjunction of conjuncts of the following form: (<>[]a /\ []<>b /\ tf1)
+// \/ (<>[]c /\ []<>d /\ tf2) .. For efficiency, we will identify disjuncts
+// that have the same tableau (tf), and OrderOfSolution groups them
+// together: (<>[]a/\[]<>b \/ <>[]c/\[]<>d) /\ tf Each conjunct
+// (<>[]a/\[]<>b) is represented by a PossibleErrorModel. The solution then
+// proceeds: construct the behaviour graph using the tableau, compute
+// strongly connected components, and see if it meets any one of the
+// disjunctions. Also, it's likely that a single order of solution will have
+// lots of duplication in its <>[] and []<> spread over its disjunctions and
+// conjunctions. To avoid waste, we use a lookup table: checkState,
+// checkAction: when examining each state and its transitions, these are the
+// things we have to remember before throwing it away. The possible error
+// model stores indexes into checkState and checkAction arrays, under EA/AE,
+// state/action. The field promises are all the promises contained in the
+// closure.
+// The size of the tableau graph is a function of the amount of disjuncts
+// in the temporal formulas.
+// tableau graph
+// A promise &#966; that a property expressed by a formula will eventually hold.
+//
+// @see Page 409ff of Manna & Pnueli
+// "Temporal Verification of Reactive Systems: Safety"
+// <p>
+// @see https://books.google.de/books?id=lfIGCAAAQBAJ&lpg=PR5&ots=_YBX09o5tM
+//      &dq=manna%20pnueli%20temporal%20verification%20of%20reactive%
+//      20systems%20safety%20doi&pg=PA409
+// promises in the tableau
+// state subformula
+// action subformula
+pub fn OrderOfSolution.init_LNEvens(this: OrderOfSolution, livenessEventually: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    OrderOfSolution.init_TBGraph_LNEvens(this, TBGraph.null, livenessEventually, vm, mut th)?
+    return ()
+}
+pub fn OrderOfSolution.new_LNEvens(a0: Arr, vm: VM, mut th: Th) -> OrderOfSolution needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = OrderOfSolution { r: alloc(C_OrderOfSolution, 7, vm, mut th)? }.keep(sf, vm)
+    this.init_LNEvens(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn OrderOfSolution.init_TBGraph_LNEvens(this: OrderOfSolution, aTableau: TBGraph, livenessEventually: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    this.tableau_set(aTableau, vm)
+    this.promises_set(livenessEventually, vm)
+    this.containsBoxInPromise_set(Optional.isPresent(Stream.findAny(({ let t3: Stream = ({ let t1: Stream = Arrays.stream_Objects(this.promises_(vm).keep(sf, vm), vm, mut th)?.keep(sf + 2, vm); let t2: Function = Function { r: OrderOfSolution_L1.new(vm, mut th)?.r }.keep(sf + 1, vm); Stream.map(t1.nn()?, t2, vm, mut th)? }).keep(sf + 4, vm); let t4: Predicate = Predicate { r: OrderOfSolution_L2.new(this, vm, mut th)?.r }.keep(sf + 3, vm); Stream.filter(t3.nn()?, t4, vm, mut th)? }).keep(sf + 5, vm).nn()?, vm, mut th)?.nn()?, vm), vm)
+    th.sp = sf; return ()
+}
+pub fn OrderOfSolution.new_TBGraph_LNEvens(a0: TBGraph, a1: Arr, vm: VM, mut th: Th) -> OrderOfSolution needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = OrderOfSolution { r: alloc(C_OrderOfSolution, 7, vm, mut th)? }.keep(sf, vm)
+    this.init_TBGraph_LNEvens(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn OrderOfSolution.printPromises(this: OrderOfSolution, ps: PrintStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    {
+        let i: i32 = 0
+        while i < OrderOfSolution.getPromises(this, vm).len(vm)? {
+            PrintStream.println_Str_v(ps, LiveExprNode.toString(LiveExprNode { r: LNEven { r: OrderOfSolution.getPromises(this, vm).at(i, vm)? }.r }.keep(sf, vm).nn()?, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
+            i = i + 1
+        }
+    }
+    th.sp = sf; return ()
+}
+
+pub fn OrderOfSolution.toString(this: OrderOfSolution, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if OrderOfSolution.getPems(this, vm).len(vm)? == 0 {
+        return leave(S__00000, sf, mut th)
+    }
+    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    OrderOfSolution.toString_StringBuffer(this, sb, vm, mut th)?
+    return leave(StringBuffer.toString(sb.nn()?, vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn OrderOfSolution.toString_StringBuffer(this: OrderOfSolution, sb: StringBuffer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let padding: Str = S__00000.keep(sf, vm)
+    let plen: i32 = OrderOfSolution.getPems(this, vm).len(vm)?
+    if OrderOfSolution.hasTableau(this, vm) {
+        if ((plen == 1) && PossibleErrorModel.isEmpty(PossibleErrorModel { r: OrderOfSolution.getPems(this, vm).at(0, vm)? }.nn()?, vm)?) {
+            LiveExprNode.toString_StringBuffer_Str_v(OrderOfSolution.getTableau(this, vm).nn()?.tf_(vm).keep(sf + 1, vm), sb, S__a5e0, vm, mut th)?
+            th.sp = sf; return ()
+        } else {
+            let _ = StringBuffer.append_Str(sb.nn()?, S__26ae, vm, mut th)?
+            LiveExprNode.toString_StringBuffer_Str_v(OrderOfSolution.getTableau(this, vm).nn()?.tf_(vm).keep(sf + 1, vm), sb, S__a5e0, vm, mut th)?
+            let _ = StringBuffer.append_Str(sb.nn()?, S__a7f6, vm, mut th)?
+            padding = S__a5e0.keep(sf, vm)
+        }
+    }
+    if plen == 1 {
+        { let t1: PossibleErrorModel = PossibleErrorModel { r: OrderOfSolution.getPems(this, vm).at(0, vm)? }.keep(sf + 3, vm); let t2: StringBuffer = sb; let t3: Str = padding; let t4: Arr = OrderOfSolution.getCheckAction(this, vm).keep(sf + 1, vm); PossibleErrorModel.toString_StringBuffer_Str_LiveExprNodes_LiveExprNodes(t1.nn()?, t2, t3, this.checkState_(vm).keep(sf + 2, vm), t4, vm, mut th)? }
+    } else {
+        let _ = StringBuffer.append_Str(sb.nn()?, S__df9a, vm, mut th)?
+        let padding1: Str = cat2(padding, S__a5e0, vm, mut th)?.keep(sf + 1, vm)
+        { let t5: PossibleErrorModel = PossibleErrorModel { r: OrderOfSolution.getPems(this, vm).at(0, vm)? }.keep(sf + 4, vm); let t6: StringBuffer = sb; let t7: Str = padding1; let t8: Arr = OrderOfSolution.getCheckAction(this, vm).keep(sf + 2, vm); PossibleErrorModel.toString_StringBuffer_Str_LiveExprNodes_LiveExprNodes(t5.nn()?, t6, t7, this.checkState_(vm).keep(sf + 3, vm), t8, vm, mut th)? }
+        {
+            let i: i32 = 1
+            while i < plen {
+                let _ = { let t9: StringBuffer = sb; let t10: Str = cat2(padding, S__df9a, vm, mut th)?.keep(sf + 2, vm); StringBuffer.append_Str(t9.nn()?, t10, vm, mut th)? }
+                { let t11: PossibleErrorModel = PossibleErrorModel { r: OrderOfSolution.getPems(this, vm).at(i, vm)? }.keep(sf + 4, vm); let t12: StringBuffer = sb; let t13: Str = padding1; let t14: Arr = OrderOfSolution.getCheckAction(this, vm).keep(sf + 2, vm); PossibleErrorModel.toString_StringBuffer_Str_LiveExprNodes_LiveExprNodes(t11.nn()?, t12, t13, this.checkState_(vm).keep(sf + 3, vm), t14, vm, mut th)? }
+                i = i + 1
+            }
+        }
+    }
+    th.sp = sf; return ()
+}
+
+pub fn OrderOfSolution.getTableau(this: OrderOfSolution, vm: VM) -> TBGraph {
+    return this.tableau_(vm)
+}
+
+pub fn OrderOfSolution.hasTableau(this: OrderOfSolution, vm: VM) -> bool {
+    return this.tableau_(vm).r != 0
+}
+
+pub fn OrderOfSolution.getPromises(this: OrderOfSolution, vm: VM) -> Arr {
+    return this.promises_(vm)
+}
+
+pub fn OrderOfSolution.getCheckState(this: OrderOfSolution, vm: VM) -> Arr {
+    return this.checkState_(vm)
+}
+
+@overflow(wrap)
+pub fn OrderOfSolution.checkState(this: OrderOfSolution, tool: ITool, state: TLCState, vm: VM, mut th: Th) -> BoolArr needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let result: BoolArr = BoolArr.new(this.checkState_(vm).len(vm)?, vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while i < this.checkState_(vm).len(vm)? {
+            result.set(i, LiveExprNode.eval_v(LiveExprNode { r: this.checkState_(vm).at(i, vm)? }.keep(sf + 1, vm), tool, state, TLCState.null, vm, mut th)?, vm)?
+            i = i + 1
+        }
+    }
+    return leave(result, sf, mut th)
+}
+
+pub fn OrderOfSolution.setCheckState(this: OrderOfSolution, checkState: Arr, vm: VM) {
+    this.checkState_set(checkState, vm)
+    return ()
+}
+
+// legacy LiveCheck1
+@overflow(wrap)
+pub fn OrderOfSolution.checkAction_ITool_TLCState_TLCState(this: OrderOfSolution, tool: ITool, state0: TLCState, state1: TLCState, vm: VM, mut th: Th) -> BoolArr needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let result: BoolArr = BoolArr.new(this.checkAction_(vm).len(vm)?, vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while i < this.checkAction_(vm).len(vm)? {
+            result.set(i, LiveExprNode.eval_v(LiveExprNode { r: this.checkAction_(vm).at(i, vm)? }.keep(sf + 1, vm), tool, state0, state1, vm, mut th)?, vm)?
+            i = i + 1
+        }
+    }
+    return leave(result, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn OrderOfSolution.checkAction_ITool_TLCState_TLCState_BitVector_int(this: OrderOfSolution, tool: ITool, state0: TLCState, state1: TLCState, result: BitVector, offset: i32, vm: VM, mut th: Th) -> BitVector needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    {
+        let i: i32 = 0
+        while i < this.checkAction_(vm).len(vm)? {
+            if (LiveExprNode.eval_v(LiveExprNode { r: this.checkAction_(vm).at(i, vm)? }.keep(sf, vm), tool, state0, state1, vm, mut th)?) {
+                BitVector.set_int(result.nn()?, offset + i, vm, mut th)?
+            }
+            i = i + 1
+        }
+    }
+    return leave(result, sf, mut th)
+}
+
+pub fn OrderOfSolution.getCheckAction(this: OrderOfSolution, vm: VM) -> Arr {
+    return this.checkAction_(vm)
+}
+
+pub fn OrderOfSolution.setCheckAction(this: OrderOfSolution, checkAction: Arr, vm: VM) {
+    this.checkAction_set(checkAction, vm)
+    return ()
+}
+
+pub fn OrderOfSolution.getPems(this: OrderOfSolution, vm: VM) -> Arr {
+    return this.pems_(vm)
+}
+
+pub fn OrderOfSolution.setPems(this: OrderOfSolution, pems: Arr, vm: VM) {
+    this.pems_set(pems, vm)
+    return ()
+}
+
+@overflow(wrap)
+pub fn OrderOfSolution.hasEmptyPEM(this: OrderOfSolution, vm: VM) -> bool fails { Ex } {
+    // TODO This value could be cached when setPems is called during startup if we
+    // find it is expensive to compute. But it is likely that the number of PEMs is
+    // small, so we can just check them one by one.
+    {
+        let arr_: Arr = this.pems_(vm)
+        let len_: i32 = arr_.len(vm)?
+        let i_: i32 = 0
+        while i_ < len_ {
+            let pem: PossibleErrorModel = PossibleErrorModel { r: arr_.at(i_, vm)? }
+            {
+                if PossibleErrorModel.isEmpty(pem.nn()?, vm)? {
+                    return true
+                }
+            }
+            i_ = i_ + 1
+        }
+    }
+    return false
+}
+
+@overflow(wrap)
+pub fn OrderOfSolution.isPEMSatisfiedByStuttering(this: OrderOfSolution, checkStateRes: BoolArr, checkActionRes: BitVector, vm: VM) -> bool fails { Ex } {
+    {
+        let arr_: Arr = this.pems_(vm)
+        let len_: i32 = arr_.len(vm)?
+        let i_: i32 = 0
+        while i_ < len_ {
+            let pem: PossibleErrorModel = PossibleErrorModel { r: arr_.at(i_, vm)? }
+            {
+                if PossibleErrorModel.isSatisfiedByStuttering(pem.nn()?, checkStateRes, checkActionRes, vm)? {
+                    return true
+                }
+            }
+            i_ = i_ + 1
+        }
+    }
+    return false
+}
+
+/// Returns {@code true} when all {@link PossibleErrorModel PEMs} are empty
+/// (no {@code <>[]}/{@code []<>} cycle conditions) and every promise body is
+/// box-free (no {@code []} operator nested inside any {@code <>} promise).
+///
+/// <p>When both conditions hold, a counter-example can be witnessed by a
+/// finite prefix reaching an accepting tableau node, without requiring
+/// cycle detection in the behaviour graph.</p>
+///
+/// <p>Returns {@code false} when any of the following holds:</p>
+/// <ul>
+///   <li>At least one PEM is non-empty — cycle conditions must be checked.</li>
+///   <li>A promise body contains a {@code []} operator — the eventuality
+///       is not pure and requires cycle-based reasoning.</li>
+/// </ul>
+@overflow(wrap)
+pub fn OrderOfSolution.hasEmptyPEMAndBoxFreePromises(this: OrderOfSolution, vm: VM) -> bool fails { Ex } {
+    if this.containsBoxInPromise_(vm) {
+        return false
+    }
+    // Unlike hasEmptyPEM(), which checks whether *any* PEM is empty (sufficient for
+    // the short-circuit optimization in LiveCheck where a single empty disjunct
+    // already witnesses a safety counter-example), suppressing the stuttering
+    // warning requires *every* disjunct to be safety-like. If even one PEM carries
+    // cycle conditions, the warning is still relevant.
+    {
+        let arr_: Arr = this.pems_(vm)
+        let len_: i32 = arr_.len(vm)?
+        let i_: i32 = 0
+        while i_ < len_ {
+            let pem: PossibleErrorModel = PossibleErrorModel { r: arr_.at(i_, vm)? }
+            {
+                if !PossibleErrorModel.isEmpty(pem.nn()?, vm)? {
+                    return false
+                }
+            }
+            i_ = i_ + 1
+        }
+    }
+    return true
+}
+
+/// Recursively checks whether the given {@link LiveExprNode} tree contains an
+/// {@link LNAll} ({@code []}) node.
+@overflow(wrap)
+pub fn OrderOfSolution.containsBoxOperator(this: OrderOfSolution, node: LiveExprNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    if LNAll.is(node.r, vm) {
+        return leave(true, sf, mut th)
+    }
+    if LNEven.is(node.r, vm) {
+        return leave(OrderOfSolution.containsBoxOperator(this, LNEven.getBody(LNEven.cast(node.r, vm)?.nn()?, vm).keep(sf, vm), vm, mut th)?, sf, mut th)
+    }
+    if LNNeg.is(node.r, vm) {
+        return leave(OrderOfSolution.containsBoxOperator(this, LNNeg.getBody(LNNeg.cast(node.r, vm)?.nn()?, vm).keep(sf, vm), vm, mut th)?, sf, mut th)
+    }
+    if LNNext.is(node.r, vm) {
+        return leave(OrderOfSolution.containsBoxOperator(this, LNNext.getBody(LNNext.cast(node.r, vm)?.nn()?, vm).keep(sf, vm), vm, mut th)?, sf, mut th)
+    }
+    if LNConj.is(node.r, vm) {
+        let conj: LNConj = LNConj.cast(node.r, vm)?.keep(sf, vm)
+        {
+            let i: i32 = 0
+            while i < LNConj.getCount(conj.nn()?, vm)? {
+                if OrderOfSolution.containsBoxOperator(this, LNConj.getBody(conj.nn()?, i, vm)?.keep(sf + 1, vm), vm, mut th)? {
+                    return leave(true, sf, mut th)
+                }
+                i = i + 1
+            }
+        }
+    }
+    if LNDisj.is(node.r, vm) {
+        let disj: LNDisj = LNDisj.cast(node.r, vm)?.keep(sf, vm)
+        {
+            let i: i32 = 0
+            while i < LNDisj.getCount(disj.nn()?, vm)? {
+                if OrderOfSolution.containsBoxOperator(this, LNDisj.getBody(disj.nn()?, i, vm)?.keep(sf + 1, vm), vm, mut th)? {
+                    return leave(true, sf, mut th)
+                }
+                i = i + 1
+            }
+        }
+    }
+    // LNBool, LNState, and LNAction are leaves with no LiveExprNode
+    // children, so they cannot contain temporal operators.
+    return leave(false, sf, mut th)
+}
+
+// java.util.function.Function for tlc2.tool.liveness.LNEven.getBody()Ltlc2.tool.liveness.LiveExprNode;
+@derive(Copy, Eq) pub struct OrderOfSolution_L1 { pub r: u32 }
+pub const OrderOfSolution_L1.null: OrderOfSolution_L1 = OrderOfSolution_L1 { r: 0 }
+@inline(always) pub fn OrderOfSolution_L1.nn(this: OrderOfSolution_L1) -> OrderOfSolution_L1 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OrderOfSolution_L1.keep(this: OrderOfSolution_L1, at: u32, vm: VM) -> OrderOfSolution_L1 { vm.st(at, this.r); this }
+@inline(always) pub fn OrderOfSolution_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OrderOfSolution_L1 }
+@inline(always) pub fn OrderOfSolution_L1.cast(o: u32, vm: VM) -> OrderOfSolution_L1 fails { Ex } { if o != 0 && !OrderOfSolution_L1.is(o, vm) { fail badCast(o, C_OrderOfSolution_L1, vm) }; OrderOfSolution_L1 { r: o } }
+pub fn OrderOfSolution_L1.new(vm: VM, mut th: Th) -> OrderOfSolution_L1 needs { Os } fails { Ex } {
+    let this = OrderOfSolution_L1 { r: alloc(C_OrderOfSolution_L1, 1, vm, mut th)? }
+    return this
+}
+pub fn OrderOfSolution_L1.apply(this: OrderOfSolution_L1, a0: Object, vm: VM) -> Object fails { Ex } {
+    return Object { r: LNEven.getBody(LNEven.cast(a0.r, vm)?.nn()?, vm).r }
+}
+
+// java.util.function.Predicate for tlc2.tool.liveness.OrderOfSolution.containsBoxOperator(Ltlc2.tool.liveness.LiveExprNode;)Z
+@derive(Copy, Eq) pub struct OrderOfSolution_L2 { pub r: u32 }
+pub const OrderOfSolution_L2.null: OrderOfSolution_L2 = OrderOfSolution_L2 { r: 0 }
+@inline(always) pub fn OrderOfSolution_L2.nn(this: OrderOfSolution_L2) -> OrderOfSolution_L2 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn OrderOfSolution_L2.keep(this: OrderOfSolution_L2, at: u32, vm: VM) -> OrderOfSolution_L2 { vm.st(at, this.r); this }
+@inline(always) pub fn OrderOfSolution_L2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OrderOfSolution_L2 }
+@inline(always) pub fn OrderOfSolution_L2.cast(o: u32, vm: VM) -> OrderOfSolution_L2 fails { Ex } { if o != 0 && !OrderOfSolution_L2.is(o, vm) { fail badCast(o, C_OrderOfSolution_L2, vm) }; OrderOfSolution_L2 { r: o } }
+@inline(always) pub fn OrderOfSolution_L2.c0_(this: OrderOfSolution_L2, vm: VM) -> OrderOfSolution { OrderOfSolution { r: vm.getL(this.r, 1) } }
+pub fn OrderOfSolution_L2.new(c0: OrderOfSolution, vm: VM, mut th: Th) -> OrderOfSolution_L2 needs { Os } fails { Ex } {
+    let this = OrderOfSolution_L2 { r: alloc(C_OrderOfSolution_L2, 2, vm, mut th)? }
+    vm.putL(this.r, 1, c0.r)
+    return this
+}
+pub fn OrderOfSolution_L2.test_(this: OrderOfSolution_L2, a0: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return { let t1: LiveExprNode = LiveExprNode.cast(a0.r, vm)?; OrderOfSolution.containsBoxOperator(this.c0_(vm).nn()?, t1, vm, mut th)? }
+}

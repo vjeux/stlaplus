@@ -1,0 +1,355 @@
+namespace stla
+
+// Translated from tlc2/tool/liveness/DiskGraph.java
+
+// Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Mon 30 Apr 2007 at 13:33:36 PST by lamport
+//      modified on Sat Dec 29 22:15:18 PST 2001 by yuanyu
+// A {@link DiskGraph} is an implementation of {@link AbstractDiskGraph}. It has
+// *not* tableau!
+//
+// @see TableauDiskGraph for a version with tableau support.
+// TODO This implementation still (legacy) writes an int "-1" tableau id for
+// each node. This should be removed! TODO markers are indicate the code
+// positions that need changing.
+// class tlc2.tool.liveness.DiskGraph extends tlc2.tool.liveness.AbstractDiskGraph
+@derive(Copy, Eq) pub struct DiskGraph { pub r: u32 }
+pub const DiskGraph.null: DiskGraph = DiskGraph { r: 0 }
+@inline(always) pub fn DiskGraph.nn(this: DiskGraph) -> DiskGraph fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn DiskGraph.keep(this: DiskGraph, at: u32, vm: VM) -> DiskGraph { vm.st(at, this.r); this }
+@inline(always) pub fn DiskGraph.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_DiskGraph }
+@inline(always) pub fn DiskGraph.cast(o: u32, vm: VM) -> DiskGraph fails { Ex } { if o != 0 && !DiskGraph.is(o, vm) { fail badCast(o, C_DiskGraph, vm) }; DiskGraph { r: o } }
+@inline(always) pub fn DiskGraph.nodePtrTbl_(this: DiskGraph, vm: VM) -> NodePtrTable { NodePtrTable { r: vm.getL(this.r, 10) } }
+@inline(always) pub fn DiskGraph.nodePtrTbl_set(this: DiskGraph, v: NodePtrTable, vm: VM) { vm.putL(this.r, 10, v.r) }
+
+pub fn DiskGraph.init(this: DiskGraph, metadir: Str, soln: i32, graphStats: IBucketStatistics, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    AbstractDiskGraph.init(AbstractDiskGraph { r: this.r }, metadir, soln, graphStats, vm, mut th)?
+    this.nodePtrTbl_set(NodePtrTable.new(255, vm, mut th)?, vm)
+    return ()
+}
+pub fn DiskGraph.new(a0: Str, a1: i32, a2: IBucketStatistics, vm: VM, mut th: Th) -> DiskGraph needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = DiskGraph { r: alloc(C_DiskGraph, 11, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, a2, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn DiskGraph.getNode_long_int(this: DiskGraph, fp: i64, tidx: i32, vm: VM, mut th: Th) -> GraphNode needs { Os } fails { Ex } {
+    return DiskGraph.getNode_long(this, fp, vm, mut th)?
+}
+
+// Get the graph node. Return null if the node is not in this.
+pub fn DiskGraph.getNode_long(this: DiskGraph, stateFP: i64, vm: VM, mut th: Th) -> GraphNode needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let ptr: i64 = NodePtrTable.get(this.nodePtrTbl_(vm).keep(sf, vm).nn()?, stateFP, vm, mut th)?
+    if ptr < 0i64 {
+        return leave({ let _ = GraphNode.on(vm, mut th)?; GraphNode.new_long_int(stateFP, -1, vm, mut th)? }, sf, mut th)
+    }
+    if (AbstractDiskGraph { r: this.r }.gnodes_(vm).r == 0) {
+        // No cache, get directly from disk.
+        return leave(AbstractDiskGraph.getNodeFromDisk(AbstractDiskGraph { r: this.r }, stateFP, -1, ptr, vm, mut th)?, sf, mut th)
+    }
+    return leave(AbstractDiskGraph.getNode_long_int_long(AbstractDiskGraph { r: this.r }, stateFP, -1, ptr, vm, mut th)?, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.AbstractDiskGraph#getPtr(long, int)
+pub fn DiskGraph.getPtr_long_int(this: DiskGraph, fp: i64, tidx: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    return DiskGraph.getPtr_long(this, fp, vm, mut th)?
+}
+
+pub fn DiskGraph.getPtr_long(this: DiskGraph, fp: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(NodePtrTable.get(this.nodePtrTbl_(vm).keep(sf, vm).nn()?, fp, vm, mut th)?, sf, mut th)
+}
+
+pub fn DiskGraph.reset(this: DiskGraph, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    BufferedRandomAccessFile.reset(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)?
+    BufferedRandomAccessFile.reset(AbstractDiskGraph { r: this.r }.nodeRAF_(vm).nn()?, vm, mut th)?
+    this.nodePtrTbl_set(NodePtrTable.new(255, vm, mut th)?, vm)
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.AbstractDiskGraph#putNode(tlc2.tool.liveness.GraphNode, long)
+pub fn DiskGraph.putNode(this: DiskGraph, node: GraphNode, ptr: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    { let t1: i64 = node.nn()?.stateFP_(vm); let t2: i64 = ptr; NodePtrTable.put(this.nodePtrTbl_(vm).keep(sf, vm).nn()?, t1, t2, vm, mut th)? }
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.AbstractDiskGraph#checkDuplicate(tlc2.tool.liveness.GraphNode)
+pub fn DiskGraph.checkDuplicate(this: DiskGraph, node: GraphNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(({ let t1: i64 = node.nn()?.stateFP_(vm); NodePtrTable.get(this.nodePtrTbl_(vm).keep(sf, vm).nn()?, t1, vm, mut th)? }) != (-1i64), sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.AbstractDiskGraph#getLink(long, int)
+pub fn DiskGraph.getLink(this: DiskGraph, state: i64, tidx: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(NodePtrTable.get(this.nodePtrTbl_(vm).keep(sf, vm).nn()?, state, vm, mut th)?, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.AbstractDiskGraph#putLink(long, int, long)
+pub fn DiskGraph.putLink(this: DiskGraph, state: i64, tidx: i32, link: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if !vm.noAssert && !((AbstractDiskGraph.MAX_PTR <= link) && (link < AbstractDiskGraph.MAX_LINK)) && vm.asserts(C_DiskGraph) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    let loc: i32 = NodePtrTable.getLoc(this.nodePtrTbl_(vm).keep(sf, vm).nn()?, state, vm, mut th)?
+    let oldLink: i64 = NodePtrTable.getByLoc(this.nodePtrTbl_(vm).nn()?, loc, vm)?
+    if !AbstractDiskGraph.isFilePointer(oldLink) {
+        return leave(oldLink, sf, mut th)
+    }
+    NodePtrTable.putByLoc(this.nodePtrTbl_(vm).nn()?, state, link, loc, vm)?
+    return leave(-1i64, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.DiskGraph#setMaxLink(long, int)
+pub fn DiskGraph.setMaxLink(this: DiskGraph, state: i64, tidx: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    NodePtrTable.put(this.nodePtrTbl_(vm).keep(sf, vm).nn()?, state, AbstractDiskGraph.MAX_LINK, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.DiskGraph#makeNodePtrTbl(long)
+pub fn DiskGraph.makeNodePtrTbl(this: DiskGraph, ptr: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    BufferedRandomAccessFile.seek(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, 0i64, vm, mut th)?
+    while (BufferedRandomAccessFile.getFilePointer(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)? < ptr) {
+        let fp: i64 = RandomAccessFile_java.readLong(RandomAccessFile_java { r: AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).r }.nn()?, vm, mut th)?
+        // skip the tableau idx that is not used by DiskGraph.
+        let _ = RandomAccessFile_java.readInt(RandomAccessFile_java { r: AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).r }.nn()?, vm, mut th)?
+        let loc: i64 = BufferedRandomAccessFile.readLongNat(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)?
+        NodePtrTable.put(this.nodePtrTbl_(vm).keep(sf, vm).nn()?, fp, loc, vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.AbstractDiskGraph#size()
+pub fn DiskGraph.size(this: DiskGraph, vm: VM) -> i64 fails { Ex } {
+    return NodePtrTable.size(this.nodePtrTbl_(vm).nn()?, vm).to_i64()
+}
+
+// (non-Javadoc)
+// @see java.lang.Object#toString()
+@overflow(wrap)
+pub fn DiskGraph.toString(this: DiskGraph, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    // BEWARE THAT THIS ALTERS (populates) THE CACHE (this.gnodes)!!!
+    // The following code relies on gnodes not being null, thus safeguard
+    // against accidental invocations.
+    // Essentially one has to wrap the toString call with
+    // createCache/destroyCache
+    // for gnodes to be initialized.
+    if (AbstractDiskGraph { r: this.r }.gnodes_(vm).r == 0) {
+        return leave(S__00000, sf, mut th)
+    }
+    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    try {
+        let nodePtr: i64 = BufferedRandomAccessFile.getFilePointer(AbstractDiskGraph { r: this.r }.nodeRAF_(vm).nn()?, vm, mut th)?
+        let nodePtrPtr: i64 = BufferedRandomAccessFile.getFilePointer(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)?
+        let len: i64 = BufferedRandomAccessFile.length(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)?
+        BufferedRandomAccessFile.seek(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, 0i64, vm, mut th)?
+        while (BufferedRandomAccessFile.getFilePointer(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)? < len) {
+            let fp: i64 = RandomAccessFile_java.readLong(RandomAccessFile_java { r: AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).r }.nn()?, vm, mut th)?
+            let tidx: i32 = RandomAccessFile_java.readInt(RandomAccessFile_java { r: AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).r }.nn()?, vm, mut th)?
+            let loc: i64 = BufferedRandomAccessFile.readLongNat(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)?
+            let _ = { let t1: StringBuffer = sb; let t2: Str = cat2(Str.valueOf_long(fp, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__bbf2, vm, mut th)?.keep(sf + 2, vm); StringBuffer.append_Str(t1.nn()?, t2, vm, mut th)? }
+            let gnode: GraphNode = AbstractDiskGraph.getNode_long_int_long(AbstractDiskGraph { r: this.r }, fp, tidx, loc, vm, mut th)?.keep(sf + 1, vm)
+            let sz: i32 = GraphNode.succSize(gnode.nn()?, vm)?
+            {
+                let i: i32 = 0
+                while i < sz {
+                    let _ = { let t3: StringBuffer = sb; let t4: Str = cat2(Str.valueOf_long(GraphNode.getStateFP(gnode.nn()?, i, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S__c6ef, vm, mut th)?.keep(sf + 3, vm); StringBuffer.append_Str(t3.nn()?, t4, vm, mut th)? }
+                    i = i + 1
+                }
+            }
+            let _ = StringBuffer.append_Str(sb.nn()?, S__2e2a, vm, mut th)?
+        }
+        BufferedRandomAccessFile.seek(AbstractDiskGraph { r: this.r }.nodeRAF_(vm).nn()?, nodePtr, vm, mut th)?
+        BufferedRandomAccessFile.seek(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, nodePtrPtr, vm, mut th)?
+    } catch { ee1 => {
+        th.sp = sf + 4
+        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if IOException.is(xx2.r, vm) {
+            let e: IOException = IOException { r: xx2.r }
+            let _ = MP.printError_int_Throwable(EC.SYSTEM_DISKGRAPH_ACCESS, Throwable { r: e.r }.keep(sf + 2, vm), MP.on(vm, mut th)?, mut th)?
+            System.exit_(1, System.on(vm, mut th)?, mut th)?
+        } else { fail ee1 }
+    } }
+    return leave(StringBuffer.toString(sb.nn()?, vm, mut th)?, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.AbstractDiskGraph#toDotViz(tlc2.tool.liveness.OrderOfSolution)
+pub fn DiskGraph.toDotViz(this: DiskGraph, oos: OrderOfSolution, labels: Map, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let slen: i32 = OrderOfSolution.getCheckState(oos.nn()?, vm).len(vm)?
+    let alen: i32 = OrderOfSolution.getCheckAction(oos.nn()?, vm).len(vm)?
+    // The following code relies on gnodes not being null, thus safeguard
+    // against accidental invocations.
+    // Essentially one has to wrap the toDotViz call with
+    // createCache/destroyCache
+    // for gnodes to be initialized.
+    if (AbstractDiskGraph { r: this.r }.gnodes_(vm).r == 0) {
+        return leave(S__00000, sf, mut th)
+    }
+    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    try {
+        let _ = StringBuffer.append_Str(sb.nn()?, S_digraph_DiskGraph, vm, mut th)?
+        let _ = StringBuffer.append_Str(sb.nn()?, S_nodesep_0_7, vm, mut th)?
+        let _ = StringBuffer.append_Str(sb.nn()?, S_rankdir_LR, vm, mut th)?
+        // Left to right rather than top to bottom
+        let _ = { let t1: StringBuffer = sb; let t2: Str = AbstractDiskGraph.toDotVizLegend(AbstractDiskGraph { r: this.r }, oos, vm, mut th)?.keep(sf + 1, vm); StringBuffer.append_Str(t1.nn()?, t2, vm, mut th)? }
+        let _ = StringBuffer.append_Str(sb.nn()?, S_subgraph_cluster_graph, vm, mut th)?
+        let _ = StringBuffer.append_Str(sb.nn()?, S_color_white, vm, mut th)?
+        // no border.
+        let nodePtr: i64 = BufferedRandomAccessFile.getFilePointer(AbstractDiskGraph { r: this.r }.nodeRAF_(vm).nn()?, vm, mut th)?
+        let nodePtrPtr: i64 = BufferedRandomAccessFile.getFilePointer(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)?
+        let len: i64 = BufferedRandomAccessFile.length(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)?
+        BufferedRandomAccessFile.seek(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, 0i64, vm, mut th)?
+        while (BufferedRandomAccessFile.getFilePointer(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)? < len) {
+            let fp: i64 = RandomAccessFile_java.readLong(RandomAccessFile_java { r: AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).r }.nn()?, vm, mut th)?
+            let tidx: i32 = RandomAccessFile_java.readInt(RandomAccessFile_java { r: AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).r }.nn()?, vm, mut th)?
+            let loc: i64 = BufferedRandomAccessFile.readLongNat(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, vm, mut th)?
+            let gnode: GraphNode = AbstractDiskGraph.getNode_long_int_long(AbstractDiskGraph { r: this.r }, fp, tidx, loc, vm, mut th)?
+            let _ = { let t9: StringBuffer = sb; let t10: Str = ({ let t3: GraphNode = gnode.keep(sf + 2, vm); let t4: bool = AbstractDiskGraph.isInitState(AbstractDiskGraph { r: this.r }, gnode.keep(sf + 1, vm), vm, mut th)?; let t5: i32 = slen; let t6: i32 = alen; let t7: OrderOfSolution = oos; let t8: Map = labels; GraphNode.toDotViz_boolean_boolean_int_int_OrderOfSolution_Map(t3.nn()?, t4, false, t5, t6, t7, t8, vm, mut th)? }).keep(sf + 3, vm); StringBuffer.append_Str(t9.nn()?, t10, vm, mut th)? }
+        }
+        let _ = StringBuffer.append_Str(sb.nn()?, S__22cd, vm, mut th)?
+        BufferedRandomAccessFile.seek(AbstractDiskGraph { r: this.r }.nodeRAF_(vm).nn()?, nodePtr, vm, mut th)?
+        BufferedRandomAccessFile.seek(AbstractDiskGraph { r: this.r }.nodePtrRAF_(vm).nn()?, nodePtrPtr, vm, mut th)?
+    } catch { ee1 => {
+        th.sp = sf + 4
+        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if IOException.is(xx2.r, vm) {
+            let e: IOException = IOException { r: xx2.r }
+            let _ = MP.printError_int_Throwable(EC.SYSTEM_DISKGRAPH_ACCESS, Throwable { r: e.r }.keep(sf + 2, vm), MP.on(vm, mut th)?, mut th)?
+            System.exit_(1, System.on(vm, mut th)?, mut th)?
+        } else { fail ee1 }
+    } }
+    return leave(StringBuffer.toString(sb.nn()?, vm, mut th)?, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.liveness.AbstractDiskGraph#getPath(long, int)
+@overflow(wrap)
+pub fn DiskGraph.getPath(this: DiskGraph, state: i64, tidxIgnored: i32, vm: VM, mut th: Th) -> LongVec needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    // If path requested just consists of an init node, return the single
+    // init node. This is the trivial case.
+    let numOfInits: i32 = LongVec.size(AbstractDiskGraph { r: this.r }.initNodes_(vm).nn()?, vm)
+    {
+        let i: i32 = 0
+        while i < numOfInits {
+            let state0: i64 = LongVec.elementAt(AbstractDiskGraph { r: this.r }.initNodes_(vm).nn()?, i, vm, mut th)?
+            if state0 == state {
+                let res: LongVec = LongVec.new_int(1, vm, mut th)?.keep(sf, vm)
+                LongVec.addElement(res.nn()?, state0, vm, mut th)?
+                return leave(res, sf, mut th)
+            }
+            i = i + 2
+        }
+    }
+    // ...the path consists of more than just a single init node:
+    // Restore the nodePtrTbl:
+    AbstractDiskGraph.makeNodePtrTbl(AbstractDiskGraph { r: this.r }, vm, mut th)?
+    // Do breath-first search:
+    let offset: i64 = 4611686018427387905i64
+    let queue: MemIntQueue = MemIntQueue.new_Str_Str(AbstractDiskGraph { r: this.r }.metadir_(vm), Str.null, vm, mut th)?.keep(sf, vm)
+    // Initialize queue with initial states:
+    {
+        let i: i32 = 0
+        while i < numOfInits {
+            let state0: i64 = LongVec.elementAt(AbstractDiskGraph { r: this.r }.initNodes_(vm).nn()?, i, vm, mut th)?
+            let ptr: i64 = NodePtrTable.get(this.nodePtrTbl_(vm).keep(sf + 1, vm).nn()?, state0, vm, mut th)?
+            // Skip initial states without successors:
+            // An initial state with a -1 (disk) pointer means that is has *no*
+            // successors. Thus, it can safely be omitted from the path search
+            // below. If the init state is the very state searched for, the
+            // previous for loop will have caught it already.
+            // Adding an init with negative pointer to the queue manifests in
+            // an exception in the while loop below. This is because the
+            // DiskGraph won't be able to return a GraphNode instance.
+            if ptr != (-1i64) {
+                MemIntQueue.enqueueLong(queue.nn()?, state0, vm, mut th)?
+                MemIntQueue.enqueueLong(queue.nn()?, ptr, vm, mut th)?
+                NodePtrTable.put(this.nodePtrTbl_(vm).keep(sf + 1, vm).nn()?, state0, AbstractDiskGraph.MAX_PTR, vm, mut th)?
+            }
+            i = i + 2
+        }
+    }
+    while (MemBasedSet.hasElements(MemBasedSet { r: queue.r }.nn()?, vm)) {
+        let curState: i64 = MemIntQueue.dequeueLong(queue.nn()?, vm, mut th)?
+        let curPtr: i64 = MemIntQueue.dequeueLong(queue.nn()?, vm, mut th)?
+        let curNode: GraphNode = AbstractDiskGraph.getNode_long_int_long(AbstractDiskGraph { r: this.r }, curState, -1, curPtr, vm, mut th)?.keep(sf + 1, vm)
+        let succCnt: i32 = GraphNode.succSize(curNode.nn()?, vm)?
+        {
+            let i: i32 = 0
+            while i < succCnt {
+                let nextState: i64 = GraphNode.getStateFP(curNode.nn()?, i, vm)?
+                if nextState == state {
+                    // found a path to state: construct the path and return.
+                    let res: LongVec = LongVec.new_int(2, vm, mut th)?.keep(sf + 2, vm)
+                    LongVec.addElement(res.nn()?, nextState, vm, mut th)?
+                    let curLoc: i32 = NodePtrTable.getLoc(this.nodePtrTbl_(vm).keep(sf + 3, vm).nn()?, curState, vm, mut th)?
+                    loop {
+                        LongVec.addElement(res.nn()?, curState, vm, mut th)?
+                        let ploc: i64 = NodePtrTable.getByLoc(this.nodePtrTbl_(vm).nn()?, curLoc, vm)?
+                        // MAX_PTR indicates that this is an init state. Since
+                        // getPath is looking for the shortest path from the
+                        // given state back to *an* initial state, we are done.
+                        if ploc == AbstractDiskGraph.MAX_PTR {
+                            break
+                        }
+                        // Lookup the predecessor in the ptr table. (ploc -
+                        // offset) is the index of the predecessor in the
+                        // nodePtrTbl. See offset below at putByLoc(..).
+                        curLoc = (ploc - offset).to_i32()
+                        curState = NodePtrTable.getKeyByLoc(this.nodePtrTbl_(vm).nn()?, curLoc, vm)?
+                    }
+                    return leave(res, sf, mut th)
+                }
+                let nextLoc: i32 = NodePtrTable.getLoc(this.nodePtrTbl_(vm).keep(sf + 2, vm).nn()?, nextState, vm, mut th)?
+                if nextLoc == (-1) {
+                    // nextState is not on disk.
+                    //
+                    // Iff nextState itself is not on disk, its successor nodes
+                    // won't be either (or we don't know it's successors yet).
+                    // This scenario occurs when liveness checking is executed
+                    // on a *partial* graph only. The model checker has added
+                    // curState with nextState as its successor, nextState has
+                    // not been added yet though. Basically this is where the
+                    // partial graph has its border to the unknown.
+                    //
+                    // Continuing the for loop is fine. But we might as well add
+                    // nextState to the queue. Once it gets picked up by the outer
+                    // while loop, it will be skipped anyway as its succCnt is 0.
+                    //
+                    // If this case happens when LiveCheck is doing its
+                    // finalCheck (complete graph), it is most probably a bug.
+                    // Unfortunately, I don't know a proper assertion to check.
+                    i = i + 1
+                    continue
+                }
+                let nextPtr: i64 = NodePtrTable.getByLoc(this.nodePtrTbl_(vm).nn()?, nextLoc, vm)?
+                if AbstractDiskGraph.isFilePointer(nextPtr) {
+                    // nextState is not visited:
+                    MemIntQueue.enqueueLong(queue.nn()?, nextState, vm, mut th)?
+                    MemIntQueue.enqueueLong(queue.nn()?, nextPtr, vm, mut th)?
+                    let curLoc: i32 = NodePtrTable.getLoc(this.nodePtrTbl_(vm).keep(sf + 2, vm).nn()?, curState, vm, mut th)?
+                    NodePtrTable.putByLoc(this.nodePtrTbl_(vm).nn()?, nextState, offset + curLoc.to_i64(), nextLoc, vm)?
+                }
+                i = i + 1
+            }
+        }
+    }
+    return leave(AbstractDiskGraph.getPath(AbstractDiskGraph { r: this.r }, state, tidxIgnored, vm, mut th)?, sf, mut th)
+}

@@ -1,0 +1,144 @@
+namespace stla
+
+// Translated from tlc2/util/MemObjectQueue.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Mon 30 Apr 2007 at 13:26:34 PST by lamport
+//      modified on Mon Dec 18 22:56:08 PST 2000 by yuanyu
+// @version $Id$
+// class tlc2.util.MemObjectQueue
+@derive(Copy, Eq) pub struct MemObjectQueue { pub r: u32 }
+pub const MemObjectQueue.null: MemObjectQueue = MemObjectQueue { r: 0 }
+@inline(always) pub fn MemObjectQueue.nn(this: MemObjectQueue) -> MemObjectQueue fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn MemObjectQueue.keep(this: MemObjectQueue, at: u32, vm: VM) -> MemObjectQueue { vm.st(at, this.r); this }
+@inline(always) pub fn MemObjectQueue.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MemObjectQueue }
+@inline(always) pub fn MemObjectQueue.cast(o: u32, vm: VM) -> MemObjectQueue fails { Ex } { if o != 0 && !MemObjectQueue.is(o, vm) { fail badCast(o, C_MemObjectQueue, vm) }; MemObjectQueue { r: o } }
+pub const MemObjectQueue.InitialSize: i32 = 4096
+pub const MemObjectQueue.GrowthFactor: i32 = 2
+@inline(always) pub fn MemObjectQueue.len_(this: MemObjectQueue, vm: VM) -> i32 { vm.getI(this.r, 1) }
+@inline(always) pub fn MemObjectQueue.len_set(this: MemObjectQueue, v: i32, vm: VM) { vm.putI(this.r, 1, v) }
+@inline(always) pub fn MemObjectQueue.states_(this: MemObjectQueue, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn MemObjectQueue.states_set(this: MemObjectQueue, v: Arr, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn MemObjectQueue.start_(this: MemObjectQueue, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn MemObjectQueue.start_set(this: MemObjectQueue, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+@inline(always) pub fn MemObjectQueue.diskdir_(this: MemObjectQueue, vm: VM) -> Str { Str { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn MemObjectQueue.diskdir_set(this: MemObjectQueue, v: Str, vm: VM) { vm.putL(this.r, 4, v.r) }
+
+// Fields
+pub fn MemObjectQueue.init(this: MemObjectQueue, metadir: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.start_set(0, vm)
+    this.states_set(Arr.new(MemObjectQueue.InitialSize, C_Object, vm, mut th)?, vm)
+    this.start_set(0, vm)
+    this.diskdir_set(metadir, vm)
+    return ()
+}
+pub fn MemObjectQueue.new(a0: Str, vm: VM, mut th: Th) -> MemObjectQueue needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = MemObjectQueue { r: alloc(C_MemObjectQueue, 5, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn MemObjectQueue.enqueue(this: MemObjectQueue, state: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    if this.len_(vm) == this.states_(vm).len(vm)? {
+        // grow the array
+        let newLen: i32 = Math.max_int_int(1, this.len_(vm) * MemObjectQueue.GrowthFactor)
+        let newStates: Arr = Arr.new(newLen, C_Object, vm, mut th)?.keep(sf, vm)
+        let copyLen: i32 = this.states_(vm).len(vm)? - this.start_(vm)
+        System.arraycopy(Object { r: this.states_(vm).r }.keep(sf + 1, vm), this.start_(vm), Object { r: newStates.r }, 0, copyLen, System.on(vm, mut th)?, mut th)?
+        System.arraycopy(Object { r: this.states_(vm).r }.keep(sf + 1, vm), 0, Object { r: newStates.r }, copyLen, this.start_(vm), System.on(vm, mut th)?, mut th)?
+        this.states_set(newStates, vm)
+        this.start_set(0, vm)
+    }
+    let last: i32 = irem(this.start_(vm) + this.len_(vm), this.states_(vm).len(vm)?)?
+    this.states_(vm).set(last, state.r, vm)?
+    this.len_set(this.len_(vm) + 1, vm)
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn MemObjectQueue.dequeue(this: MemObjectQueue, vm: VM) -> Object fails { Ex } {
+    if this.len_(vm) == 0 {
+        return Object.null
+    }
+    let res: Object = Object { r: this.states_(vm).at(this.start_(vm), vm)? }
+    this.states_(vm).set(this.start_(vm), Object.null.r, vm)?
+    this.start_set(irem(this.start_(vm) + 1, this.states_(vm).len(vm)?)?, vm)
+    this.len_set(this.len_(vm) - 1, vm)
+    return res
+}
+
+// Checkpoint.
+@overflow(wrap)
+pub fn MemObjectQueue.beginChkpt(this: MemObjectQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let filename: Str = cat3(this.diskdir_(vm), FileUtil.separator_(FileUtil.on(vm, mut th)?), S_queue_tmp, vm, mut th)?
+    let oos: ObjectOutputStream = FileUtil.newOBFOS_Str(filename.keep(sf, vm), FileUtil.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    ObjectOutputStream.writeInt(oos.nn()?, this.len_(vm), vm, mut th)?
+    let index: i32 = this.start_(vm)
+    {
+        let i: i32 = 0
+        while i < this.len_(vm) {
+            { let t2: ObjectOutputStream = oos; let t3: Object = Object { r: this.states_(vm).at({ let t1: i32 = index; index = t1 + 1; t1 }, vm)? }.keep(sf + 1, vm); ObjectOutputStream.writeObject(t2.nn()?, t3, vm, mut th)? }
+            if index == this.states_(vm).len(vm)? {
+                index = 0
+            }
+            i = i + 1
+        }
+    }
+    ObjectOutputStream.close(oos.nn()?, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn MemObjectQueue.commitChkpt(this: MemObjectQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    let oldName: Str = cat3(this.diskdir_(vm), FileUtil.separator_(FileUtil.on(vm, mut th)?), S_queue_chkpt, vm, mut th)?.keep(sf, vm)
+    let oldChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(oldName, vm, mut th)? }).keep(sf + 1, vm)
+    let newName: Str = cat3(this.diskdir_(vm), FileUtil.separator_(FileUtil.on(vm, mut th)?), S_queue_tmp, vm, mut th)?.keep(sf + 2, vm)
+    let newChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(newName, vm, mut th)? }).keep(sf + 3, vm)
+    if (File.exists(oldChkpt.nn()?, vm, mut th)? && !File.delete(oldChkpt.nn()?, vm, mut th)?) || !File.renameTo(newChkpt.nn()?, oldChkpt, vm, mut th)? {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(cat2(S_MemStateQueue_commitChkpt_cannot_delet, Str.valueOf_Object(Object { r: oldChkpt.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf + 5, vm), vm, mut th)? }).r)
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn MemObjectQueue.recover(this: MemObjectQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let filename: Str = cat3(this.diskdir_(vm), FileUtil.separator_(FileUtil.on(vm, mut th)?), S_queue_chkpt, vm, mut th)?
+    let ois: ObjectInputStream = FileUtil.newOBFIS_Str(filename.keep(sf, vm), FileUtil.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    this.len_set(ObjectInputStream.readInt(ois.nn()?, vm, mut th)?, vm)
+    try {
+        try {
+            {
+                let i: i32 = 0
+                while i < this.len_(vm) {
+                    this.states_(vm).keep(sf + 1, vm).set(i, ObjectInputStream.readObject(ois.nn()?, vm, mut th)?.r, vm)?
+                    i = i + 1
+                }
+            }
+        } catch { ee2 => {
+            th.sp = sf + 4
+            let xx3: Throwable = caught(ee2, sf + 1, vm, mut th)
+            if ClassNotFoundException.is(xx3.r, vm) {
+                let e: ClassNotFoundException = ClassNotFoundException { r: xx3.r }.keep(sf + 2, vm)
+                ObjectInputStream.close(ois.nn()?, vm, mut th)?
+                Assert_util.fail__int_Str(EC.SYSTEM_CHECKPOINT_RECOVERY_CORRUPT, Throwable.getMessage_v(Throwable { r: e.r }, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+            } else { fail ee2 }
+        } }
+    } catch { ee4 => {
+        th.sp = sf + 4
+        vm.st(sf + 1, ee4.ref())
+        {
+            ObjectInputStream.close(ois.nn()?, vm, mut th)?
+        }
+        fail ee4
+    } }
+    {
+        ObjectInputStream.close(ois.nn()?, vm, mut th)?
+    }
+    th.sp = sf; return ()
+}

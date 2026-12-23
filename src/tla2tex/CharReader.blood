@@ -1,0 +1,169 @@
+namespace stla
+
+// Translated from tla2tex/CharReader.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// ABSTRACT CLASS CharReader                                                *
+//                                                                          *
+// Provides an input stream that can be read one character at a time.  It   *
+// expands tabs into spaces.  It provides the following methods.            *
+//                                                                          *
+// char getNextChar()    : Returns the next input character, or '\t' if     *
+//                         there is none.                                   *
+//                                                                          *
+// void close()          : Closes the input stream.                         *
+//                                                                          *
+// int getLineNumber()   : Returns the line number of the next char to be   *
+//                         returned by getNextChar().                       *
+//                                                                          *
+// int getColumnNumber() : Returns the column number of the next char to    *
+//                         be returned by getNextChar().                    *
+//                                                                          *
+// Lines and columns are numbered starting from 0.                          *
+//                                                                          *
+// IMPLEMENTED BY FileCharReader.                                           *
+// abstract class tla2tex.CharReader
+@derive(Copy, Eq) pub struct CharReader { pub r: u32 }
+pub const CharReader.null: CharReader = CharReader { r: 0 }
+@inline(always) pub fn CharReader.nn(this: CharReader) -> CharReader fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn CharReader.keep(this: CharReader, at: u32, vm: VM) -> CharReader { vm.st(at, this.r); this }
+@inline(always) pub fn CharReader.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_CharReader && k <= 1649 }
+@inline(always) pub fn CharReader.cast(o: u32, vm: VM) -> CharReader fails { Ex } { if o != 0 && !CharReader.is(o, vm) { fail badCast(o, C_CharReader, vm) }; CharReader { r: o } }
+@inline(always) pub fn CharReader.currentLine_(this: CharReader, vm: VM) -> Str { Str { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn CharReader.currentLine_set(this: CharReader, v: Str, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn CharReader.uninitialized_(this: CharReader, vm: VM) -> bool { vm.getZ(this.r, 2) }
+@inline(always) pub fn CharReader.uninitialized_set(this: CharReader, v: bool, vm: VM) { vm.putZ(this.r, 2, v) }
+@inline(always) pub fn CharReader.line_(this: CharReader, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn CharReader.line_set(this: CharReader, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+@inline(always) pub fn CharReader.column_(this: CharReader, vm: VM) -> i32 { vm.getI(this.r, 4) }
+@inline(always) pub fn CharReader.column_set(this: CharReader, v: i32, vm: VM) { vm.putI(this.r, 4, v) }
+@inline(always) pub fn CharReader.vcolumn_(this: CharReader, vm: VM) -> i32 { vm.getI(this.r, 5) }
+@inline(always) pub fn CharReader.vcolumn_set(this: CharReader, v: i32, vm: VM) { vm.putI(this.r, 5, v) }
+@inline(always) pub fn CharReader.tabToSpaces_(this: CharReader, vm: VM) -> bool { vm.getZ(this.r, 6) }
+@inline(always) pub fn CharReader.tabToSpaces_set(this: CharReader, v: bool, vm: VM) { vm.putZ(this.r, 6, v) }
+
+pub fn CharReader.init(this: CharReader, vm: VM) {
+    this.currentLine_set(Str.null, vm)
+    this.uninitialized_set(true, vm)
+    this.line_set(0, vm)
+    this.column_set(0, vm)
+    this.vcolumn_set(0, vm)
+    this.tabToSpaces_set(false, vm)
+    return ()
+}
+
+// This class provides a method for reading characters one at a time,     *
+// using the getNextChar method.  It is to be extended by a subclass      *
+// that defines (a) the method innerGetNextLine to return the next line   *
+// of actual input, and (b) the close method.                             *
+// The variables representing the state of the object.                  *
+// The current line of input, or null if at the end of the input or   *
+// before initialization (see below).                                 *
+// Logically, we want to initialize currentLine to                    *
+// innerGetNextLine().  However, this doesn't work because the        *
+// CharReader class initialization is performed before any subclass   *
+// initialization, and the subclass has to be initialized for         *
+// innerGetNextLine() to work.  So, currentLine is initialized by     *
+// getNextChar the first time it is called, whereupon it sets         *
+// uninitialized to false.                                            *
+/// The line and column numbers of the next character to be returned   *
+/// by getNextChar, where column is the actual position of the next    *
+/// character in the input stream, and vcolumn is what the column      *
+/// number would be if tabs had been "expanded".  When columm =        *
+/// length of currentLine, the next character to be returned is '\n'.  *
+///                                                                    *
+/// In Java fashion, these are numbered starting at 0.                 *
+pub fn CharReader.getLineNumber(this: CharReader, vm: VM) -> i32 {
+    return this.line_(vm)
+}
+
+// Returns the line number of the next character to be returned by    *
+// getNextChar.  Following Java conventions, the first line is        *
+// numbered 0.                                                        *
+pub fn CharReader.getColumnNumber(this: CharReader, vm: VM) -> i32 {
+    return this.vcolumn_(vm)
+}
+
+// Returns the virtual column number of the next character to be      *
+// returned by getNextChar.  Following Java conventions, the first    *
+// column is numbered 0.                                              *
+/// Equals true when a tab has been encountered in the input stream,   *
+/// and the next getNextChar should return a space generated from      *
+/// that tab.                                                          *
+@overflow(wrap)
+pub fn CharReader.getNextChar(this: CharReader, vm: VM, mut th: Th) -> u16 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if this.uninitialized_(vm) {
+        this.currentLine_set(CharReader.innerGetNextLine_v(this, vm, mut th)?, vm)
+        this.uninitialized_set(false, vm)
+    }
+    // If currentLine is null, then we must have reached the end of the *
+    // input.                                                           *
+    if this.currentLine_(vm).r == 0 {
+        return leave('\t', sf, mut th)
+    }
+    // If we are converting a tab to spaces, return a space.            *
+    if this.tabToSpaces_(vm) {
+        this.vcolumn_set(this.vcolumn_(vm) + 1, vm)
+        if (this.vcolumn_(vm) % 8) == 0 {
+            this.tabToSpaces_set(false, vm)
+        }
+        return leave(' ', sf, mut th)
+    }
+    // If the current column is at the end of the current line, then    *
+    // return '\n' after updating the line and column and reading in    *
+    // the next line.                                                   *
+    if Str.length(this.currentLine_(vm).nn()?, vm)? == this.column_(vm) {
+        this.line_set(this.line_(vm) + 1, vm)
+        this.column_set(0, vm)
+        this.vcolumn_set(0, vm)
+        this.currentLine_set(CharReader.innerGetNextLine_v(this, vm, mut th)?, vm)
+        return leave('\n', sf, mut th)
+    }
+    // We are not at the end of the input or of the line and are not    *
+    // converting a tab to space.  Update column and vcolumn, and       *
+    // return the next character.                                       *
+    let readChar: u16 = Str.charAt(this.currentLine_(vm).keep(sf, vm).nn()?, this.column_(vm), vm, mut th)?
+    this.column_set(this.column_(vm) + 1, vm)
+    this.vcolumn_set(this.vcolumn_(vm) + 1, vm)
+    if readChar == '\t' {
+        if (this.vcolumn_(vm) % 8) != 0 {
+            this.tabToSpaces_set(true, vm)
+        }
+        return leave(' ', sf, mut th)
+    }
+    return leave(readChar, sf, mut th)
+}
+
+// Returns the next character in the input stream and updates the     *
+// line and column numbers.  However, it replaces each '\t' (tab) in  *
+// the input stream with the appropriate number of spaces (assuming   *
+// the standard "tab stops").  If the current column is after the     *
+// last character on the current line, then it returns '\n'.  If the  *
+// end of the input has been reached, then it returns '\t'.  Note     *
+// that, for a nonempty input stream, the call preceding the one      *
+// that returns '\t' must return '\n'.  For an empty input stream,    *
+// the first call returns '\t'.                                       *
+@overflow(wrap)
+pub fn CharReader.backspace(this: CharReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if this.column_(vm) == 0 {
+        Debug.ReportBug(S_CharReader_backspace_trying_to_move_pa, vm, mut th)?
+    }
+    this.column_set(this.column_(vm) - 1, vm)
+    this.vcolumn_set(this.vcolumn_(vm) - 1, vm)
+    return ()
+}
+
+// Backspaces the output stream.  That is, a sequence of n            *
+// backspaces without a getNextChar makes the next getNextChar        *
+// return the character returned by the n-th preceding getNextChar.   *
+// It is not possible to backspace past the first character in a      *
+// line.  Incorrect results will occur if backspacing over a tab      *
+// character.  (This could be corrected, but it's not needed for      *
+// TLATeX, and getting it right is tricky.)                           *
+// abstract innerGetNextLine()Ljava.lang.String;
+
+// The method innerGetNextLine is a method constructed from some      *
+// underlying reader class that returns the next line as a string,    *
+// or null if it's at the end of the input.                           *
+// abstract close()V

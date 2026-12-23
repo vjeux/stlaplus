@@ -1,0 +1,217 @@
+namespace stla
+
+// Translated from tlc2/tool/liveness/TBGraphNode.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Mon 30 Apr 2007 at 13:33:50 PST by lamport
+//      modified on Sun Aug  5 00:16:15 PDT 2001 by yuanyu
+// class tlc2.tool.liveness.TBGraphNode
+@derive(Copy, Eq) pub struct TBGraphNode { pub r: u32 }
+pub const TBGraphNode.null: TBGraphNode = TBGraphNode { r: 0 }
+@inline(always) pub fn TBGraphNode.nn(this: TBGraphNode) -> TBGraphNode fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn TBGraphNode.keep(this: TBGraphNode, at: u32, vm: VM) -> TBGraphNode { vm.st(at, this.r); this }
+@inline(always) pub fn TBGraphNode.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TBGraphNode }
+@inline(always) pub fn TBGraphNode.cast(o: u32, vm: VM) -> TBGraphNode fails { Ex } { if o != 0 && !TBGraphNode.is(o, vm) { fail badCast(o, C_TBGraphNode, vm) }; TBGraphNode { r: o } }
+@inline(always) pub fn TBGraphNode.par_(this: TBGraphNode, vm: VM) -> TBPar { TBPar { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn TBGraphNode.par_set(this: TBGraphNode, v: TBPar, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn TBGraphNode.nexts_(this: TBGraphNode, vm: VM) -> Vect { Vect { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn TBGraphNode.nexts_set(this: TBGraphNode, v: Vect, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn TBGraphNode.index_(this: TBGraphNode, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn TBGraphNode.index_set(this: TBGraphNode, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+@inline(always) pub fn TBGraphNode.statePreds_(this: TBGraphNode, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn TBGraphNode.statePreds_set(this: TBGraphNode, v: Arr, vm: VM) { vm.putL(this.r, 4, v.r) }
+
+// TBGraphNode represents a node in the tableau graph. Read MP for what a
+// particle tableau graph is. We give each node in the tableau-graph an
+// index because it might be useful for hashing. statePreds are deduced from
+// the particle at the moment of creation. They are later used in checking
+// if a state-node is consistent with a tableau-node.
+// particle
+// outlinks
+// unique id for this node
+// state predicates in the particle
+@overflow(wrap)
+pub fn TBGraphNode.init(this: TBGraphNode, par: TBPar, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    this.par_set(par, vm)
+    this.index_set(0, vm)
+    this.nexts_set(Vect.new(vm, mut th)?, vm)
+    let preds: TBPar = TBPar.new_int(Vect.size(Vect { r: par.r }.nn()?, vm), vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: par.r }.nn()?, vm)) {
+            let ln: LiveExprNode = TBPar.exprAt(par.nn()?, i, vm)?.keep(sf + 1, vm)
+            // MAK 04/15/2021: See MAK 04/15/2021 notes in comment of
+            // tlc2.tool.liveness.LiveExprNode.simplify().
+            // The conditional below has been changed in two dimension:
+            // a) Instead of checking the concrete ln's type with instanceof, we check the
+            // ln's level.
+            // b) The check has been changed to accept ConstantLevel *and* VariableLevel,
+            // which used to be just VariableLevel.
+            // Obviously, constant-level expressions may appear in places where
+            // VariableLevel (state-level) expressions are allowed. Ignoring a
+            // constant-level expression here, causes bogus counterexamples reported for
+            // properties such as `<>TRUE` or `FALSE ~> x#x` (see Github604.tla/java for
+            // more details). Widening the check below to include constant-level expressions
+            // causes additional state predicates to be created. If one of more of those
+            // state predicates evaluate to false for a given state in
+            // tlc2.tool.liveness.TBGraphNode.isConsistent(TLCState, ITool), the state gets
+            // excluded from the behavior graph.
+            // The assertion with msg "Found LNAction(s) in temporal formulae." in
+            // Liveness.java implies that the LiveExprNode sub-types that we can encounter
+            // here won't include LNActions. The comment of
+            // tlc2.tool.liveness.TBPar.positiveClosure() confirms it too.
+            // However, ln.getLevel might still be action or temporal because of e.g. formulae
+            // such as `[]~someStatePredicate` as negation of `<>someStatePredicate`, or
+            // `()[]~(someStatePredicate)` as a particle of `[]-someStatePredicate` with `()`
+            // denoting LNNext/LTL's next operator.
+            if LiveExprNode.getLevel_v(ln, vm, mut th)? <= LevelConstants.VariableLevel {
+                Vect.addElement(Vect { r: preds.r }.nn()?, Object { r: ln.r }, vm, mut th)?
+            }
+            i = i + 1
+        }
+    }
+    this.statePreds_set(Arr.new(Vect.size(Vect { r: preds.r }.nn()?, vm), C_LiveExprNode, vm, mut th)?, vm)
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: preds.r }.nn()?, vm)) {
+            this.statePreds_(vm).set(i, TBPar.exprAt(preds.nn()?, i, vm)?.r, vm)?
+            i = i + 1
+        }
+    }
+    th.sp = sf; return ()
+}
+pub fn TBGraphNode.new(a0: TBPar, vm: VM, mut th: Th) -> TBGraphNode needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = TBGraphNode { r: alloc(C_TBGraphNode, 5, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn TBGraphNode.getIndex(this: TBGraphNode, vm: VM) -> i32 {
+    return this.index_(vm)
+}
+
+pub fn TBGraphNode.setIndex(this: TBGraphNode, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !vm.noAssert && !(i >= 0) && vm.asserts(C_TBGraphNode) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    this.index_set(i, vm)
+    return ()
+}
+
+pub fn TBGraphNode.getPar(this: TBGraphNode, vm: VM) -> TBPar {
+    return this.par_(vm)
+}
+
+pub fn TBGraphNode.nextSize(this: TBGraphNode, vm: VM) -> i32 fails { Ex } {
+    return Vect.size(this.nexts_(vm).nn()?, vm)
+}
+
+pub fn TBGraphNode.nextAt(this: TBGraphNode, i: i32, vm: VM) -> TBGraphNode fails { Ex } {
+    return TBGraphNode.cast(Vect.elementAt(this.nexts_(vm).nn()?, i, vm)?.r, vm)?
+}
+
+@overflow(wrap)
+pub fn TBGraphNode.hasLink(this: TBGraphNode, target: TBGraphNode, vm: VM) -> bool fails { Ex } {
+    let sz: i32 = Vect.size(this.nexts_(vm).nn()?, vm)
+    {
+        let i: i32 = 0
+        while i < sz {
+            if Vect.elementAt(this.nexts_(vm).nn()?, i, vm)?.r == target.r {
+                return true
+            }
+            i = i + 1
+        }
+    }
+    return false
+}
+
+/// Checks if this particle node is consistent with the given
+/// {@link TLCState}. In other words, it checks if {@link TLCState}'s truth
+/// values according to all state predicates of the tableau node. The state
+/// predicates are deduced from the particles during tableau construction.
+@overflow(wrap)
+pub fn TBGraphNode.isConsistent(this: TBGraphNode, state: TLCState, tool: ITool, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    {
+        let j: i32 = 0
+        while j < this.statePreds_(vm).len(vm)? {
+            if (!LiveExprNode.eval_v(LiveExprNode { r: this.statePreds_(vm).at(j, vm)? }.keep(sf, vm), tool, state, TLCState.null, vm, mut th)?) {
+                return leave(false, sf, mut th)
+            }
+            j = j + 1
+        }
+    }
+    return leave(true, sf, mut th)
+}
+
+pub fn TBGraphNode.isSelfLoop(this: TBGraphNode, vm: VM) -> bool fails { Ex } {
+    if TBGraphNode.nextSize(this, vm)? == 1 {
+        return TBGraphNode.nextAt(this, 0, vm)?.r == this.r
+    }
+    return false
+}
+
+pub fn TBGraphNode.isAccepting(this: TBGraphNode, vm: VM) -> bool fails { Ex } {
+    if (Vect.isEmpty(Vect { r: this.par_(vm).r }.nn()?, vm) && TBGraphNode.isSelfLoop(this, vm)?) {
+        return true
+    }
+    return false
+}
+
+pub fn TBGraphNode.toString(this: TBGraphNode, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let buf_: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    let visited: SetOfLong = SetOfLong.new_int(16, vm, mut th)?
+    TBGraphNode.toString_StringBuffer_SetOfLong(this, buf_, visited.keep(sf + 1, vm), vm, mut th)?
+    return leave(StringBuffer.toString(buf_.nn()?, vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn TBGraphNode.toString_StringBuffer_SetOfLong(this: TBGraphNode, buf_: StringBuffer, visited: SetOfLong, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    if !SetOfLong.put(visited.nn()?, this.index_(vm).to_i64(), vm, mut th)? {
+        let _ = { let t1: StringBuffer = buf_; let t2: Str = TBPar.toString(this.par_(vm).nn()?, vm, mut th)?.keep(sf, vm); StringBuffer.append_Str(t1.nn()?, t2, vm, mut th)? }
+        {
+            let i: i32 = 0
+            while i < Vect.size(this.nexts_(vm).nn()?, vm) {
+                let _ = { let t3: StringBuffer = buf_; let t4: Str = cat2(Str.valueOf_int(TBGraphNode.nextAt(this, i, vm)?.nn()?.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S__c6ef, vm, mut th)?.keep(sf + 1, vm); StringBuffer.append_Str(t3.nn()?, t4, vm, mut th)? }
+                i = i + 1
+            }
+        }
+        let _ = StringBuffer.append_Str(buf_.nn()?, S__2e2a, vm, mut th)?
+        {
+            let i: i32 = 0
+            while i < Vect.size(this.nexts_(vm).nn()?, vm) {
+                TBGraphNode.toString_StringBuffer_SetOfLong(TBGraphNode.nextAt(this, i, vm)?.keep(sf, vm).nn()?, buf_, visited, vm, mut th)?
+                i = i + 1
+            }
+        }
+    }
+    th.sp = sf; return ()
+}
+
+/// @see TBGraph#toDotViz()
+@overflow(wrap)
+pub fn TBGraphNode.toDotViz(this: TBGraphNode, isInitNode: bool, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    let label: Str = cat5(S_Id, Str.valueOf_int(this.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__2e2a, TBPar.toDotViz(this.par_(vm).nn()?, vm, mut th)?.keep(sf, vm), S__035e, vm, mut th)?.keep(sf, vm)
+    let buf_: StringBuffer = StringBuffer.new_int(TBGraphNode.nextSize(this, vm)?, vm, mut th)?.keep(sf + 1, vm)
+    let _ = { let t1: StringBuffer = buf_; let t2: Str = cat4(Str.valueOf_int(this.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_label__4e70, label, S__f8ea, vm, mut th)?.keep(sf + 3, vm); StringBuffer.append_Str(t1.nn()?, t2, vm, mut th)? }
+    // nodes label
+    if isInitNode {
+        let _ = StringBuffer.append_Str(buf_.nn()?, S_style_filled__03c2, vm, mut th)?
+    }
+    {
+        let i: i32 = 0
+        while i < TBGraphNode.nextSize(this, vm)? {
+            let successor: TBGraphNode = TBGraphNode.nextAt(this, i, vm)?.keep(sf + 2, vm)
+            let _ = { let t3: StringBuffer = buf_; let t4: Str = cat3(Str.valueOf_int(this.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), S__bbf2, Str.valueOf_int(successor.nn()?.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 5, vm); StringBuffer.append_Str(t3.nn()?, t4, vm, mut th)? }
+            let _ = StringBuffer.append_Str(buf_.nn()?, S__2e2a, vm, mut th)?
+            i = i + 1
+        }
+    }
+    return leave(StringBuffer.toString(buf_.nn()?, vm, mut th)?, sf, mut th)
+}

@@ -1,0 +1,196 @@
+namespace stla
+
+// Translated from tlc2/tool/liveness/TBGraph.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Mon 30 Apr 2007 at 13:33:50 PST by lamport
+//      modified on Thu Sep 21 12:05:08 PDT 2000 by yuanyu
+// class tlc2.tool.liveness.TBGraph extends tlc2.util.Vect
+@derive(Copy, Eq) pub struct TBGraph { pub r: u32 }
+pub const TBGraph.null: TBGraph = TBGraph { r: 0 }
+@inline(always) pub fn TBGraph.nn(this: TBGraph) -> TBGraph fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn TBGraph.keep(this: TBGraph, at: u32, vm: VM) -> TBGraph { vm.st(at, this.r); this }
+@inline(always) pub fn TBGraph.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TBGraph }
+@inline(always) pub fn TBGraph.cast(o: u32, vm: VM) -> TBGraph fails { Ex } { if o != 0 && !TBGraph.is(o, vm) { fail badCast(o, C_TBGraph, vm) }; TBGraph { r: o } }
+@inline(always) pub fn TBGraph.tf_(this: TBGraph, vm: VM) -> LiveExprNode { LiveExprNode { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn TBGraph.tf_set(this: TBGraph, v: LiveExprNode, vm: VM) { vm.putL(this.r, 3, v.r) }
+@inline(always) pub fn TBGraph.initCnt_(this: TBGraph, vm: VM) -> i32 { vm.getI(this.r, 4) }
+@inline(always) pub fn TBGraph.initCnt_set(this: TBGraph, v: i32, vm: VM) { vm.putI(this.r, 4, v) }
+
+// TBGraph represents the nodes in the tableau graph.
+pub fn TBGraph.init(this: TBGraph, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Vect.init(Vect { r: this.r }, vm, mut th)?
+    this.tf_set(LiveExprNode.null, vm)
+    this.initCnt_set(0, vm)
+    return ()
+}
+pub fn TBGraph.new(vm: VM, mut th: Th) -> TBGraph needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = TBGraph { r: alloc(C_TBGraph, 5, vm, mut th)? }.keep(sf, vm)
+    this.init(vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+/// Given a starting TBGraphNode, constructTableau constructs the tableau for
+/// it. Read MP for details. It returns a list of all the nodes in the
+/// tableau graph.
+@overflow(wrap)
+pub fn TBGraph.init_LiveExprNode(this: TBGraph, tf: LiveExprNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    Vect.init(Vect { r: this.r }, vm, mut th)?
+    this.tf_set(tf, vm)
+    // The following assert follows from comments and has been validated with the
+    // TLC test suite.  It is commented to not cause regressions if for some reason
+    // the comments are wrong.  That would be fatal, though, because the tableau
+    // method in Manna & Pnueli book does not consider actions because it is for LTL.
+    // assert !tf.containAction();
+    this.initCnt_set(0, vm)
+    let initTerms: TBPar = TBPar.new_int(1, vm, mut th)?.keep(sf, vm)
+    Vect.addElement(Vect { r: initTerms.r }.nn()?, Object { r: tf.r }, vm, mut th)?
+    // TBPar#particleClosure implements the tableau construction method described on
+    // page 452 of the Manna & Pnueli book, which works under the assumption that
+    // the temporal formulae (tf) are in positive form, i.e., negation is only
+    // applies to/is pushed down to the (state) formulas (atoms).  The tf here has been
+    // brought into positive form in Liveness.java during the conversion into disjunct
+    // normal form (DNF).  Thus, we should probably assert that tf is in positive form.
+    // Unfortunately, neither the TLC test suite nor the TLA+ examples have properties
+    // that are locally inconsistent.  In other words, the test coverage WRT to local
+    // consistency is zero.
+    // assert tf.isPositiveForm();
+    let pars: TBParVec = TBPar.particleClosure(initTerms.nn()?, vm, mut th)?.keep(sf + 1, vm)
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: pars.r }.nn()?, vm)) {
+            let gn: TBGraphNode = TBGraphNode.new(TBParVec.parAt(pars.nn()?, i, vm)?.keep(sf + 2, vm), vm, mut th)?
+            Vect.addElement(Vect { r: this.r }, Object { r: gn.r }.keep(sf + 2, vm), vm, mut th)?
+            i = i + 1
+        }
+    }
+    TBGraph.setInitCnt(this, Vect.size(Vect { r: this.r }, vm), vm)
+    // We now repeatedly compute the outlinks of each node:
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: this.r }, vm)) {
+            let gnSrc: TBGraphNode = TBGraphNode.cast(Vect.elementAt(Vect { r: this.r }, i, vm)?.r, vm)?.keep(sf + 2, vm)
+            let imps: TBPar = TBPar.impliedSuccessors(TBGraphNode.getPar(gnSrc.nn()?, vm).keep(sf + 3, vm).nn()?, vm, mut th)?
+            let succs: TBParVec = TBPar.particleClosure(imps.keep(sf + 3, vm).nn()?, vm, mut th)?.keep(sf + 3, vm)
+            {
+                let j: i32 = 0
+                while (j < Vect.size(Vect { r: succs.r }.nn()?, vm)) {
+                    let par: TBPar = TBParVec.parAt(succs.nn()?, j, vm)?
+                    let gnDst: TBGraphNode = TBGraph.findOrCreateNode(this, par.keep(sf + 4, vm), vm, mut th)?
+                    Vect.addElement(gnSrc.nn()?.nexts_(vm).keep(sf + 5, vm).nn()?, Object { r: gnDst.r }.keep(sf + 4, vm), vm, mut th)?
+                    j = j + 1
+                }
+            }
+            i = i + 1
+        }
+    }
+    // Assign each node in the tableau an index.
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: this.r }, vm)) {
+            TBGraphNode.setIndex(TBGraph.getNode(this, i, vm)?.keep(sf + 2, vm).nn()?, i, vm, mut th)?
+            i = i + 1
+        }
+    }
+    th.sp = sf; return ()
+}
+pub fn TBGraph.new_LiveExprNode(a0: LiveExprNode, vm: VM, mut th: Th) -> TBGraph needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = TBGraph { r: alloc(C_TBGraph, 5, vm, mut th)? }.keep(sf, vm)
+    this.init_LiveExprNode(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+/// The method findOrCreateNode, given a list of particles, either finds the
+/// particle in that list, or creates a new one and puts it in the list. If
+/// it does create a node, then it also sticks that node into allnodes.
+@overflow(wrap)
+pub fn TBGraph.findOrCreateNode(this: TBGraph, par: TBPar, vm: VM, mut th: Th) -> TBGraphNode needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: this.r }, vm)) {
+            let gn: TBGraphNode = TBGraphNode.cast(Vect.elementAt(Vect { r: this.r }, i, vm)?.r, vm)?.keep(sf, vm)
+            if ({ let t1: TBPar = par; let t2: TBPar = TBGraphNode.getPar(gn.nn()?, vm).keep(sf + 1, vm); TBPar.equals(t1.nn()?, t2, vm, mut th)? }) {
+                return leave(gn, sf, mut th)
+            }
+            i = i + 1
+        }
+    }
+    let gn: TBGraphNode = TBGraphNode.new(par, vm, mut th)?.keep(sf, vm)
+    Vect.addElement(Vect { r: this.r }, Object { r: gn.r }, vm, mut th)?
+    return leave(gn, sf, mut th)
+}
+
+pub fn TBGraph.getNode(this: TBGraph, idx: i32, vm: VM) -> TBGraphNode fails { Ex } {
+    return TBGraphNode.cast(Vect.elementAt(Vect { r: this.r }, idx, vm)?.r, vm)?
+}
+
+pub fn TBGraph.setInitCnt(this: TBGraph, n: i32, vm: VM) {
+    this.initCnt_set(n, vm)
+    return ()
+}
+
+pub fn TBGraph.getInitCnt(this: TBGraph, vm: VM) -> i32 {
+    return this.initCnt_(vm)
+}
+
+pub fn TBGraph.isInitNode(this: TBGraph, aNode: TBGraphNode, vm: VM) -> bool fails { Ex } {
+    return TBGraphNode.getIndex(aNode.nn()?, vm) < TBGraph.getInitCnt(this, vm)
+}
+
+@overflow(wrap)
+pub fn TBGraph.toString_StringBuffer_Str(this: TBGraph, sb: StringBuffer, padding: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: this.r }, vm)) {
+            let tnode: TBGraphNode = TBGraph.getNode(this, i, vm)?.keep(sf, vm)
+            let _ = StringBuffer.append_Str(sb.nn()?, padding, vm, mut th)?
+            let _ = { let t1: StringBuffer = sb; let t2: Str = cat3(S_Node__d267, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__7f2e, vm, mut th)?.keep(sf + 2, vm); StringBuffer.append_Str(t1.nn()?, t2, vm, mut th)? }
+            TBPar.toString_StringBuffer_Str(TBGraphNode.getPar(tnode.nn()?, vm).keep(sf + 1, vm).nn()?, sb, padding, vm, mut th)?
+            let _ = StringBuffer.append_Str(sb.nn()?, S__7c90, vm, mut th)?
+            {
+                let j: i32 = 0
+                while j < Vect.size(tnode.nn()?.nexts_(vm).nn()?, vm) {
+                    let _ = { let t3: StringBuffer = sb; let t4: Str = cat2(Str.valueOf_int(TBGraphNode.getIndex(TBGraphNode.nextAt(tnode.nn()?, j, vm)?.nn()?, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__c6ef, vm, mut th)?.keep(sf + 2, vm); StringBuffer.append_Str(t3.nn()?, t4, vm, mut th)? }
+                    j = j + 1
+                }
+            }
+            let _ = StringBuffer.append_Str(sb.nn()?, S__2e2a, vm, mut th)?
+            i = i + 1
+        }
+    }
+    th.sp = sf; return ()
+}
+
+pub fn TBGraph.toString(this: TBGraph, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    TBGraph.toString_StringBuffer_Str(this, sb, S__00000, vm, mut th)?
+    return leave(StringBuffer.toString(sb.nn()?, vm, mut th)?, sf, mut th)
+}
+
+/// @see AbstractDiskGraph#toDotViz()
+@overflow(wrap)
+pub fn TBGraph.toDotViz(this: TBGraph, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    let _ = StringBuffer.append_Str(sb.nn()?, S_digraph_TableauGraph, vm, mut th)?
+    let _ = StringBuffer.append_Str(sb.nn()?, S_nodesep_0_7, vm, mut th)?
+    let _ = StringBuffer.append_Str(sb.nn()?, S_rankdir_LR, vm, mut th)?
+    // Left to right rather than top to bottom
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: this.r }, vm)) {
+            let node: TBGraphNode = TBGraph.getNode(this, i, vm)?
+            let _ = { let t3: StringBuffer = sb; let t4: Str = ({ let t1: TBGraphNode = node.keep(sf + 1, vm); let t2: bool = TBGraph.isInitNode(this, node, vm)?; TBGraphNode.toDotViz(t1.nn()?, t2, vm, mut th)? }).keep(sf + 2, vm); StringBuffer.append_Str(t3.nn()?, t4, vm, mut th)? }
+            i = i + 1
+        }
+    }
+    let _ = StringBuffer.append_Str(sb.nn()?, S__4116, vm, mut th)?
+    return leave(StringBuffer.toString(sb.nn()?, vm, mut th)?, sf, mut th)
+}

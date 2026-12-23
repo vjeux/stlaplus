@@ -1,0 +1,114 @@
+namespace stla
+
+// Translated from tlc2/module/_TLCTrace.java
+
+// Copyright (c) 2023 Microsoft Research. All rights reserved.
+//
+// The MIT License (MIT)
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+// of the Software, and to permit persons to whom the Software is furnished to do
+// so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+// FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+// COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+// AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+// WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+// Contributors:
+//   Markus Alexander Kuppe - initial API and implementation
+// class tlc2.module._TLCTrace
+@derive(Copy, Eq) pub struct _TLCTrace { pub r: u32 }
+pub const _TLCTrace.null: _TLCTrace = _TLCTrace { r: 0 }
+@inline(always) pub fn _TLCTrace.nn(this: _TLCTrace) -> _TLCTrace fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn _TLCTrace.keep(this: _TLCTrace, at: u32, vm: VM) -> _TLCTrace { vm.st(at, this.r); this }
+@inline(always) pub fn _TLCTrace.is(o: u32, vm: VM) -> bool { vm.cls(o) == C__TLCTrace }
+@inline(always) pub fn _TLCTrace.cast(o: u32, vm: VM) -> _TLCTrace fails { Ex } { if o != 0 && !_TLCTrace.is(o, vm) { fail badCast(o, C__TLCTrace, vm) }; _TLCTrace { r: o } }
+
+pub fn _TLCTrace.init(this: _TLCTrace) {
+    return ()
+}
+pub fn _TLCTrace.new(vm: VM, mut th: Th) -> _TLCTrace needs { Os } fails { Ex } {
+    let this = _TLCTrace { r: alloc(C__TLCTrace, 1, vm, mut th)? }
+    this.init()
+    return this
+}
+
+pub fn _TLCTrace.ioSerialize(value: IValue, absolutePath: StringValue, vm: VM, mut th: Th) -> IValue needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let vos: ValueOutputStream = ValueOutputStream.new_File_boolean(({ let _ = File.on(vm, mut th)?; File.new_Str(UniqueString.toString(absolutePath.nn()?.val_(vm).nn()?, vm).keep(sf, vm), vm, mut th)? }).keep(sf + 1, vm), true, vm, mut th)?.keep(sf, vm)
+    try {
+        {
+            // Calling IValue#fingerprint guarantees that value can be serialized because
+            // fingerprinting also finalizes any internal data structures. For example, it
+            // converts the pset of SubsetValue.
+            let _ = IValue.fingerPrint_v(value, 0i64, vm, mut th)?
+            IValue.write_v(value, IValueOutputStream { r: vos.r }, vm, mut th)?
+        }
+    } catch { ee2 => {
+        th.sp = sf + 2
+        vm.st(sf + 1, ee2.ref())
+        {
+            ValueOutputStream.close(vos.nn()?, vm, mut th)?
+        }
+        fail ee2
+    } }
+    {
+        ValueOutputStream.close(vos.nn()?, vm, mut th)?
+    }
+    return leave(IValue { r: BoolValue.ValTrue_(BoolValue.on(vm, mut th)?).r }, sf, mut th)
+}
+
+pub fn _TLCTrace.ioDeserialize(absolutePath: StringValue, vm: VM, mut th: Th) -> IValue needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let file: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(UniqueString.toString(absolutePath.nn()?.val_(vm).nn()?, vm).keep(sf, vm), vm, mut th)? }).keep(sf, vm)
+    if !File.exists(file.nn()?, vm, mut th)? {
+        // ioDeserialize is invoked during constant processing even when the user
+        // specifies -dumpTrace but not -loadTrace. In this case, we deliberately return
+        // a value that does not represent a valid trace file to signal that the file
+        // does not exist. The resulting empty record technically violates the assertion
+        // in _TLCTraceConstraint, and the corresponding error message would be
+        // misleading in this context. However, _TLCTraceConstraint won't be evaluated
+        // when the user passes -dumpTrace without -loadTrace, so this violation should
+        // never surface.
+        return leave(IValue { r: RecordValue.EmptyRcd_(RecordValue.on(vm, mut th)?).r }, sf, mut th)
+    }
+    let vis: ValueInputStream = ValueInputStream.new_File_boolean(file, true, vm, mut th)?.keep(sf + 1, vm)
+    let ff1: bool = false
+    try {
+        {
+            let rr2: IValue = ({ let t1: ValueInputStream = vis; let t2: Map = InternTable.toMap(UniqueString.internTbl_(UniqueString.on(vm, mut th)?).keep(sf + 2, vm).nn()?, vm, mut th)?.keep(sf + 3, vm); ValueInputStream.read_Map(t1.nn()?, t2, vm, mut th)? }).keep(sf + 4, vm)
+            ff1 = true
+            {
+                ValueInputStream.close(vis.nn()?, vm, mut th)?
+            }
+            return leave(rr2, sf, mut th)
+        }
+    } catch { ee3 => {
+        if ff1 { fail ee3 }
+        th.sp = sf + 5
+        vm.st(sf + 2, ee3.ref())
+        {
+            ValueInputStream.close(vis.nn()?, vm, mut th)?
+        }
+        fail ee3
+    } }
+    return IValue.null
+}
+
+pub fn _TLCTrace.tlcState(tool: Tool, args: Arr, c: Context_util, s0: TLCState, s1: TLCState, control: i32, cm: CostModel, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    // Overrides the TLA+ definition: _TLCState == Trace[level]
+    // The use of TLCExt!Trace is inefficient because it internally reconstructs all
+    // states starting from the initial state. As a result, its cost grows linearly
+    // with the length of the trace. This override directly returns the state at the
+    // current level without reconstruction.
+    return Value { r: ({ let _ = RecordValue.on(vm, mut th)?; RecordValue.new_TLCState(s0, vm, mut th)? }).r }
+}

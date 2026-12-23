@@ -1,0 +1,406 @@
+namespace stla
+
+// Translated from util/ToolIO.java
+
+// SANY and TLC were written to communicate only by calling the             *
+// System.out or System.err println() or print() methods.  The GUI needs    *
+// to call the tools directly so it can access data produced by the tool    *
+// but not output directly--for example, the ModuleNode objects produced    *
+// by SANY. However, it also needs to capture the information contained     *
+// in the printed output.  The easiest way to do that would be simply to    *
+// attach System.out and System.err to a PipedInputStream and read the      *
+// output from it.  Unfortunately, I haven't been able to figure out how    *
+// to do that robustly.  The PipedInputStream seems to get broken when it   *
+// has stopped receiving output for a while, and I don't know how to        *
+// reattach it.  Moreover, I don't know how to detach System.{out,err}      *
+// from the PipedInputStream and attach it to another one.                  *
+//                                                                          *
+// So, I am planning to replace all instances of System.out and             *
+// System.err by ToolIO.out and ToolIO.err.  What this does will depend     *
+// on the mode, which can currently have one of two values:                 *
+//                                                                          *
+//   SYSTEM : ToolIO.out and ToolIO.err will be equal to System.out         *
+//            and System.err.  This is the default value.                   *
+//                                                                          *
+//   TOOL   : Output produced by calling ToolIO.out.println, etc.,          *
+//             buffered and delivered on calls to the class's methods.      *
+// class util.ToolIO
+@derive(Copy, Eq) pub struct ToolIO { pub r: u32 }
+pub const ToolIO.null: ToolIO = ToolIO { r: 0 }
+@inline(always) pub fn ToolIO.nn(this: ToolIO) -> ToolIO fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ToolIO.keep(this: ToolIO, at: u32, vm: VM) -> ToolIO { vm.st(at, this.r); this }
+@inline(always) pub fn ToolIO.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ToolIO }
+@inline(always) pub fn ToolIO.cast(o: u32, vm: VM) -> ToolIO fails { Ex } { if o != 0 && !ToolIO.is(o, vm) { fail badCast(o, C_ToolIO, vm) }; ToolIO { r: o } }
+pub const ToolIO.SYSTEM: i32 = 0
+pub const ToolIO.TOOL: i32 = 1
+@inline(always) pub fn ToolIO.mode_(vm: VM) -> i32 { vm.getI(2061, 0) }
+@inline(always) pub fn ToolIO.mode_set(v: i32, vm: VM) { vm.putI(2061, 0, v) }
+@inline(always) pub fn ToolIO.defaultResolver_(vm: VM) -> FilenameToStream { FilenameToStream { r: vm.getL(2062, 0) } }
+@inline(always) pub fn ToolIO.defaultResolver_set(v: FilenameToStream, vm: VM) { vm.putL(2062, 0, v.r) }
+@inline(always) pub fn ToolIO.userDir_(vm: VM) -> Str { Str { r: vm.getL(2063, 0) } }
+@inline(always) pub fn ToolIO.userDir_set(v: Str, vm: VM) { vm.putL(2063, 0, v.r) }
+@inline(always) pub fn ToolIO.out_(vm: VM) -> PrintStream { PrintStream { r: vm.getL(2064, 0) } }
+@inline(always) pub fn ToolIO.out_set(v: PrintStream, vm: VM) { vm.putL(2064, 0, v.r) }
+@inline(always) pub fn ToolIO.err_(vm: VM) -> PrintStream { PrintStream { r: vm.getL(2065, 0) } }
+@inline(always) pub fn ToolIO.err_set(v: PrintStream, vm: VM) { vm.putL(2065, 0, v.r) }
+pub const ToolIO.InitialMaxLength: i32 = 1
+@inline(always) pub fn ToolIO.messages_(vm: VM) -> Arr { Arr { r: vm.getL(2066, 0) } }
+@inline(always) pub fn ToolIO.messages_set(v: Arr, vm: VM) { vm.putL(2066, 0, v.r) }
+@inline(always) pub fn ToolIO.length_(vm: VM) -> i32 { vm.getI(2067, 0) }
+@inline(always) pub fn ToolIO.length_set(v: i32, vm: VM) { vm.putI(2067, 0, v) }
+@inline(always) pub fn ToolIO.nextMessage_(vm: VM) -> Str { Str { r: vm.getL(2068, 0) } }
+@inline(always) pub fn ToolIO.nextMessage_set(v: Str, vm: VM) { vm.putL(2068, 0, v.r) }
+
+pub fn ToolIO.init(this: ToolIO) {
+    return ()
+}
+pub fn ToolIO.new(vm: VM, mut th: Th) -> ToolIO needs { Os } fails { Ex } {
+    let this = ToolIO { r: alloc(C_ToolIO, 1, vm, mut th)? }
+    this.init()
+    return this
+}
+
+// In this mode, print() and println() write to System.out.
+// In this mode, print() and println() write to System.err.
+// MODE HANDLING
+//
+// The two public methods are the obvious ones for setting and reading the
+// mode:
+//
+//    boolean setMode(int mode)
+//    int     getMode()
+// Default resolver is responsible for the resolution from module name to
+// input stream. It is used only if no resolver is specified.
+// The GUI needs to change the user directory--the default path for
+// looking up files.  This seems to be impossible with Java.  So, when
+// this value is non-null, tools should use it for looking up file
+// names--looking up a file named filename with
+//
+//    new File(userDir, filename)
+// Care must be taken with out and err not being synchronized. Concurrent
+// writes will cause interleaved output.
+//
+// @see Bug #221 in general/bugzilla/index.html
+// = 1 for testing. Should be set to reasonable value like 1000.
+// The current sequence of messages is messages[0] ...
+// messages[length-1] A single message may contain \n characters.
+// There will be one message for every call of println().
+// The portion of the next message written by invocations of print()
+// not followed by an invocation of println().
+pub fn ToolIO.getUserDir(vm: VM) -> Str {
+    return ToolIO.userDir_(vm)
+}
+
+pub fn ToolIO.setUserDir(dir: Str, vm: VM) {
+    ToolIO.userDir_set(dir, vm)
+    return ()
+}
+
+/// Returns the mode of the ToolIO
+/// @return one of {@link ToolIO#SYSTEM},{@link ToolIO#TOOL}
+pub fn ToolIO.getMode(vm: VM) -> i32 {
+    return ToolIO.mode_(vm)
+}
+
+/// Set the mode and returns true if the mode argument is legal,
+/// otherwise does nothing and returns false.
+/// @param m - the mode, use {@link ToolIO#SYSTEM},{@link ToolIO#TOOL}
+pub fn ToolIO.setMode(m: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    if m == ToolIO.SYSTEM {
+        ToolIO.mode_set(m, vm)
+        ToolIO.out_set(System.out_(System.on(vm, mut th)?), vm)
+        ToolIO.err_set(System.err_(System.on(vm, mut th)?), vm)
+        return true
+    } else if m == ToolIO.TOOL {
+        ToolIO.mode_set(m, vm)
+        ToolIO.out_set(PrintStream { r: ToolPrintStream.new(vm, mut th)?.r }, vm)
+        ToolIO.err_set(PrintStream { r: ToolPrintStream.new(vm, mut th)?.r }, vm)
+        return true
+    }
+    return false
+}
+
+/// Resets the ToolIO and deletes the messages
+/// the mode and user directory are not changed
+pub fn ToolIO.reset(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: classOf(C_ToolIO).r }
+    mm1.enter(vm, mut th)?
+    try {
+        // Throws away all messages obtained so far.
+        ToolIO.messages_set(Arr.new(ToolIO.InitialMaxLength, C_Str, vm, mut th)?, vm)
+        ToolIO.length_set(0, vm)
+        ToolIO.nextMessage_set(S__00000, vm)
+    } catch { ee3 => {
+        th.sp = sf + 1
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}
+
+/// Retrieves the messages send to the err and out streams
+@overflow(wrap)
+pub fn ToolIO.getAllMessages(vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let mm1: Object = Object { r: classOf(C_ToolIO).r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        // System.out.println("getAllMessages called with length = " + length) ;
+        // for (int i = 0 ; i < messages.length; i++) {
+        // System.out.println("GetAllMessages: "+ i + ":") ;
+        // System.out.println(messages[i]) ;
+        // };
+        let retLen: i32 = ToolIO.length_(vm)
+        if (!Str.equals(ToolIO.nextMessage_(vm).keep(sf, vm).nn()?, Object { r: S__00000.r }, vm, mut th)?) {
+            retLen = retLen + 1
+        }
+        let ret: Arr = Arr.new(retLen, C_Str, vm, mut th)?.keep(sf, vm)
+        System.arraycopy(Object { r: ToolIO.messages_(vm).r }.keep(sf + 1, vm), 0, Object { r: ret.r }, 0, retLen, System.on(vm, mut th)?, mut th)?
+        if (!Str.equals(ToolIO.nextMessage_(vm).keep(sf + 1, vm).nn()?, Object { r: S__00000.r }, vm, mut th)?) {
+            ret.set(ToolIO.length_(vm), ToolIO.nextMessage_(vm).r, vm)?
+        }
+        let rr3: Arr = ret
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(rr3, sf, mut th)
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = sf + 2
+        vm.st(sf + 1, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    return Arr.null
+}
+
+// getAllMessages
+/// Prints all messages to system out
+@overflow(wrap)
+pub fn ToolIO.printAllMessages(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let mm1: Object = Object { r: classOf(C_ToolIO).r }
+    mm1.enter(vm, mut th)?
+    try {
+        // For debugging use.
+        PrintStream.println_Str_v(System.out_(System.on(vm, mut th)?).keep(sf, vm), S_Begin_all_messages, vm, mut th)?
+        let msgs: Arr = ToolIO.getAllMessages(vm, mut th)?.keep(sf, vm)
+        {
+            let i: i32 = 0
+            while i < msgs.len(vm)? {
+                PrintStream.println_Str_v(System.out_(System.on(vm, mut th)?).keep(sf + 3, vm), cat3(S_Msg, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__d891, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+                PrintStream.println_Str_v(System.out_(System.on(vm, mut th)?).keep(sf + 2, vm), Str { r: msgs.at(i, vm)? }.keep(sf + 1, vm), vm, mut th)?
+                i = i + 1
+            }
+        }
+        PrintStream.println_Str_v(System.out_(System.on(vm, mut th)?).keep(sf + 1, vm), S_End_all_messages, vm, mut th)?
+    } catch { ee3 => {
+        th.sp = sf + 4
+        vm.st(sf + 1, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}
+
+/// Retrieves the default resolver
+/// @return always not null
+pub fn ToolIO.getDefaultResolver(vm: VM, mut th: Th) -> FilenameToStream needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if ToolIO.defaultResolver_(vm).r == 0 {
+        ToolIO.setDefaultResolver(FilenameToStream.null, vm, mut th)?
+    }
+    return leave(ToolIO.defaultResolver_(vm), sf, mut th)
+}
+
+/// Sets default resolver
+/// @param resolver
+pub fn ToolIO.setDefaultResolver(resolver: FilenameToStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let resolver: FilenameToStream = resolver.keep(sf, vm)
+    if resolver.r == 0 {
+        resolver = FilenameToStream { r: ({ let _ = SimpleFilenameToStream.on(vm, mut th)?; SimpleFilenameToStream.new(vm, mut th)? }).r }.keep(sf, vm)
+    }
+    ToolIO.defaultResolver_set(resolver, vm)
+    th.sp = sf; return ()
+}
+
+// Static initializers
+pub fn ToolIO.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    ToolIO.out_set(System.out_(System.on(vm, mut th)?), vm)
+    ToolIO.err_set(System.err_(System.on(vm, mut th)?), vm)
+    ToolIO.messages_set(Arr.new(ToolIO.InitialMaxLength, C_Str, vm, mut th)?, vm)
+    ToolIO.length_set(0, vm)
+    ToolIO.nextMessage_set(S__00000, vm)
+    th.sp = sf; return ()
+}
+@inline(always) pub fn ToolIO.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2060) { return vm }; ToolIO.start(vm, mut th)?; vm }
+@cold pub fn ToolIO.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(2060, C_ToolIO, vm, mut th)? { return () }
+    try {
+        ToolIO.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(2060, C_ToolIO, e, vm, mut th) } }
+    initEnd(2060, vm)
+}
+
+// class ToolIO
+// class util.ToolPrintStream extends java.io.PrintStream
+@derive(Copy, Eq) pub struct ToolPrintStream { pub r: u32 }
+pub const ToolPrintStream.null: ToolPrintStream = ToolPrintStream { r: 0 }
+@inline(always) pub fn ToolPrintStream.nn(this: ToolPrintStream) -> ToolPrintStream fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ToolPrintStream.keep(this: ToolPrintStream, at: u32, vm: VM) -> ToolPrintStream { vm.st(at, this.r); this }
+@inline(always) pub fn ToolPrintStream.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ToolPrintStream }
+@inline(always) pub fn ToolPrintStream.cast(o: u32, vm: VM) -> ToolPrintStream fails { Ex } { if o != 0 && !ToolPrintStream.is(o, vm) { fail badCast(o, C_ToolPrintStream, vm) }; ToolPrintStream { r: o } }
+
+/// Constructor
+pub fn ToolPrintStream.init(this: ToolPrintStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    PrintStream.init_OutputStream(PrintStream { r: this.r }, OutputStream { r: PipedOutputStream.new(vm, mut th)?.r }.keep(sf, vm), vm, mut th)?
+    ToolIO.out_set(PrintStream { r: this.r }, ToolIO.on(vm, mut th)?)
+    ToolIO.err_set(PrintStream { r: this.r }, ToolIO.on(vm, mut th)?)
+    th.sp = sf; return ()
+}
+pub fn ToolPrintStream.new(vm: VM, mut th: Th) -> ToolPrintStream needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = ToolPrintStream { r: alloc(C_ToolPrintStream, 7, vm, mut th)? }.keep(sf, vm)
+    this.init(vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see java.io.PrintStream#printf(java.lang.String, java.lang.Object[])
+pub fn ToolPrintStream.printf_Str_Objects(this: ToolPrintStream, format: Str, args: Arr, vm: VM, mut th: Th) -> PrintStream needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // See special logic in println. If super.printf(...) gets used, Toolbox
+    // functionality breaks.
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(S_use_println_instead, vm, mut th)? }).r)
+}
+
+// (non-Javadoc)
+// @see java.io.PrintStream#printf(java.util.Locale, java.lang.String, java.lang.Object[])
+pub fn ToolPrintStream.printf_Locale_Str_Objects(this: ToolPrintStream, l: Locale, format: Str, args: Arr, vm: VM, mut th: Th) -> PrintStream needs { Os } fails { Ex } {
+    // See special logic in println. If super.printf(...) gets used, Toolbox
+    // functionality breaks.
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(S_use_println_instead, vm, mut th)? }).r)
+}
+
+/// Prints a string in to the ToolIO buffer in a separate line
+/// @param str String to be printed
+@overflow(wrap)
+pub fn ToolPrintStream.println(this: ToolPrintStream, str: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    // SZ February 20 2009:
+    // This is equivalent to
+    // synchronized (this.getClass())
+    // but is better to understand
+    // that the actual synchronization is
+    // performed on the static class object
+    let mm1: Object = Object { r: classOf(C_ToolPrintStream).r }
+    mm1.enter(vm, mut th)?
+    try {
+        {
+            // System.out.println("Println called with string:") ;
+            // System.out.println(str) ;
+            let thisMessage: Str = cat2(ToolIO.nextMessage_(ToolIO.on(vm, mut th)?).keep(sf, vm), str, vm, mut th)?.keep(sf, vm)
+            ToolIO.nextMessage_set(S__00000, ToolIO.on(vm, mut th)?)
+            // Enlarge the array if necessary.                                *
+            if ToolIO.messages_(ToolIO.on(vm, mut th)?).len(vm)? == ToolIO.length_(ToolIO.on(vm, mut th)?) {
+                let newMessages: Arr = Arr.new(2 * ToolIO.messages_(ToolIO.on(vm, mut th)?).len(vm)?, C_Str, vm, mut th)?.keep(sf + 1, vm)
+                System.arraycopy(Object { r: ToolIO.messages_(ToolIO.on(vm, mut th)?).r }.keep(sf + 2, vm), 0, Object { r: newMessages.r }, 0, ToolIO.messages_(ToolIO.on(vm, mut th)?).len(vm)?, System.on(vm, mut th)?, mut th)?
+                ToolIO.messages_set(newMessages, ToolIO.on(vm, mut th)?)
+            }
+            ToolIO.messages_(ToolIO.on(vm, mut th)?).keep(sf + 1, vm).set(ToolIO.length_(ToolIO.on(vm, mut th)?), thisMessage.r, vm)?
+            let _ = ToolIO.on(vm, mut th)?; ToolIO.length_set(ToolIO.length_(ToolIO.on(vm, mut th)?) + 1, vm)
+            // SZ February 20 2009:
+            // This is a bug: Class.forName("ToolOutput").notifyAll();
+            // throws an exception on every invocation
+            // and has an empty catch this is a performance killer
+            //
+            // The class has been renamed and the synchronization
+            // is executed on another object.
+            // In order to avoid this kind of bugs in future
+            // just changed to another way of doing this
+            // try { Class.forName("ToolOutput").notifyAll(); }
+            // catch (Exception e) {
+            // *******************************************************************
+            // * I have no idea why this exception could be thrown, or what to do *
+            // * with it if it is. *
+            // *******************************************************************/
+            // } ; // catch
+            // Notify anyone who's waiting for a message.                           *
+            // *********************************************************************
+            Object.notifyAll(Object { r: classOf(C_ToolPrintStream).r }, vm, mut th)?
+        }
+    } catch { ee3 => {
+        th.sp = sf + 3
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    // synchronized
+    th.sp = sf; return ()
+}
+
+// println
+/// Prints a string to the ToolIO message buffer.
+///
+/// @param str The <code>String</code> to be printed
+pub fn ToolPrintStream.print(this: ToolPrintStream, str: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    try {
+        // SZ February 20 2009:
+        // This is equivalent to the next line, but
+        // it is better visible, that
+        // the synchronization is executed on the static class
+        // instance itself
+        // synchronized (this.getClass()) {
+        let mm3: Object = Object { r: classOf(C_ToolPrintStream).r }
+        mm3.enter(vm, mut th)?
+        try {
+            {
+                // SZ February 20 2009:
+                // printing bug fixed instead of printing the string str
+                // the string "str" has been printed
+                let _ = ToolIO.on(vm, mut th)?; ToolIO.nextMessage_set(cat2(ToolIO.nextMessage_(ToolIO.on(vm, mut th)?).keep(sf, vm), str, vm, mut th)?, vm)
+                // SZ February 20 2009:
+                // This is a bug: Class.forName("ToolOutput").notifyAll();
+                // since the class has been renamed
+                // this method throws an exception on every invocation
+                // and has an empty catch this is a performance killer
+                //
+                // try { Class.forName("ToolOutput").notifyAll(); }
+                // catch (Exception e) {
+                // ******************************************************************
+                // * I have no idea why this exception could be thrown, or what to *
+                // * do with it if it is. *
+                // ******************************************************************/
+                // } ;
+                // Notify anyone who's waiting for a message.                          *
+                // ********************************************************************
+                Object.notifyAll(Object { r: classOf(C_ToolPrintStream).r }, vm, mut th)?
+            }
+        } catch { ee5 => {
+            th.sp = sf + 1
+            vm.st(sf, ee5.ref())
+            mm3.exit(vm, mut th)
+            fail ee5
+        } }
+        mm3.exit(vm, mut th)
+        // synchronized
+    } catch { ee6 => {
+        th.sp = sf + 1
+        vm.st(sf, ee6.ref())
+        mm1.exit(vm, mut th)
+        fail ee6
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}

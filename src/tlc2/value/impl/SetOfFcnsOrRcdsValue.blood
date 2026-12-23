@@ -1,0 +1,300 @@
+namespace stla
+
+// Translated from tlc2/value/impl/SetOfFcnsOrRcdsValue.java
+
+// Copyright (c) 2018 Microsoft Research. All rights reserved.
+//
+// The MIT License (MIT)
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+// of the Software, and to permit persons to whom the Software is furnished to do
+// so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+// FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+// COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+// AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+// WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+// Contributors:
+//   Markus Alexander Kuppe - initial API and implementation
+// Base class for the set of functions [S -> T] (SetOfFcnsValue), the set of records
+// [h_1: S_1, ..., h_n: S_n] (SetOfRcdsValue), and the Cartesian product
+// S_1 \X ... \X S_n (SetOfTuplesValue). All three are sets of functions whose
+// cardinality is a product of the cardinalities of their constituent sets, which is why
+// they share the (big-integer) subset enumeration below.
+// abstract class tlc2.value.impl.SetOfFcnsOrRcdsValue extends tlc2.value.impl.EnumerableValue
+@derive(Copy, Eq) pub struct SetOfFcnsOrRcdsValue { pub r: u32 }
+pub const SetOfFcnsOrRcdsValue.null: SetOfFcnsOrRcdsValue = SetOfFcnsOrRcdsValue { r: 0 }
+@inline(always) pub fn SetOfFcnsOrRcdsValue.nn(this: SetOfFcnsOrRcdsValue) -> SetOfFcnsOrRcdsValue fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn SetOfFcnsOrRcdsValue.keep(this: SetOfFcnsOrRcdsValue, at: u32, vm: VM) -> SetOfFcnsOrRcdsValue { vm.st(at, this.r); this }
+@inline(always) pub fn SetOfFcnsOrRcdsValue.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_SetOfFcnsOrRcdsValue && k <= 2279 }
+@inline(always) pub fn SetOfFcnsOrRcdsValue.cast(o: u32, vm: VM) -> SetOfFcnsOrRcdsValue fails { Ex } { if o != 0 && !SetOfFcnsOrRcdsValue.is(o, vm) { fail badCast(o, C_SetOfFcnsOrRcdsValue, vm) }; SetOfFcnsOrRcdsValue { r: o } }
+
+pub fn SetOfFcnsOrRcdsValue.init(this: SetOfFcnsOrRcdsValue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    EnumerableValue.init(EnumerableValue { r: this.r }, vm, mut th)?
+    return ()
+}
+
+// abstract product()Ltlc2.value.impl.SetOfFcnsOrRcdsValue$Product;
+
+pub fn SetOfFcnsOrRcdsValue.getRandomSubset(this: SetOfFcnsOrRcdsValue, kOutOfN: i32, vm: VM, mut th: Th) -> EnumerableValue needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let vec: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(kOutOfN, vm, mut th)? }).keep(sf, vm)
+    let ve: ValueEnumeration = SetOfFcnsOrRcdsValue.elements(this, kOutOfN, vm, mut th)?.keep(sf + 1, vm)
+    let v: Value = Value.null.keep(sf + 2, vm)
+    while (({ v = ValueEnumeration.nextElement_v(ve, vm, mut th)?.keep(sf + 2, vm); v }).r != 0) {
+        ValueVec.addElement(vec.nn()?, v, vm, mut th)?
+    }
+    // Assert no duplicates. For large sets we assume kOutOfN < size() to avoid
+    // calling size() which then throws an assertion exception anyway.
+    if (!vm.noAssert && !(if SetOfFcnsOrRcdsValue.needBigInteger_v(this, vm, mut th)? { ValueVec.size(ValueVec.sort(vec.nn()?, true, vm, mut th)?.nn()?, vm) == kOutOfN } else { ValueVec.size(ValueVec.sort(vec.nn()?, true, vm, mut th)?.nn()?, vm) == Math.min_int_int(kOutOfN, Enumerable.size_v(Enumerable { r: this.r }, vm, mut th)?) })) && vm.asserts(C_SetOfFcnsOrRcdsValue) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    if Value.coverage_(vm) {
+        let _ = CostModel.incSecondary_long_v(Value { r: this.r }.cm_(vm).keep(sf + 3, vm), ValueVec.size(vec.nn()?, vm).to_i64(), vm, mut th)?
+    }
+    return leave(EnumerableValue { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(vec, false, Value { r: this.r }.cm_(vm).keep(sf + 3, vm), vm, mut th)? }).r }, sf, mut th)
+}
+
+pub fn SetOfFcnsOrRcdsValue.elements(this: SetOfFcnsOrRcdsValue, k: i32, vm: VM, mut th: Th) -> ValueEnumeration needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // An empty set has no element to pick, whereas Product reports the constituent
+    // sets enumerated, which an empty one need not have: [Nat -> {}],
+    // [n1: Nat, n2: {}], and Nat \X {} are all {} whatever Nat contains, and
+    // Naturals answers the emptiness of Nat but not its enumeration.
+    if (Value.isEmpty(Value { r: this.r }, vm, mut th)?) {
+        return leave(EnumerableValue.EMPTY_ENUMERATION_(vm), sf, mut th)
+    }
+    if SetOfFcnsOrRcdsValue.needBigInteger_v(this, vm, mut th)? {
+        return leave(ValueEnumeration { r: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.new(this, k, vm, mut th)?.r }, sf, mut th)
+    } else {
+        return leave(ValueEnumeration { r: SetOfFcnsOrRcdsValue_SubsetEnumerator.new(this, k, Enumerable.size_v(Enumerable { r: this.r }, vm, mut th)?, vm, mut th)?.r }, sf, mut th)
+    }
+}
+
+// abstract needBigInteger()Z
+
+// A record is a function whose domain is the set of its field names, and a tuple
+// one whose domain is an interval 1..n, which is why SetOfRcdsValue and
+// SetOfTuplesValue share this class with SetOfFcnsValue:
+//
+// THEOREM \A S, T : [h: S, g: T] \subseteq [{"h", "g"} -> S \cup T]
+// THEOREM \A S : [h: S, g: S] = [{"h", "g"} -> S]
+// THEOREM \A S, T : S \X T \subseteq [1..2 -> S \cup T]
+// THEOREM \A S : S \X S = [1..2 -> S]
+//
+// The theorems are the case n = 2 of the claims about [h_1: S_1, ..., h_n: S_n]
+// and S_1 \X ... \X S_n. A theorem has to fix n because TLA+ requires the fields
+// of a record set and the components of a product to be written out; an arbitrary
+// n has to be stated as a set of functions from the field names or from 1..n to
+// the union of the constituent sets, i.e. as a construct other than the ones that
+// SetOfRcdsValue and SetOfTuplesValue implement. There is no record with n = 0
+// because [] is not TLA+; the record without fields is the empty function <<>>,
+// which is also the sole element of [{} -> T] and what a product never contains.
+//
+// What the subclasses share is neither equals nor member nor size, but that an
+// index in 0..(Cardinality(this) - 1) determines an element without enumerating
+// its predecessors. All three are a product of the constituent sets that Product
+// reports below, so an index read in the mixed radix of their cardinalities
+// yields one value per constituent, and those values make up an element.
+// The constituent sets of this set, one per digit of the index that the
+// enumerators below decode, from the most to the least significant, and the
+// element that one value per constituent set makes up. SetOfFcnsValue repeats its
+// co-domain once per element of the domain, i.e. its radix is fixed, whereas
+// SetOfRcdsValue reports one set per field and SetOfTuplesValue one per component.
+// abstract class tlc2.value.impl.SetOfFcnsOrRcdsValue$Product
+@derive(Copy, Eq) pub struct SetOfFcnsOrRcdsValue_Product { pub r: u32 }
+pub const SetOfFcnsOrRcdsValue_Product.null: SetOfFcnsOrRcdsValue_Product = SetOfFcnsOrRcdsValue_Product { r: 0 }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_Product.nn(this: SetOfFcnsOrRcdsValue_Product) -> SetOfFcnsOrRcdsValue_Product fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_Product.keep(this: SetOfFcnsOrRcdsValue_Product, at: u32, vm: VM) -> SetOfFcnsOrRcdsValue_Product { vm.st(at, this.r); this }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_Product.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_SetOfFcnsOrRcdsValue_Product && k <= 2247 }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_Product.cast(o: u32, vm: VM) -> SetOfFcnsOrRcdsValue_Product fails { Ex } { if o != 0 && !SetOfFcnsOrRcdsValue_Product.is(o, vm) { fail badCast(o, C_SetOfFcnsOrRcdsValue_Product, vm) }; SetOfFcnsOrRcdsValue_Product { r: o } }
+
+pub fn SetOfFcnsOrRcdsValue_Product.init(this: SetOfFcnsOrRcdsValue_Product, this_0: SetOfFcnsOrRcdsValue) {
+    return ()
+}
+
+// abstract constituents()[Ltlc2.value.impl.SetEnumValue;
+
+// abstract elementOf([Ltlc2.value.impl.Value;)Ltlc2.value.impl.Value;
+
+// class tlc2.value.impl.SetOfFcnsOrRcdsValue$SubsetEnumerator extends tlc2.value.impl.EnumerableValue$SubsetEnumerator
+@derive(Copy, Eq) pub struct SetOfFcnsOrRcdsValue_SubsetEnumerator { pub r: u32 }
+pub const SetOfFcnsOrRcdsValue_SubsetEnumerator.null: SetOfFcnsOrRcdsValue_SubsetEnumerator = SetOfFcnsOrRcdsValue_SubsetEnumerator { r: 0 }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_SubsetEnumerator.nn(this: SetOfFcnsOrRcdsValue_SubsetEnumerator) -> SetOfFcnsOrRcdsValue_SubsetEnumerator fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_SubsetEnumerator.keep(this: SetOfFcnsOrRcdsValue_SubsetEnumerator, at: u32, vm: VM) -> SetOfFcnsOrRcdsValue_SubsetEnumerator { vm.st(at, this.r); this }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_SubsetEnumerator.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_SetOfFcnsOrRcdsValue_SubsetEnumerator }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_SubsetEnumerator.cast(o: u32, vm: VM) -> SetOfFcnsOrRcdsValue_SubsetEnumerator fails { Ex } { if o != 0 && !SetOfFcnsOrRcdsValue_SubsetEnumerator.is(o, vm) { fail badCast(o, C_SetOfFcnsOrRcdsValue_SubsetEnumerator, vm) }; SetOfFcnsOrRcdsValue_SubsetEnumerator { r: o } }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_SubsetEnumerator.this_0_(this: SetOfFcnsOrRcdsValue_SubsetEnumerator, vm: VM) -> SetOfFcnsOrRcdsValue { SetOfFcnsOrRcdsValue { r: vm.getL(this.r, 11) } }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_SubsetEnumerator.this_0_set(this: SetOfFcnsOrRcdsValue_SubsetEnumerator, v: SetOfFcnsOrRcdsValue, vm: VM) { vm.putL(this.r, 11, v.r) }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_SubsetEnumerator.product_(this: SetOfFcnsOrRcdsValue_SubsetEnumerator, vm: VM) -> SetOfFcnsOrRcdsValue_Product { SetOfFcnsOrRcdsValue_Product { r: vm.getL(this.r, 12) } }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_SubsetEnumerator.product_set(this: SetOfFcnsOrRcdsValue_SubsetEnumerator, v: SetOfFcnsOrRcdsValue_Product, vm: VM) { vm.putL(this.r, 12, v.r) }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_SubsetEnumerator.constituents_(this: SetOfFcnsOrRcdsValue_SubsetEnumerator, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 13) } }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_SubsetEnumerator.constituents_set(this: SetOfFcnsOrRcdsValue_SubsetEnumerator, v: Arr, vm: VM) { vm.putL(this.r, 13, v.r) }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_SubsetEnumerator.rescaleBy_(this: SetOfFcnsOrRcdsValue_SubsetEnumerator, vm: VM) -> IntArr { IntArr { r: vm.getL(this.r, 14) } }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_SubsetEnumerator.rescaleBy_set(this: SetOfFcnsOrRcdsValue_SubsetEnumerator, v: IntArr, vm: VM) { vm.putL(this.r, 14, v.r) }
+
+@overflow(wrap)
+pub fn SetOfFcnsOrRcdsValue_SubsetEnumerator.init(this: SetOfFcnsOrRcdsValue_SubsetEnumerator, this_0: SetOfFcnsOrRcdsValue, k: i32, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    this.this_0_set(this_0, vm)
+    EnumerableValue_SubsetEnumerator.init_EnumerableValue_int_int(EnumerableValue_SubsetEnumerator { r: this.r }, EnumerableValue { r: this_0.r }, k, n, vm, mut th)?
+    this.product_set(SetOfFcnsOrRcdsValue.product_v(this_0, vm, mut th)?, vm)
+    this.constituents_set(SetOfFcnsOrRcdsValue_Product.constituents_v(this.product_(vm).keep(sf, vm), vm, mut th)?, vm)
+    this.rescaleBy_set(IntArr.new(this.constituents_(vm).len(vm)?, vm, mut th)?, vm)
+    let numElems: i32 = 1
+    // 1 to avoid div by zero in elementAt
+    {
+        let i: i32 = this.constituents_(vm).len(vm)? - 1
+        while i >= 0 {
+            th.poll(vm)
+            this.rescaleBy_(vm).set(i, numElems, vm)?
+            numElems = numElems * ValueVec.size(SetEnumValue { r: this.constituents_(vm).at(i, vm)? }.nn()?.elems_(vm).nn()?, vm)
+            i = i - 1
+        }
+    }
+    th.sp = sf; return ()
+}
+pub fn SetOfFcnsOrRcdsValue_SubsetEnumerator.new(a0: SetOfFcnsOrRcdsValue, a1: i32, a2: i32, vm: VM, mut th: Th) -> SetOfFcnsOrRcdsValue_SubsetEnumerator needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = SetOfFcnsOrRcdsValue_SubsetEnumerator { r: alloc(C_SetOfFcnsOrRcdsValue_SubsetEnumerator, 15, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, a2, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn SetOfFcnsOrRcdsValue_SubsetEnumerator.nextElement(this: SetOfFcnsOrRcdsValue_SubsetEnumerator, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if (!EnumerableValue_SubsetEnumerator.hasNext(EnumerableValue_SubsetEnumerator { r: this.r }, vm)) {
+        return leave(Value.null, sf, mut th)
+    }
+    return leave(SetOfFcnsOrRcdsValue_SubsetEnumerator.elementAt(this, EnumerableValue_SubsetEnumerator.nextIndex(EnumerableValue_SubsetEnumerator { r: this.r }, vm, mut th)?, vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn SetOfFcnsOrRcdsValue_SubsetEnumerator.elementAt(this: SetOfFcnsOrRcdsValue_SubsetEnumerator, idx: i32, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if (!vm.noAssert && !((0 <= idx) && (idx < Enumerable.size_v(Enumerable { r: this.this_0_(vm).r }, vm, mut th)?))) && vm.asserts(C_SetOfFcnsOrRcdsValue_SubsetEnumerator) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    let values: Arr = Arr.new(this.constituents_(vm).len(vm)?, C_Value, vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while i < values.len(vm)? {
+            th.poll(vm)
+            let elems: ValueVec = SetEnumValue { r: this.constituents_(vm).at(i, vm)? }.nn()?.elems_(vm)
+            values.set(i, ({ let t1: ValueVec = elems; let t2: i32 = irem(idiv(idx, this.rescaleBy_(vm).at(i, vm)?)?, ValueVec.size(elems.nn()?, vm))?; ValueVec.elementAt(t1.nn()?, t2, vm)? }).r, vm)?
+            i = i + 1
+        }
+    }
+    return leave(SetOfFcnsOrRcdsValue_Product.elementOf_v(this.product_(vm), values, vm, mut th)?, sf, mut th)
+}
+
+// class tlc2.value.impl.SetOfFcnsOrRcdsValue$BigIntegerSubsetEnumerator implements tlc2.value.impl.ValueEnumeration
+@derive(Copy, Eq) pub struct SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator { pub r: u32 }
+pub const SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.null: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator = SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator { r: 0 }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.nn(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator) -> SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.keep(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, at: u32, vm: VM) -> SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator { vm.st(at, this.r); this }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.cast(o: u32, vm: VM) -> SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator fails { Ex } { if o != 0 && !SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.is(o, vm) { fail badCast(o, C_SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, vm) }; SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator { r: o } }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.x_(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, vm: VM) -> BigInteger { BigInteger { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.x_set(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, v: BigInteger, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.a_(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, vm: VM) -> BigInteger { BigInteger { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.a_set(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, v: BigInteger, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.k_(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.k_set(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.product_(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, vm: VM) -> SetOfFcnsOrRcdsValue_Product { SetOfFcnsOrRcdsValue_Product { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.product_set(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, v: SetOfFcnsOrRcdsValue_Product, vm: VM) { vm.putL(this.r, 4, v.r) }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.constituents_(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 5) } }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.constituents_set(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, v: Arr, vm: VM) { vm.putL(this.r, 5, v.r) }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.rescaleBy_(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 6) } }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.rescaleBy_set(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, v: Arr, vm: VM) { vm.putL(this.r, 6, v.r) }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.sz_(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, vm: VM) -> BigInteger { BigInteger { r: vm.getL(this.r, 7) } }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.sz_set(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, v: BigInteger, vm: VM) { vm.putL(this.r, 7, v.r) }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.i_(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, vm: VM) -> i32 { vm.getI(this.r, 8) }
+@inline(always) pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.i_set(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, v: i32, vm: VM) { vm.putI(this.r, 8, v) }
+
+@overflow(wrap)
+pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.init(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, this_0: SetOfFcnsOrRcdsValue, k: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    this.k_set(k, vm)
+    this.i_set(0, vm)
+    this.a_set(BigInteger.valueOf(Math.abs_long(Random.nextLong_v(RandomEnumerableValues.get(RandomEnumerableValues.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?), BigInteger.on(vm, mut th)?, mut th)?, vm)
+    // http://primes.utm.edu/lists/2small/0bit.html
+    // (2^63 - 25)
+    this.x_set(BigInteger.valueOf(9223372036854775783i64, BigInteger.on(vm, mut th)?, mut th)?, vm)
+    this.product_set(SetOfFcnsOrRcdsValue.product_v(this_0, vm, mut th)?, vm)
+    this.constituents_set(SetOfFcnsOrRcdsValue_Product.constituents_v(this.product_(vm).keep(sf, vm), vm, mut th)?, vm)
+    this.rescaleBy_set(Arr.new(this.constituents_(vm).len(vm)?, C_BigInteger, vm, mut th)?, vm)
+    let numElems: BigInteger = BigInteger.ONE_(BigInteger.on(vm, mut th)?).keep(sf, vm)
+    // 1 to avoid div by zero in elementAt
+    {
+        let j: i32 = this.constituents_(vm).len(vm)? - 1
+        while j >= 0 {
+            this.rescaleBy_(vm).set(j, numElems.r, vm)?
+            // Call SetEnumValue#size, not elems.size(): it normalizes the constituent,
+            // which another worker may share, so that elems no longer changes and
+            // elementAt reads the same elements for every index.
+            numElems = ({ let t1: BigInteger = numElems; let t2: BigInteger = BigInteger.valueOf(SetEnumValue.size(SetEnumValue { r: this.constituents_(vm).at(j, vm)? }.keep(sf + 1, vm).nn()?, vm, mut th)?.to_i64(), BigInteger.on(vm, mut th)?, mut th)?.keep(sf + 2, vm); BigInteger.multiply(t1.nn()?, t2, vm, mut th)? }).keep(sf, vm)
+            j = j - 1
+        }
+    }
+    // The size of the (enumerated) SetOfFcnsOrRcdsValue needs BigInteger.
+    this.sz_set(numElems, vm)
+    th.sp = sf; return ()
+}
+pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.new(a0: SetOfFcnsOrRcdsValue, a1: i32, vm: VM, mut th: Th) -> SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator { r: alloc(C_SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, 9, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.nextIndex(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, vm: VM, mut th: Th) -> BigInteger needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    // ((x * i) + a) % sz
+    let bi: BigInteger = BigInteger.valueOf(({ let t1: i32 = this.i_(vm); this.i_set(t1 + 1, vm); t1 }).to_i64(), BigInteger.on(vm, mut th)?, mut th)?
+    let multiply: BigInteger = BigInteger.multiply(this.x_(vm).nn()?, bi.keep(sf, vm), vm, mut th)?
+    return leave(BigInteger.mod(BigInteger.add(multiply.keep(sf, vm).nn()?, this.a_(vm), vm, mut th)?.keep(sf + 1, vm).nn()?, this.sz_(vm), vm, mut th)?, sf, mut th)
+}
+
+pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.reset(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, vm: VM) {
+    this.i_set(0, vm)
+    return ()
+}
+
+pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.hasNext(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, vm: VM) -> bool {
+    return this.i_(vm) < this.k_(vm)
+}
+
+pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.nextElement(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if !SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.hasNext(this, vm) {
+        return leave(Value.null, sf, mut th)
+    }
+    return leave(SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.elementAt(this, SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.nextIndex(this, vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator.elementAt(this: SetOfFcnsOrRcdsValue_BigIntegerSubsetEnumerator, idx: BigInteger, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    let values: Arr = Arr.new(this.constituents_(vm).len(vm)?, C_Value, vm, mut th)?.keep(sf, vm)
+    {
+        let j: i32 = 0
+        while j < values.len(vm)? {
+            let elems: ValueVec = SetEnumValue { r: this.constituents_(vm).at(j, vm)? }.nn()?.elems_(vm).keep(sf + 1, vm)
+            let mod: BigInteger = BigInteger.valueOf(ValueVec.size(elems.nn()?, vm).to_i64(), BigInteger.on(vm, mut th)?, mut th)?.keep(sf + 2, vm)
+            values.set(j, ({ let t3: ValueVec = elems; let t4: i32 = BigInteger.intValueExact(BigInteger.mod(({ let t1: BigInteger = idx; let t2: BigInteger = BigInteger { r: this.rescaleBy_(vm).at(j, vm)? }.keep(sf + 3, vm); BigInteger.divide(t1.nn()?, t2, vm, mut th)? }).keep(sf + 4, vm).nn()?, mod, vm, mut th)?.keep(sf + 5, vm).nn()?, vm, mut th)?; ValueVec.elementAt(t3.nn()?, t4, vm)? }).r, vm)?
+            j = j + 1
+        }
+    }
+    return leave(SetOfFcnsOrRcdsValue_Product.elementOf_v(this.product_(vm), values, vm, mut th)?, sf, mut th)
+}

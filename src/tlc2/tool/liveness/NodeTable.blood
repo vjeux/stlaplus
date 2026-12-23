@@ -1,0 +1,340 @@
+namespace stla
+
+// Translated from tlc2/tool/liveness/NodeTable.java
+
+// Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Mon 30 Apr 2007 at 13:33:49 PST by lamport
+//      modified on Sun Jul 29 23:09:54 PDT 2001 by yuanyu
+// class tlc2.tool.liveness.NodeTable
+@derive(Copy, Eq) pub struct NodeTable { pub r: u32 }
+pub const NodeTable.null: NodeTable = NodeTable { r: 0 }
+@inline(always) pub fn NodeTable.nn(this: NodeTable) -> NodeTable fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn NodeTable.keep(this: NodeTable, at: u32, vm: VM) -> NodeTable { vm.st(at, this.r); this }
+@inline(always) pub fn NodeTable.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_NodeTable }
+@inline(always) pub fn NodeTable.cast(o: u32, vm: VM) -> NodeTable fails { Ex } { if o != 0 && !NodeTable.is(o, vm) { fail badCast(o, C_NodeTable, vm) }; NodeTable { r: o } }
+@inline(always) pub fn NodeTable.count_(this: NodeTable, vm: VM) -> i32 { vm.getI(this.r, 1) }
+@inline(always) pub fn NodeTable.count_set(this: NodeTable, v: i32, vm: VM) { vm.putI(this.r, 1, v) }
+@inline(always) pub fn NodeTable.length_(this: NodeTable, vm: VM) -> i32 { vm.getI(this.r, 2) }
+@inline(always) pub fn NodeTable.length_set(this: NodeTable, v: i32, vm: VM) { vm.putI(this.r, 2, v) }
+@inline(always) pub fn NodeTable.thresh_(this: NodeTable, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn NodeTable.thresh_set(this: NodeTable, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+@inline(always) pub fn NodeTable.elems_(this: NodeTable, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn NodeTable.elems_set(this: NodeTable, v: Arr, vm: VM) { vm.putL(this.r, 4, v.r) }
+@inline(always) pub fn NodeTable.isBT_(this: NodeTable, vm: VM) -> bool { vm.getZ(this.r, 5) }
+@inline(always) pub fn NodeTable.isBT_set(this: NodeTable, v: bool, vm: VM) { vm.putZ(this.r, 5, v) }
+
+// @ public model \datagroup content;
+// @ spec_public
+// @ in content;
+// @ spec_public
+// @ in content;
+// @ spec_public
+// @ in content;
+// @ spec_public
+// @ in content; maps elems[*] \into content;
+// @ spec_public
+@overflow(wrap)
+pub fn NodeTable.init(this: NodeTable, size: i32, isBT: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.count_set(0, vm)
+    this.length_set(size, vm)
+    this.thresh_set(size / 2, vm)
+    this.elems_set(Arr.new(size, C_Object, vm, mut th)?, vm)
+    this.isBT_set(isBT, vm)
+    return ()
+}
+pub fn NodeTable.new(a0: i32, a1: bool, vm: VM, mut th: Th) -> NodeTable needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = NodeTable { r: alloc(C_NodeTable, 6, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// Double the table when the table is full by the threshhold.
+// @ requires 0 <= length;
+// @ requires isBT || (\forall int j; 0 <= j && j < elems.length; elems[j] == null || elems[j] instanceof BEGraphNode);
+@overflow(wrap)
+pub fn NodeTable.grow(this: NodeTable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let oldElems: Arr = this.elems_(vm).keep(sf, vm)
+    this.count_set(0, vm)
+    this.length_set(Math.min_long_long((2i64 * this.length_(vm).to_i64()) + 1i64, Integer.MAX_VALUE.to_i64()).to_i32(), vm)
+    this.thresh_set(this.length_(vm) / 2, vm)
+    this.elems_set(Arr.new(this.length_(vm), C_Object, vm, mut th)?, vm)
+    // @ maintaining 0 <= i;
+    // @ loop_writes i, content;
+    {
+        let i: i32 = 0
+        while i < oldElems.len(vm)? {
+            let elem: Object = Object { r: oldElems.at(i, vm)? }
+            if elem.r != 0 {
+                if this.isBT_(vm) {
+                    let _ = NodeTable.putBTNodes(this, elem, vm)?
+                } else {
+                    let _ = NodeTable.putBENode(this, BEGraphNode.cast(elem.r, vm)?.keep(sf + 1, vm), vm, mut th)?
+                }
+            }
+            i = i + 1
+        }
+    }
+    th.sp = sf; return ()
+}
+
+pub fn NodeTable.size(this: NodeTable, vm: VM) -> i32 {
+    return this.count_(vm)
+}
+
+// @ assignable content;
+@overflow(wrap)
+pub fn NodeTable.putBENode(this: NodeTable, node: BEGraphNode, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if this.count_(vm) >= this.thresh_(vm) {
+        NodeTable.grow(this, vm, mut th)?
+    }
+    let k: i64 = node.nn()?.stateFP_(vm)
+    let loc: i32 = irem(k.to_i32() & 2147483647, this.length_(vm))?
+    loop {
+        let node1: BEGraphNode = BEGraphNode.cast(Object { r: this.elems_(vm).at(loc, vm)? }.r, vm)?
+        if node1.r == 0 {
+            this.elems_(vm).set(loc, Object { r: node.r }.r, vm)?
+            this.count_set(this.count_(vm) + 1, vm)
+            return leave(loc, sf, mut th)
+        } else if node1.nn()?.stateFP_(vm) == k {
+            this.elems_(vm).set(loc, Object { r: node.r }.r, vm)?
+            return leave(loc, sf, mut th)
+        }
+        loc = irem(loc + 1, this.length_(vm))?
+    }
+    return 0
+}
+
+@overflow(wrap)
+pub fn NodeTable.getBENode(this: NodeTable, k: i64, vm: VM) -> BEGraphNode fails { Ex } {
+    let loc: i32 = irem(k.to_i32() & 2147483647, this.length_(vm))?
+    loop {
+        let node: BEGraphNode = BEGraphNode.cast(Object { r: this.elems_(vm).at(loc, vm)? }.r, vm)?
+        if node.r == 0 {
+            return BEGraphNode.null
+        }
+        if node.nn()?.stateFP_(vm) == k {
+            return node
+        }
+        loc = irem(loc + 1, this.length_(vm))?
+    }
+    return BEGraphNode.null
+}
+
+// @ assignable content;
+@overflow(wrap)
+pub fn NodeTable.putBTNodes(this: NodeTable, nodes: Object, vm: VM) -> i32 fails { Ex } {
+    let k: i64 = if BTGraphNode.is(nodes.r, vm) { BEGraphNode { r: BTGraphNode.cast(nodes.r, vm)?.r }.nn()?.stateFP_(vm) } else { BEGraphNode { r: BTGraphNode { r: Arr.cast(nodes.r, C_BTGraphNode, vm)?.at(0, vm)? }.r }.nn()?.stateFP_(vm) }
+    let loc: i32 = irem(k.to_i32() & 2147483647, this.length_(vm))?
+    while (Object { r: this.elems_(vm).at(loc, vm)? }.r != 0) {
+        loc = irem(loc + 1, this.length_(vm))?
+    }
+    this.elems_(vm).set(loc, nodes.r, vm)?
+    this.count_set(this.count_(vm) + 1, vm)
+    return loc
+}
+
+@overflow(wrap)
+pub fn NodeTable.putBTNode(this: NodeTable, node: BTGraphNode, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    if this.count_(vm) >= this.thresh_(vm) {
+        NodeTable.grow(this, vm, mut th)?
+    }
+    let k1: i64 = BEGraphNode { r: node.r }.nn()?.stateFP_(vm)
+    let k2: i32 = BTGraphNode.getIndex(node.nn()?, vm)
+    let loc: i32 = irem(k1.to_i32() & 2147483647, this.length_(vm))?
+    loop {
+        let elem: Object = Object { r: this.elems_(vm).at(loc, vm)? }.keep(sf, vm)
+        if elem.r == 0 {
+            this.elems_(vm).set(loc, Object { r: node.r }.r, vm)?
+            this.count_set(this.count_(vm) + 1, vm)
+            return leave(loc, sf, mut th)
+        } else if BTGraphNode.is(elem.r, vm) {
+            let btnode: BTGraphNode = BTGraphNode.cast(elem.r, vm)?.keep(sf + 1, vm)
+            if (BEGraphNode { r: btnode.r }.nn()?.stateFP_(vm) == k1) {
+                if BTGraphNode.isDummy(btnode.nn()?, vm) {
+                    this.elems_(vm).set(loc, Object { r: node.r }.r, vm)?
+                    // this.count++;
+                } else if BTGraphNode.getIndex(btnode.nn()?, vm) != k2 {
+                    let newElem: Arr = Arr.new(2, C_BTGraphNode, vm, mut th)?
+                    newElem.set(0, btnode.r, vm)?
+                    newElem.set(1, node.r, vm)?
+                    this.elems_(vm).set(loc, Object { r: newElem.r }.r, vm)?
+                    // this.count++;
+                }
+                return leave(loc, sf, mut th)
+            }
+        } else {
+            let nodes: Arr = Arr.cast(elem.r, C_BTGraphNode, vm)?.keep(sf + 1, vm)
+            if (BEGraphNode { r: BTGraphNode { r: nodes.at(0, vm)? }.r }.nn()?.stateFP_(vm) == k1) {
+                {
+                    let i: i32 = 0
+                    while i < nodes.len(vm)? {
+                        if (BTGraphNode.getIndex(BTGraphNode { r: nodes.at(i, vm)? }.nn()?, vm) == k2) {
+                            return leave(loc, sf, mut th)
+                        }
+                        i = i + 1
+                    }
+                }
+                let newElem: Arr = Arr.new(nodes.len(vm)? + 1, C_BTGraphNode, vm, mut th)?
+                {
+                    let i: i32 = 0
+                    while i < nodes.len(vm)? {
+                        newElem.set(i, BTGraphNode { r: nodes.at(i, vm)? }.r, vm)?
+                        i = i + 1
+                    }
+                }
+                newElem.set(nodes.len(vm)?, node.r, vm)?
+                this.elems_(vm).set(loc, Object { r: newElem.r }.r, vm)?
+                // this.count++;
+                return leave(loc, sf, mut th)
+            }
+        }
+        loc = irem(loc + 1, this.length_(vm))?
+    }
+    return 0
+}
+
+// This method gets all the nodes with state fingerprint k.
+@overflow(wrap)
+pub fn NodeTable.getBTNode_long(this: NodeTable, k: i64, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let loc: i32 = irem(k.to_i32() & 2147483647, this.length_(vm))?
+    loop {
+        let elem: Object = Object { r: this.elems_(vm).at(loc, vm)? }.keep(sf, vm)
+        if elem.r == 0 {
+            return leave(Arr.null, sf, mut th)
+        }
+        if BTGraphNode.is(elem.r, vm) {
+            let btnode: BTGraphNode = BTGraphNode.cast(elem.r, vm)?.keep(sf + 1, vm)
+            if (BEGraphNode { r: btnode.r }.nn()?.stateFP_(vm) == k) {
+                if BTGraphNode.isDummy(btnode.nn()?, vm) {
+                    return leave(Arr.null, sf, mut th)
+                }
+                let nodes: Arr = Arr.new(1, C_BTGraphNode, vm, mut th)?
+                nodes.set(0, btnode.r, vm)?
+                return leave(nodes, sf, mut th)
+            }
+        } else {
+            let nodes: Arr = Arr.cast(elem.r, C_BTGraphNode, vm)?
+            if (BEGraphNode { r: BTGraphNode { r: nodes.at(0, vm)? }.r }.nn()?.stateFP_(vm) == k) {
+                return leave(nodes, sf, mut th)
+            }
+        }
+        loc = irem(loc + 1, this.length_(vm))?
+    }
+    return Arr.null
+}
+
+pub fn NodeTable.getBTNodeWithHint(this: NodeTable, k: i64, hintLoc: i32, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let elem: Object = Object { r: this.elems_(vm).at(hintLoc, vm)? }.keep(sf, vm)
+    if elem.r != 0 {
+        if BTGraphNode.is(elem.r, vm) {
+            let btnode: BTGraphNode = BTGraphNode.cast(elem.r, vm)?.keep(sf + 1, vm)
+            if (BEGraphNode { r: btnode.r }.nn()?.stateFP_(vm) == k) {
+                if BTGraphNode.isDummy(btnode.nn()?, vm) {
+                    return leave(Arr.null, sf, mut th)
+                }
+                let nodes: Arr = Arr.new(1, C_BTGraphNode, vm, mut th)?
+                nodes.set(0, btnode.r, vm)?
+                return leave(nodes, sf, mut th)
+            }
+        } else {
+            let nodes: Arr = Arr.cast(elem.r, C_BTGraphNode, vm)?
+            if (BEGraphNode { r: BTGraphNode { r: nodes.at(0, vm)? }.r }.nn()?.stateFP_(vm) == k) {
+                return leave(nodes, sf, mut th)
+            }
+        }
+    }
+    return leave(NodeTable.getBTNode_long(this, k, vm, mut th)?, sf, mut th)
+}
+
+/// This method gets the node with state fingerprint k1 and tableau node
+/// index k2. It returns null if there is no such node.
+@overflow(wrap)
+pub fn NodeTable.getBTNode_long_int(this: NodeTable, k1: i64, k2: i32, vm: VM) -> BTGraphNode fails { Ex } {
+    let loc: i32 = irem(k1.to_i32() & 2147483647, this.length_(vm))?
+    loop {
+        let elem: Object = Object { r: this.elems_(vm).at(loc, vm)? }
+        if elem.r == 0 {
+            return BTGraphNode.null
+        }
+        if BTGraphNode.is(elem.r, vm) {
+            let node: BTGraphNode = BTGraphNode.cast(elem.r, vm)?
+            if (BEGraphNode { r: node.r }.nn()?.stateFP_(vm) == k1) {
+                if BTGraphNode.isDummy(node.nn()?, vm) || (BTGraphNode.getIndex(node.nn()?, vm) != k2) {
+                    return BTGraphNode.null
+                }
+                return node
+            }
+        } else {
+            let nodes: Arr = Arr.cast(elem.r, C_BTGraphNode, vm)?
+            if (BEGraphNode { r: BTGraphNode { r: nodes.at(0, vm)? }.r }.nn()?.stateFP_(vm) == k1) {
+                {
+                    let i: i32 = 0
+                    while i < nodes.len(vm)? {
+                        let node: BTGraphNode = BTGraphNode { r: nodes.at(i, vm)? }
+                        if BTGraphNode.getIndex(node.nn()?, vm) == k2 {
+                            return node
+                        }
+                        i = i + 1
+                    }
+                }
+                return BTGraphNode.null
+            }
+        }
+        loc = irem(loc + 1, this.length_(vm))?
+    }
+    return BTGraphNode.null
+}
+
+/// This method returns true iff we have already done the nodes in
+/// elems[idx]. So, if there is a new node being added to elems[idx], we must
+/// get this new node done.
+pub fn NodeTable.isDone(this: NodeTable, loc: i32, vm: VM) -> bool fails { Ex } {
+    let elem: Object = Object { r: this.elems_(vm).at(loc, vm)? }
+    if elem.r == 0 {
+        return false
+    }
+    if BTGraphNode.is(elem.r, vm) {
+        return BTGraphNode.isDone(BTGraphNode.cast(elem.r, vm)?.nn()?, vm)
+    }
+    return BTGraphNode.isDone(BTGraphNode { r: Arr.cast(elem.r, C_BTGraphNode, vm)?.at(0, vm)? }.nn()?, vm)
+}
+
+@overflow(wrap)
+pub fn NodeTable.setDone(this: NodeTable, k: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    if this.count_(vm) >= this.thresh_(vm) {
+        NodeTable.grow(this, vm, mut th)?
+    }
+    if !this.isBT_(vm) {
+        th.sp = sf; return ()
+    }
+    let loc: i32 = irem(k.to_i32() & 2147483647, this.length_(vm))?
+    loop {
+        let elem: Object = Object { r: this.elems_(vm).at(loc, vm)? }.keep(sf, vm)
+        if elem.r == 0 {
+            this.elems_(vm).keep(sf + 1, vm).set(loc, Object { r: BTGraphNode.makeDummy(k, BEGraphNode.on(vm, mut th)?, mut th)?.r }.r, vm)?
+            this.count_set(this.count_(vm) + 1, vm)
+            th.sp = sf; return ()
+        }
+        if BTGraphNode.is(elem.r, vm) {
+            let node: BTGraphNode = BTGraphNode.cast(elem.r, vm)?
+            if (BEGraphNode { r: node.r }.nn()?.stateFP_(vm) == k) {
+                BTGraphNode.setDone(node.nn()?, vm)
+                th.sp = sf; return ()
+            }
+        } else {
+            let nodes: Arr = Arr.cast(elem.r, C_BTGraphNode, vm)?
+            if (BEGraphNode { r: BTGraphNode { r: nodes.at(0, vm)? }.r }.nn()?.stateFP_(vm) == k) {
+                BTGraphNode.setDone(BTGraphNode { r: Arr.cast(elem.r, C_BTGraphNode, vm)?.at(0, vm)? }.nn()?, vm)
+                th.sp = sf; return ()
+            }
+        }
+        loc = irem(loc + 1, this.length_(vm))?
+    }
+}

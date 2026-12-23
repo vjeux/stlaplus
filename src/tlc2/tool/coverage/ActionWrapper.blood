@@ -1,0 +1,272 @@
+namespace stla
+
+// Translated from tlc2/tool/coverage/ActionWrapper.java
+
+// Copyright (c) 2018 Microsoft Research. All rights reserved.
+//
+// The MIT License (MIT)
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+// of the Software, and to permit persons to whom the Software is furnished to do
+// so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+// FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+// COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+// AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+// WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+// Contributors:
+//   Markus Alexander Kuppe - initial API and implementation
+// class tlc2.tool.coverage.ActionWrapper extends tlc2.tool.coverage.CostModelNode
+@derive(Copy, Eq) pub struct ActionWrapper { pub r: u32 }
+pub const ActionWrapper.null: ActionWrapper = ActionWrapper { r: 0 }
+@inline(always) pub fn ActionWrapper.nn(this: ActionWrapper) -> ActionWrapper fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ActionWrapper.keep(this: ActionWrapper, at: u32, vm: VM) -> ActionWrapper { vm.st(at, this.r); this }
+@inline(always) pub fn ActionWrapper.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ActionWrapper }
+@inline(always) pub fn ActionWrapper.cast(o: u32, vm: VM) -> ActionWrapper fails { Ex } { if o != 0 && !ActionWrapper.is(o, vm) { fail badCast(o, C_ActionWrapper, vm) }; ActionWrapper { r: o } }
+@inline(always) pub fn ActionWrapper.action_(this: ActionWrapper, vm: VM) -> Action { Action { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn ActionWrapper.action_set(this: ActionWrapper, v: Action, vm: VM) { vm.putL(this.r, 4, v.r) }
+@inline(always) pub fn ActionWrapper.relation_(this: ActionWrapper, vm: VM) -> ActionWrapper_Relation { ActionWrapper_Relation { r: vm.getL(this.r, 5) } }
+@inline(always) pub fn ActionWrapper.relation_set(this: ActionWrapper, v: ActionWrapper_Relation, vm: VM) { vm.putL(this.r, 5, v.r) }
+@inline(always) pub fn ActionWrapper.substs_(this: ActionWrapper, vm: VM) -> Map { Map { r: vm.getL(this.r, 6) } }
+@inline(always) pub fn ActionWrapper.substs_set(this: ActionWrapper, v: Map, vm: VM) { vm.putL(this.r, 6, v.r) }
+
+// The expressions that module instantiations substitute for parameters, in the
+// scope of this root. Written while the CostModel is created and read-only
+// afterwards, which is what makes it safe for the workers to share.
+pub fn ActionWrapper.init(this: ActionWrapper, action: Action, rel: ActionWrapper_Relation, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    CostModelNode.init(CostModelNode { r: this.r }, vm, mut th)?
+    this.substs_set(Map { r: HashMap.new(vm, mut th)?.r }, vm)
+    this.action_set(action, vm)
+    this.relation_set(rel, vm)
+    return ()
+}
+pub fn ActionWrapper.new(a0: Action, a1: ActionWrapper_Relation, vm: VM, mut th: Th) -> ActionWrapper needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = ActionWrapper { r: alloc(C_ActionWrapper, 7, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn ActionWrapper.putSubst(this: ActionWrapper, subst: Subst, cmn: CostModelNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // A root that instantiates the same module more than once visits a Subst more
+    // than once. All but the last wrapper are dropped, as they were when the
+    // CostModel lived on the Subst.
+    let _ = Map.put_v(this.substs_(vm), Object { r: subst.r }, Object { r: cmn.r }, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn ActionWrapper.getSubst(this: ActionWrapper, subst: Subst, vm: VM, mut th: Th) -> CostModel needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // A root that never visited the Subst has no wrapper to count into. Returning
+    // this instance instead would add the count of the substituted expression to
+    // the action's own statistics.
+    return leave(CostModel.cast(Map.getOrDefault_v(this.substs_(vm), Object { r: subst.r }, Object { r: CostModel.DO_NOT_RECORD_(CostModel.on(vm, mut th)?).r }, vm, mut th)?.r, vm)?, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.coverage.CostModelNode#getLocation()
+pub fn ActionWrapper.getLocation(this: ActionWrapper, vm: VM, mut th: Th) -> Location needs { Os } fails { Ex } {
+    if Action.isDeclared(this.action_(vm).nn()?, vm, mut th)? {
+        return Action.getDeclaration(this.action_(vm).nn()?, vm, mut th)?
+    }
+    return SemanticNode.getLocation(this.action_(vm).nn()?.pred_(vm).nn()?, vm, mut th)?
+}
+
+pub fn ActionWrapper.printLocation(this: ActionWrapper, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(9, vm)?
+    if !Action.isDeclared(this.action_(vm).nn()?, vm, mut th)? {
+        // Safeguard for legacy cases if any.
+        return leave(Action.toString(this.action_(vm).nn()?, vm, mut th)?, sf, mut th)
+    }
+    // Determine if the mapping from the action's name/identifier/declaration to the
+    // action's definition is 1:1 or 1:N.
+    //
+    // Act == /\ x  = 23
+    //        /\ x' = 42
+    // vs
+    // Act == \/ /\ x  = 23
+    //           /\ x' = 42
+    //        \/ /\ x  = 123
+    //           /\ x' = 4711
+    // or
+    // Act == (x  = 23 /\ x' = 42) \/ (x  = 123 /\ x' = 4711)
+    //
+    // For a 1:1 mapping this prints just the location of Act. For a 1:N mapping it
+    // prints the location of Act _and_ the location (in shortened form) of the actual
+    // disjunct.
+    let declaration: Location = Action.getDeclaration(this.action_(vm).nn()?, vm, mut th)?.keep(sf, vm)
+    let definition: Location = SemanticNode.getLocation(SemanticNode { r: OpDefNode.getBody(Action.getOpDef(this.action_(vm).nn()?, vm).nn()?, vm).r }.keep(sf + 1, vm).nn()?, vm, mut th)?.keep(sf + 1, vm)
+    let actual: Location = SemanticNode.getLocation(this.action_(vm).nn()?.pred_(vm).nn()?, vm, mut th)?.keep(sf + 2, vm)
+    if (Location.equals(definition.nn()?, Object { r: actual.r }, vm, mut th)?) {
+        // 1:1
+        return leave(Str.format_Str_Objects(S_s_s__15b3, Arr.from([Object { r: Action.getName(this.action_(vm).nn()?, vm).r }.keep(sf + 3, vm).r, Object { r: declaration.r }.r], C_Object, vm, mut th)?.keep(sf + 4, vm), Str.on(vm, mut th)?, mut th)?, sf, mut th)
+    } else {
+        // 1:N
+        return leave(Str.format_Str_Objects(S_s_s_s_s_s_s, Arr.from([Object { r: Action.getName(this.action_(vm).nn()?, vm).r }.keep(sf + 7, vm).r, Object { r: declaration.r }.r, Object { r: Integer.valueOf_int(Location.beginLine(actual.nn()?, vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 6, vm).r, Object { r: Integer.valueOf_int(Location.beginColumn(actual.nn()?, vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 5, vm).r, Object { r: Integer.valueOf_int(Location.endLine(actual.nn()?, vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 4, vm).r, Object { r: Integer.valueOf_int(Location.endColumn(actual.nn()?, vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 3, vm).r], C_Object, vm, mut th)?.keep(sf + 8, vm), Str.on(vm, mut th)?, mut th)?, sf, mut th)
+    }
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.coverage.CostModelNode#getRoot()
+pub fn ActionWrapper.getRoot(this: ActionWrapper) -> CostModelNode {
+    return CostModelNode { r: this.r }
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.CostModel#get(tla2sany.semantic.SemanticNode)
+pub fn ActionWrapper.get(this: ActionWrapper, eon: SemanticNode, vm: VM, mut th: Th) -> CostModel needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // returns this instance in case no match is found in children. As a result, the
+    // CostModel will be incorrect which is not as severe as running into an NPE.
+    if SubstInNode.is(eon.r, vm) {
+        let sin: SubstInNode = SubstInNode.cast(eon.r, vm)?
+        return leave(CostModel.cast(Map.getOrDefault_v(CostModelNode { r: this.r }.children_(vm), Object { r: SubstInNode.getBody(sin.nn()?, vm).r }.keep(sf, vm), Object { r: this.r }, vm, mut th)?.r, vm)?, sf, mut th)
+    } else if LetInNode.is(eon.r, vm) {
+        let lin: LetInNode = LetInNode.cast(eon.r, vm)?
+        return leave(CostModel.cast(Map.getOrDefault_v(CostModelNode { r: this.r }.children_(vm), Object { r: LetInNode.getBody(lin.nn()?, vm).r }.keep(sf, vm), Object { r: this.r }, vm, mut th)?.r, vm)?, sf, mut th)
+    }
+    return leave(CostModel.cast(Map.getOrDefault_v(CostModelNode { r: this.r }.children_(vm), Object { r: eon.r }, Object { r: this.r }, vm, mut th)?.r, vm)?, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.coverage.CostModelNode#getNode()
+pub fn ActionWrapper.getNode(this: ActionWrapper, vm: VM) -> SemanticNode fails { Ex } {
+    return this.action_(vm).nn()?.pred_(vm)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.coverage.CostModelNode#isRoot()
+pub fn ActionWrapper.isRoot(this: ActionWrapper) -> bool {
+    return true
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.coverage.CostModel#report()
+@overflow(wrap)
+pub fn ActionWrapper.report(this: ActionWrapper, vm: VM, mut th: Th) -> CostModel needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    // Report count for action itself.
+    if this.relation_(vm).r == ActionWrapper_Relation.PROP_(ActionWrapper_Relation.on(vm, mut th)?).r {
+        if (!vm.noAssert && !((CostModelNode.getEvalCount(CostModelNode { r: this.r }, vm, mut th)? == 0i64) && (CounterStatistic.getCount_v(CostModelNode { r: this.r }.secondary_(vm), vm, mut th)? == 0i64))) && vm.asserts(C_ActionWrapper) {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        }
+        MP.printMessage_int_Strs(EC.TLC_COVERAGE_PROPERTY, Arr.from([ActionWrapper.printLocation(this, vm, mut th)?.keep(sf, vm).r], C_Str, vm, mut th)?.keep(sf + 1, vm), MP.on(vm, mut th)?, mut th)?
+    } else if this.relation_(vm).r == ActionWrapper_Relation.INIT_(ActionWrapper_Relation.on(vm, mut th)?).r {
+        // TODO Eventually coverage for init and next should consistently report states
+        // found and distinct states into the same counters.
+        MP.printMessage_int_Strs(EC.TLC_COVERAGE_INIT, Arr.from([ActionWrapper.printLocation(this, vm, mut th)?.keep(sf + 2, vm).r, Str.valueOf_long(CostModelNode.getEvalCount(CostModelNode { r: this.r }, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm).r, Str.valueOf_long(CostModelNode.getEvalCount(CostModelNode { r: this.r }, vm, mut th)? + CounterStatistic.getCount_v(CostModelNode { r: this.r }.secondary_(vm), vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), MP.on(vm, mut th)?, mut th)?
+    } else if this.relation_(vm).r == ActionWrapper_Relation.CONSTRAINT_(ActionWrapper_Relation.on(vm, mut th)?).r {
+        MP.printMessage_int_Strs(EC.TLC_COVERAGE_CONSTRAINT, Arr.from([ActionWrapper.printLocation(this, vm, mut th)?.keep(sf + 2, vm).r, Str.valueOf_long(CounterStatistic.getCount_v(CostModelNode { r: this.r }.secondary_(vm), vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm).r, Str.valueOf_long(CostModelNode.getEvalCount(CostModelNode { r: this.r }, vm, mut th)? + CounterStatistic.getCount_v(CostModelNode { r: this.r }.secondary_(vm), vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), MP.on(vm, mut th)?, mut th)?
+    } else {
+        MP.printMessage_int_Strs(EC.TLC_COVERAGE_NEXT, Arr.from([ActionWrapper.printLocation(this, vm, mut th)?.keep(sf + 2, vm).r, Str.valueOf_long(CounterStatistic.getCount_v(CostModelNode { r: this.r }.secondary_(vm), vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm).r, Str.valueOf_long(CostModelNode.getEvalCount(CostModelNode { r: this.r }, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), MP.on(vm, mut th)?, mut th)?
+    }
+    // An action has single child which is the OpApplNodeWrapper with the OpApplNode
+    // for this OpDefNode unless the action's pred is a substitution or a let/in expr.
+    if (!vm.noAssert && !(if !(SubstInNode.is(this.action_(vm).nn()?.pred_(vm).r, vm) || LetInNode.is(this.action_(vm).nn()?.pred_(vm).r, vm)) { Map.size_v(CostModelNode { r: this.r }.children_(vm), vm, mut th)? == 1 } else { !Map.isEmpty_v(CostModelNode { r: this.r }.children_(vm), vm, mut th)? })) && vm.asserts(C_ActionWrapper) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    }
+    // Let children report.
+    // Could disable here if decided to implement action-only coverage at the TLC
+    // level (see org.lamport.tla.toolbox.tool.tlc.model.Model.Coverage).
+    Iterable.forEach_v(Iterable { r: Map.values_v(CostModelNode { r: this.r }.children_(vm), vm, mut th)?.r }.keep(sf + 1, vm), Consumer { r: ActionWrapper_L1.new(vm, mut th)?.r }.keep(sf, vm), vm, mut th)?
+    return leave(CostModel { r: this.r }, sf, mut th)
+}
+
+pub fn ActionWrapper.is_(this: ActionWrapper, r: ActionWrapper_Relation, vm: VM) -> bool {
+    return r.r == this.relation_(vm).r
+}
+
+pub fn ActionWrapper.getRoot_(this: ActionWrapper) -> CostModel {
+    return CostModel { r: ActionWrapper.getRoot(this).r }
+}
+
+pub fn ActionWrapper.lambda_report_0(c: CostModelNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let _ = CostModel.report_v(CostModel { r: c.r }, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// java.util.function.Consumer for tlc2.tool.coverage.ActionWrapper.lambda$report$0(Ltlc2.tool.coverage.CostModelNode;)V
+@derive(Copy, Eq) pub struct ActionWrapper_L1 { pub r: u32 }
+pub const ActionWrapper_L1.null: ActionWrapper_L1 = ActionWrapper_L1 { r: 0 }
+@inline(always) pub fn ActionWrapper_L1.nn(this: ActionWrapper_L1) -> ActionWrapper_L1 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ActionWrapper_L1.keep(this: ActionWrapper_L1, at: u32, vm: VM) -> ActionWrapper_L1 { vm.st(at, this.r); this }
+@inline(always) pub fn ActionWrapper_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ActionWrapper_L1 }
+@inline(always) pub fn ActionWrapper_L1.cast(o: u32, vm: VM) -> ActionWrapper_L1 fails { Ex } { if o != 0 && !ActionWrapper_L1.is(o, vm) { fail badCast(o, C_ActionWrapper_L1, vm) }; ActionWrapper_L1 { r: o } }
+pub fn ActionWrapper_L1.new(vm: VM, mut th: Th) -> ActionWrapper_L1 needs { Os } fails { Ex } {
+    let this = ActionWrapper_L1 { r: alloc(C_ActionWrapper_L1, 1, vm, mut th)? }
+    return this
+}
+pub fn ActionWrapper_L1.accept(this: ActionWrapper_L1, a0: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    ActionWrapper.lambda_report_0(CostModelNode.cast(a0.r, vm)?, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// enum tlc2.tool.coverage.ActionWrapper$Relation extends java.lang.Enum
+@derive(Copy, Eq) pub struct ActionWrapper_Relation { pub r: u32 }
+pub const ActionWrapper_Relation.null: ActionWrapper_Relation = ActionWrapper_Relation { r: 0 }
+@inline(always) pub fn ActionWrapper_Relation.nn(this: ActionWrapper_Relation) -> ActionWrapper_Relation fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ActionWrapper_Relation.keep(this: ActionWrapper_Relation, at: u32, vm: VM) -> ActionWrapper_Relation { vm.st(at, this.r); this }
+@inline(always) pub fn ActionWrapper_Relation.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ActionWrapper_Relation }
+@inline(always) pub fn ActionWrapper_Relation.cast(o: u32, vm: VM) -> ActionWrapper_Relation fails { Ex } { if o != 0 && !ActionWrapper_Relation.is(o, vm) { fail badCast(o, C_ActionWrapper_Relation, vm) }; ActionWrapper_Relation { r: o } }
+@inline(always) pub fn ActionWrapper_Relation.INIT_(vm: VM) -> ActionWrapper_Relation { ActionWrapper_Relation { r: vm.getL(1694, 0) } }
+@inline(always) pub fn ActionWrapper_Relation.INIT_set(v: ActionWrapper_Relation, vm: VM) { vm.putL(1694, 0, v.r) }
+@inline(always) pub fn ActionWrapper_Relation.NEXT_(vm: VM) -> ActionWrapper_Relation { ActionWrapper_Relation { r: vm.getL(1695, 0) } }
+@inline(always) pub fn ActionWrapper_Relation.NEXT_set(v: ActionWrapper_Relation, vm: VM) { vm.putL(1695, 0, v.r) }
+@inline(always) pub fn ActionWrapper_Relation.PROP_(vm: VM) -> ActionWrapper_Relation { ActionWrapper_Relation { r: vm.getL(1696, 0) } }
+@inline(always) pub fn ActionWrapper_Relation.PROP_set(v: ActionWrapper_Relation, vm: VM) { vm.putL(1696, 0, v.r) }
+@inline(always) pub fn ActionWrapper_Relation.CONSTRAINT_(vm: VM) -> ActionWrapper_Relation { ActionWrapper_Relation { r: vm.getL(1697, 0) } }
+@inline(always) pub fn ActionWrapper_Relation.CONSTRAINT_set(v: ActionWrapper_Relation, vm: VM) { vm.putL(1697, 0, v.r) }
+@inline(always) pub fn ActionWrapper_Relation._VALUES_(vm: VM) -> Arr { Arr { r: vm.getL(1698, 0) } }
+@inline(always) pub fn ActionWrapper_Relation._VALUES_set(v: Arr, vm: VM) { vm.putL(1698, 0, v.r) }
+
+pub fn ActionWrapper_Relation._values(vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    return Arr.from([ActionWrapper_Relation.INIT_(vm).r, ActionWrapper_Relation.NEXT_(vm).r, ActionWrapper_Relation.PROP_(vm).r, ActionWrapper_Relation.CONSTRAINT_(vm).r], C_ActionWrapper_Relation, vm, mut th)?
+}
+
+pub fn ActionWrapper_Relation.values(vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    return Arr.cast(Object { r: ActionWrapper_Relation._VALUES_(vm).clone_(vm, mut th)?.r }.r, C_ActionWrapper_Relation, vm)?
+}
+
+pub fn ActionWrapper_Relation.valueOf(name: Str, vm: VM, mut th: Th) -> ActionWrapper_Relation needs { Os } fails { Ex } {
+    return ActionWrapper_Relation.cast(Enum.valueOf(classOf(C_ActionWrapper_Relation), name, vm, mut th)?.r, vm)?
+}
+
+pub fn ActionWrapper_Relation.init(this: ActionWrapper_Relation, v__enum_name: Str, v__enum_ordinal: i32, vm: VM) {
+    Enum.init(Enum { r: this.r }, v__enum_name, v__enum_ordinal, vm)
+    return ()
+}
+pub fn ActionWrapper_Relation.new(a0: Str, a1: i32, vm: VM, mut th: Th) -> ActionWrapper_Relation needs { Os } fails { Ex } {
+    let this = ActionWrapper_Relation { r: alloc(C_ActionWrapper_Relation, 3, vm, mut th)? }
+    this.init(a0, a1, vm)
+    return this
+}
+
+// Static initializers
+pub fn ActionWrapper_Relation.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    ActionWrapper_Relation.INIT_set(ActionWrapper_Relation.new(S_INIT, 0, vm, mut th)?, vm)
+    ActionWrapper_Relation.NEXT_set(ActionWrapper_Relation.new(S_NEXT, 1, vm, mut th)?, vm)
+    ActionWrapper_Relation.PROP_set(ActionWrapper_Relation.new(S_PROP, 2, vm, mut th)?, vm)
+    ActionWrapper_Relation.CONSTRAINT_set(ActionWrapper_Relation.new(S_CONSTRAINT, 3, vm, mut th)?, vm)
+    ActionWrapper_Relation._VALUES_set(ActionWrapper_Relation._values(vm, mut th)?, vm)
+    return ()
+}
+@inline(always) pub fn ActionWrapper_Relation.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(1693) { return vm }; ActionWrapper_Relation.start(vm, mut th)?; vm }
+@cold pub fn ActionWrapper_Relation.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(1693, C_ActionWrapper_Relation, vm, mut th)? { return () }
+    try {
+        ActionWrapper_Relation.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(1693, C_ActionWrapper_Relation, e, vm, mut th) } }
+    initEnd(1693, vm)
+}

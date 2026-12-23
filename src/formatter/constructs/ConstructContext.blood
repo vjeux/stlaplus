@@ -1,0 +1,244 @@
+namespace stla
+
+// Translated from formatter/constructs/ConstructContext.java
+
+// Context object that provides access to shared services and utilities
+// for construct implementations.
+// class formatter.constructs.ConstructContext
+@derive(Copy, Eq) pub struct ConstructContext { pub r: u32 }
+pub const ConstructContext.null: ConstructContext = ConstructContext { r: 0 }
+@inline(always) pub fn ConstructContext.nn(this: ConstructContext) -> ConstructContext fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ConstructContext.keep(this: ConstructContext, at: u32, vm: VM) -> ConstructContext { vm.st(at, this.r); this }
+@inline(always) pub fn ConstructContext.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ConstructContext }
+@inline(always) pub fn ConstructContext.cast(o: u32, vm: VM) -> ConstructContext fails { Ex } { if o != 0 && !ConstructContext.is(o, vm) { fail badCast(o, C_ConstructContext, vm) }; ConstructContext { r: o } }
+@inline(always) pub fn ConstructContext.config_(this: ConstructContext, vm: VM) -> FormatConfig { FormatConfig { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn ConstructContext.config_set(this: ConstructContext, v: FormatConfig, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn ConstructContext.docBuilder_(this: ConstructContext, vm: VM) -> TlaDocBuilder { TlaDocBuilder { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn ConstructContext.docBuilder_set(this: ConstructContext, v: TlaDocBuilder, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn ConstructContext.nodeAnalyzer_(this: ConstructContext, vm: VM) -> ConstructContext_NodeAnalyzer { ConstructContext_NodeAnalyzer { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn ConstructContext.nodeAnalyzer_set(this: ConstructContext, v: ConstructContext_NodeAnalyzer, vm: VM) { vm.putL(this.r, 3, v.r) }
+
+pub fn ConstructContext.init(this: ConstructContext, config: FormatConfig, docBuilder: TlaDocBuilder, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.config_set(FormatConfig.copy_(config.nn()?, vm, mut th)?, vm)
+    this.docBuilder_set(docBuilder, vm)
+    this.nodeAnalyzer_set(ConstructContext_NodeAnalyzer.new(vm, mut th)?, vm)
+    return ()
+}
+pub fn ConstructContext.new(a0: FormatConfig, a1: TlaDocBuilder, vm: VM, mut th: Th) -> ConstructContext needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = ConstructContext { r: alloc(C_ConstructContext, 4, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+/// @return A copy of the current format configuration
+pub fn ConstructContext.getConfig(this: ConstructContext, vm: VM, mut th: Th) -> FormatConfig needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(FormatConfig.copy_(this.config_(vm).nn()?, vm, mut th)?, sf, mut th)
+}
+
+/// Build a Doc for a child node using the main document builder.
+/// This allows recursive building of nested constructs.
+///
+/// @param child The child tree node
+/// @return Doc object for the child node
+pub fn ConstructContext.buildChild(this: ConstructContext, child: TreeNode, vm: VM, mut th: Th) -> Doc needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let childDoc: Doc = TlaDocBuilder.build(this.docBuilder_(vm).nn()?, child, vm, mut th)?
+    return leave(ConstructContext.addComments(child, childDoc.keep(sf, vm), vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn ConstructContext.addComments(node: TreeNode, mainDoc: Doc, vm: VM, mut th: Th) -> Doc needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    let preComments: Arr = SyntaxTreeNode.getPreComments(SyntaxTreeNode { r: node.r }.nn()?, vm).keep(sf, vm)
+    if (preComments.r == 0) || (preComments.len(vm)? == 0) {
+        return leave(mainDoc, sf, mut th)
+    }
+    // Build comments, handling continuations properly.
+    // SANY splits multi-line block comments at nested (* markers.
+    // Continuation preComments (those not starting with (* or \*) should be
+    // appended directly without adding a line break.
+    let result: Doc = Doc.empty(vm, mut th)?.keep(sf + 1, vm)
+    let first: bool = true
+    {
+        let arr_: Arr = preComments.keep(sf + 2, vm)
+        let len_: i32 = arr_.len(vm)?
+        let i_: i32 = 0
+        while i_ < len_ {
+            let comment: Str = Str { r: arr_.at(i_, vm)? }.keep(sf + 3, vm)
+            {
+                let isContinuation: bool = !ConstructContext.isCommentStart(comment, vm, mut th)?
+                let normalized: Str = ConstructContext.normalizeCommentWhitespace(comment, isContinuation, vm, mut th)?.keep(sf + 4, vm)
+                if first {
+                    result = Doc.text(normalized, vm, mut th)?.keep(sf + 1, vm)
+                    first = false
+                } else if isContinuation {
+                    // Continuation: append directly without line break
+                    result = Doc.append_v(result, Doc.text(normalized, vm, mut th)?.keep(sf + 5, vm), vm, mut th)?.keep(sf + 1, vm)
+                } else {
+                    // New comment: add line break first
+                    result = ({ let t1: Doc = result; let t2: Doc = Doc.text(normalized, vm, mut th)?.keep(sf + 5, vm); Doc.appendLine(t1.nn()?, t2, vm, mut th)? }).keep(sf + 1, vm)
+                }
+            }
+            i_ = i_ + 1
+        }
+    }
+    // Add the main doc with a line break
+    return leave(Doc.appendLine(result.nn()?, mainDoc, vm, mut th)?, sf, mut th)
+}
+
+/// Check if a preComment string starts a new comment (vs being a continuation).
+/// A new comment starts with (* (block) or \* (line).
+@overflow(wrap)
+pub fn ConstructContext.isCommentStart(s: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // Skip leading whitespace to find the actual comment start
+    let i: i32 = 0
+    while ((i < Str.length(s.nn()?, vm)?) && ({ let t1: u16 = Str.charAt(s.nn()?, i, vm, mut th)?; let _ = Character.on(vm, mut th)?; Character.isWhitespace_char(t1) })) {
+        i = i + 1
+    }
+    if i >= Str.length(s.nn()?, vm)? {
+        return leave(false, sf, mut th)
+    }
+    // Check for block comment start (*
+    if (((i + 1) < Str.length(s.nn()?, vm)?) && (Str.charAt(s.nn()?, i, vm, mut th)? == '(')) && (Str.charAt(s.nn()?, i + 1, vm, mut th)? == '*') {
+        return leave(true, sf, mut th)
+    }
+    // Check for line comment start \*
+    return leave((((i + 1) < Str.length(s.nn()?, vm)?) && (Str.charAt(s.nn()?, i, vm, mut th)? == '\\')) && (Str.charAt(s.nn()?, i + 1, vm, mut th)? == '*'), sf, mut th)
+}
+
+/// Normalize comment whitespace.
+/// For new comments (starting with (* or \*): strip leading newlines only, preserve
+/// indentation spaces. SANY stores the column indentation in preComment strings
+/// (e.g., '\n    (*'), and stripping it changes the AST on re-parse.
+/// For continuations: only strip trailing newlines, preserve leading whitespace.
+/// Always preserve trailing spaces before the newline (SANY's AST preserves them).
+@overflow(wrap)
+pub fn ConstructContext.normalizeCommentWhitespace(s: Str, isContinuation: bool, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let start: i32 = 0
+    // Strip leading newlines only (not spaces/tabs) so column indentation is preserved
+    if !isContinuation {
+        while (start < Str.length(s.nn()?, vm)?) && ((Str.charAt(s.nn()?, start, vm, mut th)? == '\n') || (Str.charAt(s.nn()?, start, vm, mut th)? == '\r')) {
+            start = start + 1
+        }
+    }
+    // Strip trailing newlines only (preserve trailing spaces)
+    let end: i32 = Str.length(s.nn()?, vm)?
+    while (end > start) && ((Str.charAt(s.nn()?, end - 1, vm, mut th)? == '\n') || (Str.charAt(s.nn()?, end - 1, vm, mut th)? == '\r')) {
+        end = end - 1
+    }
+    return leave(Str.substring_int_int(s.nn()?, start, end, vm, mut th)?, sf, mut th)
+}
+
+/// Normalize a comment by stripping all leading whitespace and trailing newlines.
+/// Use this variant when re-indenting comments (the caller supplies its own indentation).
+@overflow(wrap)
+pub fn ConstructContext.stripAndNormalizeComment(s: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let start: i32 = 0
+    while ((start < Str.length(s.nn()?, vm)?) && ({ let t1: u16 = Str.charAt(s.nn()?, start, vm, mut th)?; let _ = Character.on(vm, mut th)?; Character.isWhitespace_char(t1) })) {
+        start = start + 1
+    }
+    let end: i32 = Str.length(s.nn()?, vm)?
+    while (end > start) && ((Str.charAt(s.nn()?, end - 1, vm, mut th)? == '\n') || (Str.charAt(s.nn()?, end - 1, vm, mut th)? == '\r')) {
+        end = end - 1
+    }
+    return leave(Str.substring_int_int(s.nn()?, start, end, vm, mut th)?, sf, mut th)
+}
+
+/// Extract string values from a tree node's children.
+/// Common utility for constructs that work with lists of identifiers.
+///
+/// @param node The parent tree node
+/// @return List of non-empty string values from valid child nodes
+pub fn ConstructContext.extractStringList(this: ConstructContext, node: TreeNode, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(ConstructContext_NodeAnalyzer.extractStrings(this.nodeAnalyzer_(vm).nn()?, node, vm, mut th)?, sf, mut th)
+}
+
+/// Check if a tree node is valid (not a placeholder).
+///
+/// @param node The tree node to check
+/// @return true if the node is valid
+pub fn ConstructContext.isValidNode(this: ConstructContext, node: TreeNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(ConstructContext_NodeAnalyzer.isValid(this.nodeAnalyzer_(vm).nn()?, node, vm, mut th)?, sf, mut th)
+}
+
+/// Get preserved spacing after a node based on original source.
+///
+/// @param node The tree node to get spacing after
+/// @return Doc object for extra spacing/newlines
+pub fn ConstructContext.getSpacingAfter(this: ConstructContext, node: TreeNode, next: TreeNode, vm: VM, mut th: Th) -> Doc needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(TlaDocBuilder.getSpacingAfter(this.docBuilder_(vm).nn()?, node, next, vm, mut th)?, sf, mut th)
+}
+
+// Helper class for common node analysis operations.
+// class formatter.constructs.ConstructContext$NodeAnalyzer
+@derive(Copy, Eq) pub struct ConstructContext_NodeAnalyzer { pub r: u32 }
+pub const ConstructContext_NodeAnalyzer.null: ConstructContext_NodeAnalyzer = ConstructContext_NodeAnalyzer { r: 0 }
+@inline(always) pub fn ConstructContext_NodeAnalyzer.nn(this: ConstructContext_NodeAnalyzer) -> ConstructContext_NodeAnalyzer fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ConstructContext_NodeAnalyzer.keep(this: ConstructContext_NodeAnalyzer, at: u32, vm: VM) -> ConstructContext_NodeAnalyzer { vm.st(at, this.r); this }
+@inline(always) pub fn ConstructContext_NodeAnalyzer.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ConstructContext_NodeAnalyzer }
+@inline(always) pub fn ConstructContext_NodeAnalyzer.cast(o: u32, vm: VM) -> ConstructContext_NodeAnalyzer fails { Ex } { if o != 0 && !ConstructContext_NodeAnalyzer.is(o, vm) { fail badCast(o, C_ConstructContext_NodeAnalyzer, vm) }; ConstructContext_NodeAnalyzer { r: o } }
+
+pub fn ConstructContext_NodeAnalyzer.init(this: ConstructContext_NodeAnalyzer) {
+    return ()
+}
+pub fn ConstructContext_NodeAnalyzer.new(vm: VM, mut th: Th) -> ConstructContext_NodeAnalyzer needs { Os } fails { Ex } {
+    let this = ConstructContext_NodeAnalyzer { r: alloc(C_ConstructContext_NodeAnalyzer, 1, vm, mut th)? }
+    this.init()
+    return this
+}
+
+/// Check if a node is valid (has a real location, not a placeholder).
+pub fn ConstructContext_NodeAnalyzer.isValid(this: ConstructContext_NodeAnalyzer, node: TreeNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if node.r == 0 {
+        return leave(false, sf, mut th)
+    }
+    // SANY creates placeholder nodes with MAX_VALUE coordinates
+    return leave((SyntaxTreeNode.getLocation(SyntaxTreeNode { r: node.r }.nn()?, vm, mut th)?.r != 0) && (Location.beginLine(SyntaxTreeNode.getLocation(SyntaxTreeNode { r: node.r }.nn()?, vm, mut th)?.nn()?, vm) != Integer.MAX_VALUE), sf, mut th)
+}
+
+/// Extract string values from a tree node, checking both zero() and one() arrays.
+@overflow(wrap)
+pub fn ConstructContext_NodeAnalyzer.extractStrings(this: ConstructContext_NodeAnalyzer, node: TreeNode, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let result: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
+    // Check both zero() and one() arrays for child nodes
+    let children: Arr = Arr.null
+    if ((SyntaxTreeNode.one(SyntaxTreeNode { r: node.r }.nn()?, vm).r != 0) && (SyntaxTreeNode.one(SyntaxTreeNode { r: node.r }.nn()?, vm).len(vm)? > 0)) {
+        children = SyntaxTreeNode.one(SyntaxTreeNode { r: node.r }.nn()?, vm)
+    } else if ((SyntaxTreeNode.zero(SyntaxTreeNode { r: node.r }.nn()?, vm).r != 0) && (SyntaxTreeNode.zero(SyntaxTreeNode { r: node.r }.nn()?, vm).len(vm)? > 0)) {
+        children = SyntaxTreeNode.zero(SyntaxTreeNode { r: node.r }.nn()?, vm)
+    }
+    if children.r != 0 {
+        {
+            let arr_: Arr = children.keep(sf + 1, vm)
+            let len_: i32 = arr_.len(vm)?
+            let i_: i32 = 0
+            while i_ < len_ {
+                let child: TreeNode = TreeNode { r: arr_.at(i_, vm)? }.keep(sf + 2, vm)
+                {
+                    if (ConstructContext_NodeAnalyzer.isValid(this, child, vm, mut th)? && (SyntaxTreeNode.getImage(SyntaxTreeNode { r: child.r }.nn()?, vm)?.r != 0)) {
+                        let image: Str = TlaDocBuilder.getBestImage(child, TlaDocBuilder.on(vm, mut th)?, mut th)?.keep(sf + 3, vm)
+                        // Skip common separators and keywords
+                        let toSkip: List_java = List_java.of_Object_Object_Object_Object_Object_Object(Object { r: S__3188.r }, Object { r: S_EXTENDS__eb5a.r }, Object { r: S_VARIABLES__07fd.r }, Object { r: S_VARIABLE__4821.r }, Object { r: S_CONSTANT__d393.r }, Object { r: S_CONSTANTS__eae3.r }, vm, mut th)?
+                        if (Collection.contains_v(Collection { r: toSkip.r }.keep(sf + 4, vm), Object { r: image.r }, vm, mut th)?) {
+                            i_ = i_ + 1
+                            continue
+                        }
+                        let _ = List_java.add_Object_v(result, Object { r: image.r }, vm, mut th)?
+                    }
+                }
+                i_ = i_ + 1
+            }
+        }
+    }
+    return leave(result, sf, mut th)
+}

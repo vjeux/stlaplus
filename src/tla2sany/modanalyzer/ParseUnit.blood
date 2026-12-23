@@ -1,0 +1,709 @@
+namespace stla
+
+// Translated from tla2sany/modanalyzer/ParseUnit.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2025, Oracle and/or its affiliates.
+// Last modified on Tue 13 May 2008 at  5:13:46 PST by lamport
+// 2 Mar 07: J-Ch extended TLAPrint switch to print syntax tree either to   *
+// file or to screen.                                                       *
+// A ParseUnit is, roughly, a wrapper for a parser and the file it
+// originates from.
+// The parser contains the root syntactic node
+// At creation time, ParseUnit is given a NamedInputStream as parameter,
+// which supplies it with the input stream as well as other relevant
+// information.
+// ParseUnit keeps track of whether or not a syntactic unit needs to be
+// reparsed.  This can be tested with isLoaded(), and done with parseFile().
+// This class represents a parse unit, i.e. a file containing a
+//  single top-level TLA+ module and its inner modules.
+// class tla2sany.modanalyzer.ParseUnit
+@derive(Copy, Eq) pub struct ParseUnit { pub r: u32 }
+pub const ParseUnit.null: ParseUnit = ParseUnit { r: 0 }
+@inline(always) pub fn ParseUnit.nn(this: ParseUnit) -> ParseUnit fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ParseUnit.keep(this: ParseUnit, at: u32, vm: VM) -> ParseUnit { vm.st(at, this.r); this }
+@inline(always) pub fn ParseUnit.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ParseUnit }
+@inline(always) pub fn ParseUnit.cast(o: u32, vm: VM) -> ParseUnit fails { Ex } { if o != 0 && !ParseUnit.is(o, vm) { fail badCast(o, C_ParseUnit, vm) }; ParseUnit { r: o } }
+@inline(always) pub fn ParseUnit.spec_(this: ParseUnit, vm: VM) -> SpecObj { SpecObj { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn ParseUnit.spec_set(this: ParseUnit, v: SpecObj, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn ParseUnit.nis_(this: ParseUnit, vm: VM) -> NamedInputStream { NamedInputStream { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn ParseUnit.nis_set(this: ParseUnit, v: NamedInputStream, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn ParseUnit.parseTree_(this: ParseUnit, vm: VM) -> ParseTree { ParseTree { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn ParseUnit.parseTree_set(this: ParseUnit, v: ParseTree, vm: VM) { vm.putL(this.r, 3, v.r) }
+@inline(always) pub fn ParseUnit.parseStamp_(this: ParseUnit, vm: VM) -> i64 { vm.getJ(this.r, 4) }
+@inline(always) pub fn ParseUnit.parseStamp_set(this: ParseUnit, v: i64, vm: VM) { vm.putJ(this.r, 4, v) }
+@inline(always) pub fn ParseUnit.rootModule_(this: ParseUnit, vm: VM) -> ModulePointer { ModulePointer { r: vm.getL(this.r, 6) } }
+@inline(always) pub fn ParseUnit.rootModule_set(this: ParseUnit, v: ModulePointer, vm: VM) { vm.putL(this.r, 6, v.r) }
+@inline(always) pub fn ParseUnit.rootModuleName_(this: ParseUnit, vm: VM) -> Str { Str { r: vm.getL(this.r, 7) } }
+@inline(always) pub fn ParseUnit.rootModuleName_set(this: ParseUnit, v: Str, vm: VM) { vm.putL(this.r, 7, v.r) }
+@inline(always) pub fn ParseUnit.parseUnitRelatives_(this: ParseUnit, vm: VM) -> ParseUnitRelatives { ParseUnitRelatives { r: vm.getL(this.r, 8) } }
+@inline(always) pub fn ParseUnit.parseUnitRelatives_set(this: ParseUnit, v: ParseUnitRelatives, vm: VM) { vm.putL(this.r, 8, v.r) }
+
+// Back-reference to the SpecObj that this ParseUnit is part of
+// nis contains the file name, top-level module name, and
+//   source File object for a module
+pub fn ParseUnit.getNis(this: ParseUnit, vm: VM) -> NamedInputStream {
+    return this.nis_(vm)
+}
+
+// Added by LL on 12 May 2008 because the gui might want to get hold    *
+// of it here.                                                          *
+// Parse tree for the contents of "nis"; ParseTree is an
+// interface.  This is how one gets at the root of the
+// parse tree for a ParseUnit
+// time stamp of the source file last parsed.
+// The ModulePointer for the top level module of this ParseUnit
+// The String name of the ParseUnit, and also of its root module
+// The ParseUnits this one is related to by EXTENTION and INSTANCE
+// Constructor
+pub fn ParseUnit.init(this: ParseUnit, spec: SpecObj, source: NamedInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    this.nis_set(NamedInputStream.null, vm)
+    this.parseTree_set(ParseTree.null, vm)
+    this.parseStamp_set(0i64, vm)
+    this.rootModule_set(ModulePointer.null, vm)
+    this.parseUnitRelatives_set(ParseUnitRelatives.new(vm, mut th)?, vm)
+    this.spec_set(spec, vm)
+    this.nis_set(source, vm)
+    this.rootModuleName_set(if source.r != 0 { NamedInputStream.getModuleName(this.nis_(vm).nn()?, vm) } else { Str.null }, vm)
+    th.sp = sf; return ()
+}
+pub fn ParseUnit.new(a0: SpecObj, a1: NamedInputStream, vm: VM, mut th: Th) -> ParseUnit needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = ParseUnit { r: alloc(C_ParseUnit, 9, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// Simple toString that just prints the ParseUnit's name
+pub fn ParseUnit.toString(this: ParseUnit, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    return cat3(S_ParseUnit, this.rootModuleName_(vm), S__911e, vm, mut th)?
+}
+
+///  Returns true the source file for the nis still exists (i.e. has
+///  not been deleted) and if the parseStamp of THIS ParseUnit is
+///  more recent than the modification time of the source file.
+pub fn ParseUnit.isLoaded(this: ParseUnit, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    return leave(((this.nis_(vm).r != 0) && File.exists(NamedInputStream.sourceFile(this.nis_(vm).nn()?, vm).keep(sf, vm).nn()?, vm, mut th)?) && (this.parseStamp_(vm) > File.lastModified(NamedInputStream.sourceFile(this.nis_(vm).nn()?, vm).keep(sf + 1, vm).nn()?, vm, mut th)?), sf, mut th)
+}
+
+pub fn ParseUnit.isLibraryModule(this: ParseUnit, vm: VM) -> bool fails { Ex } {
+    if (this.nis_(vm).r == 0) || !FilenameToStream_TLAFile.is(NamedInputStream.sourceFile(this.nis_(vm).nn()?, vm).r, vm) {
+        return false
+    }
+    return FilenameToStream_TLAFile.isLibraryModule(FilenameToStream_TLAFile.cast(NamedInputStream.sourceFile(this.nis_(vm).nn()?, vm).r, vm)?.nn()?, vm)
+}
+
+// Get-methods
+pub fn ParseUnit.getName(this: ParseUnit, vm: VM) -> Str {
+    return this.rootModuleName_(vm)
+}
+
+pub fn ParseUnit.getSpec(this: ParseUnit, vm: VM) -> SpecObj {
+    return this.spec_(vm)
+}
+
+pub fn ParseUnit.getFileName(this: ParseUnit, vm: VM) -> Str fails { Ex } {
+    return if this.nis_(vm).r != 0 { NamedInputStream.getFileName(this.nis_(vm).nn()?, vm) } else { Str.null }
+}
+
+pub fn ParseUnit.getParseTree(this: ParseUnit, vm: VM) -> TreeNode fails { Ex } {
+    return if this.parseTree_(vm).r != 0 { TLAplusParser.rootNode(TLAplusParser { r: this.parseTree_(vm).r }.nn()?, vm) } else { TreeNode.null }
+}
+
+pub fn ParseUnit.getRootModule(this: ParseUnit, vm: VM) -> ModulePointer {
+    return this.rootModule_(vm)
+}
+
+pub fn ParseUnit.getExtendees(this: ParseUnit, vm: VM) -> Vector_utilities fails { Ex } {
+    return this.parseUnitRelatives_(vm).nn()?.extendees_(vm)
+}
+
+pub fn ParseUnit.getExtendedBy(this: ParseUnit, vm: VM) -> Vector_utilities fails { Ex } {
+    return this.parseUnitRelatives_(vm).nn()?.extendedBy_(vm)
+}
+
+pub fn ParseUnit.getInstancees(this: ParseUnit, vm: VM) -> Vector_utilities fails { Ex } {
+    return this.parseUnitRelatives_(vm).nn()?.instancees_(vm)
+}
+
+pub fn ParseUnit.getInstancedBy(this: ParseUnit, vm: VM) -> Vector_utilities fails { Ex } {
+    return this.parseUnitRelatives_(vm).nn()?.instancedBy_(vm)
+}
+
+// Add-methods
+pub fn ParseUnit.addExtendee(this: ParseUnit, pu: ParseUnit, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    Vector_utilities.addElement(this.parseUnitRelatives_(vm).nn()?.extendees_(vm).nn()?, Object { r: pu.r }, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn ParseUnit.addExtendedBy(this: ParseUnit, pu: ParseUnit, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    Vector_utilities.addElement(this.parseUnitRelatives_(vm).nn()?.extendedBy_(vm).nn()?, Object { r: pu.r }, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn ParseUnit.addInstancee(this: ParseUnit, pu: ParseUnit, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    Vector_utilities.addElement(this.parseUnitRelatives_(vm).nn()?.instancees_(vm).nn()?, Object { r: pu.r }, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn ParseUnit.addInstancedBy(this: ParseUnit, pu: ParseUnit, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    Vector_utilities.addElement(this.parseUnitRelatives_(vm).nn()?.instancedBy_(vm).nn()?, Object { r: pu.r }, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn ParseUnit.getRelatives_ModulePointer(this: ParseUnit, module: ModulePointer, vm: VM) -> ModuleRelatives fails { Ex } {
+    return ModulePointer.getRelatives(module.nn()?, vm)
+}
+
+pub fn ParseUnit.getRelatives(this: ParseUnit, vm: VM) -> ParseUnitRelatives {
+    return this.parseUnitRelatives_(vm)
+}
+
+pub fn ParseUnit.getContext_ModuleRelatives(this: ParseUnit, relatives: ModuleRelatives, vm: VM) -> ModuleContext fails { Ex } {
+    return relatives.nn()?.context_(vm)
+}
+
+pub fn ParseUnit.getContext_ModulePointer(this: ParseUnit, module: ModulePointer, vm: VM) -> ModuleContext fails { Ex } {
+    return ModulePointer.getRelatives(module.nn()?, vm).nn()?.context_(vm)
+}
+
+pub fn ParseUnit.getParent(this: ParseUnit, module: ModulePointer, vm: VM) -> ModulePointer fails { Ex } {
+    return ModulePointer.getRelatives(module.nn()?, vm).nn()?.outerModule_(vm)
+}
+
+pub fn ParseUnit.getPeers(this: ParseUnit, module: ModulePointer, vm: VM) -> Vector_utilities fails { Ex } {
+    if ModulePointer.getRelatives(module.nn()?, vm).nn()?.outerModule_(vm).r != 0 {
+        return ModulePointer.getRelatives(ModulePointer.getRelatives(module.nn()?, vm).nn()?.outerModule_(vm).nn()?, vm).nn()?.directInnerModules_(vm)
+    }
+    return Vector_utilities.null
+}
+
+pub fn ParseUnit.writeParseTreeToFile(this: ParseUnit, file: bool, errors: Errors, out: SanyOutput, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    // Construct the name with a .jcg extension (Jean-Charles Gregoire)
+    let pw: PrintWriter = PrintWriter.null
+    if file {
+        let sinkName: Str = cat2(NamedInputStream.getModuleName(this.nis_(vm).nn()?, vm).keep(sf + 1, vm), S_jcg, vm, mut th)?
+        let compiled: File = FilenameToStream.resolve_v(SpecObj.getResolver(this.spec_(vm).nn()?, vm).keep(sf + 2, vm), sinkName.keep(sf + 1, vm), false, vm, mut th)?.keep(sf + 1, vm)
+        // SZ 23.02.2009: name resolver used
+        // File compiled =  new File( sinkName );
+        // if that file already exists, we are about to overwrite it, so delete it first
+        // SZ 23.02.2009: this could lead to problems under windows
+        if File.exists(compiled.nn()?, vm, mut th)? {
+            let _ = File.delete(compiled.nn()?, vm, mut th)?
+        }
+        // SZ 23.02.2009: FileUtil method used
+        //           try {
+        // FileOutputStream output = new FileOutputStream( compiled );
+        // Go ahead and write the tree out
+        pw = PrintWriter.new_OutputStream(OutputStream { r: FileUtil.newFOS(compiled, FileUtil.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?.keep(sf, vm)
+        // This is different from parseTree.SyntaxTreeNode.printST()
+        SyntaxTreePrinter.print(this.parseTree_(vm).keep(sf + 2, vm), pw, vm, mut th)?
+        PrintWriter.flush(pw.nn()?, vm, mut th)?
+        PrintWriter.close(pw.nn()?, vm, mut th)?
+        // SZ 23.02.2009:
+        // FileUtil method used
+        // } catch ( IOException e ) {
+        // errors.addAbort("Error: Failed to open output file " + sinkName +
+        //        "\n" + e.getMessage());        }
+    } else {
+        pw = PrintWriter.new_OutputStream(OutputStream { r: SanyOutput.getStream_v(out, LogLevel.DEBUG_(LogLevel.on(vm, mut th)?), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?.keep(sf, vm)
+        SyntaxTreePrinter.print(this.parseTree_(vm).keep(sf + 1, vm), pw, vm, mut th)?
+        PrintWriter.flush(pw.nn()?, vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn ParseUnit.verifyEquivalenceOfFileAndModuleNames(this: ParseUnit, errors: Errors, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    // Retrieve the full file name
+    let fName: Str = ParseUnit.getFileName(this, vm)?.keep(sf, vm)
+    // Remove all of the pathname up to the final "/"
+    fName = ({ let t3: Str = fName; let t4: i32 = ({ let t1: Str = fName; let t2: Str = System.getProperty_Str(S_file_separator, System.on(vm, mut th)?, mut th)?; Str.lastIndexOf_Str(t1.nn()?, t2, vm)? }) + 1; Str.substring_int(t3.nn()?, t4, vm, mut th)? }).keep(sf, vm)
+    // Remove any extension from file name
+    fName = ({ let t5: Str = fName; let t6: i32 = Str.lastIndexOf_Str(fName.nn()?, S__6df7, vm)?; Str.substring_int_int(t5.nn()?, 0, t6, vm, mut th)? }).keep(sf, vm)
+    // mName = name of top-level module declared in the file
+    let mName: Str = SyntaxTreeNode.getImage(SyntaxTreeNode { r: TreeNode { r: SyntaxTreeNode.heirs(SyntaxTreeNode { r: TreeNode { r: SyntaxTreeNode.heirs(SyntaxTreeNode { r: ParseUnit.getParseTree(this, vm)?.r }.keep(sf + 1, vm).nn()?, vm, mut th)?.at(0, vm)? }.r }.keep(sf + 2, vm).nn()?, vm, mut th)?.at(1, vm)? }.r }.nn()?, vm)?.keep(sf + 1, vm)
+    // Make sure the module named in the file matches the name of the file, at least
+    // with a case-independent test.
+    //
+    // Change made by LL on 16 Jan 2014.  Added requirement that module name
+    // exactly matches file name.  Done because a mismatch provoked a bug in
+    // the code calling TLAPS, and it was easier to add this requirement
+    // than to fix that bug.  (See documentation of
+    // toolbox.util.AdapterFactory.locationToRegion.)
+    if (!Str.equals(mName.nn()?, Object { r: fName.r }, vm, mut th)?) {
+        //  was:    if (!mName.equalsIgnoreCase(fName)) {
+        fail thrown(({ let t7: Errors = errors; let t8: ErrorCode = ErrorCode.MODULE_NAME_DIFFERENT_FROM_FILE_NAME_(ErrorCode.on(vm, mut th)?); let t9: Location = Location.nullLoc_(Location.on(vm, mut th)?); let t10: Arr = Arr.from([Object { r: fName.r }.r, Object { r: mName.r }.r], C_Object, vm, mut th)?.keep(sf + 2, vm); Errors.addMessage(t7.nn()?, t8, t9, S_File_name_s_does_not_match_the_name_s_o, t10, vm, mut th)? }).nn()?.r)
+    }
+    th.sp = sf; return ()
+}
+
+/// This method parses the source in THIS.nis, if it has not been
+/// parsed already; It then proceeds to analyze the resulting parse
+/// tree to see what other external modules must be found and parsed.
+/// Finally, it writes result to a file if required by a command line
+/// switch.
+/// We receive `rootParseUnit` so we are able to find the file location for a
+/// module part of a monolith spec.
+pub fn ParseUnit.parseFile(this: ParseUnit, errors: Errors, firstCall: bool, name: Str, rootParseUnit: ParseUnit, out: SanyOutput, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(7, vm)?
+    // Has it already been parsed since last modified? If yes, then no need to parse again
+    if this.parseStamp_(vm) > File.lastModified(NamedInputStream.sourceFile(this.nis_(vm).nn()?, vm).keep(sf, vm).nn()?, vm, mut th)? {
+        th.sp = sf; return ()
+    }
+    // Does the file exist? If not abort cleanly. Of course the file could be deleted
+    // during the next few lines, and execution would also abort, but not so cleanly.
+    // We ignore that possibility.
+    if !File.exists(NamedInputStream.sourceFile(this.nis_(vm).nn()?, vm).keep(sf, vm).nn()?, vm, mut th)? {
+        fail thrown(({ let t1: Errors = errors; let t2: ErrorCode = ErrorCode.INTERNAL_ERROR_(ErrorCode.on(vm, mut th)?); let t3: Location = Location.nullLoc_(Location.on(vm, mut th)?); let t4: Arr = Arr.from([Object { r: NamedInputStream.getName(this.nis_(vm).nn()?, vm).r }.keep(sf + 1, vm).r], C_Object, vm, mut th)?.keep(sf + 2, vm); Errors.addMessage(t1.nn()?, t2, t3, S_Error_source_file_s_has_apparently_bee, t4, vm, mut th)? }).nn()?.r)
+    }
+    // Print user feedback
+    // MAK 01/2018: Always print the absolute path. Useful if e.g. users symlink
+    // common TLA files and want to verify that symlinking worked.
+    let absoluteResolvedPath: Path = Path.null
+    try {
+        absoluteResolvedPath = NamedInputStream.getAbsoluteResolvedPath(this.nis_(vm).nn()?, vm, mut th)?.keep(sf, vm)
+    } catch { ee1 => {
+        th.sp = sf + 7
+        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if IOException.is(xx2.r, vm) {
+            let e1: IOException = IOException { r: xx2.r }
+            // Fall back to to relative path if resolving the path to an absolute one fails.
+            // Chance of failure should be fairly low because existence is checked above.
+            absoluteResolvedPath = File.toPath(NamedInputStream.sourceFile(this.nis_(vm).nn()?, vm).keep(sf + 2, vm).nn()?, vm, mut th)?.keep(sf, vm)
+        } else { fail ee1 }
+    } }
+    // The following statement modified by LL on 13 Mar 08 to produce       *
+    // more useful output for the GUI.                                      *
+    if ToolIO.getMode(ToolIO.on(vm, mut th)?) == ToolIO.SYSTEM {
+        // If `resolver.getLibraryPath` returns `null` or the file is not an instance of TLAFile
+        // (and as we didn't have errors in previous steps, the module
+        // really exists somewhere), then we assume that this file is part of a monolith file.
+        let originalFilePath: Str = S__00000.keep(sf + 1, vm)
+        // If we are a instance of a TLAFile then try to get some library path.
+        if FilenameToStream_TLAFile.is(NamedInputStream.sourceFile(this.nis_(vm).nn()?, vm).r, vm) && FilenameToStream_TLAFile.hasLibraryPath(FilenameToStream_TLAFile.cast(NamedInputStream.sourceFile(this.nis_(vm).nn()?, vm).r, vm)?.nn()?, vm) {
+            let libraryPath: URI = FilenameToStream_TLAFile.getLibraryPath(FilenameToStream_TLAFile.cast(NamedInputStream.sourceFile(this.nis_(vm).nn()?, vm).r, vm)?.nn()?, vm).keep(sf + 2, vm)
+            if (!({ let t5: Str = URI.getPath(Path.toUri(absoluteResolvedPath.nn()?, vm, mut th)?.keep(sf + 3, vm).nn()?, vm, mut th)?.keep(sf + 5, vm); let t6: Object = Object { r: URI.getPath(libraryPath.nn()?, vm, mut th)?.r }.keep(sf + 4, vm); Str.equals(t5.nn()?, t6, vm, mut th)? })) {
+                originalFilePath = cat3(S__cfa2, Str.valueOf_Object(Object { r: libraryPath.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 6, vm), S__56e2, vm, mut th)?.keep(sf + 1, vm)
+            }
+        } else if (rootParseUnit.r != 0) && (ParseUnit.getNis(rootParseUnit.nn()?, vm).r != 0) {
+            // We try to get the monolith file path.
+            let rootSourceFile: File = NamedInputStream.sourceFile(ParseUnit.getNis(rootParseUnit.nn()?, vm).nn()?, vm).keep(sf + 2, vm)
+            if rootSourceFile.r != 0 {
+                try {
+                    let _ = MonolithSpecExtractor.module(rootSourceFile, name, vm, mut th)?
+                    originalFilePath = cat3(S__cfa2, File.getAbsolutePath(rootSourceFile.nn()?, vm, mut th)?.keep(sf + 3, vm), S__56e2, vm, mut th)?.keep(sf + 1, vm)
+                } catch { ee3 => {
+                    th.sp = sf + 7
+                    let xx4: Throwable = caught(ee3, sf + 3, vm, mut th)
+                    if IOException.is(xx4.r, vm) {
+                        let e: IOException = IOException { r: xx4.r }
+                        // This should never happen.
+                        Throwable.printStackTrace(Throwable { r: e.r }.keep(sf + 4, vm).nn()?, vm, mut th)?
+                    } else { fail ee3 }
+                } }
+            }
+        }
+        SanyOutput.log_v(out, LogLevel.INFO_(LogLevel.on(vm, mut th)?), S_Parsing_file_s_s, Arr.from([Object { r: absoluteResolvedPath.r }.r, Object { r: originalFilePath.r }.r], C_Object, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+    } else {
+        SanyOutput.log_v(out, LogLevel.INFO_(LogLevel.on(vm, mut th)?), S_Parsing_module_s_in_file_s, Arr.from([Object { r: NamedInputStream.getModuleName(this.nis_(vm).nn()?, vm).r }.keep(sf + 1, vm).r, Object { r: absoluteResolvedPath.r }.r], C_Object, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+    }
+    let parseSuccess: bool = false
+    try {
+        {
+            // create parser object
+            this.parseTree_set(ParseTree { r: ({ let _ = TLAplusParser.on(vm, mut th)?; TLAplusParser.new_SanyOutput_InputStream(out, InputStream { r: this.nis_(vm).r }, vm, mut th)? }).r }, vm)
+            // Here is the one true REAL call to the parseTree.parse() for a file;
+            // The root node of the parse tree is left in parseTree.
+            parseSuccess = TLAplusParser.parse(TLAplusParser { r: this.parseTree_(vm).r }.keep(sf + 1, vm).nn()?, vm, mut th)?
+            // set the parse time stamp
+            this.parseStamp_set(System.currentTimeMillis(System.on(vm, mut th)?, mut th), vm)
+        }
+    } catch { ee6 => {
+        th.sp = sf + 7
+        vm.st(sf + 1, ee6.ref())
+        {
+            try {
+                // SZ Aug 6, 2009: close the stream and release the OS resources
+                // this is Ok, since the repeated call of the parse method will
+                // return due to the fact, that the parse time stamp is newer
+                // then the file time stamp
+                NamedInputStream.close(this.nis_(vm).nn()?, vm, mut th)?
+            } catch { ee7 => {
+                th.sp = sf + 7
+                let xx8: Throwable = caught(ee7, sf + 2, vm, mut th)
+                if IOException.is(xx8.r, vm) {
+                    let e: IOException = IOException { r: xx8.r }
+                    // eventually it is a good place to inform the user that the resources are
+                    // not released
+                } else { fail ee7 }
+            } }
+        }
+        fail ee6
+    } }
+    {
+        try {
+            NamedInputStream.close(this.nis_(vm).nn()?, vm, mut th)?
+        } catch { ee9 => {
+            th.sp = sf + 7
+            let xx10: Throwable = caught(ee9, sf + 1, vm, mut th)
+            if IOException.is(xx10.r, vm) {
+                let e: IOException = IOException { r: xx10.r }
+            } else { fail ee9 }
+        } }
+    }
+    if !parseSuccess {
+        // if parsing the contents of "nis" failed...
+        // create the abort and throw the exception
+        fail thrown(({ let t7: Errors = errors; let t8: ErrorCode = ErrorCode.INTERNAL_ERROR_(ErrorCode.on(vm, mut th)?); let t9: Location = Location.moduleLocation(NamedInputStream.getModuleName(this.nis_(vm).nn()?, vm).keep(sf + 1, vm), Location.on(vm, mut th)?, mut th)?.keep(sf + 5, vm); let t10: Arr = Arr.from([Object { r: NamedInputStream.getModuleName(this.nis_(vm).nn()?, vm).r }.keep(sf + 3, vm).r, Object { r: NamedInputStream.getName(this.nis_(vm).nn()?, vm).r }.keep(sf + 2, vm).r], C_Object, vm, mut th)?.keep(sf + 4, vm); Errors.addMessage(t7.nn()?, t8, t9, S_Could_not_parse_module_s_from_file_s, t10, vm, mut th)? }).nn()?.r)
+    }
+    let rootNode: TreeNode = TLAplusParser.rootNode(TLAplusParser { r: this.parseTree_(vm).r }.nn()?, vm).keep(sf + 1, vm)
+    SyntaxTreeNode.setLevel(SyntaxTreeNode { r: rootNode.r }.nn()?, 0, vm, mut th)?
+    SyntaxTreeNode.setParent(SyntaxTreeNode { r: rootNode.r }.nn()?, vm, mut th)?
+    // if the is the very first time parseFile() is called
+    if firstCall {
+        // We don't know the name of the specification until this moment!
+        { let t11: Str = SyntaxTreeNode.getImage(SyntaxTreeNode { r: TreeNode { r: SyntaxTreeNode.heirs(SyntaxTreeNode { r: TreeNode { r: SyntaxTreeNode.heirs(SyntaxTreeNode { r: ParseUnit.getParseTree(this, vm)?.r }.keep(sf + 2, vm).nn()?, vm, mut th)?.at(0, vm)? }.r }.keep(sf + 3, vm).nn()?, vm, mut th)?.at(1, vm)? }.r }.nn()?, vm)?; SpecObj.setName(this.spec_(vm).nn()?, t11, vm) }
+    }
+    this.rootModule_set(ModulePointer.new(this.spec_(vm), this, ParseUnit.getParseTree(this, vm)?.keep(sf + 2, vm), vm, mut th)?, vm)
+    // Determine which modules extend or include which others
+    ParseUnit.determineModuleRelationships(this, this.rootModule_(vm).keep(sf + 2, vm), ModulePointer.null, vm, mut th)?
+    // parent
+    // Make sure file contains module of the same name
+    ParseUnit.verifyEquivalenceOfFileAndModuleNames(this, errors, vm, mut th)?
+    // Use system property to decide whether to "print" the parse tree to a file
+    if (Str.equals(System.getProperty_Str_Str(S_TLA_Print, S_off__90fb, System.on(vm, mut th)?, mut th)?.keep(sf + 2, vm).nn()?, Object { r: S_file__11d4.r }, vm, mut th)?) {
+        ParseUnit.writeParseTreeToFile(this, true, errors, out, vm, mut th)?
+    } else if (Str.equals(System.getProperty_Str_Str(S_TLA_Print, S_off__90fb, System.on(vm, mut th)?, mut th)?.keep(sf + 3, vm).nn()?, Object { r: S_on.r }, vm, mut th)?) {
+        ParseUnit.writeParseTreeToFile(this, false, errors, out, vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn ParseUnit.handleExtensions(this: ParseUnit, currentModule: ModulePointer, otherModule: ModulePointer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    //    // Debugging
+    //    System.err.println("Entering HandleExtensions for (" +
+    //                       currentModule.getName() + ", " +
+    //                       ( otherModule.getName() != null ? otherModule.getName() : "null" ) +
+    //                       ")");
+    //    System.err.println(currentModule.getContext().toString());
+    if otherModule.r == 0 {
+        // System.err.println("Leaving handleExtensions because otherModule == null");
+        th.sp = sf; return ()
+    }
+    let currentContext: ModuleContext = ParseUnit.getContext_ModulePointer(this, currentModule, vm)?.keep(sf, vm)
+    let extendeeNames: Vector_utilities = ModulePointer.getNamesOfModulesExtended(otherModule.nn()?, vm)?.keep(sf + 1, vm)
+    // For all modules extended by otherModule
+    {
+        let i: i32 = 0
+        while (i < ArrayList.size(ArrayList { r: extendeeNames.r }.nn()?, vm)) {
+            let extendeeName: Str = Str.cast(Vector_utilities.elementAt(extendeeNames.nn()?, i, vm, mut th)?.r, vm)?
+            let extendeeResolvant: ModulePointer = ModuleContext.resolve(currentContext.nn()?, extendeeName.keep(sf + 2, vm), vm, mut th)?.keep(sf + 2, vm)
+            // if extendeeName is resolved in currentContext, then
+            // incorporate all of its inner modules into currentContext And
+            // recursively add to currentContext all of the inner modules in
+            // modules extended by resolvant
+            if extendeeResolvant.r != 0 {
+                let directInnerModules: Vector_utilities = ModulePointer.getDirectInnerModules(extendeeResolvant.nn()?, vm)?.keep(sf + 3, vm)
+                {
+                    let j: i32 = 0
+                    while (j < ArrayList.size(ArrayList { r: directInnerModules.r }.nn()?, vm)) {
+                        let upperInnerMod: ModulePointer = ModulePointer.cast(Vector_utilities.elementAt(directInnerModules.nn()?, j, vm, mut th)?.r, vm)?.keep(sf + 4, vm)
+                        { let t1: ModuleContext = currentContext; let t2: Str = ModulePointer.getName(upperInnerMod.nn()?, vm, mut th)?.keep(sf + 5, vm); let t3: ModulePointer = upperInnerMod; ModuleContext.bindIfNotBound(t1.nn()?, t2, t3, vm, mut th)? }
+                        ParseUnit.handleExtensions(this, currentModule, extendeeResolvant, vm, mut th)?
+                        // recursive call
+                        j = j + 1
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+    //    // Debugging
+    //    if ( currentModule.getName().equals("BB") ) {
+    //      System.err.println("Leaving HandleExtensions for " + currentModule.getName() + "; context is:");
+    //      System.err.println(currentModule.getContext().toString());
+    //    }
+    th.sp = sf; return ()
+}
+
+/// Calculates the bindings (context) for module names known at the
+/// location where currentModule is defined, and bound to modules
+/// defined within this ParseUnit.  Does NOT include currentModule
+/// itself, but DOES include peers defined earlier in the parent
+/// module, and peers of the parent defined earlier than the parent,
+/// and peers of the grandparent defined earlier than the
+/// grandparent, etc.
+///
+/// This method must be called before "peer" modules (other inner
+/// modules at the same level) defined later are encountered, because
+/// peer modules defined earlier are in the context of the current
+/// module, but peer modules defined later are not.
+@overflow(wrap)
+pub fn ParseUnit.calculateContextWithinParseUnit(this: ParseUnit, currentModule: ModulePointer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    // System.err.println("Context before adding parents: " + currentModule.getContext());
+    let currentContext: ModuleContext = ParseUnit.getContext_ModulePointer(this, currentModule, vm)?.keep(sf, vm)
+    // A module's context includes that of parent, grandparent,
+    // etc. at point where it is defined
+    if ParseUnit.getParent(this, currentModule, vm)?.r != 0 {
+        { let t1: ModuleContext = currentContext; let t2: ModuleContext = ModulePointer.getContext(ParseUnit.getParent(this, currentModule, vm)?.nn()?, vm)?.keep(sf + 1, vm); ModuleContext.union(t1.nn()?, t2, vm, mut th)? }
+    }
+    // A module's context also contains the names of direct inner
+    // modules of ancestors defined before this one
+    let ancestorModule: ModulePointer = currentModule.keep(sf + 1, vm)
+    while ParseUnit.getParent(this, ancestorModule, vm)?.r != 0 {
+        // A module's context includes that of parent, grandparent,
+        // etc. at point where it is defined
+        { let t3: ModuleContext = currentContext; let t4: ModuleContext = ModulePointer.getContext(ParseUnit.getParent(this, ancestorModule, vm)?.nn()?, vm)?.keep(sf + 2, vm); ModuleContext.union(t3.nn()?, t4, vm, mut th)? }
+        let peers: Vector_utilities = ParseUnit.getPeers(this, ancestorModule, vm)?.keep(sf + 2, vm)
+        // All peers defined so far are in the currentContext
+        {
+            let i: i32 = 0
+            while (i < (ArrayList.size(ArrayList { r: peers.r }.nn()?, vm) - 1)) {
+                let nextPeer: ModulePointer = ModulePointer.cast(Vector_utilities.elementAt(peers.nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 3, vm)
+                { let t5: ModuleContext = currentContext; let t6: Str = ModulePointer.getName(nextPeer.nn()?, vm, mut th)?.keep(sf + 4, vm); let t7: ModulePointer = nextPeer; ModuleContext.bindIfNotBound(t5.nn()?, t6, t7, vm, mut th)? }
+                i = i + 1
+            }
+        }
+        ancestorModule = ParseUnit.getParent(this, ancestorModule, vm)?.keep(sf + 1, vm)
+    }
+    // end while
+    // A module's context also includes inner modules of modules
+    // extended by currentModule's parent, etc.  directly or
+    // indirectly, are in this module's context.
+    ParseUnit.handleExtensions(this, currentModule, currentModule, vm, mut th)?
+    // System.err.println("Context after handling extentions: \n" + getContext(currentModule));
+    th.sp = sf; return ()
+}
+
+// Analyzes various sets of modules related to the module at
+// "currentNode" (which must be an "N_Module" node).  The second
+// argument is the ModulePointer for the immediate outer module for
+// currentNode (or null if none).
+//
+// For the module "currentModule" do the following:
+//   1) Create a ModuleRelatives object associated with it
+//   2) Fill in the outerModule field for currentNode
+//   3) Calculate the module context as known within this ParseUnit
+//   4) Fill its directlyExtendedModules Vector with the String names
+//      of all of the modules it extends
+//   5) Fill its directlyInstantiatedModules Vector with the String
+//      names of all modules it instances
+//   6) Fill in its directInnerModules Vector with references to the
+//      module name TreeNodes of all direct inner modules it defines
+//   7) For all direct inner modules defined, call
+//      determineModuleRelationships recursively
+/// First of all, I have no idea why the parser maintains separate lists   *
+/// of directlyExtendedModules and directlyInstantiatedModules, since      *
+/// they are just used to determine the names of imported modules that     *
+/// have to be parsed and may cause dependency cycles.  I also don't       *
+/// understand why this method walks the parse tree to find the            *
+/// directlyInstantiatedModules.  The names of imported modules are        *
+/// gathered in the parsing phase and are available in                     *
+/// parseTree.dependencies().  (It would be easy to modify tla+.jj and     *
+/// the ParseTree interface to list the instantiated modules separately.)  *
+@overflow(wrap)
+pub fn ParseUnit.determineModuleRelationships(this: ParseUnit, currentModule: ModulePointer, parent: ModulePointer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    //    System.err.println("< Entering determineModuleRelationships for currentModule " +
+    //               currentModule.getName() + ", with parent " +
+    //               (parent != null ? parent.getName() : "null"));
+    //     for (int i = 0; i < parseTree.dependencies().length; i++) {
+    //     System.err.println(" Dependency: " + parseTree.dependencies()[i]) ;
+    //       } ;
+    // Allocate ModuleRelatives object for the "current" module
+    let currentRelatives: ModuleRelatives = ModuleRelatives.new(this, currentModule, vm, mut th)?.keep(sf, vm)
+    // Create Association between currentModule and its new ModuleRelatives object
+    ModulePointer.putRelatives(currentModule.nn()?, currentRelatives, vm, mut th)?
+    // indicate outerModule relationship
+    currentRelatives.nn()?.outerModule_set(parent, vm)
+    // Find the N_Extends node of the currentModule
+    let extendNode: TreeNode = ModulePointer.getExtendsDecl(currentModule.nn()?, vm, mut th)?.keep(sf + 1, vm)
+    // Loop through the EXTENDS decl for the odd nodes, which are the
+    // names of the modules being extended, and add an entry in the
+    // directlyExtendsModules vector for each module mentioned
+    {
+        let i: i32 = 1
+        while (i < SyntaxTreeNode.heirs(SyntaxTreeNode { r: extendNode.r }.nn()?, vm, mut th)?.len(vm)?) {
+            let extendedModuleName: Str = SyntaxTreeNode.getImage(SyntaxTreeNode { r: TreeNode { r: SyntaxTreeNode.heirs(SyntaxTreeNode { r: extendNode.r }.nn()?, vm, mut th)?.at(i, vm)? }.r }.nn()?, vm)?
+            Vector_utilities.addElement(currentRelatives.nn()?.directlyExtendedModuleNames_(vm).nn()?, Object { r: extendedModuleName.r }.keep(sf + 2, vm), vm, mut th)?
+            i = i + 2
+        }
+    }
+    // Calculate the module context for current module, i.e. the names
+    // and bindings of all modules within the current parseUnit that
+    // are in the context of this module
+    ParseUnit.calculateContextWithinParseUnit(this, currentModule, vm, mut th)?
+    // Find the body part of module tree
+    let body: TreeNode = ModulePointer.getBody(currentModule.nn()?, vm, mut th)?.keep(sf + 2, vm)
+    // loop through the top level definitions in the body of the module
+    // looking for embedded modules instantiations, and module definitions
+    {
+        let i: i32 = 0
+        while (i < SyntaxTreeNode.heirs(SyntaxTreeNode { r: body.r }.nn()?, vm, mut th)?.len(vm)?) {
+            let def: TreeNode = TreeNode { r: SyntaxTreeNode.heirs(SyntaxTreeNode { r: body.r }.nn()?, vm, mut th)?.at(i, vm)? }.keep(sf + 3, vm)
+            if (Str.equals(SyntaxTreeNode.getImage(SyntaxTreeNode { r: def.r }.nn()?, vm)?.keep(sf + 4, vm).nn()?, Object { r: S_N_Module.r }, vm, mut th)?) {
+                // We encounter an new (inner) module
+                // Pick off name of inner module
+                let innerModule: ModulePointer = ModulePointer.new(this.spec_(vm), this, def, vm, mut th)?.keep(sf + 5, vm)
+                // Indicate that the inner module is inner to the current module
+                Vector_utilities.addElement(currentRelatives.nn()?.directInnerModules_(vm).nn()?, Object { r: innerModule.r }, vm, mut th)?
+                // Recursive call to determine module relationships for the inner module
+                ParseUnit.determineModuleRelationships(this, innerModule, currentModule, vm, mut th)?
+            } else {
+                // code removed by LL on 6 Aug 2007
+                //
+                //      else if (def.getImage().equals("N_Instance")) {
+                //    // We encounter an INSTANCE decl
+                //        TreeNode[] instanceHeirs = def.heirs();
+                //        int nonLocalInstanceNodeIX = 0;
+                //
+                //        // The modifier "LOCAL" may or may not appear in the syntax
+                //        // tree; if so, offset by 1.
+                //        if (instanceHeirs[0].getImage().equals("LOCAL")) {
+                //          nonLocalInstanceNodeIX = 1;
+                //    }
+                //
+                //        // Find the name of the module being instantiated
+                //        String instanceModuleName = instanceHeirs[nonLocalInstanceNodeIX].heirs()[1].getImage();
+                //
+                //        // Append it to the Vector of instantiated modules
+                //        currentRelatives.directlyInstantiatedModuleNames.addElement(instanceModuleName);
+                //      }
+                //      else if ( def.getImage().equals("N_ModuleDefinition") ) {
+                //    // We encounter a module definition (i.e. D(x,y) == INSTANCE Modname WITH ...)
+                //    // that counts as an instance also
+                //        TreeNode[] instanceHeirs = def.heirs();
+                //        int nonLocalInstanceNodeIX = 2;
+                //
+                //        // The modifier "LOCAL" may or may not appear in the syntax
+                //        // tree; if so, offset by 1.
+                //        if (instanceHeirs[0].getImage().equals("LOCAL")) {
+                //          nonLocalInstanceNodeIX = 3;
+                //    }
+                //
+                //        // Find the name of the module being instantiated
+                //        String instanceModuleName = instanceHeirs[nonLocalInstanceNodeIX].heirs()[1].getImage();
+                //
+                //        // Append it to the Vector of instantiated modules
+                //        currentRelatives.directlyInstantiatedModuleNames.addElement(instanceModuleName);
+                //      }
+                //  BUG:  The following doesn't work
+                //
+                //    INSTANCE Test2 WITH B <- LET f == INSTANCE Test1 IN TRUE
+                //
+                //  because getInstanceInLet is not being executed on the LET
+                //  expresssion inside the WITH, so Test1 isn't being
+                //  found.
+                //
+                //  XXXXXX we need to look for INSTANCEs inside proofs of theoremss.
+                //      else {
+                //    // We also need to look for INSTANCE in Let constructs
+                //    this.getInstanceInLet(def, currentRelatives);
+                //      }
+                // end code eliminated by LL on 6 Aug 2007 *****
+                ParseUnit.getInstances(this, def, currentRelatives, vm, mut th)?
+            }
+            i = i + 1
+        }
+    }
+    // end for
+    //    System.err.println("  Leaving determineModuleRelationships for currentModule " +
+    //               currentModule.getName() +  ", with parent " +
+    //               (parent != null ? parent.getName() : "null") + "\n>");
+    //    System.err.println("ModuleRelationships =" +  spec.getModuleRelationships());
+    th.sp = sf; return ()
+}
+
+/// If we want to allow plain INSTANCEs inside a LET, this method must be  *
+/// modified accordingly.                                                  *
+/// @deprecated not used (no local references)
+@overflow(wrap)
+pub fn ParseUnit.getInstanceInLet(this: ParseUnit, treeNode: TreeNode, currentRelatives: ModuleRelatives, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(7, vm)?
+    let children: Arr = SyntaxTreeNode.heirs(SyntaxTreeNode { r: treeNode.r }.nn()?, vm, mut th)?.keep(sf, vm)
+    if (Str.equals(SyntaxTreeNode.getImage(SyntaxTreeNode { r: treeNode.r }.nn()?, vm)?.keep(sf + 1, vm).nn()?, Object { r: S_N_LetIn.r }, vm, mut th)?) {
+        let syntaxTreeNode: Arr = SyntaxTreeNode.heirs(SyntaxTreeNode { r: TreeNode { r: children.at(1, vm)? }.r }.keep(sf + 2, vm).nn()?, vm, mut th)?.keep(sf + 2, vm)
+        {
+            let i: i32 = 0
+            while i < syntaxTreeNode.len(vm)? {
+                let def: TreeNode = TreeNode { r: syntaxTreeNode.at(i, vm)? }.keep(sf + 3, vm)
+                if (Str.equals(SyntaxTreeNode.getImage(SyntaxTreeNode { r: def.r }.nn()?, vm)?.keep(sf + 4, vm).nn()?, Object { r: S_N_ModuleDefinition.r }, vm, mut th)?) {
+                    // We encounter a module definition (i.e. D(x,y) == INSTANCE Modname WITH ...)
+                    // that counts as an instance also
+                    let instanceHeirs: Arr = SyntaxTreeNode.heirs(SyntaxTreeNode { r: def.r }.nn()?, vm, mut th)?
+                    let nonLocalInstanceNodeIX: i32 = 2
+                    // Find the name of the module being instantiated
+                    let instanceModuleName: Str = SyntaxTreeNode.getImage(SyntaxTreeNode { r: TreeNode { r: SyntaxTreeNode.heirs(SyntaxTreeNode { r: TreeNode { r: instanceHeirs.at(nonLocalInstanceNodeIX, vm)? }.r }.keep(sf + 5, vm).nn()?, vm, mut th)?.at(1, vm)? }.r }.nn()?, vm)?
+                    // Append it to the Vector of instantiated modules
+                    Vector_utilities.addElement(currentRelatives.nn()?.directlyInstantiatedModuleNames_(vm).nn()?, Object { r: instanceModuleName.r }.keep(sf + 5, vm), vm, mut th)?
+                } else {
+                    // if (def.getImage().equals("N_ModuleDefinition"))
+                    let defChildren: Arr = SyntaxTreeNode.heirs(SyntaxTreeNode { r: def.r }.nn()?, vm, mut th)?.keep(sf + 5, vm)
+                    {
+                        let j: i32 = 0
+                        while j < defChildren.len(vm)? {
+                            ParseUnit.getInstanceInLet(this, TreeNode { r: defChildren.at(j, vm)? }.keep(sf + 6, vm), currentRelatives, vm, mut th)?
+                            j = j + 1
+                        }
+                    }
+                }
+                i = i + 1
+            }
+        }
+    } else {
+        // if (treeNode.getImage().equals("N_LetIn"))
+        {
+            let i: i32 = 0
+            while i < children.len(vm)? {
+                ParseUnit.getInstanceInLet(this, TreeNode { r: children.at(i, vm)? }.keep(sf + 2, vm), currentRelatives, vm, mut th)?
+                i = i + 1
+            }
+        }
+    }
+    th.sp = sf; return ()
+}
+
+// getInstanceInLet
+@overflow(wrap)
+pub fn ParseUnit.getInstances(this: ParseUnit, treeNode: TreeNode, currentRelatives: ModuleRelatives, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    // This is a very simple-minded method that walks the syntactic parse   *
+    // tree at node treeNode and hunts for N_NonLocalInstance nodes and,    *
+    // for each one it finds, adds the module name to the                   *
+    // directlyInstantiatedModuleNames vector of currentRelatives.  There   *
+    // is much that could be done to avoid walking down dead-end branches.  *
+    // However, most of the nodes in real specs are expression nodes, and   *
+    // they have to be searched to find the INSTANCEs inside LET/INs.  So,  *
+    // I don't think that optimizing the search would save much time.       *
+    let children: Arr = SyntaxTreeNode.heirs(SyntaxTreeNode { r: treeNode.r }.nn()?, vm, mut th)?.keep(sf, vm)
+    let i: i32 = 0
+    if (Str.equals(SyntaxTreeNode.getImage(SyntaxTreeNode { r: treeNode.r }.nn()?, vm)?.keep(sf + 1, vm).nn()?, Object { r: S_N_NonLocalInstance.r }, vm, mut th)?) {
+        // Note: We need to scan the children of a NonLocalInstance node      *
+        // because a substitution in the WITH could contain a LET with an     *
+        // INSTANCE.                                                          *
+        { let t1: Vector_utilities = currentRelatives.nn()?.directlyInstantiatedModuleNames_(vm); let t2: Object = Object { r: SyntaxTreeNode.getImage(SyntaxTreeNode { r: TreeNode { r: children.at(1, vm)? }.r }.nn()?, vm)?.r }.keep(sf + 2, vm); Vector_utilities.addElement(t1.nn()?, t2, vm, mut th)? }
+        // System.err.println("Found Instance: " + children[1].getImage()) ;
+        i = 2
+    }
+    {
+        let j: i32 = i
+        while j < children.len(vm)? {
+            ParseUnit.getInstances(this, TreeNode { r: children.at(j, vm)? }.keep(sf + 1, vm), currentRelatives, vm, mut th)?
+            j = j + 1
+        }
+    }
+    th.sp = sf; return ()
+}

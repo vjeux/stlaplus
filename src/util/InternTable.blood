@@ -1,0 +1,302 @@
+namespace stla
+
+// Translated from util/InternTable.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Last modified on Wed Jul 11 00:00:55 PDT 2001 by yuanyu
+// Storage for the UniqueStrings.  It stores them in a hash table using
+// simple linear hashing.
+// @see {@link UniqueString} for more information
+// @author Yuan Yu, Simon Zambrovski
+// class util.InternTable implements java.io.Serializable
+@derive(Copy, Eq) pub struct InternTable { pub r: u32 }
+pub const InternTable.null: InternTable = InternTable { r: 0 }
+@inline(always) pub fn InternTable.nn(this: InternTable) -> InternTable fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn InternTable.keep(this: InternTable, at: u32, vm: VM) -> InternTable { vm.st(at, this.r); this }
+@inline(always) pub fn InternTable.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_InternTable }
+@inline(always) pub fn InternTable.cast(o: u32, vm: VM) -> InternTable fails { Ex } { if o != 0 && !InternTable.is(o, vm) { fail badCast(o, C_InternTable, vm) }; InternTable { r: o } }
+@inline(always) pub fn InternTable.count_(this: InternTable, vm: VM) -> i32 { vm.getI(this.r, 1) }
+@inline(always) pub fn InternTable.count_set(this: InternTable, v: i32, vm: VM) { vm.putI(this.r, 1, v) }
+@inline(always) pub fn InternTable.length_(this: InternTable, vm: VM) -> i32 { vm.getI(this.r, 2) }
+@inline(always) pub fn InternTable.length_set(this: InternTable, v: i32, vm: VM) { vm.putI(this.r, 2, v) }
+@inline(always) pub fn InternTable.thresh_(this: InternTable, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn InternTable.thresh_set(this: InternTable, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+@inline(always) pub fn InternTable.table_(this: InternTable, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn InternTable.table_set(this: InternTable, v: Arr, vm: VM) { vm.putL(this.r, 4, v.r) }
+@inline(always) pub fn InternTable.tokenCnt_(this: InternTable, vm: VM) -> i32 { vm.getI(this.r, 5) }
+@inline(always) pub fn InternTable.tokenCnt_set(this: InternTable, v: i32, vm: VM) { vm.putI(this.r, 5, v) }
+@inline(always) pub fn InternTable.internSource_(this: InternTable, vm: VM) -> InternRMI { InternRMI { r: vm.getL(this.r, 6) } }
+@inline(always) pub fn InternTable.internSource_set(this: InternTable, v: InternRMI, vm: VM) { vm.putL(this.r, 6, v.r) }
+
+// @ public model \datagroup content;
+// @ spec_public
+// @ in content; @
+// The number of entries in the table.
+// @ spec_public
+// @ in content; @
+// The length of the table.
+// @ spec_public
+// @ in content; @
+// The maximum number of entries before the table
+// needs to be grown.
+// @ spec_public
+// @ in content; maps table[*] \into content; @
+// The array that holds the entries.
+// SZ 10.04.2009: removed unused variable
+// made token counter to instance variable, since there is only one instance of the InternTable
+// the token counter
+@overflow(wrap)
+pub fn InternTable.init(this: InternTable, size: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.tokenCnt_set(0, vm)
+    this.internSource_set(InternRMI.null, vm)
+    this.table_set(Arr.new(size, C_UniqueString, vm, mut th)?, vm)
+    this.count_set(0, vm)
+    this.length_set(size, vm)
+    this.thresh_set(this.length_(vm) / 2, vm)
+    return ()
+}
+pub fn InternTable.new(a0: i32, vm: VM, mut th: Th) -> InternTable needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = InternTable { r: alloc(C_InternTable, 7, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// @ requires 0 <= length;
+@overflow(wrap)
+pub fn InternTable.grow(this: InternTable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let old: Arr = this.table_(vm).keep(sf, vm)
+    this.count_set(0, vm)
+    this.length_set(Math.min_long_long((2i64 * this.length_(vm).to_i64()) + 1i64, Integer.MAX_VALUE.to_i64()).to_i32(), vm)
+    this.thresh_set(this.length_(vm) / 2, vm)
+    this.table_set(Arr.new(this.length_(vm), C_UniqueString, vm, mut th)?, vm)
+    // @ maintaining 0 <= i;
+    // @ loop_writes i, content;
+    {
+        let i: i32 = 0
+        while i < old.len(vm)? {
+            let var: UniqueString = UniqueString { r: old.at(i, vm)? }
+            if var.r != 0 {
+                InternTable.put_UniqueString(this, var.keep(sf + 1, vm), vm, mut th)?
+            }
+            i = i + 1
+        }
+    }
+    th.sp = sf; return ()
+}
+
+// @ assignable content;
+@overflow(wrap)
+pub fn InternTable.put_UniqueString(this: InternTable, var: UniqueString, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // The following statement was added on 14 Feb 2012 by M.K.
+    // It calls the grow() method to enlarge the hash table storing
+    // UniqueStrings.  This put() method is called both by the
+    // grow() method, and by the recover() method,
+    // which is used to recreate the hash table when restarting from
+    // a checkpoint.  The second use was apparently forgotten by Yuan Yu
+    // in the original code, which never called the grow() method,
+    // causing TLC to hang when restarting from a checkpoint
+    // for a spec in which the table had grown.  Amazingly, this was
+    // never discovered in approximately 10 years of use.
+    if this.count_(vm) >= this.thresh_(vm) {
+        InternTable.grow(this, vm, mut th)?
+    }
+    let loc: i32 = irem(UniqueString.hashCode(var.nn()?, vm, mut th)? & 2147483647, this.length_(vm))?
+    loop {
+        let ent: UniqueString = UniqueString { r: this.table_(vm).at(loc, vm)? }
+        if ent.r == 0 {
+            this.table_(vm).set(loc, var.r, vm)?
+            this.count_set(this.count_(vm) + 1, vm)
+            th.sp = sf; return ()
+        }
+        loc = irem(loc + 1, this.length_(vm))?
+    }
+}
+
+/// If there exists a UniqueString object obj such that obj.getTok()
+/// equals id, then get(id) returns obj; otherwise, it returns null.
+@overflow(wrap)
+pub fn InternTable.get(this: InternTable, id: i32, vm: VM) -> UniqueString fails { Ex } {
+    {
+        let i: i32 = 0
+        while i < this.table_(vm).len(vm)? {
+            let var: UniqueString = UniqueString { r: this.table_(vm).at(i, vm)? }
+            if (var.r != 0) && (UniqueString.getTok(var.nn()?, vm) == id) {
+                return var
+            }
+            i = i + 1
+        }
+    }
+    return UniqueString.null
+}
+
+/// Create the unique string based on the token
+//    private UniqueString create(String str)
+//    {
+//        return new UniqueString(str, ++tokenCnt);
+//    }
+@overflow(wrap)
+pub fn InternTable.create(this: InternTable, str: Str, vm: VM, mut th: Th) -> UniqueString needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    if this.internSource_(vm).r == 0 {
+        return leave({ let _ = UniqueString.on(vm, mut th)?; UniqueString.new_Str_int(str, { let t1: i32 = this.tokenCnt_(vm) + 1; this.tokenCnt_set(t1, vm); t1 }, vm, mut th)? }, sf, mut th)
+    }
+    try {
+        return leave(TLCServer.intern(TLCServer { r: this.internSource_(vm).r }.keep(sf, vm).nn()?, str, vm, mut th)?, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 2
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if Exception.is(xx2.r, vm) {
+            let e: Exception = Exception { r: xx2.r }
+            Assert_util.fail__Str(cat3(S_Failed_to_intern, str, S__6df7, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
+        } else { fail ee1 }
+    } }
+    return leave(UniqueString.null, sf, mut th)
+    // make compiler happy
+}
+
+@overflow(wrap)
+pub fn InternTable.put_Str(this: InternTable, str: Str, vm: VM, mut th: Th) -> UniqueString needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let mm1: Object = Object { r: classOf(C_InternTable).r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        {
+            if this.count_(vm) >= this.thresh_(vm) {
+                InternTable.grow(this, vm, mut th)?
+            }
+            let loc: i32 = irem(Str.hashCode(str.nn()?, vm, mut th)? & 2147483647, this.length_(vm))?
+            loop {
+                let ent: UniqueString = UniqueString { r: this.table_(vm).at(loc, vm)? }.keep(sf, vm)
+                if ent.r == 0 {
+                    let var: UniqueString = InternTable.create(this, str, vm, mut th)?
+                    this.table_(vm).set(loc, var.r, vm)?
+                    this.count_set(this.count_(vm) + 1, vm)
+                    let rr3: UniqueString = var.keep(sf + 1, vm)
+                    ff2 = true
+                    mm1.exit(vm, mut th)
+                    return leave(rr3, sf, mut th)
+                }
+                if (Str.equals(UniqueString.toString(ent.nn()?, vm).keep(sf + 1, vm).nn()?, Object { r: str.r }, vm, mut th)?) {
+                    let rr4: UniqueString = ent
+                    ff2 = true
+                    mm1.exit(vm, mut th)
+                    return leave(rr4, sf, mut th)
+                }
+                loc = irem(loc + 1, this.length_(vm))?
+            }
+        }
+    } catch { ee5 => {
+        if ff2 { fail ee5 }
+        th.sp = sf + 2
+        vm.st(sf, ee5.ref())
+        mm1.exit(vm, mut th)
+        fail ee5
+    } }
+    return UniqueString.null
+}
+
+@overflow(wrap)
+pub fn InternTable.beginChkpt(this: InternTable, filename: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let dos: BufferedDataOutputStream = BufferedDataOutputStream.new_Str(InternTable.chkptName(this, filename, S_tmp__836b, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    BufferedDataOutputStream.writeInt(dos.nn()?, this.tokenCnt_(vm), vm, mut th)?
+    {
+        let i: i32 = 0
+        while i < this.table_(vm).len(vm)? {
+            let var: UniqueString = UniqueString { r: this.table_(vm).at(i, vm)? }
+            if var.r != 0 {
+                UniqueString.write(var.keep(sf + 1, vm).nn()?, IDataOutputStream { r: dos.r }, vm, mut th)?
+            }
+            i = i + 1
+        }
+    }
+    BufferedDataOutputStream.close(dos.nn()?, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn InternTable.commitChkpt(this: InternTable, filename: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let oldChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(InternTable.chkptName(this, filename, S_chkpt__b910, vm, mut th)?.keep(sf, vm), vm, mut th)? }).keep(sf, vm)
+    let newChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(InternTable.chkptName(this, filename, S_tmp__836b, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).keep(sf + 1, vm)
+    if (File.exists(oldChkpt.nn()?, vm, mut th)? && !File.delete(oldChkpt.nn()?, vm, mut th)?) || !File.renameTo(newChkpt.nn()?, oldChkpt, vm, mut th)? {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(cat2(S_InternTable_commitChkpt_cannot_delete, Str.valueOf_Object(Object { r: oldChkpt.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+    }
+    th.sp = sf; return ()
+}
+
+pub fn InternTable.recover(this: InternTable, filename: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    try {
+        let dis: BufferedDataInputStream = BufferedDataInputStream.new_Str(InternTable.chkptName(this, filename, S_chkpt__b910, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+        this.tokenCnt_set(BufferedDataInputStream.readInt(dis.nn()?, vm, mut th)?, vm)
+        try {
+            while !BufferedDataInputStream.atEOF(dis.nn()?, vm) {
+                let var: UniqueString = UniqueString.read(IDataInputStream { r: dis.r }, UniqueString.on(vm, mut th)?, mut th)?
+                InternTable.put_UniqueString(this, var.keep(sf + 1, vm), vm, mut th)?
+            }
+        } catch { ee3 => {
+            th.sp = sf + 4
+            let xx4: Throwable = caught(ee3, sf + 1, vm, mut th)
+            if EOFException.is(xx4.r, vm) {
+                let e: EOFException = EOFException { r: xx4.r }
+                Assert_util.fail__int_Str(EC.SYSTEM_CHECKPOINT_RECOVERY_CORRUPT, Throwable.getMessage_v(Throwable { r: e.r }.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+            } else { fail ee3 }
+        } }
+        BufferedDataInputStream.close(dis.nn()?, vm, mut th)?
+    } catch { ee5 => {
+        th.sp = sf + 4
+        vm.st(sf + 1, ee5.ref())
+        mm1.exit(vm, mut th)
+        fail ee5
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}
+
+pub fn InternTable.chkptName(this: InternTable, filename: Str, ext: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    return cat4(filename, FileUtil.separator_(FileUtil.on(vm, mut th)?), S_vars__717a, ext, vm, mut th)?
+}
+
+pub fn InternTable.setSource(this: InternTable, source: InternRMI, vm: VM) {
+    this.internSource_set(source, vm)
+    return ()
+}
+
+@overflow(wrap)
+pub fn InternTable.find(this: InternTable, str: Str, vm: VM, mut th: Th) -> UniqueString needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    {
+        let i: i32 = 0
+        while i < this.table_(vm).len(vm)? {
+            let var: UniqueString = UniqueString { r: this.table_(vm).at(i, vm)? }.keep(sf, vm)
+            if ((var.r != 0) && ({ let t1: Str = str; let t2: Object = Object { r: UniqueString.toString(var.nn()?, vm).r }.keep(sf + 1, vm); Str.equals(t1.nn()?, t2, vm, mut th)? })) {
+                return leave(var, sf, mut th)
+            }
+            i = i + 1
+        }
+    }
+    return leave(UniqueString.null, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn InternTable.toMap(this: InternTable, vm: VM, mut th: Th) -> Map needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let map: Map = Map { r: HashMap.new(vm, mut th)?.r }.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while i < this.table_(vm).len(vm)? {
+            let var: UniqueString = UniqueString { r: this.table_(vm).at(i, vm)? }
+            if var.r != 0 {
+                let _ = Map.put_v(map, Object { r: UniqueString.toString(var.nn()?, vm).r }.keep(sf + 2, vm), Object { r: var.r }.keep(sf + 1, vm), vm, mut th)?
+            }
+            i = i + 1
+        }
+    }
+    return leave(map, sf, mut th)
+}

@@ -1,0 +1,435 @@
+namespace stla
+
+// Translated from tlc2/util/BitVector.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Mon 30 Apr 2007 at 13:26:26 PST by lamport
+//      modified on Thu Nov 29 21:53:11 PST 2001 by yuanyu
+// A <code>BitVector</code> is an ordered list of bits
+//    of potentially unbounded size. The index of the first
+//    bit in a bit vector is 0.<p>
+//
+//    This class is unmonitored; it is the responsibility
+//    of clients to guarantee thread safety. The read-only
+//    methods are <code>get</code> and <code>iterator</code>.
+//
+//    Written by Allan Heydon and Marc Majork
+// class tlc2.util.BitVector implements java.io.Serializable
+@derive(Copy, Eq) pub struct BitVector { pub r: u32 }
+pub const BitVector.null: BitVector = BitVector { r: 0 }
+@inline(always) pub fn BitVector.nn(this: BitVector) -> BitVector fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn BitVector.keep(this: BitVector, at: u32, vm: VM) -> BitVector { vm.st(at, this.r); this }
+@inline(always) pub fn BitVector.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_BitVector }
+@inline(always) pub fn BitVector.cast(o: u32, vm: VM) -> BitVector fails { Ex } { if o != 0 && !BitVector.is(o, vm) { fail badCast(o, C_BitVector, vm) }; BitVector { r: o } }
+pub const BitVector.serialVersionUID: i64 = 901734230891583097i64
+@inline(always) pub fn BitVector.word_(this: BitVector, vm: VM) -> LongArr { LongArr { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn BitVector.word_set(this: BitVector, v: LongArr, vm: VM) { vm.putL(this.r, 1, v.r) }
+
+// words of this bit vector
+pub fn BitVector.init(this: BitVector, vm: VM) {
+    this.word_set(LongArr.null, vm)
+    return ()
+}
+pub fn BitVector.new(vm: VM, mut th: Th) -> BitVector needs { Os } fails { Ex } {
+    let this = BitVector { r: alloc(C_BitVector, 2, vm, mut th)? }
+    this.init(vm)
+    return this
+}
+
+/// Constructor for a new bit vector that is expected to contain bits
+/// with indices 0 through <code>initCapacity-1</code>.
+@overflow(wrap)
+pub fn BitVector.init_int(this: BitVector, initCapacity: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let len: i32 = if initCapacity == 0 { 0 } else { ((initCapacity - 1) / 64) + 1 }
+    this.word_set(LongArr.new(len, vm, mut th)?, vm)
+    return ()
+}
+pub fn BitVector.new_int(a0: i32, vm: VM, mut th: Th) -> BitVector needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = BitVector { r: alloc(C_BitVector, 2, vm, mut th)? }.keep(sf, vm)
+    this.init_int(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+/// Constructor for a new bit vector that is expected to contain bits with
+/// indices 0 through <code>initCapacity-1</code>. All bits are initially set
+/// to <code>true</code>
+@overflow(wrap)
+pub fn BitVector.init_int_boolean(this: BitVector, initCapacity: i32, initValue: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let len: i32 = if initCapacity == 0 { 0 } else { ((initCapacity - 1) / 64) + 1 }
+    this.word_set(LongArr.new(len, vm, mut th)?, vm)
+    if initValue && (initCapacity > 0) {
+        BitVector.set_int_int(this, 0, initCapacity - 1, vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+pub fn BitVector.new_int_boolean(a0: i32, a1: bool, vm: VM, mut th: Th) -> BitVector needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = BitVector { r: alloc(C_BitVector, 2, vm, mut th)? }.keep(sf, vm)
+    this.init_int_boolean(a0, a1, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+/// Initialize this bit vector to be a copy of <code>bv</code>.
+pub fn BitVector.init_BitVector(this: BitVector, bv: BitVector, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let len: i32 = bv.nn()?.word_(vm).len(vm)?
+    this.word_set(LongArr.new(len, vm, mut th)?, vm)
+    System.arraycopy(Object { r: bv.nn()?.word_(vm).r }.keep(sf + 1, vm), 0, Object { r: this.word_(vm).r }.keep(sf, vm), 0, len, System.on(vm, mut th)?, mut th)?
+    th.sp = sf; return ()
+}
+pub fn BitVector.new_BitVector(a0: BitVector, vm: VM, mut th: Th) -> BitVector needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = BitVector { r: alloc(C_BitVector, 2, vm, mut th)? }.keep(sf, vm)
+    this.init_BitVector(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn BitVector.equals(this: BitVector, o: Object, vm: VM) -> bool fails { Ex } {
+    if !BitVector.is(o.r, vm) {
+        return false
+    }
+    let other: BitVector = BitVector.cast(o.r, vm)?
+    let minLen: i32 = Math.min_int_int(this.word_(vm).len(vm)?, other.nn()?.word_(vm).len(vm)?)
+    {
+        let i: i32 = 0
+        while i < minLen {
+            if this.word_(vm).at(i, vm)? != other.nn()?.word_(vm).at(i, vm)? {
+                return false
+            }
+            i = i + 1
+        }
+    }
+    if this.word_(vm).len(vm)? != other.nn()?.word_(vm).len(vm)? {
+        let maxLen: i32 = Math.max_int_int(this.word_(vm).len(vm)?, other.nn()?.word_(vm).len(vm)?)
+        let tail: LongArr = if maxLen == this.word_(vm).len(vm)? { this.word_(vm) } else { other.nn()?.word_(vm) }
+        {
+            let i: i32 = minLen
+            while i < maxLen {
+                if tail.at(i, vm)? != 0i64 {
+                    return false
+                }
+                i = i + 1
+            }
+        }
+    }
+    return true
+}
+
+@overflow(wrap)
+pub fn BitVector.hashCode(this: BitVector, vm: VM) -> i32 fails { Ex } {
+    let res: i32 = 0
+    {
+        let i: i32 = 0
+        while i < this.word_(vm).len(vm)? {
+            let w: i64 = this.word_(vm).at(i, vm)?
+            if w != 0i64 {
+                res = res ^ (w & 65535i64).to_i32()
+                res = res ^ (w.to_u64() >> 32i64.to_u64()).to_i64().to_i32()
+            }
+            i = i + 1
+        }
+    }
+    return res
+}
+
+/// Reset all of this bit vector's bits.
+@overflow(wrap)
+pub fn BitVector.clear(this: BitVector, vm: VM) fails { Ex } {
+    {
+        let i: i32 = 0
+        while i < this.word_(vm).len(vm)? {
+            this.word_(vm).set(i, 0i64, vm)?
+            i = i + 1
+        }
+    }
+    return ()
+}
+
+/// Return the bit at index <code>i</code>.
+@overflow(wrap)
+pub fn BitVector.get(this: BitVector, i: i32, vm: VM) -> bool fails { Ex } {
+    let wd: i32 = i / 64
+    if wd >= this.word_(vm).len(vm)? {
+        return false
+    }
+    let bit: i32 = i % 64
+    return (this.word_(vm).at(wd, vm)? & (1i64 << bit.to_i64())) != 0i64
+}
+
+/// Set the bit at index <code>i</code> to <code>true</code>.
+@overflow(wrap)
+pub fn BitVector.set_int(this: BitVector, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let wd: i32 = i / 64
+    if wd >= this.word_(vm).len(vm)? {
+        BitVector.grow(this, wd, vm, mut th)?
+    }
+    let bit: i32 = i % 64
+    let t1: LongArr = this.word_(vm); t1.set(wd, t1.at(wd, vm)? | (1i64 << bit.to_i64()), vm)?
+    th.sp = sf; return ()
+}
+
+/// Set all the bits with indices in the closed interval
+///      <code>[lo, hi]</code>.
+@overflow(wrap)
+pub fn BitVector.set_int_int(this: BitVector, lo: i32, hi: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let lwd: i32 = lo / 64
+    let hwd: i32 = hi / 64
+    if hwd >= this.word_(vm).len(vm)? {
+        BitVector.grow(this, hwd, vm, mut th)?
+    }
+    let lbit: i32 = lo % 64
+    let hbit: i32 = hi % 64
+    if lwd < hwd {
+        {
+            let i: i32 = lwd + 1
+            while i < hwd {
+                this.word_(vm).set(i, -1i64, vm)?
+                i = i + 1
+            }
+        }
+        this.word_(vm).set(lwd, (-1i64) << lbit.to_i64(), vm)?
+        this.word_(vm).set(hwd, ((-1i64).to_u64() >> (63 - hbit).to_i64().to_u64()).to_i64(), vm)?
+    } else {
+        if lo <= hi {
+            this.word_(vm).set(lwd, ((-1i64) << lbit.to_i64()) & ((-1i64).to_u64() >> (63 - hbit).to_i64().to_u64()).to_i64(), vm)?
+        }
+    }
+    th.sp = sf; return ()
+}
+
+/// Returns this {@link BitVector} is a bit string with the MSB to the left
+/// and the LSB to the right.
+///
+/// @see java.lang.Object#toString()
+@overflow(wrap)
+pub fn BitVector.toString(this: BitVector, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let buf_: StringBuffer = StringBuffer.new_int(this.word_(vm).len(vm)? * 64, vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = this.word_(vm).len(vm)? * 64
+        while i >= 0 {
+            if BitVector.get(this, i, vm)? {
+                let _ = StringBuffer.append_Str(buf_.nn()?, S_1__489e, vm, mut th)?
+            } else {
+                let _ = StringBuffer.append_Str(buf_.nn()?, S_0__aa66, vm, mut th)?
+            }
+            i = i - 1
+        }
+    }
+    let _ = StringBuffer.append_Str(buf_.nn()?, S__7a27, vm, mut th)?
+    return leave(Str.replaceAll(StringBuffer.toString(buf_.nn()?, vm, mut th)?.keep(sf + 1, vm).nn()?, S_0__12fc, S__3db8, vm, mut th)?, sf, mut th)
+    // Replace leading zeros with "["
+}
+
+pub fn BitVector.toString_int_int(this: BitVector, start: i32, length: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    return BitVector.toString_int_int_char_char(this, start, length, '1', '0', vm, mut th)?
+}
+
+@overflow(wrap)
+pub fn BitVector.toString_int_int_char_char(this: BitVector, start: i32, length: i32, one: u16, zero: u16, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let buf_: StringBuffer = StringBuffer.new_int(length, vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while i < length {
+            if BitVector.get(this, start + i, vm)? {
+                let _ = StringBuffer.append_char(buf_.nn()?, one, vm, mut th)?
+            } else {
+                let _ = StringBuffer.append_char(buf_.nn()?, zero, vm, mut th)?
+            }
+            i = i + 1
+        }
+    }
+    return leave(cat3(S__3db8, StringBuffer.toString(StringBuffer.reverse(buf_.nn()?, vm, mut th)?.keep(sf + 1, vm).nn()?, vm, mut th)?.keep(sf + 2, vm), S__7a27, vm, mut th)?, sf, mut th)
+}
+
+/// @return The number of bits set true
+@overflow(wrap)
+pub fn BitVector.trueCnt(this: BitVector, vm: VM) -> i32 fails { Ex } {
+    let res: i32 = 0
+    {
+        let i: i32 = 0
+        while i < (this.word_(vm).len(vm)? * 64) {
+            // addr in long[]
+            let wd: i32 = i / 64
+            // addr in long[x]
+            let bit: i32 = i % 64
+            if (this.word_(vm).at(wd, vm)? & (1i64 << bit.to_i64())) != 0i64 {
+                res = res + 1
+            }
+            i = i + 1
+        }
+    }
+    return res
+}
+
+/// Set the bit at index <code>i</code> to <code>false</code>.
+@overflow(wrap)
+pub fn BitVector.reset(this: BitVector, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let wd: i32 = i / 64
+    if wd >= this.word_(vm).len(vm)? {
+        BitVector.grow(this, wd, vm, mut th)?
+    }
+    let bit: i32 = i % 64
+    let t1: LongArr = this.word_(vm); t1.set(wd, t1.at(wd, vm)? & ~(1i64 << bit.to_i64()), vm)?
+    return ()
+}
+
+/// Set the bit at index <code>i</code> to <code>val</code>.
+@overflow(wrap)
+pub fn BitVector.set_int_boolean(this: BitVector, i: i32, val: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let wd: i32 = i / 64
+    if wd >= this.word_(vm).len(vm)? {
+        BitVector.grow(this, wd, vm, mut th)?
+    }
+    let bit: i32 = i % 64
+    if val {
+        let t1: LongArr = this.word_(vm); t1.set(wd, t1.at(wd, vm)? | (1i64 << bit.to_i64()), vm)?
+    } else {
+        let t2: LongArr = this.word_(vm); t2.set(wd, t2.at(wd, vm)? & ~(1i64 << bit.to_i64()), vm)?
+    }
+    th.sp = sf; return ()
+}
+
+/// Write the bit vector to a file.
+@overflow(wrap)
+pub fn BitVector.write(this: BitVector, raf: BufferedRandomAccessFile, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let len: i32 = this.word_(vm).len(vm)?
+    BufferedRandomAccessFile.writeNat(raf.nn()?, len, vm, mut th)?
+    {
+        let i: i32 = 0
+        while i < len {
+            { let t1: RandomAccessFile_java = RandomAccessFile_java { r: raf.r }; let t2: i64 = this.word_(vm).at(i, vm)?; RandomAccessFile_java.writeLong(t1.nn()?, t2, vm, mut th)? }
+            i = i + 1
+        }
+    }
+    th.sp = sf; return ()
+}
+
+/// Read a bit vector from a file
+@overflow(wrap)
+pub fn BitVector.read(this: BitVector, raf: BufferedRandomAccessFile, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let len: i32 = BufferedRandomAccessFile.readNat(raf.nn()?, vm, mut th)?
+    this.word_set(LongArr.new(len, vm, mut th)?, vm)
+    {
+        let i: i32 = 0
+        while i < len {
+            this.word_(vm).keep(sf, vm).set(i, RandomAccessFile_java.readLong(RandomAccessFile_java { r: raf.r }.nn()?, vm, mut th)?, vm)?
+            i = i + 1
+        }
+    }
+    th.sp = sf; return ()
+}
+
+/// Grow this bit vector to contain at least <code>wd+1</code>
+///      words.
+@overflow(wrap)
+pub fn BitVector.grow(this: BitVector, wd: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    // Assert.check(wd >= this.word.length);
+    let newLen: i32 = Math.max_int_int(this.word_(vm).len(vm)?, wd + 1)
+    let tmp: LongArr = LongArr.new(newLen, vm, mut th)?.keep(sf, vm)
+    System.arraycopy(Object { r: this.word_(vm).r }.keep(sf + 1, vm), 0, Object { r: tmp.r }, 0, this.word_(vm).len(vm)?, System.on(vm, mut th)?, mut th)?
+    this.word_set(tmp, vm)
+    th.sp = sf; return ()
+}
+
+// A <code>BitVector.Iter</code> is an object for enumerating the
+//      set bits of a given bit vector in order. While the iterator is
+//      being used, the bit vector should not be modified.
+// class tlc2.util.BitVector$Iter
+@derive(Copy, Eq) pub struct BitVector_Iter { pub r: u32 }
+pub const BitVector_Iter.null: BitVector_Iter = BitVector_Iter { r: 0 }
+@inline(always) pub fn BitVector_Iter.nn(this: BitVector_Iter) -> BitVector_Iter fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn BitVector_Iter.keep(this: BitVector_Iter, at: u32, vm: VM) -> BitVector_Iter { vm.st(at, this.r); this }
+@inline(always) pub fn BitVector_Iter.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_BitVector_Iter }
+@inline(always) pub fn BitVector_Iter.cast(o: u32, vm: VM) -> BitVector_Iter fails { Ex } { if o != 0 && !BitVector_Iter.is(o, vm) { fail badCast(o, C_BitVector_Iter, vm) }; BitVector_Iter { r: o } }
+@inline(always) pub fn BitVector_Iter.word_(this: BitVector_Iter, vm: VM) -> LongArr { LongArr { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn BitVector_Iter.word_set(this: BitVector_Iter, v: LongArr, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn BitVector_Iter.wd_(this: BitVector_Iter, vm: VM) -> i32 { vm.getI(this.r, 2) }
+@inline(always) pub fn BitVector_Iter.wd_set(this: BitVector_Iter, v: i32, vm: VM) { vm.putI(this.r, 2, v) }
+@inline(always) pub fn BitVector_Iter.bit_(this: BitVector_Iter, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn BitVector_Iter.bit_set(this: BitVector_Iter, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+@inline(always) pub fn BitVector_Iter.mask_(this: BitVector_Iter, vm: VM) -> i64 { vm.getJ(this.r, 4) }
+@inline(always) pub fn BitVector_Iter.mask_set(this: BitVector_Iter, v: i64, vm: VM) { vm.putJ(this.r, 4, v) }
+
+// @ non_null
+// pointer to bit vector's 'word' array
+// index of next word to consider
+// index of next bit to consider
+// mask of next bit to consider
+// @ invariant this.wd >= 0
+// @ invariant this.mask == (1L << this.bit)
+/// Construct an empty <code>Iter</code> object. The
+///    <code>init</code> method must be called before this
+///    iterator can be used.
+pub fn BitVector_Iter.init(this: BitVector_Iter) {
+    // SKIP
+    return ()
+}
+pub fn BitVector_Iter.new(vm: VM, mut th: Th) -> BitVector_Iter needs { Os } fails { Ex } {
+    let this = BitVector_Iter { r: alloc(C_BitVector_Iter, 6, vm, mut th)? }
+    this.init()
+    return this
+}
+
+/// Initialize this <code>Iter</code> object for iterating
+///    over <code>bv</code>.
+pub fn BitVector_Iter.init_BitVector(this: BitVector_Iter, bv: BitVector, vm: VM) fails { Ex } {
+    BitVector_Iter.init_(this, bv, vm)?
+    return ()
+}
+pub fn BitVector_Iter.new_BitVector(a0: BitVector, vm: VM, mut th: Th) -> BitVector_Iter needs { Os } fails { Ex } {
+    let this = BitVector_Iter { r: alloc(C_BitVector_Iter, 6, vm, mut th)? }
+    this.init_BitVector(a0, vm)?
+    return this
+}
+
+/// Reinitialize this <code>BVIter</code> object for iterating
+///    over <code>bv</code>.
+pub fn BitVector_Iter.init_(this: BitVector_Iter, bv: BitVector, vm: VM) fails { Ex } {
+    this.word_set(bv.nn()?.word_(vm), vm)
+    this.wd_set(0, vm)
+    this.bit_set(0, vm)
+    this.mask_set(1i64, vm)
+    return ()
+}
+
+/// Return the index of the next set bit in this iterator's
+///    bit vector, or -1 if there are no more such bits.
+@overflow(wrap)
+pub fn BitVector_Iter.next(this: BitVector_Iter, vm: VM) -> i32 fails { Ex } {
+    while this.wd_(vm) < this.word_(vm).len(vm)? {
+        let w: i64 = this.word_(vm).at(this.wd_(vm), vm)?
+        while this.bit_(vm) < 64 {
+            if (w & this.mask_(vm)) != 0i64 {
+                let res: i32 = (this.wd_(vm) * 64) + this.bit_(vm)
+                // advance to next bit for next call
+                this.bit_set(this.bit_(vm) + 1, vm)
+                if this.bit_(vm) < 64 {
+                    this.mask_set(this.mask_(vm) << 1i64, vm)
+                } else {
+                    this.wd_set(this.wd_(vm) + 1, vm)
+                    this.bit_set(0, vm)
+                    this.mask_set(1i64, vm)
+                }
+                return res
+            }
+            this.bit_set(this.bit_(vm) + 1, vm)
+            this.mask_set(this.mask_(vm) << 1i64, vm)
+        }
+        this.bit_set(0, vm)
+        this.mask_set(1i64, vm)
+        this.wd_set(this.wd_(vm) + 1, vm)
+    }
+    return -1
+}

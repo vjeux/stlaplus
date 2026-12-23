@@ -1,0 +1,131 @@
+namespace stla
+
+// Translated from tlc2/tool/EvalControl.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Copyright (c) 2023, Oracle and/or its affiliates.
+// Last modified on Mon 30 Apr 2007 at  9:27:06 PST by lamport
+//      modified on Fri Jan  4 22:46:57 PST 2002 by yuanyu
+// class tlc2.tool.EvalControl
+@derive(Copy, Eq) pub struct EvalControl { pub r: u32 }
+pub const EvalControl.null: EvalControl = EvalControl { r: 0 }
+@inline(always) pub fn EvalControl.nn(this: EvalControl) -> EvalControl fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn EvalControl.keep(this: EvalControl, at: u32, vm: VM) -> EvalControl { vm.st(at, this.r); this }
+@inline(always) pub fn EvalControl.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_EvalControl }
+@inline(always) pub fn EvalControl.cast(o: u32, vm: VM) -> EvalControl fails { Ex } { if o != 0 && !EvalControl.is(o, vm) { fail badCast(o, C_EvalControl, vm) }; EvalControl { r: o } }
+pub const EvalControl.KeepLazy: i32 = 1
+pub const EvalControl.Primed: i32 = 2
+pub const EvalControl.Enabled: i32 = 4
+pub const EvalControl.Init: i32 = 8
+pub const EvalControl.Const: i32 = 16
+pub const EvalControl.Clear: i32 = 0
+
+pub fn EvalControl.init(this: EvalControl) {
+    return ()
+}
+pub fn EvalControl.new(vm: VM, mut th: Th) -> EvalControl needs { Os } fails { Ex } {
+    let this = EvalControl { r: alloc(C_EvalControl, 1, vm, mut th)? }
+    this.init()
+    return this
+}
+
+// Current evaluation within a primed variable. If isPrimed is true, lookup in
+// the Context chain terminates on a branch.
+//
+// @see tlc2.util.Context.lookup(SymbolNode, boolean)
+// Current evaluation scope is within ENABLED. In the ENABLED scope, caching of
+// LazyValue is disabled.
+// Evaluation in the scope of {@link ITool#getInitStates()} or
+// {@link ITool#getInitStates(IStateFunctor)}. In other words, set during the
+// generation of initial states.
+// Evaluation in the scope of {@link ITool#checkAssumptions() or
+// {@link Worker#doPostConditionCheck}. In other words, set during the
+// evaluation of ASSUME/ASSUMPTIONS or POSTCONDITION.
+@overflow(wrap)
+pub fn EvalControl.isSet(control: i32, constant: i32) -> bool {
+    // Zero all bits except constant bit(s).
+    return (control & constant) > 0
+}
+
+pub fn EvalControl.isKeepLazy(control: i32) -> bool {
+    return EvalControl.isSet(control, EvalControl.KeepLazy)
+}
+
+@overflow(wrap)
+pub fn EvalControl.setKeepLazy(control: i32) -> i32 {
+    return control | EvalControl.KeepLazy
+}
+
+pub fn EvalControl.isPrimed(control: i32) -> bool {
+    return EvalControl.isSet(control, EvalControl.Primed)
+}
+
+@overflow(wrap)
+pub fn EvalControl.setPrimed(control: i32) -> i32 {
+    return control | EvalControl.Primed
+}
+
+/// Sets {@link EvalControl#Primed} iff {@link EvalControl#Enabled} is already set.
+pub fn EvalControl.setPrimedIfEnabled(control: i32) -> i32 {
+    if EvalControl.isEnabled(control) {
+        return EvalControl.setPrimed(control)
+    }
+    return control
+}
+
+pub fn EvalControl.isEnabled(control: i32) -> bool {
+    return EvalControl.isSet(control, EvalControl.Enabled)
+}
+
+@overflow(wrap)
+pub fn EvalControl.setEnabled(control: i32) -> i32 {
+    return control | EvalControl.Enabled
+}
+
+pub fn EvalControl.isInit(control: i32) -> bool {
+    return EvalControl.isSet(control, EvalControl.Init)
+}
+
+pub fn EvalControl.isConst(control: i32) -> bool {
+    return EvalControl.isSet(control, EvalControl.Const)
+}
+
+/// Determine whether two {@link EvalControl} settings are semantically equivalent.  Formally,
+/// they are semantically equivalent if
+/// <pre>
+///     \A expr, context, behavior:
+///         eval(expr, context, behavior, control1) =
+///         eval(expr, context, behavior, control2)
+/// </pre>
+///
+/// <p>Many control settings like {@link #Clear} and {@link #Enabled} are not equivalent; they
+/// will often result in different computed values.
+///
+/// <p>This function always returns {@link PartialBoolean#YES} when
+/// <code>control1 == control2</code>, and it can identify a small set of other cases where
+/// the inputs are semantically equivalent.
+///
+/// @param control1 the first control value
+/// @param control2 the second control value
+/// @return whether the values are semantically equivalent
+@overflow(wrap)
+pub fn EvalControl.semanticallyEquivalent(control1: i32, control2: i32, vm: VM, mut th: Th) -> PartialBoolean needs { Os } fails { Ex } {
+    // *** CAUTION ***
+    // The implementation of this function is quite subtle.  First we'll define `flagsThatCanBeSafelyIgnored`
+    // as a special whitelist of flags we know won't affect the evaluation outcome.  Each whitelisted flag
+    // has to be carefully justified:
+    //   - KeepLazy: this is a performance hint that affects handling of function definitions.  Although it
+    //     can change the exact structure of the IValue returned by eval(...), it does not affect the semantic
+    //     meaning of that value.
+    //   - Init: this is a flag to indicate that we are evaluating part of a specification's initial condition.
+    //     It is used for debugging.
+    //   - Const: similar to Init, this is a flag to indicate that we are evaluating part of a specification's
+    //     constant definitions.  It is used for debugging.
+    let flagsThatCanBeSafelyIgnored: i32 = 25
+    // Compute a mask capturing all possible flags that CAN'T be safely ignored.
+    let mask: i32 = ~flagsThatCanBeSafelyIgnored
+    // If the two inputs are identical on all flags not present in `flagsThatCanBeSafelyIgnored`, then they are
+    // certainly equivalent.  Otherwise, conservatively return `MAYBE`.
+    return if (control1 & mask) == (control2 & mask) { PartialBoolean.YES_(PartialBoolean.on(vm, mut th)?) } else { PartialBoolean.MAYBE_(PartialBoolean.on(vm, mut th)?) }
+}

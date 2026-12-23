@@ -1,0 +1,656 @@
+namespace stla
+
+// Translated from util/ExecutionStatisticsCollector.java
+
+// Copyright (c) 2019 Microsoft Research. All rights reserved.
+//
+// The MIT License (MIT)
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+// of the Software, and to permit persons to whom the Software is furnished to do
+// so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+// FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+// COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+// AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+// WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+// Contributors:
+//   Markus Alexander Kuppe - initial API and implementation
+// class util.ExecutionStatisticsCollector
+@derive(Copy, Eq) pub struct ExecutionStatisticsCollector { pub r: u32 }
+pub const ExecutionStatisticsCollector.null: ExecutionStatisticsCollector = ExecutionStatisticsCollector { r: 0 }
+@inline(always) pub fn ExecutionStatisticsCollector.nn(this: ExecutionStatisticsCollector) -> ExecutionStatisticsCollector fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ExecutionStatisticsCollector.keep(this: ExecutionStatisticsCollector, at: u32, vm: VM) -> ExecutionStatisticsCollector { vm.st(at, this.r); this }
+@inline(always) pub fn ExecutionStatisticsCollector.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ExecutionStatisticsCollector }
+@inline(always) pub fn ExecutionStatisticsCollector.cast(o: u32, vm: VM) -> ExecutionStatisticsCollector fails { Ex } { if o != 0 && !ExecutionStatisticsCollector.is(o, vm) { fail badCast(o, C_ExecutionStatisticsCollector, vm) }; ExecutionStatisticsCollector { r: o } }
+pub const ExecutionStatisticsCollector.RND_ID_STR: Str = S_RANDOM_IDENTIFIER
+pub const ExecutionStatisticsCollector.NO_ESC_STR: Str = S_NO_STATISTICS
+@inline(always) pub fn ExecutionStatisticsCollector.PATH_(vm: VM) -> Str { Str { r: vm.getL(2033, 0) } }
+@inline(always) pub fn ExecutionStatisticsCollector.PATH_set(v: Str, vm: VM) { vm.putL(2033, 0, v.r) }
+@inline(always) pub fn ExecutionStatisticsCollector.HOSTNAME_(vm: VM) -> Str { Str { r: vm.getL(2034, 0) } }
+@inline(always) pub fn ExecutionStatisticsCollector.HOSTNAME_set(v: Str, vm: VM) { vm.putL(2034, 0, v.r) }
+@inline(always) pub fn ExecutionStatisticsCollector.PROP_(vm: VM) -> Str { Str { r: vm.getL(2035, 0) } }
+@inline(always) pub fn ExecutionStatisticsCollector.PROP_set(v: Str, vm: VM) { vm.putL(2035, 0, v.r) }
+@inline(always) pub fn ExecutionStatisticsCollector.pathname_(this: ExecutionStatisticsCollector, vm: VM) -> Str { Str { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn ExecutionStatisticsCollector.pathname_set(this: ExecutionStatisticsCollector, v: Str, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn ExecutionStatisticsCollector.hostname_(this: ExecutionStatisticsCollector, vm: VM) -> Str { Str { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn ExecutionStatisticsCollector.hostname_set(this: ExecutionStatisticsCollector, v: Str, vm: VM) { vm.putL(this.r, 2, v.r) }
+
+pub fn ExecutionStatisticsCollector.init(this: ExecutionStatisticsCollector, vm: VM) {
+    ExecutionStatisticsCollector.init_Str_Str(this, ExecutionStatisticsCollector.PATH_(vm), ExecutionStatisticsCollector.HOSTNAME_(vm), vm)
+    return ()
+}
+pub fn ExecutionStatisticsCollector.new(vm: VM, mut th: Th) -> ExecutionStatisticsCollector needs { Os } fails { Ex } {
+    let this = ExecutionStatisticsCollector { r: alloc(C_ExecutionStatisticsCollector, 3, vm, mut th)? }
+    this.init(vm)
+    return this
+}
+
+pub fn ExecutionStatisticsCollector.init_Str_Str(this: ExecutionStatisticsCollector, path: Str, hostname: Str, vm: VM) {
+    this.pathname_set(path, vm)
+    this.hostname_set(hostname, vm)
+    return ()
+}
+pub fn ExecutionStatisticsCollector.new_Str_Str(a0: Str, a1: Str, vm: VM, mut th: Th) -> ExecutionStatisticsCollector needs { Os } fails { Ex } {
+    let this = ExecutionStatisticsCollector { r: alloc(C_ExecutionStatisticsCollector, 3, vm, mut th)? }
+    this.init_Str_Str(a0, a1, vm)
+    return this
+}
+
+pub fn ExecutionStatisticsCollector.collect(this: ExecutionStatisticsCollector, parameters: Map, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    // Execution statistics reporting is designed to be minimally invasive and
+    // should not interfere with model checking. However, if model checking
+    // completes immediately, there may not be enough time for the execution
+    // statistics to be properly reported. Additionally, the recently added DNS
+    // lookup step has increased the time required for reporting, making delays more
+    // likely. To address this, a new Java system property
+    // (`-Dutil.ExecutionStatisticsCollector.waitForCompletion=true`) has been
+    // introduced. When enabled, this property forces TLC to wait until execution
+    // statistics have been fully reported, i.e., until the URL connection has
+    // completed. This behavior only applies if execution statistics reporting is
+    // enabled.
+    ExecutionStatisticsCollector.collectAsync(this, parameters, Boolean.getBoolean(cat2(Class.getName(classOf(C_ExecutionStatisticsCollector), vm, mut th)?.keep(sf, vm), S_waitForCompletion, vm, mut th)?.keep(sf + 1, vm), Boolean.on(vm, mut th)?, mut th)?, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn ExecutionStatisticsCollector.collectAsync(this: ExecutionStatisticsCollector, parameters: Map, waitForCompletion: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    // Do not block TLC startup but send this to the background immediately. If
+    // dontWaitForCompletion is true, the VM will terminate this thread regardless
+    // of its state if the VM decides to shutdown (e.g. because TLC is done).
+    let collector: CompletableFuture = CompletableFuture.runAsync_Runnable(Runnable { r: ExecutionStatisticsCollector_L1.new(this, parameters, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    if waitForCompletion {
+        // The JVM does not wait for non-daemon threads to finish before terminating
+        // when termination is triggered by System.exit. TLC calls System.exit in
+        // several places. Thus, we add a shutdown hook that waits for the thread to
+        // finish.
+        { let t1: Runtime = Runtime.getRuntime(Runtime.on(vm, mut th)?).keep(sf + 3, vm); let t2: Thread = Thread.new_Runnable_Str(Runnable { r: ExecutionStatisticsCollector_L2.new(collector, vm, mut th)?.r }.keep(sf + 1, vm), S_TLC_Execution_Statistics_Collector_Shu, vm, mut th)?.keep(sf + 2, vm); Runtime.addShutdownHook(t1.nn()?, t2, vm, mut th)? }
+    }
+    th.sp = sf; return ()
+}
+
+pub fn ExecutionStatisticsCollector.collect0(this: ExecutionStatisticsCollector, parameters: Map, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(7, vm)?
+    // | `esc.txt`               | DNS Query | DNS Query Succeeds (Private Reporting) | DNS Query NXDOMAIN (Public Reporting) |
+    // |-------------------------|-----------|----------------------------------------|---------------------------------------|
+    // | `NO_STATISTICS`         | n         | N/A                                    | N/A                                   |
+    // | Unreadable `esc.txt`    | n         | N/A                                    | N/A                                   |
+    // | No `esc.txt` or empty   | y         | UUIDv1                                 | N/A                                   |
+    // | `RANDOM_IDENTIFIER`     | y         | UUIDv4                                 | UUIDv4                                |
+    // | Some string `S`         | y         | `S`                                    | `S`                                   |
+    // |-------------------------|-----------|----------------------------------------|---------------------------------------|
+    let line: Str = Str.null.keep(sf, vm)
+    // Check if the installation explicitly requested opt-out by having created the
+    // file containing the NO_ESC_STR.
+    let udcFile: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(this.pathname_(vm), vm, mut th)? }).keep(sf + 1, vm)
+    if File.exists(udcFile.nn()?, vm, mut th)? {
+        try {
+            let br: BufferedReader = BufferedReader.new_Reader(Reader { r: FileReader.new_File(udcFile, vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?.keep(sf + 2, vm)
+            let ff1: bool = false
+            try {
+                line = BufferedReader.readLine(br.nn()?, vm, mut th)?.keep(sf, vm)
+                if ((line.r != 0) && Str.equals(ExecutionStatisticsCollector.NO_ESC_STR, Object { r: Str.trim(line.nn()?, vm, mut th)?.r }.keep(sf + 3, vm), vm, mut th)?) {
+                    ff1 = true
+                    {
+                        BufferedReader.close(br.nn()?, vm, mut th)?
+                    }
+                    th.sp = sf; return ()
+                }
+            } catch { ee2 => {
+                if ff1 { fail ee2 }
+                th.sp = sf + 7
+                let xx3: Throwable = caught(ee2, sf + 3, vm, mut th)
+                if Throwable.is(xx3.r, vm) {
+                    let t_: Throwable = xx3.keep(sf + 4, vm)
+                    try {
+                        BufferedReader.close(br.nn()?, vm, mut th)?
+                    } catch { ee4 => {
+                        th.sp = sf + 7
+                        let xx5: Throwable = caught(ee4, sf + 5, vm, mut th)
+                        if Throwable.is(xx5.r, vm) {
+                            let x2: Throwable = xx5
+                            Throwable.addSuppressed(t_.nn()?, x2.keep(sf + 6, vm), vm, mut th)?
+                        } else { fail ee4 }
+                    } }
+                    fail thrown(t_.nn()?.r)
+                } else { fail ee2 }
+            } }
+            {
+                BufferedReader.close(br.nn()?, vm, mut th)?
+            }
+        } catch { ee6 => {
+            th.sp = sf + 7
+            let xx7: Throwable = caught(ee6, sf + 2, vm, mut th)
+            if FileNotFoundException.is(xx7.r, vm) || NoSuchFileException.is(xx7.r, vm) {
+                let swallow: IOException = IOException { r: xx7.r }
+                // file does not exist; continue because the user has not expressed a preference.
+            } else if IOException.is(xx7.r, vm) {
+                let diableExecStatsSilently: IOException = IOException { r: xx7.r }
+                th.sp = sf; return ()
+            } else { fail ee6 }
+        } }
+    }
+    // The installation has not opted out. Check whether the installation's
+    // corporate owner (if any) wants to receive execution statistics.
+    // See: https://github.com/tlaplus/tlaplus/issues/1170
+    let optIn: InetAddress = ExecutionStatisticsCollector.getOptInDNSRecord(this, vm, mut th)?.keep(sf + 2, vm)
+    if optIn.r == 0 {
+        let id: Str = ExecutionStatisticsCollector.getIdentifier_Str(this, line, vm, mut th)?
+        if id.r != 0 {
+            // Include identifier to track individual installations (not users!).
+            let _ = Map.put_v(parameters, Object { r: S_id__8107.r }, Object { r: id.r }.keep(sf + 3, vm), vm, mut th)?
+            ExecutionStatisticsCollector.submit(this, S_esc01_tlapl_us, parameters, vm, mut th)?
+        }
+    } else {
+        // We use `getCanonicalHostName` instead of `getHostName` to resolve
+        // 'tlaplus-execution-stats-collection01' to its fully qualified domain name
+        // (FQDN), 'tlaplus-execution-stats-collection01.frob.com'. If we used
+        // `getHostName`, the TLS handshake during submission would fail because no
+        // valid TLS certificate includes a Subject Alternative Name (SAN) matching
+        // 'tlaplus-execution-stats-collection01.*'. (Issuing a certificate like that
+        // would effectively allow hijacking of HTTPS requests across any domain.)
+        //
+        // However, it's important to note that `getCanonicalHostName` performs a
+        // *reverse DNS lookup*. That means the hostname
+        // 'tlaplus-execution-stats-collection01' is first resolved to an IP address,
+        // which is then reverse-resolved to a domain name. If this reverse lookup does
+        // *not* resolve to `'tlaplus-execution-stats-collection01.frob.com'`, the TLS
+        // handshake will still fail.
+        let chn: Str = InetAddress.getCanonicalHostName(optIn.nn()?, vm, mut th)?.keep(sf + 3, vm)
+        if (line.r == 0) || Str.isEmpty(Str.trim(line.nn()?, vm, mut th)?.nn()?, vm)? {
+            let _ = Map.put_v(parameters, Object { r: S_id__8107.r }, Object { r: ExecutionStatisticsCollector.getUUIDv1(this, vm, mut th)?.r }.keep(sf + 4, vm), vm, mut th)?
+            ExecutionStatisticsCollector.submit(this, chn, parameters, vm, mut th)?
+            th.sp = sf; return ()
+        }
+        let id: Str = ExecutionStatisticsCollector.getIdentifier_Str(this, line, vm, mut th)?
+        if id.r != 0 {
+            let _ = Map.put_v(parameters, Object { r: S_id__8107.r }, Object { r: id.r }.keep(sf + 4, vm), vm, mut th)?
+            ExecutionStatisticsCollector.submit(this, chn, parameters, vm, mut th)?
+            th.sp = sf; return ()
+        }
+    }
+    th.sp = sf; return ()
+}
+
+pub fn ExecutionStatisticsCollector.getOptInDNSRecord(this: ExecutionStatisticsCollector, vm: VM, mut th: Th) -> InetAddress needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let optIn: InetAddress = InetAddress.null.keep(sf, vm)
+    try {
+        optIn = InetAddress.getByName(this.hostname_(vm), vm, mut th)?.keep(sf, vm)
+    } catch { ee1 => {
+        th.sp = sf + 2
+        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if Exception.is(xx2.r, vm) {
+            let swallow: Exception = Exception { r: xx2.r }
+        } else { fail ee1 }
+    } }
+    return leave(optIn, sf, mut th)
+}
+
+pub fn ExecutionStatisticsCollector.getIdentifier_Str(this: ExecutionStatisticsCollector, identifier: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let identifier: Str = identifier.keep(sf, vm)
+    if System.getProperty_Str(ExecutionStatisticsCollector.PROP_(vm), System.on(vm, mut th)?, mut th)?.r != 0 {
+        return leave(System.getProperty_Str(ExecutionStatisticsCollector.PROP_(vm), System.on(vm, mut th)?, mut th)?, sf, mut th)
+    }
+    if ((identifier.r == 0) || Str.equals(ExecutionStatisticsCollector.NO_ESC_STR, Object { r: Str.trim(identifier.nn()?, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?) {
+        // File is empty or its first line is "NO_STATISTICS".
+        return leave(Str.null, sf, mut th)
+    } else if (Str.equals(ExecutionStatisticsCollector.RND_ID_STR, Object { r: Str.trim(identifier.nn()?, vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?) {
+        identifier = ExecutionStatisticsCollector.getRandomIdentifier(vm, mut th)?.keep(sf, vm)
+    }
+    // truncate the identifier no matter what, but first remove leading and trailing whitespaces.
+    let trimmed: Str = Str.trim(identifier.nn()?, vm, mut th)?
+    return leave({ let t1: Str = trimmed.keep(sf + 1, vm); let t2: i32 = Math.min_int_int(Str.length(trimmed.nn()?, vm)?, 32); Str.substring_int_int(t1.nn()?, 0, t2, vm, mut th)? }, sf, mut th)
+}
+
+pub fn ExecutionStatisticsCollector.getIdentifier(this: ExecutionStatisticsCollector, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(7, vm)?
+    if System.getProperty_Str(ExecutionStatisticsCollector.PROP_(vm), System.on(vm, mut th)?, mut th)?.r != 0 {
+        return leave(System.getProperty_Str(ExecutionStatisticsCollector.PROP_(vm), System.on(vm, mut th)?, mut th)?, sf, mut th)
+    }
+    let identifier: Str = Str.null
+    let udcFile: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(this.pathname_(vm), vm, mut th)? }).keep(sf + 1, vm)
+    if !File.exists(udcFile.nn()?, vm, mut th)? {
+        // No file ~/.tlaplus/esc.txt.
+        return leave(Str.null, sf, mut th)
+    }
+    try {
+        let br: BufferedReader = BufferedReader.new_Reader(Reader { r: FileReader.new_File(udcFile, vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?.keep(sf + 2, vm)
+        try {
+            identifier = BufferedReader.readLine(br.nn()?, vm, mut th)?.keep(sf, vm)
+        } catch { ee2 => {
+            th.sp = sf + 7
+            let xx3: Throwable = caught(ee2, sf + 3, vm, mut th)
+            if Throwable.is(xx3.r, vm) {
+                let t_: Throwable = xx3.keep(sf + 4, vm)
+                try {
+                    BufferedReader.close(br.nn()?, vm, mut th)?
+                } catch { ee4 => {
+                    th.sp = sf + 7
+                    let xx5: Throwable = caught(ee4, sf + 5, vm, mut th)
+                    if Throwable.is(xx5.r, vm) {
+                        let x2: Throwable = xx5
+                        Throwable.addSuppressed(t_.nn()?, x2.keep(sf + 6, vm), vm, mut th)?
+                    } else { fail ee4 }
+                } }
+                fail thrown(t_.nn()?.r)
+            } else { fail ee2 }
+        } }
+        {
+            BufferedReader.close(br.nn()?, vm, mut th)?
+        }
+    } catch { ee6 => {
+        th.sp = sf + 7
+        let xx7: Throwable = caught(ee6, sf + 2, vm, mut th)
+        if Exception.is(xx7.r, vm) {
+            let e: Exception = Exception { r: xx7.r }
+            // Something went wrong reading file ~/.tlaplus/esc.txt
+            return leave(Str.null, sf, mut th)
+        } else { fail ee6 }
+    } }
+    return leave(ExecutionStatisticsCollector.getIdentifier_Str(this, identifier, vm, mut th)?, sf, mut th)
+}
+
+pub fn ExecutionStatisticsCollector.escFileExists(this: ExecutionStatisticsCollector, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(File.exists(({ let _ = File.on(vm, mut th)?; File.new_Str(this.pathname_(vm), vm, mut th)? }).keep(sf, vm), vm, mut th)?, sf, mut th)
+}
+
+pub fn ExecutionStatisticsCollector.isEnabled(this: ExecutionStatisticsCollector, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    // The getOptINDNSRecord function may block execution because of network I/O. As
+    // a result, any code that calls isEnabled in the Toolbox may also be blocked.
+    // Two of the known callers are Jobs that are built to handle blocking
+    // operations. However, the opt-in/out dialog in the Toolbox UI also invokes
+    // isEnabled. In that specific case, it was considered acceptable for the UI
+    // thread to potentially be blocked. If isEnabled doesn't take getOptInDNSRecord
+    // into account, a user cannot explicitly opt-out of company-level execution
+    // statistics because the dialog's opt-out button is only clickable if
+    // execution statistics are currently enabled.
+    return (ExecutionStatisticsCollector.getIdentifier(this, vm, mut th)?.r != 0) || (ExecutionStatisticsCollector.getOptInDNSRecord(this, vm, mut th)?.r != 0)
+}
+
+pub fn ExecutionStatisticsCollector.set(this: ExecutionStatisticsCollector, c: ExecutionStatisticsCollector_Selection, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    let udcFile: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(this.pathname_(vm), vm, mut th)? }).keep(sf, vm)
+    // Create ~/.tlaplus/ parent directory if it doesn't exist. This will probably
+    // only ever be the case on a development machine where the Toolbox runs from
+    // inside Eclipse with a workspace location ("-data") other than ~/.tlaplus/ .
+    let parent: File = File.getParentFile(udcFile.nn()?, vm, mut th)?
+    if parent.r != 0 {
+        let _ = File.mkdirs(parent.keep(sf + 1, vm).nn()?, vm, mut th)?
+    }
+    let _ = File.createNewFile(udcFile.nn()?, vm, mut th)?
+    try {
+        let br: BufferedWriter = BufferedWriter.new_Writer(Writer { r: FileWriter.new_File(udcFile, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?.keep(sf + 1, vm)
+        try {
+            Writer.write_Str_v(Writer { r: br.r }, cat2(ExecutionStatisticsCollector_Selection.toString(c.nn()?, vm, mut th)?.keep(sf + 2, vm), S__2e2a, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+        } catch { ee2 => {
+            th.sp = sf + 6
+            let xx3: Throwable = caught(ee2, sf + 2, vm, mut th)
+            if Throwable.is(xx3.r, vm) {
+                let t_: Throwable = xx3.keep(sf + 3, vm)
+                try {
+                    BufferedWriter.close(br.nn()?, vm, mut th)?
+                } catch { ee4 => {
+                    th.sp = sf + 6
+                    let xx5: Throwable = caught(ee4, sf + 4, vm, mut th)
+                    if Throwable.is(xx5.r, vm) {
+                        let x2: Throwable = xx5
+                        Throwable.addSuppressed(t_.nn()?, x2.keep(sf + 5, vm), vm, mut th)?
+                    } else { fail ee4 }
+                } }
+                fail thrown(t_.nn()?.r)
+            } else { fail ee2 }
+        } }
+        {
+            BufferedWriter.close(br.nn()?, vm, mut th)?
+        }
+    } catch { ee6 => {
+        th.sp = sf + 6
+        let xx7: Throwable = caught(ee6, sf + 1, vm, mut th)
+        if IOException.is(xx7.r, vm) {
+            let e: IOException = IOException { r: xx7.r }
+            fail thrown(e.nn()?.r)
+        } else { fail ee6 }
+    } }
+    th.sp = sf; return ()
+}
+
+pub fn ExecutionStatisticsCollector.get(this: ExecutionStatisticsCollector, vm: VM, mut th: Th) -> ExecutionStatisticsCollector_Selection needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    // Mirror the decisions of collect0: an explicit opt-out in esc.txt wins even
+    // if the company-level DNS record resolves, and a missing esc.txt does not
+    // prevent company-level reporting.
+    if ExecutionStatisticsCollector.isEnabled(this, vm, mut th)? {
+        let line: Str = Str.null.keep(sf, vm)
+        try {
+            let br: BufferedReader = BufferedReader.new_Reader(Reader { r: FileReader.new_File(({ let _ = File.on(vm, mut th)?; File.new_Str(this.pathname_(vm), vm, mut th)? }).keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?.keep(sf + 1, vm)
+            try {
+                line = BufferedReader.readLine(br.nn()?, vm, mut th)?.keep(sf, vm)
+            } catch { ee2 => {
+                th.sp = sf + 6
+                let xx3: Throwable = caught(ee2, sf + 2, vm, mut th)
+                if Throwable.is(xx3.r, vm) {
+                    let t_: Throwable = xx3.keep(sf + 3, vm)
+                    try {
+                        BufferedReader.close(br.nn()?, vm, mut th)?
+                    } catch { ee4 => {
+                        th.sp = sf + 6
+                        let xx5: Throwable = caught(ee4, sf + 4, vm, mut th)
+                        if Throwable.is(xx5.r, vm) {
+                            let x2: Throwable = xx5
+                            Throwable.addSuppressed(t_.nn()?, x2.keep(sf + 5, vm), vm, mut th)?
+                        } else { fail ee4 }
+                    } }
+                    fail thrown(t_.nn()?.r)
+                } else { fail ee2 }
+            } }
+            {
+                BufferedReader.close(br.nn()?, vm, mut th)?
+            }
+        } catch { ee6 => {
+            th.sp = sf + 6
+            let xx7: Throwable = caught(ee6, sf + 1, vm, mut th)
+            if FileNotFoundException.is(xx7.r, vm) || NoSuchFileException.is(xx7.r, vm) {
+                let swallow: IOException = IOException { r: xx7.r }
+            } else if IOException.is(xx7.r, vm) {
+                let e: IOException = IOException { r: xx7.r }
+                return leave(ExecutionStatisticsCollector_Selection.NO_ESC_(ExecutionStatisticsCollector_Selection.on(vm, mut th)?), sf, mut th)
+            } else { fail ee6 }
+        } }
+        if line.r != 0 {
+            if (Str.equals(ExecutionStatisticsCollector.NO_ESC_STR, Object { r: Str.trim(line.nn()?, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?) {
+                return leave(ExecutionStatisticsCollector_Selection.NO_ESC_(ExecutionStatisticsCollector_Selection.on(vm, mut th)?), sf, mut th)
+            } else if (Str.equals(ExecutionStatisticsCollector.RND_ID_STR, Object { r: Str.trim(line.nn()?, vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?) {
+                return leave(ExecutionStatisticsCollector_Selection.RANDOM_IDENTIFIER_(ExecutionStatisticsCollector_Selection.on(vm, mut th)?), sf, mut th)
+            }
+        }
+        return leave(ExecutionStatisticsCollector_Selection.ON_(ExecutionStatisticsCollector_Selection.on(vm, mut th)?), sf, mut th)
+    }
+    return leave(ExecutionStatisticsCollector_Selection.NO_ESC_(ExecutionStatisticsCollector_Selection.on(vm, mut th)?), sf, mut th)
+}
+
+pub fn ExecutionStatisticsCollector.promptUser(vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(!ExecutionStatisticsCollector.escFileExists(ExecutionStatisticsCollector.new(vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+}
+
+pub fn ExecutionStatisticsCollector.getRandomIdentifier(vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    return leave(Str.replaceAll(UUID.toString(UUID.randomUUID(vm, mut th)?.keep(sf, vm).nn()?, vm, mut th)?.keep(sf + 1, vm).nn()?, S__cfc0, S__00000, vm, mut th)?, sf, mut th)
+}
+
+// Send the request.
+pub fn ExecutionStatisticsCollector.submit(this: ExecutionStatisticsCollector, hostname: Str, parameters: Map, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    // Include a timestamp to cause HEAD to be un-cachable.
+    let _ = Map.put_v(parameters, Object { r: S_ts.r }, Object { r: Long.toString_long(System.currentTimeMillis(System.on(vm, mut th)?, mut th), Long.on(vm, mut th)?, mut th)?.r }.keep(sf, vm), vm, mut th)?
+    let _ = Map.put_v(parameters, Object { r: S_optout.r }, Object { r: Boolean.toString(Boolean.FALSE_(Boolean.on(vm, mut th)?).nn()?, vm).r }.keep(sf, vm), vm, mut th)?
+    try {
+        let url: URL = URL.new_Str(cat5(if Boolean.getBoolean(cat2(Class.getName(classOf(C_ExecutionStatisticsCollector), vm, mut th)?.keep(sf, vm), S_nossl, vm, mut th)?.keep(sf + 1, vm), Boolean.on(vm, mut th)?, mut th)? { S_http } else { S_https }, S__8060, hostname, S__6962, ExecutionStatisticsCollector.encode(parameters, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+        let con: HttpURLConnection = HttpURLConnection.cast(URL.openConnection(url.keep(sf, vm).nn()?, vm, mut th)?.r, vm)?.keep(sf, vm)
+        HttpURLConnection.setRequestMethod(con.nn()?, S_HEAD, vm)
+        let _ = HttpURLConnection.getResponseMessage(con.nn()?, vm, mut th)?
+        HttpURLConnection.disconnect(con.nn()?)
+    } catch { ee1 => {
+        th.sp = sf + 4
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if Exception.is(xx2.r, vm) {
+            let ignoreCompletely: Exception = Exception { r: xx2.r }
+            // A TLC user doesn't care if execution statistics collection doesn't work.
+        } else { fail ee1 }
+    } }
+    th.sp = sf; return ()
+}
+
+pub fn ExecutionStatisticsCollector.encode(parameters: Map, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let buf_: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    {
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: Map.keySet_v(parameters, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?.keep(sf + 1, vm)
+        while Iterator.hasNext_v(i_, vm, mut th)? {
+            let key: Str = Str.cast(Iterator.next_v(i_, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+            {
+                let value: Str = Str.cast(Map.get_v(parameters, Object { r: key.r }, vm, mut th)?.r, vm)?.keep(sf + 3, vm)
+                let _ = { let t1: StringBuffer = buf_; let t2: Str = URLEncoder.encode_Str_Str(key, S_UTF_8, vm, mut th)?.keep(sf + 4, vm); StringBuffer.append_Str(t1.nn()?, t2, vm, mut th)? }
+                let _ = StringBuffer.append_Str(buf_.nn()?, S__b337, vm, mut th)?
+                let _ = { let t3: StringBuffer = buf_; let t4: Str = URLEncoder.encode_Str_Str(value, S_UTF_8, vm, mut th)?.keep(sf + 4, vm); StringBuffer.append_Str(t3.nn()?, t4, vm, mut th)? }
+                let _ = StringBuffer.append_Str(buf_.nn()?, S__3188, vm, mut th)?
+            }
+        }
+    }
+    return leave(Str.replaceFirst(StringBuffer.toString(buf_.nn()?, vm, mut th)?.keep(sf + 1, vm).nn()?, S__3f61, S__00000, vm, mut th)?, sf, mut th)
+}
+
+pub fn ExecutionStatisticsCollector.getMacAddress(vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    try {
+        let ifaces: Enumeration = NetworkInterface.getNetworkInterfaces(vm, mut th)?.keep(sf, vm)
+        while Enumeration.hasMoreElements_v(ifaces, vm, mut th)? {
+            let iface: NetworkInterface = NetworkInterface.cast(Enumeration.nextElement_v(ifaces, vm, mut th)?.r, vm)?
+            // An interface may not have an address, or a security manager may prevent
+            // access to it.
+            try {
+                let hardwareAddress: ByteArr = NetworkInterface.getHardwareAddress(iface.keep(sf + 1, vm).nn()?, vm, mut th)?
+                if hardwareAddress.r != 0 {
+                    return leave(hardwareAddress, sf, mut th)
+                }
+            } catch { ee1 => {
+                th.sp = sf + 2
+                let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
+                if SocketException.is(xx2.r, vm) {
+                    let swallow: SocketException = SocketException { r: xx2.r }
+                } else { fail ee1 }
+            } }
+        }
+    } catch { ee3 => {
+        th.sp = sf + 2
+        let xx4: Throwable = caught(ee3, sf, vm, mut th)
+        if SocketException.is(xx4.r, vm) {
+            let swallow: SocketException = SocketException { r: xx4.r }
+        } else { fail ee3 }
+    } }
+    return leave(ByteArr.null, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn ExecutionStatisticsCollector.getUUIDv1(this: ExecutionStatisticsCollector, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let mac: ByteArr = ExecutionStatisticsCollector.getMacAddress(vm, mut th)?.keep(sf, vm)
+    if mac.r == 0 {
+        return leave(ExecutionStatisticsCollector.getRandomIdentifier(vm, mut th)?, sf, mut th)
+    }
+    let uuidEpochOffset: i64 = -12219292800000i64
+    let millisSinceUuidEpoch: i64 = System.currentTimeMillis(System.on(vm, mut th)?, mut th) - uuidEpochOffset
+    let timestamp: i64 = millisSinceUuidEpoch * 10000i64
+    let timeLow: i64 = timestamp & 4294967295i64
+    let timeMid: i64 = (timestamp.to_u64() >> 32i64.to_u64()).to_i64() & 65535i64
+    let timeHi: i64 = (timestamp.to_u64() >> 48i64.to_u64()).to_i64() & 4095i64
+    timeHi = timeHi | 4096i64
+    let mostSigBits: i64 = ((timeLow << 32i64) | (timeMid << 16i64)) | timeHi
+    let clockSeq: i64 = (Math.random(vm, mut th)? * 16383.0f64).to_i64()
+    clockSeq = clockSeq | 32768i64
+    let leastSigBits: i64 = ((((((clockSeq << 48i64) | ((mac.at(0, vm)?.to_i64() & 255i64) << 40i64)) | ((mac.at(1, vm)?.to_i64() & 255i64) << 32i64)) | ((mac.at(2, vm)?.to_i64() & 255i64) << 24i64)) | ((mac.at(3, vm)?.to_i64() & 255i64) << 16i64)) | ((mac.at(4, vm)?.to_i64() & 255i64) << 8i64)) | (mac.at(5, vm)?.to_i64() & 255i64)
+    return leave(Str.replaceAll(UUID.toString(UUID.new(mostSigBits, leastSigBits, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm).nn()?, S__cfc0, S__00000, vm, mut th)?, sf, mut th)
+}
+
+// for manual testing //
+pub fn ExecutionStatisticsCollector.main_(args: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    ExecutionStatisticsCollector.collect0(ExecutionStatisticsCollector.new(vm, mut th)?.keep(sf + 1, vm), Map { r: HashMap.new(vm, mut th)?.r }.keep(sf, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn ExecutionStatisticsCollector.lambda_collectAsync_1(collector: CompletableFuture, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    try {
+        let _ = { let t1: CompletableFuture = collector; let t2: TimeUnit = TimeUnit.SECONDS_(TimeUnit.on(vm, mut th)?); CompletableFuture.get_long_TimeUnit(t1.nn()?, 10i64, t2, vm, mut th)? }
+    } catch { ee1 => {
+        th.sp = sf + 1
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if Exception.is(xx2.r, vm) {
+            let ignored: Exception = Exception { r: xx2.r }
+        } else { fail ee1 }
+    } }
+    th.sp = sf; return ()
+}
+
+pub fn ExecutionStatisticsCollector.lambda_collectAsync_0(this: ExecutionStatisticsCollector, parameters: Map, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    ExecutionStatisticsCollector.collect0(this, parameters, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// Static initializers
+pub fn ExecutionStatisticsCollector.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    ExecutionStatisticsCollector.PATH_set(cat5(System.getProperty_Str_Str(S_user_home, S__00000, System.on(vm, mut th)?, mut th)?.keep(sf, vm), File.separator, S_tlaplus__f9b4, File.separator, S_esc_txt, vm, mut th)?, vm)
+    ExecutionStatisticsCollector.HOSTNAME_set(System.getProperty_Str_Str(cat2(Class.getName(classOf(C_ExecutionStatisticsCollector), vm, mut th)?.keep(sf, vm), S_domain, vm, mut th)?.keep(sf + 1, vm), S_tlaplus_execution_stats_collection01, System.on(vm, mut th)?, mut th)?, vm)
+    ExecutionStatisticsCollector.PROP_set(cat2(Class.getName(classOf(C_ExecutionStatisticsCollector), vm, mut th)?.keep(sf, vm), S_id__507f, vm, mut th)?, vm)
+    th.sp = sf; return ()
+}
+@inline(always) pub fn ExecutionStatisticsCollector.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2032) { return vm }; ExecutionStatisticsCollector.start(vm, mut th)?; vm }
+@cold pub fn ExecutionStatisticsCollector.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(2032, C_ExecutionStatisticsCollector, vm, mut th)? { return () }
+    try {
+        ExecutionStatisticsCollector.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(2032, C_ExecutionStatisticsCollector, e, vm, mut th) } }
+    initEnd(2032, vm)
+}
+
+// java.lang.Runnable for util.ExecutionStatisticsCollector.lambda$collectAsync$0(Ljava.util.Map;)V
+@derive(Copy, Eq) pub struct ExecutionStatisticsCollector_L1 { pub r: u32 }
+pub const ExecutionStatisticsCollector_L1.null: ExecutionStatisticsCollector_L1 = ExecutionStatisticsCollector_L1 { r: 0 }
+@inline(always) pub fn ExecutionStatisticsCollector_L1.nn(this: ExecutionStatisticsCollector_L1) -> ExecutionStatisticsCollector_L1 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ExecutionStatisticsCollector_L1.keep(this: ExecutionStatisticsCollector_L1, at: u32, vm: VM) -> ExecutionStatisticsCollector_L1 { vm.st(at, this.r); this }
+@inline(always) pub fn ExecutionStatisticsCollector_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ExecutionStatisticsCollector_L1 }
+@inline(always) pub fn ExecutionStatisticsCollector_L1.cast(o: u32, vm: VM) -> ExecutionStatisticsCollector_L1 fails { Ex } { if o != 0 && !ExecutionStatisticsCollector_L1.is(o, vm) { fail badCast(o, C_ExecutionStatisticsCollector_L1, vm) }; ExecutionStatisticsCollector_L1 { r: o } }
+@inline(always) pub fn ExecutionStatisticsCollector_L1.c0_(this: ExecutionStatisticsCollector_L1, vm: VM) -> ExecutionStatisticsCollector { ExecutionStatisticsCollector { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn ExecutionStatisticsCollector_L1.c1_(this: ExecutionStatisticsCollector_L1, vm: VM) -> Map { Map { r: vm.getL(this.r, 2) } }
+pub fn ExecutionStatisticsCollector_L1.new(c0: ExecutionStatisticsCollector, c1: Map, vm: VM, mut th: Th) -> ExecutionStatisticsCollector_L1 needs { Os } fails { Ex } {
+    let this = ExecutionStatisticsCollector_L1 { r: alloc(C_ExecutionStatisticsCollector_L1, 3, vm, mut th)? }
+    vm.putL(this.r, 1, c0.r)
+    vm.putL(this.r, 2, c1.r)
+    return this
+}
+pub fn ExecutionStatisticsCollector_L1.run(this: ExecutionStatisticsCollector_L1, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    ExecutionStatisticsCollector.lambda_collectAsync_0(this.c0_(vm).nn()?, this.c1_(vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// java.lang.Runnable for util.ExecutionStatisticsCollector.lambda$collectAsync$1(Ljava.util.concurrent.CompletableFuture;)V
+@derive(Copy, Eq) pub struct ExecutionStatisticsCollector_L2 { pub r: u32 }
+pub const ExecutionStatisticsCollector_L2.null: ExecutionStatisticsCollector_L2 = ExecutionStatisticsCollector_L2 { r: 0 }
+@inline(always) pub fn ExecutionStatisticsCollector_L2.nn(this: ExecutionStatisticsCollector_L2) -> ExecutionStatisticsCollector_L2 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ExecutionStatisticsCollector_L2.keep(this: ExecutionStatisticsCollector_L2, at: u32, vm: VM) -> ExecutionStatisticsCollector_L2 { vm.st(at, this.r); this }
+@inline(always) pub fn ExecutionStatisticsCollector_L2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ExecutionStatisticsCollector_L2 }
+@inline(always) pub fn ExecutionStatisticsCollector_L2.cast(o: u32, vm: VM) -> ExecutionStatisticsCollector_L2 fails { Ex } { if o != 0 && !ExecutionStatisticsCollector_L2.is(o, vm) { fail badCast(o, C_ExecutionStatisticsCollector_L2, vm) }; ExecutionStatisticsCollector_L2 { r: o } }
+@inline(always) pub fn ExecutionStatisticsCollector_L2.c0_(this: ExecutionStatisticsCollector_L2, vm: VM) -> CompletableFuture { CompletableFuture { r: vm.getL(this.r, 1) } }
+pub fn ExecutionStatisticsCollector_L2.new(c0: CompletableFuture, vm: VM, mut th: Th) -> ExecutionStatisticsCollector_L2 needs { Os } fails { Ex } {
+    let this = ExecutionStatisticsCollector_L2 { r: alloc(C_ExecutionStatisticsCollector_L2, 2, vm, mut th)? }
+    vm.putL(this.r, 1, c0.r)
+    return this
+}
+pub fn ExecutionStatisticsCollector_L2.run(this: ExecutionStatisticsCollector_L2, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    ExecutionStatisticsCollector.lambda_collectAsync_1(this.c0_(vm), ExecutionStatisticsCollector.on(vm, mut th)?, mut th)?
+    th.sp = sf; return ()
+}
+
+// enum util.ExecutionStatisticsCollector$Selection extends java.lang.Enum
+@derive(Copy, Eq) pub struct ExecutionStatisticsCollector_Selection { pub r: u32 }
+pub const ExecutionStatisticsCollector_Selection.null: ExecutionStatisticsCollector_Selection = ExecutionStatisticsCollector_Selection { r: 0 }
+@inline(always) pub fn ExecutionStatisticsCollector_Selection.nn(this: ExecutionStatisticsCollector_Selection) -> ExecutionStatisticsCollector_Selection fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ExecutionStatisticsCollector_Selection.keep(this: ExecutionStatisticsCollector_Selection, at: u32, vm: VM) -> ExecutionStatisticsCollector_Selection { vm.st(at, this.r); this }
+@inline(always) pub fn ExecutionStatisticsCollector_Selection.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ExecutionStatisticsCollector_Selection }
+@inline(always) pub fn ExecutionStatisticsCollector_Selection.cast(o: u32, vm: VM) -> ExecutionStatisticsCollector_Selection fails { Ex } { if o != 0 && !ExecutionStatisticsCollector_Selection.is(o, vm) { fail badCast(o, C_ExecutionStatisticsCollector_Selection, vm) }; ExecutionStatisticsCollector_Selection { r: o } }
+@inline(always) pub fn ExecutionStatisticsCollector_Selection.ON_(vm: VM) -> ExecutionStatisticsCollector_Selection { ExecutionStatisticsCollector_Selection { r: vm.getL(2037, 0) } }
+@inline(always) pub fn ExecutionStatisticsCollector_Selection.ON_set(v: ExecutionStatisticsCollector_Selection, vm: VM) { vm.putL(2037, 0, v.r) }
+@inline(always) pub fn ExecutionStatisticsCollector_Selection.RANDOM_IDENTIFIER_(vm: VM) -> ExecutionStatisticsCollector_Selection { ExecutionStatisticsCollector_Selection { r: vm.getL(2038, 0) } }
+@inline(always) pub fn ExecutionStatisticsCollector_Selection.RANDOM_IDENTIFIER_set(v: ExecutionStatisticsCollector_Selection, vm: VM) { vm.putL(2038, 0, v.r) }
+@inline(always) pub fn ExecutionStatisticsCollector_Selection.NO_ESC_(vm: VM) -> ExecutionStatisticsCollector_Selection { ExecutionStatisticsCollector_Selection { r: vm.getL(2039, 0) } }
+@inline(always) pub fn ExecutionStatisticsCollector_Selection.NO_ESC_set(v: ExecutionStatisticsCollector_Selection, vm: VM) { vm.putL(2039, 0, v.r) }
+@inline(always) pub fn ExecutionStatisticsCollector_Selection._VALUES_(vm: VM) -> Arr { Arr { r: vm.getL(2040, 0) } }
+@inline(always) pub fn ExecutionStatisticsCollector_Selection._VALUES_set(v: Arr, vm: VM) { vm.putL(2040, 0, v.r) }
+
+pub fn ExecutionStatisticsCollector_Selection._values(vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    return Arr.from([ExecutionStatisticsCollector_Selection.ON_(vm).r, ExecutionStatisticsCollector_Selection.RANDOM_IDENTIFIER_(vm).r, ExecutionStatisticsCollector_Selection.NO_ESC_(vm).r], C_ExecutionStatisticsCollector_Selection, vm, mut th)?
+}
+
+pub fn ExecutionStatisticsCollector_Selection.values(vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    return Arr.cast(Object { r: ExecutionStatisticsCollector_Selection._VALUES_(vm).clone_(vm, mut th)?.r }.r, C_ExecutionStatisticsCollector_Selection, vm)?
+}
+
+pub fn ExecutionStatisticsCollector_Selection.valueOf(name: Str, vm: VM, mut th: Th) -> ExecutionStatisticsCollector_Selection needs { Os } fails { Ex } {
+    return ExecutionStatisticsCollector_Selection.cast(Enum.valueOf(classOf(C_ExecutionStatisticsCollector_Selection), name, vm, mut th)?.r, vm)?
+}
+
+pub fn ExecutionStatisticsCollector_Selection.init(this: ExecutionStatisticsCollector_Selection, v__enum_name: Str, v__enum_ordinal: i32, vm: VM) {
+    Enum.init(Enum { r: this.r }, v__enum_name, v__enum_ordinal, vm)
+    return ()
+}
+pub fn ExecutionStatisticsCollector_Selection.new(a0: Str, a1: i32, vm: VM, mut th: Th) -> ExecutionStatisticsCollector_Selection needs { Os } fails { Ex } {
+    let this = ExecutionStatisticsCollector_Selection { r: alloc(C_ExecutionStatisticsCollector_Selection, 3, vm, mut th)? }
+    this.init(a0, a1, vm)
+    return this
+}
+
+pub fn ExecutionStatisticsCollector_Selection.toString(this: ExecutionStatisticsCollector_Selection, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if this.r == ExecutionStatisticsCollector_Selection.ON_(vm).r {
+        return leave(ExecutionStatisticsCollector.getRandomIdentifier(ExecutionStatisticsCollector.on(vm, mut th)?, mut th)?, sf, mut th)
+    } else if this.r == ExecutionStatisticsCollector_Selection.RANDOM_IDENTIFIER_(vm).r {
+        return leave(ExecutionStatisticsCollector.RND_ID_STR, sf, mut th)
+    } else {
+        return leave(ExecutionStatisticsCollector.NO_ESC_STR, sf, mut th)
+    }
+}
+
+// Static initializers
+pub fn ExecutionStatisticsCollector_Selection.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    ExecutionStatisticsCollector_Selection.ON_set(ExecutionStatisticsCollector_Selection.new(S_ON, 0, vm, mut th)?, vm)
+    ExecutionStatisticsCollector_Selection.RANDOM_IDENTIFIER_set(ExecutionStatisticsCollector_Selection.new(S_RANDOM_IDENTIFIER, 1, vm, mut th)?, vm)
+    ExecutionStatisticsCollector_Selection.NO_ESC_set(ExecutionStatisticsCollector_Selection.new(S_NO_ESC, 2, vm, mut th)?, vm)
+    ExecutionStatisticsCollector_Selection._VALUES_set(ExecutionStatisticsCollector_Selection._values(vm, mut th)?, vm)
+    return ()
+}
+@inline(always) pub fn ExecutionStatisticsCollector_Selection.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2036) { return vm }; ExecutionStatisticsCollector_Selection.start(vm, mut th)?; vm }
+@cold pub fn ExecutionStatisticsCollector_Selection.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(2036, C_ExecutionStatisticsCollector_Selection, vm, mut th)? { return () }
+    try {
+        ExecutionStatisticsCollector_Selection.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(2036, C_ExecutionStatisticsCollector_Selection, e, vm, mut th) } }
+    initEnd(2036, vm)
+}

@@ -1,0 +1,210 @@
+namespace stla
+
+// Translated from tlc2/output/ErrorTraceMessagePrinterRecorder.java
+
+// Saves all messages containing info about error traces that pass through {@link tlc.output.MP}.
+// Ideally this will eventually go away and all of TLC's model checking implementations will
+// bubble their error traces up through their top-level .run() methods, but until that
+// refactoring takes place this is how we get the error trace: by hooking into the static
+// console output handler class and intercepting TLC output.
+//
+// There are a number of places that error traces are generated within TLC:
+//  - Basic local BFS model checking in {@link tlc2.tool.ModelChecker#doNextCheckInvariants}
+//    > note: appears to be dead, the concurrent BFS implementation is always used instead
+//  - Concurrent local BFS model checking in {@link tlc2.tool.Worker#doNextCheckInvariants}
+//  - DFID local model checking in {@link tlc2.tool.DFIDModelChecker#doNext}
+//  - Simulator local model checking in {@link tlc2.tool.Simulator#simulate}
+//  - Liveness checking in {@link tlc2.tool.liveness.LiveCheck#check0}
+//  - Distributed model checking in {@link tlc2.tool.distributed.TLCServerThread#run}
+// All of these pass through {@link tlc2.output.StatePrinter} then {@link tlc.output.MP}.
+//
+// The purpose of this class is to record error trace output from all of those sources while
+// ignoring output that is not an error trace (some of which superficially resembles error
+// traces, for example printing out an invalid/incomplete state transition).
+// class tlc2.output.ErrorTraceMessagePrinterRecorder implements tlc2.output.IMessagePrinterRecorder
+@derive(Copy, Eq) pub struct ErrorTraceMessagePrinterRecorder { pub r: u32 }
+pub const ErrorTraceMessagePrinterRecorder.null: ErrorTraceMessagePrinterRecorder = ErrorTraceMessagePrinterRecorder { r: 0 }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder.nn(this: ErrorTraceMessagePrinterRecorder) -> ErrorTraceMessagePrinterRecorder fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder.keep(this: ErrorTraceMessagePrinterRecorder, at: u32, vm: VM) -> ErrorTraceMessagePrinterRecorder { vm.st(at, this.r); this }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ErrorTraceMessagePrinterRecorder }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder.cast(o: u32, vm: VM) -> ErrorTraceMessagePrinterRecorder fails { Ex } { if o != 0 && !ErrorTraceMessagePrinterRecorder.is(o, vm) { fail badCast(o, C_ErrorTraceMessagePrinterRecorder, vm) }; ErrorTraceMessagePrinterRecorder { r: o } }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder.errorTrace_(this: ErrorTraceMessagePrinterRecorder, vm: VM) -> Optional { Optional { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder.errorTrace_set(this: ErrorTraceMessagePrinterRecorder, v: Optional, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder.traceFinished_(this: ErrorTraceMessagePrinterRecorder, vm: VM) -> bool { vm.getZ(this.r, 2) }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder.traceFinished_set(this: ErrorTraceMessagePrinterRecorder, v: bool, vm: VM) { vm.putZ(this.r, 2, v) }
+
+pub fn ErrorTraceMessagePrinterRecorder.init(this: ErrorTraceMessagePrinterRecorder, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.errorTrace_set(Optional.empty(Optional.on(vm, mut th)?), vm)
+    this.traceFinished_set(false, vm)
+    return ()
+}
+pub fn ErrorTraceMessagePrinterRecorder.new(vm: VM, mut th: Th) -> ErrorTraceMessagePrinterRecorder needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = ErrorTraceMessagePrinterRecorder { r: alloc(C_ErrorTraceMessagePrinterRecorder, 3, vm, mut th)? }.keep(sf, vm)
+    this.init(vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// The error trace, if one exists.
+// Whether the trace has terminated or more states are expected;
+/// Gets the error trace, if it exists.
+/// @return The error trace.
+pub fn ErrorTraceMessagePrinterRecorder.getMCErrorTrace(this: ErrorTraceMessagePrinterRecorder, vm: VM) -> Optional {
+    return this.errorTrace_(vm)
+}
+
+pub fn ErrorTraceMessagePrinterRecorder.record(this: ErrorTraceMessagePrinterRecorder, code: i32, objects: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    if !this.traceFinished_(vm) {
+        match code {
+            EC.TLC_STATE_PRINT2 => {
+                if (((objects.len(vm)? >= 2) && TLCStateInfo.is(Object { r: objects.at(0, vm)? }.r, vm)) && Integer.is(Object { r: objects.at(1, vm)? }.r, vm)) {
+                    let stateInfo: TLCStateInfo = TLCStateInfo.cast(Object { r: objects.at(0, vm)? }.r, vm)?.keep(sf, vm)
+                    let stateOrdinal: Integer = Integer.cast(Object { r: objects.at(1, vm)? }.r, vm)?
+                    let t1: TLCStateInfo = stateInfo; let t2: i64 = Integer.intValue(stateOrdinal.nn()?, vm).to_i64(); t1.nn()?.stateNumber_set(t2, vm)
+                    // Idempotent transition from no trace to safety trace
+                    this.errorTrace_set(Optional.of(Object { r: MCError.cast(({ let t3: Object = Object { r: MCError.new(vm, mut th)?.r }; Optional.orElse(this.errorTrace_(vm).keep(sf + 1, vm).nn()?, t3, vm) }).r, vm)?.r }.keep(sf + 2, vm), Optional.on(vm, mut th)?, mut th)?, vm)
+                    // Add state to trace
+                    let state: MCState = MCState.new_TLCStateInfo(stateInfo, vm, mut th)?
+                    { let t4: Consumer = Consumer { r: ErrorTraceMessagePrinterRecorder_L1.new(state.keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 2, vm); Optional.ifPresent(this.errorTrace_(vm).keep(sf + 3, vm).nn()?, t4, vm, mut th)? }
+                }
+            }
+            EC.TLC_STATE_PRINT3 => {
+                // Mark trace as ending in stuttering
+                this.traceFinished_set(true, vm)
+                { let t5: Consumer = Consumer { r: ErrorTraceMessagePrinterRecorder_L2.new(vm, mut th)?.r }.keep(sf, vm); Optional.ifPresent(this.errorTrace_(vm).keep(sf + 1, vm).nn()?, t5, vm, mut th)? }
+            }
+            EC.TLC_BACK_TO_STATE => {
+                // Lasso reporting output varies based on -tool setting
+                let stateOrdinal: Optional = Optional.empty(Optional.on(vm, mut th)?).keep(sf, vm)
+                if (((objects.len(vm)? >= 2) && TLCStateInfo.is(Object { r: objects.at(0, vm)? }.r, vm)) && Integer.is(Object { r: objects.at(1, vm)? }.r, vm)) {
+                    stateOrdinal = Optional.of(Object { r: Integer.cast(Object { r: objects.at(1, vm)? }.r, vm)?.r }.keep(sf + 1, vm), Optional.on(vm, mut th)?, mut th)?.keep(sf, vm)
+                } else if (((objects.len(vm)? >= 2) && Str.is(Object { r: objects.at(0, vm)? }.r, vm)) && Str.is(Object { r: objects.at(1, vm)? }.r, vm)) {
+                    try {
+                        stateOrdinal = Optional.of(Object { r: Integer.valueOf_int(Integer.parseInt_Str(Str.cast(Object { r: objects.at(0, vm)? }.r, vm)?.keep(sf + 1, vm), Integer.on(vm, mut th)?, mut th)?, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm), Optional.on(vm, mut th)?, mut th)?.keep(sf, vm)
+                    } catch { ee1 => {
+                        th.sp = sf + 4
+                        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
+                        if NumberFormatException.is(xx2.r, vm) {
+                            let e: NumberFormatException = NumberFormatException { r: xx2.r }
+                        } else { fail ee1 }
+                    } }
+                }
+                { let t6: Optional = stateOrdinal; let t7: Consumer = Consumer { r: ErrorTraceMessagePrinterRecorder_L3.new(this, vm, mut th)?.r }.keep(sf + 1, vm); Optional.ifPresent(t6.nn()?, t7, vm, mut th)? }
+            }
+            _ => {}
+        }
+    }
+    th.sp = sf; return ()
+}
+
+pub fn ErrorTraceMessagePrinterRecorder.lambda_record_3(this: ErrorTraceMessagePrinterRecorder, ord: Integer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    this.traceFinished_set(true, vm)
+    { let t1: Consumer = Consumer { r: ErrorTraceMessagePrinterRecorder_L4.new(ord, vm, mut th)?.r }.keep(sf, vm); Optional.ifPresent(this.errorTrace_(vm).keep(sf + 1, vm).nn()?, t1, vm, mut th)? }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn ErrorTraceMessagePrinterRecorder.lambda_record_2(ord: Integer, trace: MCError, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let states: List_java = MCError.getStates(trace.nn()?, vm).keep(sf, vm)
+    if ((0 < Integer.intValue(ord.nn()?, vm)) && (Integer.intValue(ord.nn()?, vm) <= Collection.size_v(Collection { r: states.r }, vm, mut th)?)) {
+        let finalState: MCState = MCState.cast(List_java.get_v(states, Integer.intValue(ord.nn()?, vm) - 1, vm, mut th)?.r, vm)?
+        let lassoState: MCState = MCState.new_MCState_boolean_boolean(finalState.keep(sf + 1, vm), false, true, vm, mut th)?
+        MCError.addState(trace.nn()?, lassoState.keep(sf + 1, vm), vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn ErrorTraceMessagePrinterRecorder.lambda_record_1(trace: MCError, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let states: List_java = MCError.getStates(trace.nn()?, vm).keep(sf, vm)
+    if (Collection.size_v(Collection { r: states.r }, vm, mut th)? > 0) {
+        let finalState: MCState = MCState.cast(List_java.get_v(states, Collection.size_v(Collection { r: states.r }, vm, mut th)? - 1, vm, mut th)?.r, vm)?
+        let stutteringState: MCState = MCState.new_MCState_boolean_boolean(finalState.keep(sf + 1, vm), true, false, vm, mut th)?
+        MCError.addState(trace.nn()?, stutteringState.keep(sf + 1, vm), vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+
+pub fn ErrorTraceMessagePrinterRecorder.lambda_record_0(state: MCState, trace: MCError, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    MCError.addState(trace.nn()?, state, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// java.util.function.Consumer for tlc2.output.ErrorTraceMessagePrinterRecorder.lambda$record$0(Ltlc2.model.MCState;Ltlc2.model.MCError;)V
+@derive(Copy, Eq) pub struct ErrorTraceMessagePrinterRecorder_L1 { pub r: u32 }
+pub const ErrorTraceMessagePrinterRecorder_L1.null: ErrorTraceMessagePrinterRecorder_L1 = ErrorTraceMessagePrinterRecorder_L1 { r: 0 }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder_L1.nn(this: ErrorTraceMessagePrinterRecorder_L1) -> ErrorTraceMessagePrinterRecorder_L1 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder_L1.keep(this: ErrorTraceMessagePrinterRecorder_L1, at: u32, vm: VM) -> ErrorTraceMessagePrinterRecorder_L1 { vm.st(at, this.r); this }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ErrorTraceMessagePrinterRecorder_L1 }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder_L1.cast(o: u32, vm: VM) -> ErrorTraceMessagePrinterRecorder_L1 fails { Ex } { if o != 0 && !ErrorTraceMessagePrinterRecorder_L1.is(o, vm) { fail badCast(o, C_ErrorTraceMessagePrinterRecorder_L1, vm) }; ErrorTraceMessagePrinterRecorder_L1 { r: o } }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder_L1.c0_(this: ErrorTraceMessagePrinterRecorder_L1, vm: VM) -> MCState { MCState { r: vm.getL(this.r, 1) } }
+pub fn ErrorTraceMessagePrinterRecorder_L1.new(c0: MCState, vm: VM, mut th: Th) -> ErrorTraceMessagePrinterRecorder_L1 needs { Os } fails { Ex } {
+    let this = ErrorTraceMessagePrinterRecorder_L1 { r: alloc(C_ErrorTraceMessagePrinterRecorder_L1, 2, vm, mut th)? }
+    vm.putL(this.r, 1, c0.r)
+    return this
+}
+pub fn ErrorTraceMessagePrinterRecorder_L1.accept(this: ErrorTraceMessagePrinterRecorder_L1, a0: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    ErrorTraceMessagePrinterRecorder.lambda_record_0(this.c0_(vm), MCError.cast(a0.r, vm)?, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// java.util.function.Consumer for tlc2.output.ErrorTraceMessagePrinterRecorder.lambda$record$1(Ltlc2.model.MCError;)V
+@derive(Copy, Eq) pub struct ErrorTraceMessagePrinterRecorder_L2 { pub r: u32 }
+pub const ErrorTraceMessagePrinterRecorder_L2.null: ErrorTraceMessagePrinterRecorder_L2 = ErrorTraceMessagePrinterRecorder_L2 { r: 0 }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder_L2.nn(this: ErrorTraceMessagePrinterRecorder_L2) -> ErrorTraceMessagePrinterRecorder_L2 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder_L2.keep(this: ErrorTraceMessagePrinterRecorder_L2, at: u32, vm: VM) -> ErrorTraceMessagePrinterRecorder_L2 { vm.st(at, this.r); this }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder_L2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ErrorTraceMessagePrinterRecorder_L2 }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder_L2.cast(o: u32, vm: VM) -> ErrorTraceMessagePrinterRecorder_L2 fails { Ex } { if o != 0 && !ErrorTraceMessagePrinterRecorder_L2.is(o, vm) { fail badCast(o, C_ErrorTraceMessagePrinterRecorder_L2, vm) }; ErrorTraceMessagePrinterRecorder_L2 { r: o } }
+pub fn ErrorTraceMessagePrinterRecorder_L2.new(vm: VM, mut th: Th) -> ErrorTraceMessagePrinterRecorder_L2 needs { Os } fails { Ex } {
+    let this = ErrorTraceMessagePrinterRecorder_L2 { r: alloc(C_ErrorTraceMessagePrinterRecorder_L2, 1, vm, mut th)? }
+    return this
+}
+pub fn ErrorTraceMessagePrinterRecorder_L2.accept(this: ErrorTraceMessagePrinterRecorder_L2, a0: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    ErrorTraceMessagePrinterRecorder.lambda_record_1(MCError.cast(a0.r, vm)?, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// java.util.function.Consumer for tlc2.output.ErrorTraceMessagePrinterRecorder.lambda$record$3(Ljava.lang.Integer;)V
+@derive(Copy, Eq) pub struct ErrorTraceMessagePrinterRecorder_L3 { pub r: u32 }
+pub const ErrorTraceMessagePrinterRecorder_L3.null: ErrorTraceMessagePrinterRecorder_L3 = ErrorTraceMessagePrinterRecorder_L3 { r: 0 }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder_L3.nn(this: ErrorTraceMessagePrinterRecorder_L3) -> ErrorTraceMessagePrinterRecorder_L3 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder_L3.keep(this: ErrorTraceMessagePrinterRecorder_L3, at: u32, vm: VM) -> ErrorTraceMessagePrinterRecorder_L3 { vm.st(at, this.r); this }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder_L3.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ErrorTraceMessagePrinterRecorder_L3 }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder_L3.cast(o: u32, vm: VM) -> ErrorTraceMessagePrinterRecorder_L3 fails { Ex } { if o != 0 && !ErrorTraceMessagePrinterRecorder_L3.is(o, vm) { fail badCast(o, C_ErrorTraceMessagePrinterRecorder_L3, vm) }; ErrorTraceMessagePrinterRecorder_L3 { r: o } }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder_L3.c0_(this: ErrorTraceMessagePrinterRecorder_L3, vm: VM) -> ErrorTraceMessagePrinterRecorder { ErrorTraceMessagePrinterRecorder { r: vm.getL(this.r, 1) } }
+pub fn ErrorTraceMessagePrinterRecorder_L3.new(c0: ErrorTraceMessagePrinterRecorder, vm: VM, mut th: Th) -> ErrorTraceMessagePrinterRecorder_L3 needs { Os } fails { Ex } {
+    let this = ErrorTraceMessagePrinterRecorder_L3 { r: alloc(C_ErrorTraceMessagePrinterRecorder_L3, 2, vm, mut th)? }
+    vm.putL(this.r, 1, c0.r)
+    return this
+}
+pub fn ErrorTraceMessagePrinterRecorder_L3.accept(this: ErrorTraceMessagePrinterRecorder_L3, a0: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    { let t1: Integer = Integer.cast(a0.r, vm)?; ErrorTraceMessagePrinterRecorder.lambda_record_3(this.c0_(vm).nn()?, t1, vm, mut th)? }
+    th.sp = sf; return ()
+}
+
+// java.util.function.Consumer for tlc2.output.ErrorTraceMessagePrinterRecorder.lambda$record$2(Ljava.lang.Integer;Ltlc2.model.MCError;)V
+@derive(Copy, Eq) pub struct ErrorTraceMessagePrinterRecorder_L4 { pub r: u32 }
+pub const ErrorTraceMessagePrinterRecorder_L4.null: ErrorTraceMessagePrinterRecorder_L4 = ErrorTraceMessagePrinterRecorder_L4 { r: 0 }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder_L4.nn(this: ErrorTraceMessagePrinterRecorder_L4) -> ErrorTraceMessagePrinterRecorder_L4 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder_L4.keep(this: ErrorTraceMessagePrinterRecorder_L4, at: u32, vm: VM) -> ErrorTraceMessagePrinterRecorder_L4 { vm.st(at, this.r); this }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder_L4.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ErrorTraceMessagePrinterRecorder_L4 }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder_L4.cast(o: u32, vm: VM) -> ErrorTraceMessagePrinterRecorder_L4 fails { Ex } { if o != 0 && !ErrorTraceMessagePrinterRecorder_L4.is(o, vm) { fail badCast(o, C_ErrorTraceMessagePrinterRecorder_L4, vm) }; ErrorTraceMessagePrinterRecorder_L4 { r: o } }
+@inline(always) pub fn ErrorTraceMessagePrinterRecorder_L4.c0_(this: ErrorTraceMessagePrinterRecorder_L4, vm: VM) -> Integer { Integer { r: vm.getL(this.r, 1) } }
+pub fn ErrorTraceMessagePrinterRecorder_L4.new(c0: Integer, vm: VM, mut th: Th) -> ErrorTraceMessagePrinterRecorder_L4 needs { Os } fails { Ex } {
+    let this = ErrorTraceMessagePrinterRecorder_L4 { r: alloc(C_ErrorTraceMessagePrinterRecorder_L4, 2, vm, mut th)? }
+    vm.putL(this.r, 1, c0.r)
+    return this
+}
+pub fn ErrorTraceMessagePrinterRecorder_L4.accept(this: ErrorTraceMessagePrinterRecorder_L4, a0: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    ErrorTraceMessagePrinterRecorder.lambda_record_2(this.c0_(vm), MCError.cast(a0.r, vm)?, vm, mut th)?
+    th.sp = sf; return ()
+}

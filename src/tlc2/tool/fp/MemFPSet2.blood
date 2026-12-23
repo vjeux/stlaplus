@@ -1,0 +1,345 @@
+namespace stla
+
+// Translated from tlc2/tool/fp/MemFPSet2.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// <code>MemFPSet2</code> is a subclass of {@link MemFPSet} that
+// implements a fingerprint set as a hashtable with a central spine
+// and collision buckets.
+// <P>
+// This class recognizes the following attribute in its
+// <code>alist</code> argument:
+// <PRE>
+// Name          Type     Default  Legal range  Meaning
+// ------------  -------  -------  -----------  ---------------------------------
+// LogSpineSize  Integer  24       [24 .. 30]   Log of size of hash table's spine
+// </PRE>
+// <P>
+// Collision buckets are implemented as arrays that are grown on
+// demand, one entry at a time.  The last 3 bytes of each fingerprint
+// is encoded in the bucket index, leaving 5 bytes to be stored in the
+// buckets.  Under the Compaq JVM with the <I>-fast64</I> flag,
+// pointers are 8 bytes long, and the overhead per array is 16 bytes
+// (8 bytes object overhead, 4 bytes padding, and 4 bytes for the
+// length field).  Assuming a spine size of 2<SUP>24</SUP>, the cost
+// of storing 2<SUP>30</SUP> fingerprints is 5.375 GB.
+// class tlc2.tool.fp.MemFPSet2 extends tlc2.tool.fp.FPSet
+@derive(Copy, Eq) pub struct MemFPSet2 { pub r: u32 }
+pub const MemFPSet2.null: MemFPSet2 = MemFPSet2 { r: 0 }
+@inline(always) pub fn MemFPSet2.nn(this: MemFPSet2) -> MemFPSet2 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn MemFPSet2.keep(this: MemFPSet2, at: u32, vm: VM) -> MemFPSet2 { vm.st(at, this.r); this }
+@inline(always) pub fn MemFPSet2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MemFPSet2 }
+@inline(always) pub fn MemFPSet2.cast(o: u32, vm: VM) -> MemFPSet2 fails { Ex } { if o != 0 && !MemFPSet2.is(o, vm) { fail badCast(o, C_MemFPSet2, vm) }; MemFPSet2 { r: o } }
+@inline(always) pub fn MemFPSet2.metadir_(this: MemFPSet2, vm: VM) -> Str { Str { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn MemFPSet2.metadir_set(this: MemFPSet2, v: Str, vm: VM) { vm.putL(this.r, 4, v.r) }
+@inline(always) pub fn MemFPSet2.filename_(this: MemFPSet2, vm: VM) -> Str { Str { r: vm.getL(this.r, 5) } }
+@inline(always) pub fn MemFPSet2.filename_set(this: MemFPSet2, v: Str, vm: VM) { vm.putL(this.r, 5, v.r) }
+@inline(always) pub fn MemFPSet2.table_(this: MemFPSet2, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 6) } }
+@inline(always) pub fn MemFPSet2.table_set(this: MemFPSet2, v: Arr, vm: VM) { vm.putL(this.r, 6, v.r) }
+@inline(always) pub fn MemFPSet2.count_(this: MemFPSet2, vm: VM) -> i64 { vm.getJ(this.r, 7) }
+@inline(always) pub fn MemFPSet2.count_set(this: MemFPSet2, v: i64, vm: VM) { vm.putJ(this.r, 7, v) }
+@inline(always) pub fn MemFPSet2.mask_(this: MemFPSet2, vm: VM) -> i32 { vm.getI(this.r, 9) }
+@inline(always) pub fn MemFPSet2.mask_set(this: MemFPSet2, v: i32, vm: VM) { vm.putI(this.r, 9, v) }
+@inline(always) pub fn MemFPSet2.LogSpineSize_(this: MemFPSet2, vm: VM) -> i32 { vm.getI(this.r, 10) }
+@inline(always) pub fn MemFPSet2.LogSpineSize_set(this: MemFPSet2, v: i32, vm: VM) { vm.putI(this.r, 10, v) }
+
+// The hash table used to represent the set.
+// @ invariant table.length > 0
+// @ invariant (forall int i; 0 <= i & i < table.length ==>
+//            table[i] == null | (table[i].length / 5) * 5 ==  table[i].length)
+// The total number of entries in the set.
+// The bit-mask used in hashing fingerprints. Relies on two assumptions:
+//       <OL>
+//       <LI> <code>table.length</code> is a power of 2
+//       <LI> fingerprints are so random that extracting parts of their bits
+//            makes a good hash function.
+//       </OL>
+// @ invariant mask == table.length - 1
+// Constructs a new, empty FPSet.
+@overflow(wrap)
+pub fn MemFPSet2.init(this: MemFPSet2, fpSetConfig: FPSetConfiguration, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    FPSet.init(FPSet { r: this.r }, fpSetConfig, vm)
+    this.LogSpineSize_set(24, vm)
+    let spineSize: i32 = 1 << this.LogSpineSize_(vm)
+    this.count_set(0i64, vm)
+    this.table_set(Arr.new(spineSize, 3, vm, mut th)?, vm)
+    this.mask_set(spineSize - 1, vm)
+    return ()
+}
+pub fn MemFPSet2.new(a0: FPSetConfiguration, vm: VM, mut th: Th) -> MemFPSet2 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = MemFPSet2 { r: alloc(C_MemFPSet2, 11, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn MemFPSet2.init_(this: MemFPSet2, numThreads: i32, metadir: Str, fname: Str, vm: VM, mut th: Th) -> FPSet needs { Os } fails { Ex } {
+    this.metadir_set(metadir, vm)
+    this.filename_set(cat3(metadir, FileUtil.separator_(FileUtil.on(vm, mut th)?), fname, vm, mut th)?, vm)
+    return FPSet { r: this.r }
+}
+
+pub fn MemFPSet2.size(this: MemFPSet2, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    {
+        let rr3: i64 = this.count_(vm)
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return rr3
+    }
+    return 0
+}
+
+@overflow(wrap)
+pub fn MemFPSet2.put(this: MemFPSet2, fp: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        let index: i32 = (fp & this.mask_(vm).to_i64()).to_i32()
+        let bucket: ByteArr = ByteArr { r: this.table_(vm).at(index, vm)? }.keep(sf, vm)
+        let b1: i8 = ((fp.to_u64() >> 24i64.to_u64()).to_i64() & 255i64).to_i8()
+        let b2: i8 = ((fp.to_u64() >> 32i64.to_u64()).to_i64() & 255i64).to_i8()
+        let b3: i8 = ((fp.to_u64() >> 40i64.to_u64()).to_i64() & 255i64).to_i8()
+        let b4: i8 = ((fp.to_u64() >> 48i64.to_u64()).to_i64() & 255i64).to_i8()
+        let b5: i8 = ((fp.to_u64() >> 56i64.to_u64()).to_i64() & 255i64).to_i8()
+        // Test if the fingerprint is already in the hashtable.
+        let len: i32 = if bucket.r == 0 { 0 } else { bucket.len(vm)? }
+        {
+            let i: i32 = 0
+            while i < len {
+                if ((((bucket.at(i, vm)? == b1) && (bucket.at(i + 1, vm)? == b2)) && (bucket.at(i + 2, vm)? == b3)) && (bucket.at(i + 3, vm)? == b4)) && (bucket.at(i + 4, vm)? == b5) {
+                    ff2 = true
+                    mm1.exit(vm, mut th)
+                    return leave(true, sf, mut th)
+                }
+                i = i + 5
+            }
+        }
+        // bucket is full
+        let newBucket: ByteArr = ByteArr.new(len + 5, vm, mut th)?.keep(sf + 1, vm)
+        if bucket.r != 0 {
+            System.arraycopy(Object { r: bucket.r }, 0, Object { r: newBucket.r }, 0, len, System.on(vm, mut th)?, mut th)?
+        }
+        this.table_(vm).set(index, newBucket.r, vm)?
+        newBucket.set(len, b1, vm)?
+        newBucket.set(len + 1, b2, vm)?
+        newBucket.set(len + 2, b3, vm)?
+        newBucket.set(len + 3, b4, vm)?
+        newBucket.set(len + 4, b5, vm)?
+        this.count_set(this.count_(vm) + 1i64, vm)
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(false, sf, mut th)
+    } catch { ee3 => {
+        if ff2 { fail ee3 }
+        th.sp = sf + 3
+        vm.st(sf + 2, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    return false
+}
+
+@overflow(wrap)
+pub fn MemFPSet2.contains(this: MemFPSet2, fp: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        let index: i32 = (fp & this.mask_(vm).to_i64()).to_i32()
+        let bucket: ByteArr = ByteArr { r: this.table_(vm).at(index, vm)? }
+        let b1: i8 = ((fp.to_u64() >> 24i64.to_u64()).to_i64() & 255i64).to_i8()
+        let b2: i8 = ((fp.to_u64() >> 32i64.to_u64()).to_i64() & 255i64).to_i8()
+        let b3: i8 = ((fp.to_u64() >> 40i64.to_u64()).to_i64() & 255i64).to_i8()
+        let b4: i8 = ((fp.to_u64() >> 48i64.to_u64()).to_i64() & 255i64).to_i8()
+        let b5: i8 = ((fp.to_u64() >> 56i64.to_u64()).to_i64() & 255i64).to_i8()
+        // Test if the fingerprint is already in the hashtable.
+        let len: i32 = if bucket.r == 0 { 0 } else { bucket.len(vm)? }
+        {
+            let i: i32 = 0
+            while i < len {
+                if ((((bucket.at(i, vm)? == b1) && (bucket.at(i + 1, vm)? == b2)) && (bucket.at(i + 2, vm)? == b3)) && (bucket.at(i + 3, vm)? == b4)) && (bucket.at(i + 4, vm)? == b5) {
+                    ff2 = true
+                    mm1.exit(vm, mut th)
+                    return leave(true, sf, mut th)
+                }
+                i = i + 5
+            }
+        }
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(false, sf, mut th)
+    } catch { ee3 => {
+        if ff2 { fail ee3 }
+        th.sp = sf + 1
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    return false
+}
+
+pub fn MemFPSet2.exit_(this: MemFPSet2, cleanup: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    FPSet.exit_(FPSet { r: this.r }, cleanup, vm, mut th)?
+    if cleanup {
+        // Delete the metadata directory:
+        let _ = FileUtil.deleteDir_Str_boolean(this.metadir_(vm).keep(sf, vm), true, FileUtil.on(vm, mut th)?, mut th)?
+    }
+    let hostname: Str = InetAddress.getHostName(InetAddress.getLocalHost(vm, mut th)?.keep(sf, vm).nn()?, vm, mut th)?
+    MP.printMessage_int_Str(EC.TLC_FP_COMPLETED, hostname.keep(sf, vm), MP.on(vm, mut th)?, mut th)?
+    System.exit_(0, System.on(vm, mut th)?, mut th)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn MemFPSet2.checkFPs(this: MemFPSet2, vm: VM) -> i64 fails { Ex } {
+    let dis: i64 = Long.MAX_VALUE
+    {
+        let i: i32 = 0
+        while i < this.table_(vm).len(vm)? {
+            let low: i64 = i.to_i64() & 16777215i64
+            let bucket: ByteArr = ByteArr { r: this.table_(vm).at(i, vm)? }
+            if bucket.r != 0 {
+                let j: i32 = 0
+                while j < bucket.len(vm)? {
+                    let b1: i64 = (bucket.at({ let t1: i32 = j; j = t1 + 1; t1 }, vm)?.to_i64() & 255i64) << 24i64
+                    let b2: i64 = (bucket.at({ let t2: i32 = j; j = t2 + 1; t2 }, vm)?.to_i64() & 255i64) << 32i64
+                    let b3: i64 = (bucket.at({ let t3: i32 = j; j = t3 + 1; t3 }, vm)?.to_i64() & 255i64) << 40i64
+                    let b4: i64 = (bucket.at({ let t4: i32 = j; j = t4 + 1; t4 }, vm)?.to_i64() & 255i64) << 48i64
+                    let b5: i64 = (bucket.at({ let t5: i32 = j; j = t5 + 1; t5 }, vm)?.to_i64() & 255i64) << 56i64
+                    let fp: i64 = ((((b5 | b4) | b3) | b2) | b1) | low
+                    let k: i32 = j
+                    while k < bucket.len(vm)? {
+                        b1 = (bucket.at({ let t6: i32 = k; k = t6 + 1; t6 }, vm)?.to_i64() & 255i64) << 24i64
+                        b2 = (bucket.at({ let t7: i32 = k; k = t7 + 1; t7 }, vm)?.to_i64() & 255i64) << 32i64
+                        b3 = (bucket.at({ let t8: i32 = k; k = t8 + 1; t8 }, vm)?.to_i64() & 255i64) << 40i64
+                        b4 = (bucket.at({ let t9: i32 = k; k = t9 + 1; t9 }, vm)?.to_i64() & 255i64) << 48i64
+                        b5 = (bucket.at({ let t10: i32 = k; k = t10 + 1; t10 }, vm)?.to_i64() & 255i64) << 56i64
+                        let fp1: i64 = ((((b5 | b4) | b3) | b2) | b1) | low
+                        let dis1: i64 = if fp > fp1 { fp - fp1 } else { fp1 - fp }
+                        if dis1 >= 0i64 {
+                            dis = Math.min_long_long(dis, dis1)
+                        }
+                    }
+                    {
+                        k = i + 1
+                        while k < this.table_(vm).len(vm)? {
+                            let bucket1: ByteArr = ByteArr { r: this.table_(vm).at(k, vm)? }
+                            if bucket1.r != 0 {
+                                let low1: i64 = k.to_i64() & 16777215i64
+                                let k1: i32 = 0
+                                while k1 < bucket.len(vm)? {
+                                    b1 = (bucket.at({ let t11: i32 = k1; k1 = t11 + 1; t11 }, vm)?.to_i64() & 255i64) << 24i64
+                                    b2 = (bucket.at({ let t12: i32 = k1; k1 = t12 + 1; t12 }, vm)?.to_i64() & 255i64) << 32i64
+                                    b3 = (bucket.at({ let t13: i32 = k1; k1 = t13 + 1; t13 }, vm)?.to_i64() & 255i64) << 40i64
+                                    b4 = (bucket.at({ let t14: i32 = k1; k1 = t14 + 1; t14 }, vm)?.to_i64() & 255i64) << 48i64
+                                    b5 = (bucket.at({ let t15: i32 = k1; k1 = t15 + 1; t15 }, vm)?.to_i64() & 255i64) << 56i64
+                                    let fp1: i64 = ((((b5 | b4) | b3) | b2) | b1) | low1
+                                    let dis1: i64 = if fp > fp1 { fp - fp1 } else { fp1 - fp }
+                                    if dis1 >= 0i64 {
+                                        dis = Math.min_long_long(dis, dis1)
+                                    }
+                                }
+                            }
+                            k = k + 1
+                        }
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+    return dis
+}
+
+@overflow(wrap)
+pub fn MemFPSet2.beginChkpt_Str(this: MemFPSet2, fname: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let dos: BufferedDataOutputStream = BufferedDataOutputStream.new_Str(MemFPSet2.chkptName(this, fname, S_tmp__836b, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while i < this.table_(vm).len(vm)? {
+            let low: i64 = i.to_i64() & 16777215i64
+            let bucket: ByteArr = ByteArr { r: this.table_(vm).at(i, vm)? }.keep(sf + 1, vm)
+            if bucket.r != 0 {
+                let j: i32 = 0
+                while j < bucket.len(vm)? {
+                    let b1: i64 = (bucket.at({ let t1: i32 = j; j = t1 + 1; t1 }, vm)?.to_i64() & 255i64) << 24i64
+                    let b2: i64 = (bucket.at({ let t2: i32 = j; j = t2 + 1; t2 }, vm)?.to_i64() & 255i64) << 32i64
+                    let b3: i64 = (bucket.at({ let t3: i32 = j; j = t3 + 1; t3 }, vm)?.to_i64() & 255i64) << 40i64
+                    let b4: i64 = (bucket.at({ let t4: i32 = j; j = t4 + 1; t4 }, vm)?.to_i64() & 255i64) << 48i64
+                    let b5: i64 = (bucket.at({ let t5: i32 = j; j = t5 + 1; t5 }, vm)?.to_i64() & 255i64) << 56i64
+                    let fp: i64 = ((((b5 | b4) | b3) | b2) | b1) | low
+                    BufferedDataOutputStream.writeLong(dos.nn()?, fp, vm, mut th)?
+                }
+            }
+            i = i + 1
+        }
+    }
+    BufferedDataOutputStream.close(dos.nn()?, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn MemFPSet2.commitChkpt_Str(this: MemFPSet2, fname: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let oldChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(MemFPSet2.chkptName(this, fname, S_chkpt__b910, vm, mut th)?.keep(sf, vm), vm, mut th)? }).keep(sf, vm)
+    let newChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(MemFPSet2.chkptName(this, fname, S_tmp__836b, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).keep(sf + 1, vm)
+    if (File.exists(oldChkpt.nn()?, vm, mut th)? && !File.delete(oldChkpt.nn()?, vm, mut th)?) || !File.renameTo(newChkpt.nn()?, oldChkpt, vm, mut th)? {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(cat2(S_MemFPSet2_commitChkpt_cannot_delete, Str.valueOf_Object(Object { r: oldChkpt.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+    }
+    th.sp = sf; return ()
+}
+
+pub fn MemFPSet2.recover_Str(this: MemFPSet2, fname: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let dis: BufferedDataInputStream = BufferedDataInputStream.new_Str(MemFPSet2.chkptName(this, fname, S_chkpt__b910, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    try {
+        while !BufferedDataInputStream.atEOF(dis.nn()?, vm) {
+            Assert_util.check_boolean_int(!MemFPSet2.put(this, BufferedDataInputStream.readLong(dis.nn()?, vm, mut th)?, vm, mut th)?, EC.TLC_FP_NOT_IN_SET, vm, mut th)?
+        }
+    } catch { ee1 => {
+        th.sp = sf + 2
+        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if EOFException.is(xx2.r, vm) {
+            let e: EOFException = EOFException { r: xx2.r }
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_MemFPSet2_recover_failed, vm, mut th)? }).r)
+        } else { fail ee1 }
+    } }
+    BufferedDataInputStream.close(dis.nn()?, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn MemFPSet2.beginChkpt(this: MemFPSet2, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    MemFPSet2.beginChkpt_Str(this, this.filename_(vm).keep(sf, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn MemFPSet2.commitChkpt(this: MemFPSet2, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    MemFPSet2.commitChkpt_Str(this, this.filename_(vm).keep(sf, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn MemFPSet2.recover_TLCTrace(this: MemFPSet2, trace: TLCTrace, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    MemFPSet2.recover_Str(this, this.filename_(vm).keep(sf, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn MemFPSet2.recoverFP(this: MemFPSet2, fp: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Assert_util.check_boolean_int(!MemFPSet2.put(this, fp, vm, mut th)?, EC.TLC_FP_NOT_IN_SET, vm, mut th)?
+    return ()
+}
+
+pub fn MemFPSet2.chkptName(this: MemFPSet2, fname: Str, ext: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(cat5(this.metadir_(vm).keep(sf, vm), FileUtil.separator_(FileUtil.on(vm, mut th)?), fname, S_fp__4b44, ext, vm, mut th)?, sf, mut th)
+}

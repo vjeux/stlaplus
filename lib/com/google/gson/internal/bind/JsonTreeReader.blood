@@ -1,0 +1,510 @@
+namespace stla
+
+// Translated from com/google/gson/internal/bind/JsonTreeReader.java
+
+// Copyright (C) 2011 Google Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+// This reader walks the elements of a JsonElement as if it was coming from a character stream.
+//
+// @author Jesse Wilson
+// class com.google.gson.internal.bind.JsonTreeReader extends com.google.gson.stream.JsonReader
+@derive(Copy, Eq) pub struct JsonTreeReader { pub r: u32 }
+pub const JsonTreeReader.null: JsonTreeReader = JsonTreeReader { r: 0 }
+@inline(always) pub fn JsonTreeReader.nn(this: JsonTreeReader) -> JsonTreeReader fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn JsonTreeReader.keep(this: JsonTreeReader, at: u32, vm: VM) -> JsonTreeReader { vm.st(at, this.r); this }
+@inline(always) pub fn JsonTreeReader.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_JsonTreeReader }
+@inline(always) pub fn JsonTreeReader.cast(o: u32, vm: VM) -> JsonTreeReader fails { Ex } { if o != 0 && !JsonTreeReader.is(o, vm) { fail badCast(o, C_JsonTreeReader, vm) }; JsonTreeReader { r: o } }
+@inline(always) pub fn JsonTreeReader.UNREADABLE_READER_(vm: VM) -> Reader { Reader { r: vm.getL(266, 0) } }
+@inline(always) pub fn JsonTreeReader.UNREADABLE_READER_set(v: Reader, vm: VM) { vm.putL(266, 0, v.r) }
+@inline(always) pub fn JsonTreeReader.SENTINEL_CLOSED_(vm: VM) -> Object { Object { r: vm.getL(267, 0) } }
+@inline(always) pub fn JsonTreeReader.SENTINEL_CLOSED_set(v: Object, vm: VM) { vm.putL(267, 0, v.r) }
+@inline(always) pub fn JsonTreeReader.stack_(this: JsonTreeReader, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 18) } }
+@inline(always) pub fn JsonTreeReader.stack_set(this: JsonTreeReader, v: Arr, vm: VM) { vm.putL(this.r, 18, v.r) }
+@inline(always) pub fn JsonTreeReader.stackSize_(this: JsonTreeReader, vm: VM) -> i32 { vm.getI(this.r, 19) }
+@inline(always) pub fn JsonTreeReader.stackSize_set(this: JsonTreeReader, v: i32, vm: VM) { vm.putI(this.r, 19, v) }
+@inline(always) pub fn JsonTreeReader.pathNames_(this: JsonTreeReader, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 20) } }
+@inline(always) pub fn JsonTreeReader.pathNames_set(this: JsonTreeReader, v: Arr, vm: VM) { vm.putL(this.r, 20, v.r) }
+@inline(always) pub fn JsonTreeReader.pathIndices_(this: JsonTreeReader, vm: VM) -> IntArr { IntArr { r: vm.getL(this.r, 21) } }
+@inline(always) pub fn JsonTreeReader.pathIndices_set(this: JsonTreeReader, v: IntArr, vm: VM) { vm.putL(this.r, 21, v.r) }
+
+// The nesting stack. Using a manual array rather than an ArrayList saves 20%.
+// The used size of {@link #stack}; the value at {@code stackSize - 1} is the value last placed on
+// the stack. {@code stackSize} might differ from the nesting depth, because the stack also
+// contains temporary additional objects, for example for a JsonArray it contains the JsonArray
+// object as well as the corresponding iterator.
+// The path members. It corresponds directly to stack: At indices where the
+// stack contains an object (EMPTY_OBJECT, DANGLING_NAME or NONEMPTY_OBJECT),
+// pathNames contains the name at this scope. Where it contains an array
+// (EMPTY_ARRAY, NONEMPTY_ARRAY) pathIndices contains the current index in
+// that array. Otherwise the value is undefined, and we take advantage of that
+// by incrementing pathIndices when doing so isn't useful.
+pub fn JsonTreeReader.init(this: JsonTreeReader, element: JsonElement, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    JsonReader.init(JsonReader { r: this.r }, JsonTreeReader.UNREADABLE_READER_(vm), vm, mut th)?
+    this.stack_set(Arr.new(32, C_Object, vm, mut th)?, vm)
+    this.stackSize_set(0, vm)
+    this.pathNames_set(Arr.new(32, C_Str, vm, mut th)?, vm)
+    this.pathIndices_set(IntArr.new(32, vm, mut th)?, vm)
+    JsonTreeReader.push(this, Object { r: element.r }, vm, mut th)?
+    return ()
+}
+pub fn JsonTreeReader.new(a0: JsonElement, vm: VM, mut th: Th) -> JsonTreeReader needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = JsonTreeReader { r: alloc(C_JsonTreeReader, 22, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn JsonTreeReader.beginArray(this: JsonTreeReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    JsonTreeReader.expect(this, JsonToken.BEGIN_ARRAY_(JsonToken.on(vm, mut th)?), vm, mut th)?
+    let array: JsonArray = JsonArray.cast(JsonTreeReader.peekStack(this, vm)?.r, vm)?
+    JsonTreeReader.push(this, Object { r: JsonArray.iterator(array.keep(sf, vm).nn()?, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?
+    this.pathIndices_(vm).set(this.stackSize_(vm) - 1, 0, vm)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn JsonTreeReader.endArray(this: JsonTreeReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    JsonTreeReader.expect(this, JsonToken.END_ARRAY_(JsonToken.on(vm, mut th)?), vm, mut th)?
+    let _ = JsonTreeReader.popStack(this, vm)?
+    // empty iterator
+    let _ = JsonTreeReader.popStack(this, vm)?
+    // array
+    if this.stackSize_(vm) > 0 {
+        let t1: IntArr = this.pathIndices_(vm); let t2: i32 = this.stackSize_(vm) - 1; t1.set(t2, t1.at(t2, vm)? + 1, vm)?
+    }
+    th.sp = sf; return ()
+}
+
+pub fn JsonTreeReader.beginObject(this: JsonTreeReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    JsonTreeReader.expect(this, JsonToken.BEGIN_OBJECT_(JsonToken.on(vm, mut th)?), vm, mut th)?
+    let object: JsonObject = JsonObject.cast(JsonTreeReader.peekStack(this, vm)?.r, vm)?
+    JsonTreeReader.push(this, Object { r: Iterable.iterator_v(Iterable { r: JsonObject.entrySet(object.keep(sf, vm).nn()?, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn JsonTreeReader.endObject(this: JsonTreeReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    JsonTreeReader.expect(this, JsonToken.END_OBJECT_(JsonToken.on(vm, mut th)?), vm, mut th)?
+    this.pathNames_(vm).set(this.stackSize_(vm) - 1, Str.null.r, vm)?
+    // Free the last path name so that it can be garbage collected
+    let _ = JsonTreeReader.popStack(this, vm)?
+    // empty iterator
+    let _ = JsonTreeReader.popStack(this, vm)?
+    // object
+    if this.stackSize_(vm) > 0 {
+        let t1: IntArr = this.pathIndices_(vm); let t2: i32 = this.stackSize_(vm) - 1; t1.set(t2, t1.at(t2, vm)? + 1, vm)?
+    }
+    th.sp = sf; return ()
+}
+
+pub fn JsonTreeReader.hasNext(this: JsonTreeReader, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let token: JsonToken = JsonTreeReader.peek(this, vm, mut th)?.keep(sf, vm)
+    return leave(((token.r != JsonToken.END_OBJECT_(JsonToken.on(vm, mut th)?).r) && (token.r != JsonToken.END_ARRAY_(JsonToken.on(vm, mut th)?).r)) && (token.r != JsonToken.END_DOCUMENT_(JsonToken.on(vm, mut th)?).r), sf, mut th)
+}
+
+@overflow(wrap)
+pub fn JsonTreeReader.peek(this: JsonTreeReader, vm: VM, mut th: Th) -> JsonToken needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    if this.stackSize_(vm) == 0 {
+        return leave(JsonToken.END_DOCUMENT_(JsonToken.on(vm, mut th)?), sf, mut th)
+    }
+    let o: Object = JsonTreeReader.peekStack(this, vm)?.keep(sf, vm)
+    if Iterator.is(o.r, vm) {
+        let isObject: bool = JsonObject.is(Object { r: this.stack_(vm).at(this.stackSize_(vm) - 2, vm)? }.r, vm)
+        let iterator: Iterator = Iterator.cast(o.r, vm)?.keep(sf + 1, vm)
+        if Iterator.hasNext_v(iterator, vm, mut th)? {
+            if isObject {
+                return leave(JsonToken.NAME_(JsonToken.on(vm, mut th)?), sf, mut th)
+            } else {
+                JsonTreeReader.push(this, Iterator.next_v(iterator, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+                return leave(JsonTreeReader.peek(this, vm, mut th)?, sf, mut th)
+            }
+        } else {
+            return leave(if isObject { JsonToken.END_OBJECT_(JsonToken.on(vm, mut th)?) } else { JsonToken.END_ARRAY_(JsonToken.on(vm, mut th)?) }, sf, mut th)
+        }
+    } else if JsonObject.is(o.r, vm) {
+        return leave(JsonToken.BEGIN_OBJECT_(JsonToken.on(vm, mut th)?), sf, mut th)
+    } else if JsonArray.is(o.r, vm) {
+        return leave(JsonToken.BEGIN_ARRAY_(JsonToken.on(vm, mut th)?), sf, mut th)
+    } else if JsonPrimitive.is(o.r, vm) {
+        let primitive: JsonPrimitive = JsonPrimitive.cast(o.r, vm)?.keep(sf + 1, vm)
+        if JsonPrimitive.isString(primitive.nn()?, vm) {
+            return leave(JsonToken.STRING_(JsonToken.on(vm, mut th)?), sf, mut th)
+        } else if JsonPrimitive.isBoolean(primitive.nn()?, vm) {
+            return leave(JsonToken.BOOLEAN_(JsonToken.on(vm, mut th)?), sf, mut th)
+        } else if JsonPrimitive.isNumber(primitive.nn()?, vm) {
+            return leave(JsonToken.NUMBER_(JsonToken.on(vm, mut th)?), sf, mut th)
+        } else {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        }
+    } else if JsonNull.is(o.r, vm) {
+        return leave(JsonToken.NULL_(JsonToken.on(vm, mut th)?), sf, mut th)
+    } else if o.r == JsonTreeReader.SENTINEL_CLOSED_(vm).r {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_JsonReader_is_closed, vm, mut th)? }).r)
+    } else {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; MalformedJsonException.new_Str(cat3(S_Custom_JsonElement_subclass, Class.getName(Object.getClass(o.nn()?, vm, mut th)?.keep(sf + 1, vm).nn()?, vm, mut th)?.keep(sf + 2, vm), S_is_not_supported, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+    }
+}
+
+@overflow(wrap)
+pub fn JsonTreeReader.peekStack(this: JsonTreeReader, vm: VM) -> Object fails { Ex } {
+    return Object { r: this.stack_(vm).at(this.stackSize_(vm) - 1, vm)? }
+}
+
+@overflow(wrap)
+pub fn JsonTreeReader.popStack(this: JsonTreeReader, vm: VM) -> Object fails { Ex } {
+    let result: Object = Object { r: this.stack_(vm).at({ let t1: i32 = this.stackSize_(vm) - 1; this.stackSize_set(t1, vm); t1 }, vm)? }
+    this.stack_(vm).set(this.stackSize_(vm), Object.null.r, vm)?
+    return result
+}
+
+pub fn JsonTreeReader.expect(this: JsonTreeReader, expected: JsonToken, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    if JsonTreeReader.peek(this, vm, mut th)?.r != expected.r {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(cat5(S_Expected__a58e, Str.valueOf_Object(Object { r: expected.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_but_was, Str.valueOf_Object(Object { r: JsonTreeReader.peek(this, vm, mut th)?.r }.keep(sf, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), JsonTreeReader.locationString(this, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn JsonTreeReader.nextName_boolean(this: JsonTreeReader, skipName: bool, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    JsonTreeReader.expect(this, JsonToken.NAME_(JsonToken.on(vm, mut th)?), vm, mut th)?
+    let i: Iterator = Iterator.cast(JsonTreeReader.peekStack(this, vm)?.r, vm)?
+    let entry: Map_Entry = Map_Entry.cast(Iterator.next_v(i.keep(sf, vm), vm, mut th)?.r, vm)?.keep(sf, vm)
+    let result: Str = Str.cast(Map_Entry.getKey_v(entry, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+    this.pathNames_(vm).set(this.stackSize_(vm) - 1, (if skipName { S_skipped } else { result }).r, vm)?
+    JsonTreeReader.push(this, Map_Entry.getValue_v(entry, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+    return leave(result, sf, mut th)
+}
+
+pub fn JsonTreeReader.nextName(this: JsonTreeReader, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(JsonTreeReader.nextName_boolean(this, false, vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn JsonTreeReader.nextString(this: JsonTreeReader, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let token: JsonToken = JsonTreeReader.peek(this, vm, mut th)?.keep(sf, vm)
+    if (token.r != JsonToken.STRING_(JsonToken.on(vm, mut th)?).r) && (token.r != JsonToken.NUMBER_(JsonToken.on(vm, mut th)?).r) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(cat5(S_Expected__a58e, Str.valueOf_Object(Object { r: JsonToken.STRING_(JsonToken.on(vm, mut th)?).r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_but_was, Str.valueOf_Object(Object { r: token.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), JsonTreeReader.locationString(this, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+    }
+    let result: Str = JsonPrimitive.getAsString(JsonPrimitive.cast(JsonTreeReader.popStack(this, vm)?.r, vm)?.keep(sf + 1, vm).nn()?, vm, mut th)?
+    if this.stackSize_(vm) > 0 {
+        let t1: IntArr = this.pathIndices_(vm); let t2: i32 = this.stackSize_(vm) - 1; t1.set(t2, t1.at(t2, vm)? + 1, vm)?
+    }
+    return leave(result, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn JsonTreeReader.nextBoolean(this: JsonTreeReader, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    JsonTreeReader.expect(this, JsonToken.BOOLEAN_(JsonToken.on(vm, mut th)?), vm, mut th)?
+    let result: bool = JsonPrimitive.getAsBoolean(JsonPrimitive.cast(JsonTreeReader.popStack(this, vm)?.r, vm)?.keep(sf, vm).nn()?, vm, mut th)?
+    if this.stackSize_(vm) > 0 {
+        let t1: IntArr = this.pathIndices_(vm); let t2: i32 = this.stackSize_(vm) - 1; t1.set(t2, t1.at(t2, vm)? + 1, vm)?
+    }
+    return leave(result, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn JsonTreeReader.nextNull(this: JsonTreeReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    JsonTreeReader.expect(this, JsonToken.NULL_(JsonToken.on(vm, mut th)?), vm, mut th)?
+    let _ = JsonTreeReader.popStack(this, vm)?
+    if this.stackSize_(vm) > 0 {
+        let t1: IntArr = this.pathIndices_(vm); let t2: i32 = this.stackSize_(vm) - 1; t1.set(t2, t1.at(t2, vm)? + 1, vm)?
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn JsonTreeReader.nextDouble(this: JsonTreeReader, vm: VM, mut th: Th) -> f64 needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let token: JsonToken = JsonTreeReader.peek(this, vm, mut th)?.keep(sf, vm)
+    if (token.r != JsonToken.NUMBER_(JsonToken.on(vm, mut th)?).r) && (token.r != JsonToken.STRING_(JsonToken.on(vm, mut th)?).r) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(cat5(S_Expected__a58e, Str.valueOf_Object(Object { r: JsonToken.NUMBER_(JsonToken.on(vm, mut th)?).r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_but_was, Str.valueOf_Object(Object { r: token.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), JsonTreeReader.locationString(this, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+    }
+    let result: f64 = JsonPrimitive.getAsDouble(JsonPrimitive.cast(JsonTreeReader.peekStack(this, vm)?.r, vm)?.keep(sf + 1, vm).nn()?, vm, mut th)?
+    if (!JsonReader.isLenient(JsonReader { r: this.r }, vm, mut th)? && (({ let _ = Double.on(vm, mut th)?; Double.isNaN_double(result) }) || ({ let _ = Double.on(vm, mut th)?; Double.isInfinite_double(result) }))) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; MalformedJsonException.new_Str(cat2(S_JSON_forbids_NaN_and_infinities, Str.valueOf_double(result, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+    }
+    let _ = JsonTreeReader.popStack(this, vm)?
+    if this.stackSize_(vm) > 0 {
+        let t1: IntArr = this.pathIndices_(vm); let t2: i32 = this.stackSize_(vm) - 1; t1.set(t2, t1.at(t2, vm)? + 1, vm)?
+    }
+    return leave(result, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn JsonTreeReader.nextLong(this: JsonTreeReader, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let token: JsonToken = JsonTreeReader.peek(this, vm, mut th)?.keep(sf, vm)
+    if (token.r != JsonToken.NUMBER_(JsonToken.on(vm, mut th)?).r) && (token.r != JsonToken.STRING_(JsonToken.on(vm, mut th)?).r) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(cat5(S_Expected__a58e, Str.valueOf_Object(Object { r: JsonToken.NUMBER_(JsonToken.on(vm, mut th)?).r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_but_was, Str.valueOf_Object(Object { r: token.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), JsonTreeReader.locationString(this, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+    }
+    let result: i64 = JsonPrimitive.getAsLong(JsonPrimitive.cast(JsonTreeReader.peekStack(this, vm)?.r, vm)?.keep(sf + 1, vm).nn()?, vm, mut th)?
+    let _ = JsonTreeReader.popStack(this, vm)?
+    if this.stackSize_(vm) > 0 {
+        let t1: IntArr = this.pathIndices_(vm); let t2: i32 = this.stackSize_(vm) - 1; t1.set(t2, t1.at(t2, vm)? + 1, vm)?
+    }
+    return leave(result, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn JsonTreeReader.nextInt(this: JsonTreeReader, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let token: JsonToken = JsonTreeReader.peek(this, vm, mut th)?.keep(sf, vm)
+    if (token.r != JsonToken.NUMBER_(JsonToken.on(vm, mut th)?).r) && (token.r != JsonToken.STRING_(JsonToken.on(vm, mut th)?).r) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(cat5(S_Expected__a58e, Str.valueOf_Object(Object { r: JsonToken.NUMBER_(JsonToken.on(vm, mut th)?).r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_but_was, Str.valueOf_Object(Object { r: token.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), JsonTreeReader.locationString(this, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+    }
+    let result: i32 = JsonPrimitive.getAsInt(JsonPrimitive.cast(JsonTreeReader.peekStack(this, vm)?.r, vm)?.keep(sf + 1, vm).nn()?, vm, mut th)?
+    let _ = JsonTreeReader.popStack(this, vm)?
+    if this.stackSize_(vm) > 0 {
+        let t1: IntArr = this.pathIndices_(vm); let t2: i32 = this.stackSize_(vm) - 1; t1.set(t2, t1.at(t2, vm)? + 1, vm)?
+    }
+    return leave(result, sf, mut th)
+}
+
+pub fn JsonTreeReader.nextJsonElement(this: JsonTreeReader, vm: VM, mut th: Th) -> JsonElement needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let peeked: JsonToken = JsonTreeReader.peek(this, vm, mut th)?.keep(sf, vm)
+    if (((peeked.r == JsonToken.NAME_(JsonToken.on(vm, mut th)?).r) || (peeked.r == JsonToken.END_ARRAY_(JsonToken.on(vm, mut th)?).r)) || (peeked.r == JsonToken.END_OBJECT_(JsonToken.on(vm, mut th)?).r)) || (peeked.r == JsonToken.END_DOCUMENT_(JsonToken.on(vm, mut th)?).r) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(cat3(S_Unexpected, Str.valueOf_Object(Object { r: peeked.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_when_reading_a_JsonElement, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+    }
+    let element: JsonElement = JsonElement.cast(JsonTreeReader.peekStack(this, vm)?.r, vm)?.keep(sf + 1, vm)
+    JsonTreeReader.skipValue(this, vm, mut th)?
+    return leave(element, sf, mut th)
+}
+
+pub fn JsonTreeReader.close(this: JsonTreeReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.stack_set(Arr.from([JsonTreeReader.SENTINEL_CLOSED_(vm).r], C_Object, vm, mut th)?, vm)
+    this.stackSize_set(1, vm)
+    return ()
+}
+
+@overflow(wrap)
+pub fn JsonTreeReader.skipValue(this: JsonTreeReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let peeked: JsonToken = JsonTreeReader.peek(this, vm, mut th)?.keep(sf, vm)
+    match (JsonTreeReader_2._SwitchMap_com_google_gson_stream_JsonToken_(JsonTreeReader_2.on(vm, mut th)?).at(Enum.ordinal(Enum { r: peeked.r }.nn()?, vm), vm)?) {
+        1 => {
+            let unused: Str = JsonTreeReader.nextName_boolean(this, true, vm, mut th)?
+        }
+        2 => {
+            JsonTreeReader.endArray(this, vm, mut th)?
+        }
+        3 => {
+            JsonTreeReader.endObject(this, vm, mut th)?
+        }
+        4 => {
+            // Do nothing
+        }
+        _ => {
+            let _ = JsonTreeReader.popStack(this, vm)?
+            if this.stackSize_(vm) > 0 {
+                let t1: IntArr = this.pathIndices_(vm); let t2: i32 = this.stackSize_(vm) - 1; t1.set(t2, t1.at(t2, vm)? + 1, vm)?
+            }
+        }
+    }
+    th.sp = sf; return ()
+}
+
+pub fn JsonTreeReader.toString(this: JsonTreeReader, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    return leave(cat2(Class.getSimpleName(Object.getClass(Object { r: this.r }, vm, mut th)?.keep(sf, vm).nn()?, vm, mut th)?.keep(sf + 2, vm), JsonTreeReader.locationString(this, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+}
+
+pub fn JsonTreeReader.promoteNameToValue(this: JsonTreeReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    JsonTreeReader.expect(this, JsonToken.NAME_(JsonToken.on(vm, mut th)?), vm, mut th)?
+    let i: Iterator = Iterator.cast(JsonTreeReader.peekStack(this, vm)?.r, vm)?
+    let entry: Map_Entry = Map_Entry.cast(Iterator.next_v(i.keep(sf, vm), vm, mut th)?.r, vm)?.keep(sf, vm)
+    JsonTreeReader.push(this, Map_Entry.getValue_v(entry, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
+    JsonTreeReader.push(this, Object { r: JsonPrimitive.new_Str(Str.cast(Map_Entry.getKey_v(entry, vm, mut th)?.r, vm)?.keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn JsonTreeReader.push(this: JsonTreeReader, newTop: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if this.stackSize_(vm) == this.stack_(vm).len(vm)? {
+        let newLength: i32 = this.stackSize_(vm) * 2
+        this.stack_set(Arrays.copyOf_Objects_int(this.stack_(vm).keep(sf, vm), newLength, vm, mut th)?, vm)
+        this.pathIndices_set(Arrays.copyOf_ints_int(this.pathIndices_(vm).keep(sf, vm), newLength, vm, mut th)?, vm)
+        this.pathNames_set(Arr.cast(Arrays.copyOf_Objects_int(this.pathNames_(vm).keep(sf, vm), newLength, vm, mut th)?.r, C_Str, vm)?, vm)
+    }
+    this.stack_(vm).set({ let t1: i32 = this.stackSize_(vm); this.stackSize_set(t1 + 1, vm); t1 }, newTop.r, vm)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn JsonTreeReader.getPath_boolean(this: JsonTreeReader, usePreviousPath: bool, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let result: StringBuilder = StringBuilder.append_char(StringBuilder.new(vm, mut th)?.keep(sf, vm), '$', vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while i < this.stackSize_(vm) {
+            if (JsonArray.is(Object { r: this.stack_(vm).at(i, vm)? }.r, vm)) {
+                if ((({ let t1: i32 = i + 1; i = t1; t1 }) < this.stackSize_(vm)) && Iterator.is(Object { r: this.stack_(vm).at(i, vm)? }.r, vm)) {
+                    let pathIndex: i32 = this.pathIndices_(vm).at(i, vm)?
+                    // If index is last path element it points to next array element; have to decrement
+                    // `- 1` covers case where iterator for next element is on stack
+                    // `- 2` covers case where peek() already pushed next element onto stack
+                    if (usePreviousPath && (pathIndex > 0)) && ((i == (this.stackSize_(vm) - 1)) || (i == (this.stackSize_(vm) - 2))) {
+                        pathIndex = pathIndex - 1
+                    }
+                    let _ = StringBuilder.append_char(StringBuilder.append_int(StringBuilder.append_char(result.nn()?, '[', vm, mut th)?.keep(sf + 1, vm).nn()?, pathIndex, vm, mut th)?.keep(sf + 2, vm).nn()?, ']', vm, mut th)?
+                }
+            } else if (JsonObject.is(Object { r: this.stack_(vm).at(i, vm)? }.r, vm)) {
+                if ((({ let t2: i32 = i + 1; i = t2; t2 }) < this.stackSize_(vm)) && Iterator.is(Object { r: this.stack_(vm).at(i, vm)? }.r, vm)) {
+                    let _ = StringBuilder.append_char(result.nn()?, '.', vm, mut th)?
+                    if (Str { r: this.pathNames_(vm).at(i, vm)? }.r != 0) {
+                        let _ = { let t3: StringBuilder = result; let t4: Str = Str { r: this.pathNames_(vm).at(i, vm)? }.keep(sf + 1, vm); StringBuilder.append_Str(t3.nn()?, t4, vm, mut th)? }
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+    return leave(StringBuilder.toString(result.nn()?, vm, mut th)?, sf, mut th)
+}
+
+pub fn JsonTreeReader.getPath(this: JsonTreeReader, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(JsonTreeReader.getPath_boolean(this, false, vm, mut th)?, sf, mut th)
+}
+
+pub fn JsonTreeReader.getPreviousPath(this: JsonTreeReader, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    return JsonTreeReader.getPath_boolean(this, true, vm, mut th)?
+}
+
+pub fn JsonTreeReader.locationString(this: JsonTreeReader, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(cat2(S_at_path, JsonTreeReader.getPath(this, vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+}
+
+// Static initializers
+pub fn JsonTreeReader.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    JsonTreeReader.UNREADABLE_READER_set(Reader { r: JsonTreeReader_1.new(vm, mut th)?.r }, vm)
+    JsonTreeReader.SENTINEL_CLOSED_set(Object.new(vm, mut th)?, vm)
+    return ()
+}
+@inline(always) pub fn JsonTreeReader.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(265) { return vm }; JsonTreeReader.start(vm, mut th)?; vm }
+@cold pub fn JsonTreeReader.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(265, C_JsonTreeReader, vm, mut th)? { return () }
+    try {
+        let _ = JsonReader.on(vm, mut th)?
+        JsonTreeReader.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(265, C_JsonTreeReader, e, vm, mut th) } }
+    initEnd(265, vm)
+}
+
+// class com.google.gson.internal.bind.JsonTreeReader$1 extends java.io.Reader
+@derive(Copy, Eq) pub struct JsonTreeReader_1 { pub r: u32 }
+pub const JsonTreeReader_1.null: JsonTreeReader_1 = JsonTreeReader_1 { r: 0 }
+@inline(always) pub fn JsonTreeReader_1.nn(this: JsonTreeReader_1) -> JsonTreeReader_1 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn JsonTreeReader_1.keep(this: JsonTreeReader_1, at: u32, vm: VM) -> JsonTreeReader_1 { vm.st(at, this.r); this }
+@inline(always) pub fn JsonTreeReader_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_JsonTreeReader_1 }
+@inline(always) pub fn JsonTreeReader_1.cast(o: u32, vm: VM) -> JsonTreeReader_1 fails { Ex } { if o != 0 && !JsonTreeReader_1.is(o, vm) { fail badCast(o, C_JsonTreeReader_1, vm) }; JsonTreeReader_1 { r: o } }
+
+pub fn JsonTreeReader_1.init(this: JsonTreeReader_1, vm: VM) {
+    Reader.init(Reader { r: this.r }, vm)
+    return ()
+}
+pub fn JsonTreeReader_1.new(vm: VM, mut th: Th) -> JsonTreeReader_1 needs { Os } fails { Ex } {
+    let this = JsonTreeReader_1 { r: alloc(C_JsonTreeReader_1, 2, vm, mut th)? }
+    this.init(vm)
+    return this
+}
+
+pub fn JsonTreeReader_1.read(this: JsonTreeReader_1, buffer: CharArr, offset: i32, count: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+}
+
+pub fn JsonTreeReader_1.close(this: JsonTreeReader_1, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+}
+
+// class com.google.gson.internal.bind.JsonTreeReader$2
+@derive(Copy, Eq) pub struct JsonTreeReader_2 { pub r: u32 }
+pub const JsonTreeReader_2.null: JsonTreeReader_2 = JsonTreeReader_2 { r: 0 }
+@inline(always) pub fn JsonTreeReader_2.nn(this: JsonTreeReader_2) -> JsonTreeReader_2 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn JsonTreeReader_2.keep(this: JsonTreeReader_2, at: u32, vm: VM) -> JsonTreeReader_2 { vm.st(at, this.r); this }
+@inline(always) pub fn JsonTreeReader_2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_JsonTreeReader_2 }
+@inline(always) pub fn JsonTreeReader_2.cast(o: u32, vm: VM) -> JsonTreeReader_2 fails { Ex } { if o != 0 && !JsonTreeReader_2.is(o, vm) { fail badCast(o, C_JsonTreeReader_2, vm) }; JsonTreeReader_2 { r: o } }
+@inline(always) pub fn JsonTreeReader_2._SwitchMap_com_google_gson_stream_JsonToken_(vm: VM) -> IntArr { IntArr { r: vm.getL(269, 0) } }
+@inline(always) pub fn JsonTreeReader_2._SwitchMap_com_google_gson_stream_JsonToken_set(v: IntArr, vm: VM) { vm.putL(269, 0, v.r) }
+
+// Static initializers
+pub fn JsonTreeReader_2.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    JsonTreeReader_2._SwitchMap_com_google_gson_stream_JsonToken_set(IntArr.new(JsonToken.values(JsonToken.on(vm, mut th)?, mut th)?.len(vm)?, vm, mut th)?, vm)
+    {
+        try {
+            JsonTreeReader_2._SwitchMap_com_google_gson_stream_JsonToken_(vm).set(Enum.ordinal(Enum { r: JsonToken.NAME_(JsonToken.on(vm, mut th)?).r }.nn()?, vm), 1, vm)?
+        } catch { ee1 => {
+            th.sp = sf + 1
+            let xx2: Throwable = caught(ee1, sf, vm, mut th)
+            if NoSuchFieldError.is(xx2.r, vm) {
+                let ex: NoSuchFieldError = NoSuchFieldError { r: xx2.r }
+            } else { fail ee1 }
+        } }
+        try {
+            JsonTreeReader_2._SwitchMap_com_google_gson_stream_JsonToken_(vm).set(Enum.ordinal(Enum { r: JsonToken.END_ARRAY_(JsonToken.on(vm, mut th)?).r }.nn()?, vm), 2, vm)?
+        } catch { ee3 => {
+            th.sp = sf + 1
+            let xx4: Throwable = caught(ee3, sf, vm, mut th)
+            if NoSuchFieldError.is(xx4.r, vm) {
+                let ex: NoSuchFieldError = NoSuchFieldError { r: xx4.r }
+            } else { fail ee3 }
+        } }
+        try {
+            JsonTreeReader_2._SwitchMap_com_google_gson_stream_JsonToken_(vm).set(Enum.ordinal(Enum { r: JsonToken.END_OBJECT_(JsonToken.on(vm, mut th)?).r }.nn()?, vm), 3, vm)?
+        } catch { ee5 => {
+            th.sp = sf + 1
+            let xx6: Throwable = caught(ee5, sf, vm, mut th)
+            if NoSuchFieldError.is(xx6.r, vm) {
+                let ex: NoSuchFieldError = NoSuchFieldError { r: xx6.r }
+            } else { fail ee5 }
+        } }
+        try {
+            JsonTreeReader_2._SwitchMap_com_google_gson_stream_JsonToken_(vm).set(Enum.ordinal(Enum { r: JsonToken.END_DOCUMENT_(JsonToken.on(vm, mut th)?).r }.nn()?, vm), 4, vm)?
+        } catch { ee7 => {
+            th.sp = sf + 1
+            let xx8: Throwable = caught(ee7, sf, vm, mut th)
+            if NoSuchFieldError.is(xx8.r, vm) {
+                let ex: NoSuchFieldError = NoSuchFieldError { r: xx8.r }
+            } else { fail ee7 }
+        } }
+    }
+    th.sp = sf; return ()
+}
+@inline(always) pub fn JsonTreeReader_2.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(268) { return vm }; JsonTreeReader_2.start(vm, mut th)?; vm }
+@cold pub fn JsonTreeReader_2.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(268, C_JsonTreeReader_2, vm, mut th)? { return () }
+    try {
+        JsonTreeReader_2.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(268, C_JsonTreeReader_2, e, vm, mut th) } }
+    initEnd(268, vm)
+}

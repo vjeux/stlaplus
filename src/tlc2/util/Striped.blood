@@ -1,0 +1,73 @@
+namespace stla
+
+// Translated from tlc2/util/Striped.java
+
+// Copyright (c) 2012 Markus Alexander Kuppe. All rights reserved.
+// class tlc2.util.Striped
+@derive(Copy, Eq) pub struct Striped { pub r: u32 }
+pub const Striped.null: Striped = Striped { r: 0 }
+@inline(always) pub fn Striped.nn(this: Striped) -> Striped fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn Striped.keep(this: Striped, at: u32, vm: VM) -> Striped { vm.st(at, this.r); this }
+@inline(always) pub fn Striped.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Striped }
+@inline(always) pub fn Striped.cast(o: u32, vm: VM) -> Striped fails { Ex } { if o != 0 && !Striped.is(o, vm) { fail badCast(o, C_Striped, vm) }; Striped { r: o } }
+@inline(always) pub fn Striped.locks_(this: Striped, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn Striped.locks_set(this: Striped, v: Arr, vm: VM) { vm.putL(this.r, 1, v.r) }
+
+pub fn Striped.readWriteLock(lockCnt: i32, vm: VM, mut th: Th) -> Striped needs { Os } fails { Ex } {
+    return Striped.new(lockCnt, vm, mut th)?
+}
+
+@overflow(wrap)
+pub fn Striped.init(this: Striped, lockCnt: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    this.locks_set(Arr.new(lockCnt, C_ReadWriteLock, vm, mut th)?, vm)
+    {
+        let i: i32 = 0
+        while i < this.locks_(vm).len(vm)? {
+            this.locks_(vm).keep(sf, vm).set(i, ReadWriteLock { r: ReentrantReadWriteLock.new(vm, mut th)?.r }.r, vm)?
+            i = i + 1
+        }
+    }
+    th.sp = sf; return ()
+}
+pub fn Striped.new(a0: i32, vm: VM, mut th: Th) -> Striped needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = Striped { r: alloc(C_Striped, 2, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn Striped.getAt(this: Striped, lockIndex: i32, vm: VM) -> ReadWriteLock fails { Ex } {
+    return ReadWriteLock { r: this.locks_(vm).at(lockIndex, vm)? }
+}
+
+pub fn Striped.size(this: Striped, vm: VM) -> i32 fails { Ex } {
+    return this.locks_(vm).len(vm)?
+}
+
+@overflow(wrap)
+pub fn Striped.releaseAllLocks(this: Striped, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    {
+        let i: i32 = Striped.size(this, vm)? - 1
+        while i >= 0 {
+            Lock.unlock_v(ReentrantReadWriteLock.writeLock_(ReentrantReadWriteLock { r: ReadWriteLock { r: this.locks_(vm).at(i, vm)? }.r }.nn()?, vm).keep(sf, vm), vm, mut th)?
+            i = i - 1
+        }
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn Striped.acquireAllLocks(this: Striped, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // TODO find way to do this more efficiently
+    {
+        let i: i32 = 0
+        while i < Striped.size(this, vm)? {
+            Lock.lock_v(ReentrantReadWriteLock.writeLock_(ReentrantReadWriteLock { r: ReadWriteLock { r: this.locks_(vm).at(i, vm)? }.r }.nn()?, vm).keep(sf, vm), vm, mut th)?
+            i = i + 1
+        }
+    }
+    th.sp = sf; return ()
+}

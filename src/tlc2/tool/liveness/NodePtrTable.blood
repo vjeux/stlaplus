@@ -1,0 +1,245 @@
+namespace stla
+
+// Translated from tlc2/tool/liveness/NodePtrTable.java
+
+// Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Mon 30 Apr 2007 at 13:33:46 PST by lamport
+//      modified on Sun Jul 29 23:09:54 PDT 2001 by yuanyu
+// @see TableauNodePtrTable
+// class tlc2.tool.liveness.NodePtrTable
+@derive(Copy, Eq) pub struct NodePtrTable { pub r: u32 }
+pub const NodePtrTable.null: NodePtrTable = NodePtrTable { r: 0 }
+@inline(always) pub fn NodePtrTable.nn(this: NodePtrTable) -> NodePtrTable fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn NodePtrTable.keep(this: NodePtrTable, at: u32, vm: VM) -> NodePtrTable { vm.st(at, this.r); this }
+@inline(always) pub fn NodePtrTable.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_NodePtrTable }
+@inline(always) pub fn NodePtrTable.cast(o: u32, vm: VM) -> NodePtrTable fails { Ex } { if o != 0 && !NodePtrTable.is(o, vm) { fail badCast(o, C_NodePtrTable, vm) }; NodePtrTable { r: o } }
+@inline(always) pub fn NodePtrTable.count_(this: NodePtrTable, vm: VM) -> i32 { vm.getI(this.r, 1) }
+@inline(always) pub fn NodePtrTable.count_set(this: NodePtrTable, v: i32, vm: VM) { vm.putI(this.r, 1, v) }
+@inline(always) pub fn NodePtrTable.length_(this: NodePtrTable, vm: VM) -> i32 { vm.getI(this.r, 2) }
+@inline(always) pub fn NodePtrTable.length_set(this: NodePtrTable, v: i32, vm: VM) { vm.putI(this.r, 2, v) }
+@inline(always) pub fn NodePtrTable.thresh_(this: NodePtrTable, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn NodePtrTable.thresh_set(this: NodePtrTable, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+@inline(always) pub fn NodePtrTable.keys_(this: NodePtrTable, vm: VM) -> LongArr { LongArr { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn NodePtrTable.keys_set(this: NodePtrTable, v: LongArr, vm: VM) { vm.putL(this.r, 4, v.r) }
+@inline(always) pub fn NodePtrTable.elems_(this: NodePtrTable, vm: VM) -> LongArr { LongArr { r: vm.getL(this.r, 5) } }
+@inline(always) pub fn NodePtrTable.elems_set(this: NodePtrTable, v: LongArr, vm: VM) { vm.putL(this.r, 5, v.r) }
+
+// @ public model \datagroup content;
+// @ spec_public
+// @ in content;
+// @ spec_public
+// @ in content;
+// @ spec_public
+// @ in content;
+// @ spec_public
+// @ in content; maps keys[*] \into content;
+// @ spec_public
+// @ in content; maps elems[*] \into content;
+/// @param size
+@overflow(wrap)
+pub fn NodePtrTable.init(this: NodePtrTable, size: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.count_set(0, vm)
+    this.length_set(size, vm)
+    this.thresh_set((size.to_f64() * 0.75f64).to_i32(), vm)
+    this.keys_set(LongArr.new(size, vm, mut th)?, vm)
+    this.elems_set(LongArr.new(size, vm, mut th)?, vm)
+    {
+        let i: i32 = 0
+        while i < size {
+            this.elems_(vm).set(i, -1i64, vm)?
+            i = i + 1
+        }
+    }
+    return ()
+}
+pub fn NodePtrTable.new(a0: i32, vm: VM, mut th: Th) -> NodePtrTable needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = NodePtrTable { r: alloc(C_NodePtrTable, 6, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+/// Add <k, elem> into the table. If the table has already contained k,
+/// overwrite the old value.
+@overflow(wrap)
+pub fn NodePtrTable.put(this: NodePtrTable, k: i64, elem: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if this.count_(vm) >= this.thresh_(vm) {
+        NodePtrTable.grow(this, vm, mut th)?
+    }
+    let loc: i32 = irem(k.to_i32() & 2147483647, this.length_(vm))?
+    loop {
+        if this.elems_(vm).at(loc, vm)? == (-1i64) {
+            this.keys_(vm).set(loc, k, vm)?
+            this.elems_(vm).set(loc, elem, vm)?
+            this.count_set(this.count_(vm) + 1, vm)
+            th.sp = sf; return ()
+        }
+        if this.keys_(vm).at(loc, vm)? == k {
+            this.elems_(vm).set(loc, elem, vm)?
+            th.sp = sf; return ()
+        }
+        loc = irem(loc + 1, this.length_(vm))?
+    }
+}
+
+// Return k's location if the table contains k. Otherwise, return -1.
+@overflow(wrap)
+pub fn NodePtrTable.getLoc(this: NodePtrTable, k: i64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if this.count_(vm) >= this.thresh_(vm) {
+        NodePtrTable.grow(this, vm, mut th)?
+    }
+    let loc: i32 = irem(k.to_i32() & 2147483647, this.length_(vm))?
+    loop {
+        if this.elems_(vm).at(loc, vm)? == (-1i64) {
+            return leave(-1, sf, mut th)
+        }
+        if this.keys_(vm).at(loc, vm)? == k {
+            return leave(loc, sf, mut th)
+        }
+        loc = irem(loc + 1, this.length_(vm))?
+    }
+    return 0
+}
+
+// Return the value with key k. Otherwise, return -1.
+@overflow(wrap)
+pub fn NodePtrTable.get(this: NodePtrTable, k: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if this.count_(vm) >= this.thresh_(vm) {
+        NodePtrTable.grow(this, vm, mut th)?
+    }
+    let loc: i32 = irem(k.to_i32() & 2147483647, this.length_(vm))?
+    loop {
+        if this.elems_(vm).at(loc, vm)? == (-1i64) {
+            return leave(-1i64, sf, mut th)
+        }
+        if this.keys_(vm).at(loc, vm)? == k {
+            return leave(this.elems_(vm).at(loc, vm)?, sf, mut th)
+        }
+        loc = irem(loc + 1, this.length_(vm))?
+    }
+    return 0
+}
+
+pub fn NodePtrTable.getByLoc(this: NodePtrTable, loc: i32, vm: VM) -> i64 fails { Ex } {
+    return this.elems_(vm).at(loc, vm)?
+}
+
+pub fn NodePtrTable.getKeyByLoc(this: NodePtrTable, loc: i32, vm: VM) -> i64 fails { Ex } {
+    return this.keys_(vm).at(loc, vm)?
+}
+
+pub fn NodePtrTable.putByLoc(this: NodePtrTable, k: i64, elem: i64, loc: i32, vm: VM) fails { Ex } {
+    this.keys_(vm).set(loc, k, vm)?
+    this.elems_(vm).set(loc, elem, vm)?
+    return ()
+}
+
+@overflow(wrap)
+pub fn NodePtrTable.resetElems(this: NodePtrTable, vm: VM) fails { Ex } {
+    {
+        let i: i32 = 0
+        while i < this.keys_(vm).len(vm)? {
+            let t1: LongArr = this.elems_(vm); t1.set(i, t1.at(i, vm)? & 9223372036854775807i64, vm)?
+            i = i + 1
+        }
+    }
+    return ()
+}
+
+// Double the table when the table is full by the threshhold.
+// @ requires 0 <= length && keys.length == elems.length;
+// @ assignable content;
+@overflow(wrap)
+pub fn NodePtrTable.grow(this: NodePtrTable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let newLength: i32 = Math.min_long_long((2i64 * this.length_(vm).to_i64()) + 1i64, Integer.MAX_VALUE.to_i64()).to_i32()
+    NodePtrTable.grow_int(this, newLength, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// @ requires 0 < newLength && keys.length == elems.length;
+// @ assignable content;
+@overflow(wrap)
+pub fn NodePtrTable.grow_int(this: NodePtrTable, newLength: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    try {
+        let oldKeys: LongArr = this.keys_(vm).keep(sf, vm)
+        let oldElems: LongArr = this.elems_(vm).keep(sf + 1, vm)
+        this.keys_set(LongArr.new(newLength, vm, mut th)?, vm)
+        this.elems_set(LongArr.new(newLength, vm, mut th)?, vm)
+        // @ maintaining 0 <= i;
+        {
+            let i: i32 = 0
+            while i < newLength {
+                this.elems_(vm).set(i, -1i64, vm)?
+                i = i + 1
+            }
+        }
+        this.count_set(0, vm)
+        // @ maintaining 0 <= i && 0 <= count && count <= i;
+        {
+            let i: i32 = 0
+            while i < oldElems.len(vm)? {
+                let elem: i64 = oldElems.at(i, vm)?
+                if elem != (-1i64) {
+                    let loc: i32 = irem((oldKeys.at(i, vm)? & 2147483647i64).to_i32(), newLength)?
+                    // @ maintaining 0 <= loc && loc < newLength && 0 <= count && count <= i;
+                    loop {
+                        if this.elems_(vm).at(loc, vm)? == (-1i64) {
+                            this.keys_(vm).set(loc, oldKeys.at(i, vm)?, vm)?
+                            this.elems_(vm).set(loc, elem, vm)?
+                            this.count_set(this.count_(vm) + 1, vm)
+                            break
+                        }
+                        if this.keys_(vm).at(loc, vm)? == oldKeys.at(i, vm)? {
+                            this.elems_(vm).set(loc, elem, vm)?
+                            break
+                        }
+                        loc = irem(loc + 1, newLength)?
+                    }
+                }
+                i = i + 1
+            }
+        }
+        this.length_set(newLength, vm)
+        this.thresh_set((newLength.to_f64() * 0.75f64).to_i32(), vm)
+    } catch { ee1 => {
+        th.sp = sf + 4
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if OutOfMemoryError.is(xx2.r, vm) {
+            let t: OutOfMemoryError = OutOfMemoryError { r: xx2.r }.keep(sf + 1, vm)
+            // Handle OOM error locally because grow is on the code path of safety checking
+            // (LiveCheck#addInit/addNext...).
+            System.gc(System.on(vm, mut th)?, mut th)?
+            if newLength.to_i64() <= (this.length_(vm).to_i64() + 1i64) {
+                let _ = MP.printError_int_Throwable(EC.SYSTEM_OUT_OF_MEMORY, Throwable { r: t.r }, MP.on(vm, mut th)?, mut th)?
+                System.exit_(1, System.on(vm, mut th)?, mut th)?
+            }
+            try {
+                // It doesn't buy us much, but - as fallback - do not grow capacity
+                // exponentially.
+                NodePtrTable.grow_int(this, newLength - (newLength >> 2), vm, mut th)?
+            } catch { ee3 => {
+                th.sp = sf + 4
+                let xx4: Throwable = caught(ee3, sf + 2, vm, mut th)
+                if OutOfMemoryError.is(xx4.r, vm) {
+                    let inner: OutOfMemoryError = OutOfMemoryError { r: xx4.r }
+                    let _ = MP.printError_int_Throwable(EC.SYSTEM_OUT_OF_MEMORY, Throwable { r: inner.r }.keep(sf + 3, vm), MP.on(vm, mut th)?, mut th)?
+                    System.exit_(1, System.on(vm, mut th)?, mut th)?
+                } else { fail ee3 }
+            } }
+        } else { fail ee1 }
+    } }
+    th.sp = sf; return ()
+}
+
+pub fn NodePtrTable.size(this: NodePtrTable, vm: VM) -> i32 {
+    return this.count_(vm)
+}
+
+pub fn NodePtrTable.getSize(this: NodePtrTable, vm: VM) -> i32 {
+    return this.length_(vm)
+}

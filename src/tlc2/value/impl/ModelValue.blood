@@ -1,0 +1,528 @@
+namespace stla
+
+// Translated from tlc2/value/impl/ModelValue.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Wed 12 Jul 2017 at 16:10:00 PST by ian morris nieves
+//      modified on Sat 23 February 2008 at 10:32:25 PST by lamport
+//      modified on Fri Aug 10 15:07:47 PDT 2001 by yuanyu
+// Change to model values made by LL on 23 Feb 2008:                        *
+// ------                                                                   *
+// A model value whose name is "x_str" for any character x and string str   *
+// is said to have TYPE 'x'.  Otherwise, it is said to be untyped.  It is   *
+// an error to test if a typed model value is equal to any value except a   *
+// model value that is either untyped or has the same type.  (As before,    *
+// an untyped model value is unequal to any value except itself.)           *
+//                                                                          *
+// This was implemented by adding a `type' field to a ModelValue object     *
+// and making changes to the following classes:                             *
+//                                                                          *
+//    changed member method                                                 *
+//       module/Integers.java                                               *
+//       module/Naturals.java                                               *
+//       module/Sequences.java                                              *
+//       module/Strings.java                                                *
+//       value/IntervalValue.java  CHECK THIS with mv \notin 1..2           *
+//       value/SetOfFcnsValue.java                                          *
+//       value/SetOfRcdsValue.java                                          *
+//       value/SetOfTuplesValue.java                                        *
+//       value/StringValue.java                                             *
+//    changed equals method                                                 *
+//       value/BoolValue.java                                               *
+//       value/FcnRcdValue.java                                             *
+//       value/IntValue.java                                                *
+//       value/RecordValue.java                                             *
+//       value/SetEnumValue.java                                            *
+// class tlc2.value.impl.ModelValue extends tlc2.value.impl.Value implements tlc2.value.IModelValue
+@derive(Copy, Eq) pub struct ModelValue { pub r: u32 }
+pub const ModelValue.null: ModelValue = ModelValue { r: 0 }
+@inline(always) pub fn ModelValue.nn(this: ModelValue) -> ModelValue fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ModelValue.keep(this: ModelValue, at: u32, vm: VM) -> ModelValue { vm.st(at, this.r); this }
+@inline(always) pub fn ModelValue.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ModelValue }
+@inline(always) pub fn ModelValue.cast(o: u32, vm: VM) -> ModelValue fails { Ex } { if o != 0 && !ModelValue.is(o, vm) { fail badCast(o, C_ModelValue, vm) }; ModelValue { r: o } }
+@inline(always) pub fn ModelValue.count_(vm: VM) -> i32 { vm.getI(2001, 0) }
+@inline(always) pub fn ModelValue.count_set(v: i32, vm: VM) { vm.putI(2001, 0, v) }
+@inline(always) pub fn ModelValue.mvTable_(vm: VM) -> Hashtable { Hashtable { r: vm.getL(2002, 0) } }
+@inline(always) pub fn ModelValue.mvTable_set(v: Hashtable, vm: VM) { vm.putL(2002, 0, v.r) }
+@inline(always) pub fn ModelValue.mvs_(vm: VM) -> Arr { Arr { r: vm.getL(2003, 0) } }
+@inline(always) pub fn ModelValue.mvs_set(v: Arr, vm: VM) { vm.putL(2003, 0, v.r) }
+@inline(always) pub fn ModelValue.val_(this: ModelValue, vm: VM) -> UniqueString { UniqueString { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn ModelValue.val_set(this: ModelValue, v: UniqueString, vm: VM) { vm.putL(this.r, 3, v.r) }
+@inline(always) pub fn ModelValue.index_(this: ModelValue, vm: VM) -> i32 { vm.getI(this.r, 4) }
+@inline(always) pub fn ModelValue.index_set(this: ModelValue, v: i32, vm: VM) { vm.putI(this.r, 4, v) }
+@inline(always) pub fn ModelValue.type__(this: ModelValue, vm: VM) -> u16 { vm.getC(this.r, 5) }
+@inline(always) pub fn ModelValue.type__set(this: ModelValue, v: u16, vm: VM) { vm.putC(this.r, 5, v) }
+@inline(always) pub fn ModelValue.data_(this: ModelValue, vm: VM) -> Object { Object { r: vm.getL(this.r, 6) } }
+@inline(always) pub fn ModelValue.data_set(this: ModelValue, v: Object, vm: VM) { vm.putL(this.r, 6, v.r) }
+
+/// A method to reset the model values
+/// All callers should make sure that the model value class has been initialized
+pub fn ModelValue.init(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    ModelValue.count_set(0, vm)
+    ModelValue.mvTable_set(Hashtable.new(vm, mut th)?, vm)
+    ModelValue.mvs_set(Arr.null, vm)
+    th.sp = sf; return ()
+}
+
+// Workround to the static usage
+// SZ Mar 9, 2009: public accessed field, this will cause troubles
+// type = 0 means untyped.
+// Constructor
+@overflow(wrap)
+pub fn ModelValue.init_(this: ModelValue, val: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    Value.init(Value { r: this.r }, vm, mut th)?
+    // SZ 11.04.2009: changed access method
+    if ModelValue.count_(vm) > Short.MAX_VALUE.to_i32() {
+        Assert_util.fail__int_Str(EC.TLC_FEATURE_UNSUPPORTED, cat3(S_TLC_supports_at_most_32768_model_value, val, S_exceeds_this_limit, vm, mut th)?.keep(sf, vm), vm, mut th)?
+    }
+    this.val_set(UniqueString.uniqueStringOf(val, UniqueString.on(vm, mut th)?, mut th)?, vm)
+    this.index_set({ let t1: i32 = ModelValue.count_(vm); ModelValue.count_set(t1 + 1, vm); t1 }, vm)
+    if (Str.length(val.nn()?, vm)? > 2) && (Str.charAt(val.nn()?, 1, vm, mut th)? == '_') {
+        this.type__set(Str.charAt(val.nn()?, 0, vm, mut th)?, vm)
+    } else {
+        this.type__set(0u16, vm)
+    }
+    th.sp = sf; return ()
+}
+pub fn ModelValue.new_(a0: Str, vm: VM, mut th: Th) -> ModelValue needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = ModelValue { r: alloc(C_ModelValue, 7, vm, mut th)? }.keep(sf, vm)
+    this.init_(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// Make str a new model value, if it is not one yet.
+pub fn ModelValue.make(str: Str, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let mv: ModelValue = ModelValue.cast(Hashtable.get_v(ModelValue.mvTable_(vm).keep(sf, vm), Object { r: str.r }, vm, mut th)?.r, vm)?.keep(sf, vm)
+    if mv.r != 0 {
+        return leave(Value { r: mv.r }, sf, mut th)
+    }
+    mv = ModelValue.new_(str, vm, mut th)?.keep(sf, vm)
+    let _ = Hashtable.put_v(ModelValue.mvTable_(vm).keep(sf + 1, vm), Object { r: str.r }, Object { r: mv.r }, vm, mut th)?
+    return leave(Value { r: mv.r }, sf, mut th)
+}
+
+pub fn ModelValue.add(str: Str, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let mv: ModelValue = ModelValue.cast(Hashtable.get_v(ModelValue.mvTable_(vm).keep(sf, vm), Object { r: str.r }, vm, mut th)?.r, vm)?.keep(sf, vm)
+    if mv.r != 0 {
+        return leave(Value { r: mv.r }, sf, mut th)
+    }
+    mv = ModelValue.new_(str, vm, mut th)?.keep(sf, vm)
+    let _ = Hashtable.put_v(ModelValue.mvTable_(vm).keep(sf + 1, vm), Object { r: str.r }, Object { r: mv.r }, vm, mut th)?
+    // Contrary to the make method above, this method can be invoked
+    // *after* setValues below has been called from Spec. Thus, we
+    // re-create mvs here.  However, this will only work if add is
+    // called by SpecProcessor as part of constant processing.  add
+    // cannot be called from the initial predicate, let alone the
+    // next-state relation.  Except bogus behavior such as
+    // FingerprintException, NullPointers, ... or serialization
+    // and deserialization in the StateQueue to fail.
+    ModelValue.setValues(vm, mut th)?
+    return leave(Value { r: mv.r }, sf, mut th)
+}
+
+// Collect all the model values defined thus far.
+pub fn ModelValue.setValues(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    ModelValue.mvs_set(Arr.new(Hashtable.size_v(ModelValue.mvTable_(vm).keep(sf, vm), vm, mut th)?, C_ModelValue, vm, mut th)?, vm)
+    let v_Enum: Enumeration = Hashtable.elements_v(ModelValue.mvTable_(vm).keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    while Enumeration.hasMoreElements_v(v_Enum, vm, mut th)? {
+        let mv: ModelValue = ModelValue.cast(Enumeration.nextElement_v(v_Enum, vm, mut th)?.r, vm)?
+        ModelValue.mvs_(vm).set(mv.nn()?.index_(vm), mv.r, vm)?
+    }
+    th.sp = sf; return ()
+}
+
+pub fn ModelValue.getKind(this: ModelValue) -> i8 {
+    return ValueConstants.MODELVALUE
+}
+
+// #### Typed Model Values
+//
+// One way that TLC finds bugs is by reporting an error if it tries to compare
+// two incomparable values&mdash;for example, a string and a set. The use of
+// model values can cause TLC to miss bugs because it will compare a model value
+// to any value without complaining (finding it unequal to anything but itself).
+// Typed model values have been introduced to solve this problem.
+//
+// For any character &tau;, a model value whose name begins with the
+// two-character string "&tau;\_" is defined to have type &tau;. For example,
+// the model value _x\_1_ has type _x_. Any other model value is untyped. TLC
+// treats untyped model values as before, being willing to compare them to
+// anything. However it reports an error if it tries to compare a typed model
+// value to anything other than a model value of the same type or an untyped
+// model value. Thus, TLC will find the model value _x_1_ unequal to the model
+// values _x_ab2_ and _none_, but will report an error if it tries to compare
+// _x\_1_ to _a\_1_.
+pub fn ModelValue.compareTo(this: ModelValue, obj: Object, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(7, vm)?
+    try {
+        if this.type__(vm) == 0u16 {
+            if ModelValue.is(obj.r, vm) {
+                return leave({ let t1: UniqueString = ModelValue.cast(obj.r, vm)?.nn()?.val_(vm); UniqueString.compareTo(this.val_(vm).nn()?, t1, vm)? }, sf, mut th)
+            } else {
+                return leave(-1, sf, mut th)
+            }
+        }
+        if ModelValue.is(obj.r, vm) {
+            let mobj: ModelValue = ModelValue.cast(obj.r, vm)?.keep(sf, vm)
+            if (mobj.nn()?.type__(vm) == this.type__(vm)) || (mobj.nn()?.type__(vm) == 0u16) {
+                return leave({ let t2: UniqueString = ModelValue.cast(obj.r, vm)?.nn()?.val_(vm); UniqueString.compareTo(this.val_(vm).nn()?, t2, vm)? }, sf, mut th)
+            } else {
+                Assert_util.fail__Str_SemanticNode(cat4(S_Attempted_to_compare_the_differently_t, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), S_and__3fe5, Values.ppr_Str(Value.toString(Value { r: mobj.r }.nn()?, vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 6, vm), Value.getSource(Value { r: this.r }, vm).keep(sf + 5, vm), vm, mut th)?
+            }
+        }
+        Assert_util.fail__Str_SemanticNode(cat4(S_Attempted_to_compare_the_typed_model_v, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_and_non_model_value, Values.ppr_Str(Object.toString_v(obj, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 5, vm), Value.getSource(Value { r: this.r }, vm).keep(sf + 4, vm), vm, mut th)?
+        return leave(-1, sf, mut th)
+        // make compiler happy
+    } catch { ee1 => {
+        th.sp = sf + 7
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
+            let e: Throwable = xx2.keep(sf + 1, vm)
+            if (Value.hasSource(Value { r: this.r }, vm)) {
+                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
+            } else {
+                fail thrown(e.nn()?.r)
+            }
+        } else { fail ee1 }
+    } }
+    return 0
+}
+
+pub fn ModelValue.equals(this: ModelValue, obj: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(7, vm)?
+    try {
+        if this.type__(vm) == 0u16 {
+            return leave(ModelValue.is(obj.r, vm) && ({ let t1: UniqueString = ModelValue.cast(obj.r, vm)?.nn()?.val_(vm); UniqueString.equals_UniqueString(this.val_(vm).nn()?, t1, vm)? }), sf, mut th)
+        }
+        if ModelValue.is(obj.r, vm) {
+            let mobj: ModelValue = ModelValue.cast(obj.r, vm)?.keep(sf, vm)
+            if (mobj.nn()?.type__(vm) == this.type__(vm)) || (mobj.nn()?.type__(vm) == 0u16) {
+                return leave(mobj.nn()?.val_(vm).r == this.val_(vm).r, sf, mut th)
+            } else {
+                Assert_util.fail__Str_SemanticNode(cat4(S_Attempted_to_check_equality_of_the_dif, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), S_and__3fe5, Values.ppr_Str(Value.toString(Value { r: mobj.r }.nn()?, vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 6, vm), Value.getSource(Value { r: this.r }, vm).keep(sf + 5, vm), vm, mut th)?
+            }
+        }
+        Assert_util.fail__Str_SemanticNode(cat4(S_Attempted_to_check_equality_of_typed_m, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_and_non_model_value, Values.ppr_Str(Object.toString_v(obj, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 5, vm), Value.getSource(Value { r: this.r }, vm).keep(sf + 4, vm), vm, mut th)?
+        return leave(false, sf, mut th)
+        // make compiler happy
+    } catch { ee1 => {
+        th.sp = sf + 7
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
+            let e: Throwable = xx2.keep(sf + 1, vm)
+            if (Value.hasSource(Value { r: this.r }, vm)) {
+                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
+            } else {
+                fail thrown(e.nn()?.r)
+            }
+        } else { fail ee1 }
+    } }
+    return false
+}
+
+pub fn ModelValue.modelValueCompareTo(this: ModelValue, obj: Object, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    try {
+        if this.type__(vm) != 0u16 {
+            Assert_util.fail__Str_SemanticNode(cat4(S_Attempted_to_compare_the_typed_model_v, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_and_the_non_model_value, Values.ppr_Str(Object.toString_v(obj, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 5, vm), Value.getSource(Value { r: this.r }, vm).keep(sf + 4, vm), vm, mut th)?
+        }
+        return leave(1, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 6
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
+            let e: Throwable = xx2.keep(sf + 1, vm)
+            if (Value.hasSource(Value { r: this.r }, vm)) {
+                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
+            } else {
+                fail thrown(e.nn()?.r)
+            }
+        } else { fail ee1 }
+    } }
+    return 0
+}
+
+/// The following two methods are used used to check if this model value   *
+/// equal to or a member of non-model value obj.  They return false if     *
+/// this model value is untyped and raise an exception if it is typed.     *
+pub fn ModelValue.modelValueEquals(this: ModelValue, obj: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    try {
+        if this.type__(vm) != 0u16 {
+            Assert_util.fail__Str_SemanticNode(cat4(S_Attempted_to_check_equality_of_the_typ, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_and_the_non_model_value, Values.ppr_Str(Object.toString_v(obj, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 5, vm), Value.getSource(Value { r: this.r }, vm).keep(sf + 4, vm), vm, mut th)?
+        }
+        return leave(false, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 6
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
+            let e: Throwable = xx2.keep(sf + 1, vm)
+            if (Value.hasSource(Value { r: this.r }, vm)) {
+                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
+            } else {
+                fail thrown(e.nn()?.r)
+            }
+        } else { fail ee1 }
+    } }
+    return false
+}
+
+pub fn ModelValue.modelValueMember(this: ModelValue, obj: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    try {
+        if this.type__(vm) != 0u16 {
+            Assert_util.fail__Str_SemanticNode(cat4(S_Attempted_to_check_if_the_typed_model_v, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_is_an_element_of, Values.ppr_Str(Object.toString_v(obj, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 5, vm), Value.getSource(Value { r: this.r }, vm).keep(sf + 4, vm), vm, mut th)?
+        }
+        return leave(false, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 6
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
+            let e: Throwable = xx2.keep(sf + 1, vm)
+            if (Value.hasSource(Value { r: this.r }, vm)) {
+                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
+            } else {
+                fail thrown(e.nn()?.r)
+            }
+        } else { fail ee1 }
+    } }
+    return false
+}
+
+pub fn ModelValue.member(this: ModelValue, elem: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    try {
+        Assert_util.fail__Str_SemanticNode(cat4(S_Attempted_to_check_if_the_value__ea54, Values.ppr_Str(Value.toString(elem.nn()?, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_is_an_element_of_the_model_value, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 5, vm), Value.getSource(Value { r: this.r }, vm).keep(sf + 4, vm), vm, mut th)?
+        return leave(false, sf, mut th)
+        // make compiler happy
+    } catch { ee1 => {
+        th.sp = sf + 6
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
+            let e: Throwable = xx2.keep(sf + 1, vm)
+            if (Value.hasSource(Value { r: this.r }, vm)) {
+                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
+            } else {
+                fail thrown(e.nn()?.r)
+            }
+        } else { fail ee1 }
+    } }
+    return false
+}
+
+pub fn ModelValue.isFinite(this: ModelValue, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    try {
+        Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_check_if_the_model_value, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_is_a_finite_set__2c02, vm, mut th)?.keep(sf + 3, vm), Value.getSource(Value { r: this.r }, vm).keep(sf + 2, vm), vm, mut th)?
+        return leave(false, sf, mut th)
+        // make compiler happy
+    } catch { ee1 => {
+        th.sp = sf + 4
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
+            let e: Throwable = xx2.keep(sf + 1, vm)
+            if (Value.hasSource(Value { r: this.r }, vm)) {
+                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
+            } else {
+                fail thrown(e.nn()?.r)
+            }
+        } else { fail ee1 }
+    } }
+    return false
+}
+
+pub fn ModelValue.takeExcept_ValueExcept(this: ModelValue, ex: ValueExcept, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    try {
+        if ex.nn()?.idx_(vm) < ex.nn()?.path_(vm).len(vm)? {
+            Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_apply_EXCEPT_construct_to__6ad4, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__6df7, vm, mut th)?.keep(sf + 3, vm), Value.getSource(Value { r: this.r }, vm).keep(sf + 2, vm), vm, mut th)?
+        }
+        return leave(ex.nn()?.value_(vm), sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 4
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
+            let e: Throwable = xx2.keep(sf + 1, vm)
+            if (Value.hasSource(Value { r: this.r }, vm)) {
+                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
+            } else {
+                fail thrown(e.nn()?.r)
+            }
+        } else { fail ee1 }
+    } }
+    return Value.null
+}
+
+pub fn ModelValue.takeExcept_ValueExcepts(this: ModelValue, exs: Arr, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    try {
+        if exs.len(vm)? != 0 {
+            Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_apply_EXCEPT_construct_to__6ad4, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__6df7, vm, mut th)?.keep(sf + 3, vm), Value.getSource(Value { r: this.r }, vm).keep(sf + 2, vm), vm, mut th)?
+        }
+        return leave(Value { r: this.r }, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 4
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
+            let e: Throwable = xx2.keep(sf + 1, vm)
+            if (Value.hasSource(Value { r: this.r }, vm)) {
+                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
+            } else {
+                fail thrown(e.nn()?.r)
+            }
+        } else { fail ee1 }
+    } }
+    return Value.null
+}
+
+pub fn ModelValue.size(this: ModelValue, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    try {
+        Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_compute_the_number_of_ele__cd0f, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__6df7, vm, mut th)?.keep(sf + 3, vm), Value.getSource(Value { r: this.r }, vm).keep(sf + 2, vm), vm, mut th)?
+        return leave(0, sf, mut th)
+        // make compiler happy
+    } catch { ee1 => {
+        th.sp = sf + 4
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
+            let e: Throwable = xx2.keep(sf + 1, vm)
+            if (Value.hasSource(Value { r: this.r }, vm)) {
+                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
+            } else {
+                fail thrown(e.nn()?.r)
+            }
+        } else { fail ee1 }
+    } }
+    return 0
+}
+
+pub fn ModelValue.mutates(this: ModelValue) -> bool {
+    return false
+}
+
+pub fn ModelValue.isNormalized(this: ModelValue) -> bool {
+    return true
+}
+
+pub fn ModelValue.normalize(this: ModelValue) -> Value {
+    // nop
+    return Value { r: this.r }
+}
+
+pub fn ModelValue.isDefined(this: ModelValue) -> bool {
+    return true
+}
+
+pub fn ModelValue.deepCopy(this: ModelValue) -> IValue {
+    return IValue { r: this.r }
+}
+
+pub fn ModelValue.write(this: ModelValue, vos: IValueOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    IValueOutputStream.writeByte_v(vos, ValueConstants.MODELVALUE, vm, mut th)?
+    IValueOutputStream.writeShort_v(vos, this.index_(vm).to_i16(), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// The fingerprint methods
+pub fn ModelValue.fingerPrint(this: ModelValue, fp: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    try {
+        return leave({ let t1: i64 = FP64.Extend_long_byte(fp, ValueConstants.MODELVALUE, FP64.on(vm, mut th)?)?; UniqueString.fingerPrint(this.val_(vm).nn()?, t1, vm, mut th)? }, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 2
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
+            let e: Throwable = xx2.keep(sf + 1, vm)
+            if (Value.hasSource(Value { r: this.r }, vm)) {
+                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
+            } else {
+                fail thrown(e.nn()?.r)
+            }
+        } else { fail ee1 }
+    } }
+    return 0
+}
+
+pub fn ModelValue.permute(this: ModelValue, perm: IMVPerm, vm: VM, mut th: Th) -> IValue needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    try {
+        let res: IValue = MVPerm.get(MVPerm { r: perm.r }.nn()?, IValue { r: this.r }, vm)?
+        if res.r == 0 {
+            return leave(IValue { r: this.r }, sf, mut th)
+        }
+        return leave(res, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 2
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
+            let e: Throwable = xx2.keep(sf + 1, vm)
+            if (Value.hasSource(Value { r: this.r }, vm)) {
+                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
+            } else {
+                fail thrown(e.nn()?.r)
+            }
+        } else { fail ee1 }
+    } }
+    return IValue.null
+}
+
+// The string representation.
+pub fn ModelValue.toString(this: ModelValue, sb: StringBuffer, offset: i32, ignored: bool, vm: VM, mut th: Th) -> StringBuffer needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    try {
+        return leave(StringBuffer.append_Object(sb.nn()?, Object { r: this.val_(vm).r }, vm, mut th)?, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 2
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
+            let e: Throwable = xx2.keep(sf + 1, vm)
+            if (Value.hasSource(Value { r: this.r }, vm)) {
+                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
+            } else {
+                fail thrown(e.nn()?.r)
+            }
+        } else { fail ee1 }
+    } }
+    return StringBuffer.null
+}
+
+// The presence of this field is justified by a small number of ModelValue
+// instances being created overall.
+pub fn ModelValue.hasData(this: ModelValue, vm: VM) -> bool {
+    return this.data_(vm).r != 0
+}
+
+pub fn ModelValue.getData(this: ModelValue, vm: VM) -> Object {
+    return this.data_(vm)
+}
+
+pub fn ModelValue.setData(this: ModelValue, obj: Object, vm: VM) -> Object {
+    this.data_set(obj, vm)
+    return obj
+}
+
+// Static initializers
+pub fn ModelValue.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    {
+        ModelValue.init(vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+@inline(always) pub fn ModelValue.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2000) { return vm }; ModelValue.start(vm, mut th)?; vm }
+@cold pub fn ModelValue.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(2000, C_ModelValue, vm, mut th)? { return () }
+    try {
+        let _ = Value.on(vm, mut th)?
+        ModelValue.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(2000, C_ModelValue, e, vm, mut th) } }
+    initEnd(2000, vm)
+}

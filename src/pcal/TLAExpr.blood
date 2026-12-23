@@ -1,0 +1,1226 @@
+namespace stla
+
+// Translated from pcal/TLAExpr.java
+
+// CLASS TLAExpr                                                            *
+//                                                                          *
+// A TLAExpr is a representation of any part of a TLA+ specification.  It   *
+// usually represents an expression, but can be used to represent           *
+// sequences of declarations and definitions--including the complete        *
+// translation.                                                             *
+//                                                                          *
+// A TLAExpr expr contains the following fields and methods:                *
+//                                                                          *
+//    tokens       : A vector of lines, where a line is a vector of tokens. *
+//                   We say that expr is NORMALIZED iff expr.tokens has     *
+//                   no non-empty line, or it has a non-empty line whose    *
+//                   first token is in column 0.                            *
+//                                                                          *
+//    anchorTokens : An array of TLAToken's of the same length as           *
+//                   expr.tokens, where expr.anchorTokens[i] is the anchor  *
+//                   of line i.  (The definition of an anchor token is in   *
+//                   the rule for preserving formatting in the comments at  *
+//                   the end of this file.)                                 *
+//                                                                          *
+//    anchorTokCol : An array of int's, of the same length as expr.tokens,  *
+//                   where if expr.anchorTokens[i] is non-null, then        *
+//                   expr.anchorTokCol[i] was the value of                  *
+//                   (expr.anchorTokens[i]).column when the normalize       *
+//                   method was called.                                     *
+//                                                                          *
+// If expr comes from an expression taken directly from the algorithm,      *
+// then it evolves as follows.  First, expr is built up token by token,     *
+// using the methods expr.addToken and expr.addLine methods.  It is then    *
+// normalized and expr.anchorTokCol and expr.anchorTokens are computed by   *
+// calling expr.normalize().  Additional tokens may then be added.  Adding  *
+// a token modifies the columns of the tokens to the right, but it does     *
+// not modify expr.anchorTokens or expr.anchorTokCol.  The renormalize      *
+// method should be called after adding a sequence of tokens (such as by    *
+// substituting an expression for a token) to adjust the anchorTokens and   *
+// anchorTokCol fields before any more tokens are added to the expression.  *
+//                                                                          *
+// Here are the methods.                                                    *
+//                                                                          *
+//    addToken(tok) : Adds the TLAToken tok to the end of the last line.    *
+//                    Note that tok.column must have the proper value       *
+//                    for the expression produced by the method to be       *
+//                    sensible.                                             *
+//                                                                          *
+//    addTokenOffset(tok, offset) :                                         *
+//                    Adds the TLAToken tok to the end of the last line,    *
+//                    setting tok's column so the token appears offset      *
+//                    characters to the right of the last token on the      *
+//                    line.  (Added 30 Aug 2007.)                           *
+//                                                                          *
+//    addLine()     : Adds an empty line to the end.  (Must be called       *
+//                    before the first call of addToken.)                   *
+//                                                                          *
+//    normalize()   : Removes empty lines at the end of the expression      *
+//                    and computes anchorTokens and anchorTokCol as         *
+//                    explained above.                                      *
+//                                                                          *
+//    renormalize() : Recomputes anchorTokens and anchorTokCol as           *
+//                    explained above.                                      *
+//                                                                          *
+//    toStringVector() :                                                    *
+//      Equals a Vector of strings, each being the ASCII representation     *
+//      of the corresponding line of expr.  If expr.anchorTokens[i] is      *
+//      non-null, then an extra                                             *
+//                                                                          *
+//         (expr.anchorTokens[i]).column - expr.anchorTokCol[i]             *
+//                                                                          *
+//      spaces are added to the beginning of line i to maintain the         *
+//      original indentation.                                               *
+//                                                                          *
+//    toString() :                                                          *
+//       This converts an expr into a string that is its TLA+               *
+//       representation in the AST module.  It is used for                  *
+//       the -spec option, and for debugging.                               *
+//                                                                          *
+//    cloneAndNormalize() :                                                 *
+//       Used to create a clone of the current expression.                  *
+//                                                                          *
+//    prepend(expr, spaces) :                                               *
+//       Prepends the expression expr to the current expression,            *
+//       leaving `spaces' spaces between the end of expr and the            *
+//       first token of the original expression.                            *
+//                                                                          *
+//    substituteForAll(exprs, strs, parenthesize) :                         *
+//       Substitutes the expressions in the vector exprs of TLAExpr         *
+//       objects for the identifiers in the vector strs of strings.         *
+//       If parenthesize = true, then put parentheses around the            *
+//       substituted expression unless it or the current expression         *
+//       consists of just one token.                                        *
+//                                                                          *
+//    substituteForAll(exprs, strs) :                                       *
+//       Same as substituteForAll(exprs, strs, true).  (Kept for            *
+//       compatibility after the third argument was added.)                 *
+//                                                                          *
+//    SeqSubstituteForAll(expVec, exprs, strs) :                            *
+//       A vector of expressions obtained from the vector expVec of         *
+//       expressions by cloning each of them and then                       *
+//       substituting the expressions in the vector exprs of TLAExpr        *
+//       objects for the identifiers in the vector strs of strings.         *
+//                                                                          *
+// There are quite a few other methods used to implement these that might   *
+// be of use for manipulating expressions.  Search below for "SUBSTITUTING  *
+// IN EXPRESSIONS" to find them.                                            *
+// class pcal.TLAExpr
+@derive(Copy, Eq) pub struct TLAExpr { pub r: u32 }
+pub const TLAExpr.null: TLAExpr = TLAExpr { r: 0 }
+@inline(always) pub fn TLAExpr.nn(this: TLAExpr) -> TLAExpr fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn TLAExpr.keep(this: TLAExpr, at: u32, vm: VM) -> TLAExpr { vm.st(at, this.r); this }
+@inline(always) pub fn TLAExpr.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TLAExpr }
+@inline(always) pub fn TLAExpr.cast(o: u32, vm: VM) -> TLAExpr fails { Ex } { if o != 0 && !TLAExpr.is(o, vm) { fail badCast(o, C_TLAExpr, vm) }; TLAExpr { r: o } }
+@inline(always) pub fn TLAExpr.tokens_(this: TLAExpr, vm: VM) -> Vector_java { Vector_java { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn TLAExpr.tokens_set(this: TLAExpr, v: Vector_java, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn TLAExpr.anchorTokens_(this: TLAExpr, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn TLAExpr.anchorTokens_set(this: TLAExpr, v: Arr, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn TLAExpr.anchorTokCol_(this: TLAExpr, vm: VM) -> IntArr { IntArr { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn TLAExpr.anchorTokCol_set(this: TLAExpr, v: IntArr, vm: VM) { vm.putL(this.r, 3, v.r) }
+@inline(always) pub fn TLAExpr.origin_(this: TLAExpr, vm: VM) -> Region { Region { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn TLAExpr.origin_set(this: TLAExpr, v: Region, vm: VM) { vm.putL(this.r, 4, v.r) }
+
+// A TLAExpr object represents a TLA+ expression.  The tokens vector is
+// a vector of vectors of TLAToken objects.  Each
+// subvector contains the tokens in one line of the expression.
+// If this object represents an expression in the PCal code, then
+// origin is the region from the beginning of the first token to the
+// end of the last token.
+//
+// If this object is an expression substituted for a token, then
+// origin is the region is the source region of that token.
+pub fn TLAExpr.getOrigin(this: TLAExpr, vm: VM) -> Region {
+    return this.origin_(vm)
+}
+
+pub fn TLAExpr.setOrigin(this: TLAExpr, origin: Region, vm: VM) {
+    this.origin_set(origin, vm)
+    return ()
+}
+
+pub fn TLAExpr.init(this: TLAExpr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    this.tokens_set(Vector_java.new_int(4, vm, mut th)?, vm)
+    this.anchorTokens_set(Arr.null, vm)
+    this.anchorTokCol_set(IntArr.null, vm)
+    this.origin_set(Region.null, vm)
+    th.sp = sf; return ()
+}
+pub fn TLAExpr.new(vm: VM, mut th: Th) -> TLAExpr needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = TLAExpr { r: alloc(C_TLAExpr, 5, vm, mut th)? }.keep(sf, vm)
+    this.init(vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// A constructor for an empty object of class TLAExpr.                *
+pub fn TLAExpr.init_Vector_java(this: TLAExpr, t: Vector_java, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    this.tokens_set(Vector_java.new_int(4, vm, mut th)?, vm)
+    this.anchorTokens_set(Arr.null, vm)
+    this.anchorTokCol_set(IntArr.null, vm)
+    this.origin_set(Region.null, vm)
+    this.tokens_set(t, vm)
+    this.anchorTokens_set(Arr.null, vm)
+    this.anchorTokCol_set(IntArr.null, vm)
+    th.sp = sf; return ()
+}
+pub fn TLAExpr.new_Vector_java(a0: Vector_java, vm: VM, mut th: Th) -> TLAExpr needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = TLAExpr { r: alloc(C_TLAExpr, 5, vm, mut th)? }.keep(sf, vm)
+    this.init_Vector_java(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+// A constructur that builds a new, unnormalized TLAExpr with a       *
+// given tokens Vector.                                               *
+@overflow(wrap)
+pub fn TLAExpr.addToken(this: TLAExpr, tok: TLAToken, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    Vector_java.addElement(Vector_java.cast(({ let t1: i32 = Vector_java.size(this.tokens_(vm).keep(sf, vm).nn()?, vm, mut th)? - 1; Vector_java.elementAt(this.tokens_(vm).keep(sf + 1, vm).nn()?, t1, vm, mut th)? }).r, vm)?.keep(sf + 2, vm).nn()?, Object { r: tok.r }, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+/// The addTokenOffset method was added by LL on 30 Aug 2007 to fix the  *
+/// following bug.  When a prime or "[self]" is appended to a variable   *
+/// v, the sustituteForAll() method is called to replace the token "v"   *
+/// with an expression consisting of a line having the sequence of       *
+/// tokens                                                               *
+///                                                                      *
+///    "v"  "'"   or   "v" "[" "self" "]"                                *
+///                                                                      *
+/// However, every token in this expression had column 0, which caused   *
+/// the renormalize() method to mess up alignment and even halt with     *
+/// the error                                                            *
+///                                                                      *
+///   "TLAExpr.renormalize() found anchor has moved to left."            *
+///                                                                      *
+/// To fix this, the calls in PcalTLAGen.java to addToken() that were    *
+/// used to create the new expression were replaced by calls to          *
+/// addTokenOffset.                                                      *
+@overflow(wrap)
+pub fn TLAExpr.addTokenOffset(this: TLAExpr, tok: TLAToken, offset: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let lastLine: Vector_java = Vector_java.cast(({ let t1: i32 = Vector_java.size(this.tokens_(vm).keep(sf, vm).nn()?, vm, mut th)? - 1; Vector_java.elementAt(this.tokens_(vm).keep(sf + 1, vm).nn()?, t1, vm, mut th)? }).r, vm)?.keep(sf, vm)
+    let newCol: i32 = offset
+    if Vector_java.size(lastLine.nn()?, vm, mut th)? > 0 {
+        let lastTok: TLAToken = TLAToken.cast(({ let t2: Vector_java = lastLine; let t3: i32 = Vector_java.size(lastLine.nn()?, vm, mut th)? - 1; Vector_java.elementAt(t2.nn()?, t3, vm, mut th)? }).r, vm)?
+        newCol = (newCol + lastTok.nn()?.column_(vm)) + Str.length(lastTok.nn()?.string_(vm).nn()?, vm)?
+    }
+    tok.nn()?.column_set(newCol, vm)
+    Vector_java.addElement(lastLine.nn()?, Object { r: tok.r }, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn TLAExpr.addLine(this: TLAExpr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    // The new line is set to an empty vector.                          *
+    { let t1: Object = Object { r: Vector_java.new(vm, mut th)?.r }.keep(sf, vm); Vector_java.addElement(this.tokens_(vm).keep(sf + 1, vm).nn()?, t1, vm, mut th)? }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn TLAExpr.normalize(this: TLAExpr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    // Remove empty lines at beginning and end of tokens.               *
+    while (Vector_java.size(this.tokens_(vm).keep(sf, vm).nn()?, vm, mut th)? > 0) && (Vector_java.size(Vector_java.cast(Vector_java.elementAt(this.tokens_(vm).keep(sf + 1, vm).nn()?, 0, vm, mut th)?.r, vm)?.keep(sf + 2, vm).nn()?, vm, mut th)? == 0) {
+        // I don't think we should ever get an empty             *
+        // expression, but we'll check just in case.             *
+        Vector_java.removeElementAt(this.tokens_(vm).keep(sf + 3, vm).nn()?, 0, vm, mut th)?
+    }
+    while ((Vector_java.size(this.tokens_(vm).keep(sf, vm).nn()?, vm, mut th)? > 0) && (Vector_java.size(Vector_java.cast(({ let t1: i32 = Vector_java.size(this.tokens_(vm).keep(sf + 1, vm).nn()?, vm, mut th)? - 1; Vector_java.elementAt(this.tokens_(vm).keep(sf + 2, vm).nn()?, t1, vm, mut th)? }).r, vm)?.keep(sf + 3, vm).nn()?, vm, mut th)? == 0)) {
+        // I don't think we should ever get an empty             *
+        // expression, but we'll check just in case.             *
+        { let t2: i32 = Vector_java.size(this.tokens_(vm).keep(sf + 4, vm).nn()?, vm, mut th)? - 1; Vector_java.removeElementAt(this.tokens_(vm).keep(sf + 5, vm).nn()?, t2, vm, mut th)? }
+    }
+    // Set minCol to minimum column number.                             *
+    let minCol: i32 = 999999
+    let i: i32 = 0
+    while i < Vector_java.size(this.tokens_(vm).keep(sf, vm).nn()?, vm, mut th)? {
+        if Vector_java.size(Vector_java.cast(Vector_java.elementAt(this.tokens_(vm).keep(sf + 1, vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm).nn()?, vm, mut th)? > 0 {
+            let tok: TLAToken = TLAToken.cast(Vector_java.elementAt(Vector_java.cast(Vector_java.elementAt(this.tokens_(vm).keep(sf + 3, vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 4, vm).nn()?, 0, vm, mut th)?.r, vm)?
+            if tok.nn()?.column_(vm) < minCol {
+                minCol = tok.nn()?.column_(vm)
+            }
+        }
+        i = i + 1
+    }
+    // Subtract minCol from tok.column for all tokens tok.              *
+    i = 0
+    while i < Vector_java.size(this.tokens_(vm).keep(sf, vm).nn()?, vm, mut th)? {
+        let j: i32 = 0
+        let curLine: Vector_java = Vector_java.cast(Vector_java.elementAt(this.tokens_(vm).keep(sf + 1, vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+        while j < Vector_java.size(curLine.nn()?, vm, mut th)? {
+            let tok: TLAToken = TLAToken.cast(Vector_java.elementAt(curLine.nn()?, j, vm, mut th)?.r, vm)?
+            let t3: TLAToken = tok; let t4: i32 = tok.nn()?.column_(vm) - minCol; t3.nn()?.column_set(t4, vm)
+            j = j + 1
+        }
+        i = i + 1
+    }
+    // Compute anchorTokens and anchorTokCol.                           *
+    //                                                                  *
+    // Loop with index i through all lines.                             *
+    this.anchorTokens_set(Arr.new(Vector_java.size(this.tokens_(vm).keep(sf, vm).nn()?, vm, mut th)?, C_TLAToken, vm, mut th)?, vm)
+    this.anchorTokCol_set(IntArr.new(Vector_java.size(this.tokens_(vm).keep(sf, vm).nn()?, vm, mut th)?, vm, mut th)?, vm)
+    i = 0
+    while i < Vector_java.size(this.tokens_(vm).keep(sf, vm).nn()?, vm, mut th)? {
+        let curLine: Vector_java = Vector_java.cast(Vector_java.elementAt(this.tokens_(vm).keep(sf + 1, vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+        if Vector_java.size(curLine.nn()?, vm, mut th)? > 0 {
+            let curLineFirstCol: i32 = TLAToken.cast(Vector_java.elementAt(curLine.nn()?, 0, vm, mut th)?.r, vm)?.nn()?.column_(vm)
+            // Loop backwards with loop index j through lines (i-1) ->  *
+            // 0, exiting when anchor line found.                       *
+            let j: i32 = i - 1
+            let lineNotFound: bool = true
+            while (j >= 0) && lineNotFound {
+                let ancLine: Vector_java = Vector_java.cast(Vector_java.elementAt(this.tokens_(vm).keep(sf + 2, vm).nn()?, j, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+                if (Vector_java.size(ancLine.nn()?, vm, mut th)? > 0) && (TLAToken.cast(Vector_java.elementAt(ancLine.nn()?, 0, vm, mut th)?.r, vm)?.nn()?.column_(vm) <= curLineFirstCol) {
+                    // This line contains the anchor token.             *
+                    lineNotFound = false
+                    // Loop indexed by k starting at 1 through tokens   *
+                    // on ancLine until reaching end or a token to the  *
+                    // right of curLineFirstCol.                        *
+                    let k: i32 = 0
+                    while ((k + 1) < Vector_java.size(ancLine.nn()?, vm, mut th)?) && (TLAToken.cast(Vector_java.elementAt(ancLine.nn()?, k + 1, vm, mut th)?.r, vm)?.nn()?.column_(vm) <= curLineFirstCol) {
+                        k = k + 1
+                    }
+                    let tok: TLAToken = TLAToken.cast(Vector_java.elementAt(ancLine.nn()?, k, vm, mut th)?.r, vm)?
+                    this.anchorTokens_(vm).set(i, tok.r, vm)?
+                    this.anchorTokCol_(vm).set(i, tok.nn()?.column_(vm), vm)?
+                }
+                // END if
+                j = j - 1
+            }
+            // END while j
+        }
+        i = i + 1
+    }
+    // END while i
+    th.sp = sf; return ()
+}
+
+// END normalize
+@overflow(wrap)
+pub fn TLAExpr.renormalize(this: TLAExpr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let i: i32 = 0
+    while i < Vector_java.size(this.tokens_(vm).keep(sf, vm).nn()?, vm, mut th)? {
+        if (TLAToken { r: this.anchorTokens_(vm).at(i, vm)? }.r != 0) {
+            let line: Vector_java = Vector_java.cast(Vector_java.elementAt(this.tokens_(vm).keep(sf + 1, vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+            let k: i32 = TLAToken { r: this.anchorTokens_(vm).at(i, vm)? }.nn()?.column_(vm) - this.anchorTokCol_(vm).at(i, vm)?
+            this.anchorTokCol_(vm).set(i, TLAToken { r: this.anchorTokens_(vm).at(i, vm)? }.nn()?.column_(vm), vm)?
+            if k < 0 {
+                fail thrown(({ let _ = Throwable.on(vm, mut th)?; TLAExprException.new(S_TLAExpr_renormalize_found_anchor_has_m, vm, mut th)? }).r)
+            }
+            let j: i32 = 0
+            while j < Vector_java.size(line.nn()?, vm, mut th)? {
+                let tok: TLAToken = TLAToken.cast(Vector_java.elementAt(line.nn()?, j, vm, mut th)?.r, vm)?
+                let t1: TLAToken = tok; let t2: i32 = tok.nn()?.column_(vm) + k; t1.nn()?.column_set(t2, vm)
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    th.sp = sf; return ()
+}
+
+// Used to renormalize the expression so anchorTokCol[i] equals the   *
+// actual column of the anchorTokens[i].  It should be called every   *
+// time new tokens have been inserted into the expression.            *
+//                                                                    *
+// This is done as follows.  For each i from 0 to the maximum line    *
+// number, if the anchor token of line i has moved k tokens to the    *
+// right, then anchorTokCol[i] and the columns of every token in      *
+// line i are incremented by k.                                       *
+@overflow(wrap)
+pub fn TLAExpr.toStringVector(this: TLAExpr, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
+    let sf = th.enter(7, vm)?
+    let result: Vector_java = Vector_java.new_int(Vector_java.size(this.tokens_(vm).keep(sf, vm).nn()?, vm, mut th)?, vm, mut th)?.keep(sf, vm)
+    let i: i32 = 0
+    while i < Vector_java.size(this.tokens_(vm).keep(sf + 1, vm).nn()?, vm, mut th)? {
+        let curTokLine: Vector_java = Vector_java.cast(Vector_java.elementAt(this.tokens_(vm).keep(sf + 2, vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+        let curString: Str = S__00000.keep(sf + 3, vm)
+        let curAncTok: TLAToken = TLAToken { r: this.anchorTokens_(vm).at(i, vm)? }
+        let curAncCol: i32 = this.anchorTokCol_(vm).at(i, vm)?
+        if curAncTok.r != 0 {
+            curString = TLAExpr.SpacesString(curAncTok.nn()?.column_(vm) - curAncCol, vm, mut th)?.keep(sf + 3, vm)
+        }
+        let curTok: TLAToken = TLAToken.null.keep(sf + 4, vm)
+        let lastTok: TLAToken = TLAToken.null.keep(sf + 5, vm)
+        let j: i32 = 0
+        while j < Vector_java.size(curTokLine.nn()?, vm, mut th)? {
+            curTok = TLAToken.cast(Vector_java.elementAt(curTokLine.nn()?, j, vm, mut th)?.r, vm)?.keep(sf + 4, vm)
+            if j == 0 {
+                curString = cat2(curString, TLAExpr.SpacesString(curTok.nn()?.column_(vm), vm, mut th)?.keep(sf + 6, vm), vm, mut th)?.keep(sf + 3, vm)
+            } else {
+                curString = cat2(curString, TLAExpr.SpacesString((curTok.nn()?.column_(vm) - lastTok.nn()?.column_(vm)) - TLAToken.getWidth(lastTok.nn()?, vm)?, vm, mut th)?.keep(sf + 6, vm), vm, mut th)?.keep(sf + 3, vm)
+            }
+            // Need to add the quotes for a string token.               *
+            if curTok.nn()?.type__(vm) == TLAToken.STRING {
+                curString = cat4(curString, S__035e, curTok.nn()?.string_(vm).keep(sf + 6, vm), S__035e, vm, mut th)?.keep(sf + 3, vm)
+            } else {
+                curString = cat2(curString, curTok.nn()?.string_(vm).keep(sf + 6, vm), vm, mut th)?.keep(sf + 3, vm)
+            }
+            lastTok = curTok.keep(sf + 5, vm)
+            j = j + 1
+        }
+        Vector_java.addElement(result.nn()?, Object { r: curString.r }, vm, mut th)?
+        i = i + 1
+    }
+    return leave(result, sf, mut th)
+}
+
+/// Returns a Vector of Vectors of {@link MappingObject} objects, which
+/// represents the TLA+ to PlusCal mapping for the expression as if that
+/// expression were the complete spec.  That is, the returned value contains
+/// the same number of lines as the expression has, and the columns of
+/// Begin/EndTlaToken and SourceToken objects are obtained directly from
+/// the columns of the tokens.  The returned value does NOT contain LeftParen
+/// and RightParen MappingObjects enclosing the entire expression.
+///
+/// @return
+@overflow(wrap)
+pub fn TLAExpr.toMappingVector(this: TLAExpr, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
+    let sf = th.enter(10, vm)?
+    let result: Vector_java = Vector_java.new_int(4, vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while i < Vector_java.size(this.tokens_(vm).keep(sf + 1, vm).nn()?, vm, mut th)? {
+            let mapLine: Vector_java = Vector_java.new(vm, mut th)?.keep(sf + 2, vm)
+            let expLine: Vector_java = Vector_java.cast(Vector_java.elementAt(this.tokens_(vm).keep(sf + 3, vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 3, vm)
+            let sourceTok: MappingObject_SourceToken = MappingObject_SourceToken.null.keep(sf + 4, vm)
+            {
+                let j: i32 = 0
+                while j < Vector_java.size(expLine.nn()?, vm, mut th)? {
+                    let tok: TLAToken = TLAToken.cast(Vector_java.elementAt(expLine.nn()?, j, vm, mut th)?.r, vm)?.keep(sf + 5, vm)
+                    let tokEndCol: i32 = tok.nn()?.column_(vm) + Str.length(tok.nn()?.string_(vm).nn()?, vm)?
+                    {
+                        let k: i32 = 0
+                        while k < Vector_java.size(TLAToken.getBeginSubst(tok.nn()?, vm).keep(sf + 6, vm).nn()?, vm, mut th)? {
+                            { let t1: Vector_java = mapLine; let t2: Object = Object { r: MappingObject_LeftParen.new(PCalLocation.cast(Vector_java.elementAt(TLAToken.getBeginSubst(tok.nn()?, vm).keep(sf + 7, vm).nn()?, k, vm, mut th)?.r, vm)?.keep(sf + 8, vm), vm, mut th)?.r }.keep(sf + 9, vm); Vector_java.addElement(t1.nn()?, t2, vm, mut th)? }
+                            k = k + 1
+                        }
+                    }
+                    if tok.nn()?.source_(vm).r == 0 {
+                        if (sourceTok.r == 0) || !TLAToken.isAppended(tok.nn()?, vm) {
+                            { let t3: Vector_java = mapLine; let t4: Object = Object { r: MappingObject_BeginTLAToken.new(tok.nn()?.column_(vm), vm, mut th)?.r }.keep(sf + 6, vm); Vector_java.addElement(t3.nn()?, t4, vm, mut th)? }
+                            { let t5: Vector_java = mapLine; let t6: Object = Object { r: MappingObject_EndTLAToken.new(tokEndCol, vm, mut th)?.r }.keep(sf + 6, vm); Vector_java.addElement(t5.nn()?, t6, vm, mut th)? }
+                            sourceTok = MappingObject_SourceToken.null.keep(sf + 4, vm)
+                        } else {
+                            // {
+                            //
+                            // Make this TLA token part of sourceTok
+                            MappingObject_SourceToken.setEndColumn(sourceTok.nn()?, tokEndCol, vm)
+                        }
+                    } else {
+                        sourceTok = MappingObject_SourceToken.new(tok.nn()?.column_(vm), tokEndCol, tok.nn()?.source_(vm).keep(sf + 6, vm), vm, mut th)?.keep(sf + 4, vm)
+                        Vector_java.addElement(mapLine.nn()?, Object { r: sourceTok.r }, vm, mut th)?
+                    }
+                    {
+                        let k: i32 = Vector_java.size(TLAToken.getEndSubst(tok.nn()?, vm).keep(sf + 6, vm).nn()?, vm, mut th)? - 1
+                        while k >= 0 {
+                            { let t7: Vector_java = mapLine; let t8: Object = Object { r: MappingObject_RightParen.new(PCalLocation.cast(Vector_java.elementAt(TLAToken.getEndSubst(tok.nn()?, vm).keep(sf + 6, vm).nn()?, k, vm, mut th)?.r, vm)?.keep(sf + 7, vm), vm, mut th)?.r }.keep(sf + 8, vm); Vector_java.addElement(t7.nn()?, t8, vm, mut th)? }
+                            k = k - 1
+                        }
+                    }
+                    j = j + 1
+                }
+            }
+            Vector_java.addElement(result.nn()?, Object { r: mapLine.r }, vm, mut th)?
+            i = i + 1
+        }
+    }
+    return leave(result, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn TLAExpr.toString(this: TLAExpr, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(10, vm)?
+    let result: Str = S__28f4.keep(sf, vm)
+    let i: i32 = 0
+    let nonempty: bool = false
+    while i < Vector_java.size(this.tokens_(vm).keep(sf + 1, vm).nn()?, vm, mut th)? {
+        if i > 0 {
+            result = cat2(result, S__2e2a, vm, mut th)?.keep(sf, vm)
+        }
+        let curLine: Vector_java = Vector_java.cast(Vector_java.elementAt(this.tokens_(vm).keep(sf + 2, vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+        let j: i32 = 0
+        while j < Vector_java.size(curLine.nn()?, vm, mut th)? {
+            if nonempty {
+                result = cat2(result, S__c683, vm, mut th)?.keep(sf, vm)
+            }
+            nonempty = true
+            let tok: TLAToken = TLAToken.cast(Vector_java.elementAt(curLine.nn()?, j, vm, mut th)?.r, vm)?.keep(sf + 3, vm)
+            if tok.nn()?.type__(vm) == TLAToken.STRING {
+                result = cat4(result, S__0c7e, tok.nn()?.string_(vm).keep(sf + 4, vm), S__72a6, vm, mut th)?.keep(sf, vm)
+            } else if (Str.equals(tok.nn()?.string_(vm).keep(sf + 4, vm).nn()?, Object { r: S__ae37.r }, vm, mut th)?) {
+                //               else if (tok.type == TLAToken.BEGIN_REPLACEMENT) {
+                //                   result = result + "(map" ;
+                //               }
+                //               else if (tok.type == TLAToken.END_REPLACEMENT) {
+                //                   result = result + "map)" ;
+                //               }
+                result = cat2(result, Str.format_Str_Objects(S_col_s__35a0, Arr.from([Object { r: Integer.valueOf_int(tok.nn()?.column_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 5, vm).r], C_Object, vm, mut th)?.keep(sf + 6, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 7, vm), vm, mut th)?.keep(sf, vm)
+            } else if Str.charAt(tok.nn()?.string_(vm).keep(sf + 5, vm).nn()?, 0, vm, mut th)? == '\\' {
+                result = cat4(result, S__4456, tok.nn()?.string_(vm).keep(sf + 6, vm), S__035e, vm, mut th)?.keep(sf, vm)
+            } else if (Str.equals(tok.nn()?.string_(vm).keep(sf + 6, vm).nn()?, Object { r: S__55ab.r }, vm, mut th)?) {
+                result = cat2(result, Str.format_Str_Objects(S_col_s__182a, Arr.from([Object { r: Integer.valueOf_int(tok.nn()?.column_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 7, vm).r], C_Object, vm, mut th)?.keep(sf + 8, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 9, vm), vm, mut th)?.keep(sf, vm)
+            } else {
+                result = cat4(result, S__035e, tok.nn()?.string_(vm).keep(sf + 7, vm), S__035e, vm, mut th)?.keep(sf, vm)
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return leave(cat2(result, S__f5e9, vm, mut th)?, sf, mut th)
+}
+
+pub fn TLAExpr.appendExpr(this: TLAExpr, expr: Vector_java, spaces: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    // DEADCODE
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnrecoverableException.new(S_appendExpr_not_yet_implemented, vm, mut th)? }).r)
+}
+
+///        METHODS FOR SEARCHING AND SUBSTITUTING IN EXPRESSIONS             *
+///                                                                          *
+/// The tokens field of a TLAExpr is a vector of lines, where a line is a    *
+/// vector of tokens.  The "Java coordinates" of a token in the expression   *
+/// is a pair (ln, itm) such that the token is item number itm in line       *
+/// number ln, where the numbering of lines and items starts at 0.  Note     *
+/// that the first token of an expression always has coordinates (0, 0).     *
+/// Java coordinates are passed as arguments and returned as values as       *
+/// IntPair objects.                                                         *
+@overflow(wrap)
+pub fn TLAExpr.cloneAndNormalize(this: TLAExpr, vm: VM, mut th: Th) -> TLAExpr needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    let result: TLAExpr = TLAExpr.new(vm, mut th)?.keep(sf, vm)
+    let t1: TLAExpr = result; let t2: Vector_java = Vector_java.new(vm, mut th)?; t1.nn()?.tokens_set(t2, vm)
+    let i: i32 = 0
+    while i < Vector_java.size(this.tokens_(vm).keep(sf + 1, vm).nn()?, vm, mut th)? {
+        let newline: Vector_java = Vector_java.new(vm, mut th)?.keep(sf + 2, vm)
+        let line: Vector_java = Vector_java.cast(Vector_java.elementAt(this.tokens_(vm).keep(sf + 3, vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 3, vm)
+        let j: i32 = 0
+        while j < Vector_java.size(line.nn()?, vm, mut th)? {
+            let _ = { let t3: Vector_java = newline; let t4: Object = Object { r: TLAToken.new_TLAToken(TLAToken.cast(Vector_java.elementAt(line.nn()?, j, vm, mut th)?.r, vm)?.keep(sf + 4, vm), vm, mut th)?.r }.keep(sf + 5, vm); Vector_java.add_Object(t3.nn()?, t4, vm, mut th)? }
+            j = j + 1
+        }
+        let _ = Vector_java.add_Object(result.nn()?.tokens_(vm).keep(sf + 4, vm).nn()?, Object { r: newline.r }, vm, mut th)?
+        i = i + 1
+    }
+    { let t5: TLAExpr = result; let t6: Region = TLAExpr.getOrigin(this, vm); TLAExpr.setOrigin(t5.nn()?, t6, vm) }
+    TLAExpr.normalize(result.nn()?, vm, mut th)?
+    return leave(result, sf, mut th)
+}
+
+// Creates a clone of the current TLAExpr by cloning all the tokens   *
+// and then calling normalize to compute anchorTokens and             *
+// anchorTokCol.   Sets the origin region of the clone to that of the *
+// original.                                                          *
+@overflow(wrap)
+pub fn TLAExpr.prepend(this: TLAExpr, expr: TLAExpr, spaces: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(8, vm)?
+    // Prepend all but the last line of expr to the current expression. *
+    let i: i32 = 0
+    while i < (Vector_java.size(expr.nn()?.tokens_(vm).keep(sf, vm).nn()?, vm, mut th)? - 1) {
+        { let t1: i32 = i; let t2: Object = Object { r: Vector_java.cast(Vector_java.elementAt(expr.nn()?.tokens_(vm).keep(sf + 1, vm).nn()?, i, vm, mut th)?.r, vm)?.r }.keep(sf + 2, vm); Vector_java.add_int_Object(this.tokens_(vm).keep(sf + 3, vm).nn()?, t1, t2, vm, mut th)? }
+        i = i + 1
+    }
+    // Set exprLine to the last line of expr and thisLine to what was   *
+    // the first line of the current expression.                        *
+    let exprLine: Vector_java = Vector_java.cast(Vector_java.elementAt(expr.nn()?.tokens_(vm).keep(sf, vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf, vm)
+    let thisLine: Vector_java = Vector_java.cast(Vector_java.elementAt(this.tokens_(vm).keep(sf + 1, vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+    // Increment the columns of the tokens in thisLine.                 *
+    let tok: TLAToken = TLAToken.cast(Vector_java.lastElement(exprLine.nn()?, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+    let incr: i32 = (tok.nn()?.column_(vm) + TLAToken.getWidth(tok.nn()?, vm)?) + spaces
+    let j: i32 = 0
+    while j < Vector_java.size(thisLine.nn()?, vm, mut th)? {
+        tok = TLAToken.cast(Vector_java.elementAt(thisLine.nn()?, j, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+        let t3: TLAToken = tok; let t4: i32 = tok.nn()?.column_(vm) + incr; t3.nn()?.column_set(t4, vm)
+        j = j + 1
+    }
+    // Prepend the last line of expr to the first line of this          *
+    // expression.                                                      *
+    j = 0
+    while j < Vector_java.size(exprLine.nn()?, vm, mut th)? {
+        { let t5: Vector_java = thisLine; let t6: i32 = j; let t7: Object = Vector_java.elementAt(exprLine.nn()?, j, vm, mut th)?.keep(sf + 3, vm); Vector_java.add_int_Object(t5.nn()?, t6, t7, vm, mut th)? }
+        j = j + 1
+    }
+    // Modify anchorTokens and anchorTokCol.                            *
+    let newAToks: Arr = Arr.new(Vector_java.size(this.tokens_(vm).keep(sf + 3, vm).nn()?, vm, mut th)?, C_TLAToken, vm, mut th)?.keep(sf + 3, vm)
+    let newATCol: IntArr = IntArr.new(Vector_java.size(this.tokens_(vm).keep(sf + 4, vm).nn()?, vm, mut th)?, vm, mut th)?.keep(sf + 4, vm)
+    j = 0
+    while j < Vector_java.size(expr.nn()?.tokens_(vm).keep(sf + 5, vm).nn()?, vm, mut th)? {
+        newAToks.set(j, TLAToken { r: expr.nn()?.anchorTokens_(vm).at(j, vm)? }.r, vm)?
+        newATCol.set(j, expr.nn()?.anchorTokCol_(vm).at(j, vm)?, vm)?
+        j = j + 1
+    }
+    while j < Vector_java.size(this.tokens_(vm).keep(sf + 5, vm).nn()?, vm, mut th)? {
+        newAToks.set(j, TLAToken { r: this.anchorTokens_(vm).keep(sf + 7, vm).at((j - Vector_java.size(expr.nn()?.tokens_(vm).keep(sf + 6, vm).nn()?, vm, mut th)?) + 1, vm)? }.r, vm)?
+        newATCol.set(j, this.anchorTokCol_(vm).keep(sf + 7, vm).at((j - Vector_java.size(expr.nn()?.tokens_(vm).keep(sf + 6, vm).nn()?, vm, mut th)?) + 1, vm)?, vm)?
+        j = j + 1
+    }
+    this.anchorTokens_set(newAToks, vm)
+    this.anchorTokCol_set(newATCol, vm)
+    TLAExpr.renormalize(this, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// Prepends the expression expr to the front of the current           *
+// expression, leaving `spaces' number of spaces between the last     *
+// token of expr and the first token of the current expression.       *
+// The following method does not seem to be called from anywhere, so LL
+// deleted it on 6 Dec 2011.
+//    public void insertNewToken(String str, IntPair coord) throws TLAExprException
+//      /*********************************************************************
+//      * Inserts a new token into expr right after the token with Java      *
+//      * coordinates coord.  The token has string str and some type other   *
+//      * than STRING.                                                       *
+//      *********************************************************************/
+//      { int lineNum = coord.one ;
+//        int tokNum  = coord.two ;
+//        if (lineNum >= tokens.size())
+//          { PcalDebug.ReportBug("insertNewToken called with lineNum too big");}
+//        Vector curLine = (Vector) tokens.elementAt(lineNum) ;
+//
+//        if (tokNum >= curLine.size())
+//          { PcalDebug.ReportBug("insertNewToken called with tokNum too big"); }
+//
+//        TLAToken curTok = ((TLAToken) curLine.elementAt(tokNum)) ;
+//
+//        curLine.insertElementAt(new
+//                                  TLAToken(str,
+//                                           curTok.column + curTok.getWidth(),
+//                                           TLAToken.BUILTIN),
+//                                tokNum + 1);
+//
+//        /*******************************************************************
+//        * Increment the columns of later tokens in the line by the length  *
+//        * of str.                                                          *
+//        *******************************************************************/
+//        int i = tokNum + 2;
+//        while (i < curLine.size())
+//          { ((TLAToken) curLine.elementAt(i)).column =
+//              ((TLAToken) curLine.elementAt(i)).column + str.length() ;
+//            i = i + 1;
+//          };
+//        this.renormalize() ;
+//      }
+@overflow(wrap)
+pub fn TLAExpr.SeqSubstituteForAll(expVec: Vector_java, exprs: Vector_java, strs: Vector_java, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let result: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, vm)
+    let i: i32 = 0
+    while i < Vector_java.size(expVec.nn()?, vm, mut th)? {
+        let e: TLAExpr = TLAExpr.cloneAndNormalize(TLAExpr.cast(Vector_java.elementAt(expVec.nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 1, vm).nn()?, vm, mut th)?.keep(sf + 1, vm)
+        TLAExpr.substituteForAll_Vector_java_Vector_java(e.nn()?, exprs, strs, vm, mut th)?
+        let _ = Vector_java.add_Object(result.nn()?, Object { r: e.r }, vm, mut th)?
+        i = i + 1
+    }
+    return leave(result, sf, mut th)
+}
+
+// of TLAExpr
+// of TLAExpr
+// of String
+// Produces a vector of new expressions obtained by cloning each      *
+// expression in expVec and then applying substituteForAll(exprs,     *
+// strs) to the clone.                                                *
+/// Substitutes clones of the expressions in exprs for the corresponding
+/// strings of strs in the current expression.
+///
+/// This is called with parenthesize = true only during the initial parsing
+/// phase (the execution of ParseAlgorithm.getAlgorithm).  It is called with
+/// parenthesize = false by:
+///
+///   PcalFixIDs.FixExpr : replaces the string of an IDENT token with a
+///     new one to perform renaming in case of name conflicts.
+///
+///   PcalTLAGen.AddSubscriptsToExpr: adds the primes and "[self]" subscripts
+///     to variables when needed.
+///
+///  This method was modified by LL on 10 August 2012 to do the substitutions
+///  "simultaneously" rather than one after the other.  The original code
+///  first did all the substitutions for the first string, then all the
+///  substitutions for the second string, etc.  This yielded a bug if the
+///  expression substituted for the first string contained the second
+///  string.  For example, the substitutions
+///
+///     a <- F(b), b <- c
+///
+///  in  a + b  produced  F(c) + c  instead of the correct  F(b) + c .
+///
+///
+/// @param exprs  A vector of TLAExpr objects
+/// @param strs   A vector of strings
+/// @param parenthesize  A boolean that is true iff
+/// @throws TLAExprException
+pub fn TLAExpr.substituteForAll_Vector_java_Vector_java(this: TLAExpr, exprs: Vector_java, strs: Vector_java, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    TLAExpr.substituteForAll_Vector_java_Vector_java_boolean(this, exprs, strs, true, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// of TLAExpr
+// of String
+/// @param exprs
+/// @param strs
+/// @param parenthesize
+/// @throws TLAExprException
+@overflow(wrap)
+pub fn TLAExpr.substituteForAll_Vector_java_Vector_java_boolean(this: TLAExpr, exprs: Vector_java, strs: Vector_java, parenthesize: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(7, vm)?
+    let expArray: Arr = Arr.new(Vector_java.size(exprs.nn()?, vm, mut th)?, C_TLAExpr, vm, mut th)?.keep(sf, vm)
+    let strArray: Arr = Arr.new(Vector_java.size(strs.nn()?, vm, mut th)?, C_Str, vm, mut th)?.keep(sf + 1, vm)
+    let nextArray: Arr = Arr.new(expArray.len(vm)?, C_IntPair, vm, mut th)?.keep(sf + 2, vm)
+    // Set expArray and strArray to array versions of exprs and strs.
+    // Initialize nextArray with the  positions of the first
+    // instances of all the strings in strs.
+    {
+        let i: i32 = 0
+        while i < nextArray.len(vm)? {
+            expArray.set(i, TLAExpr.cast(Vector_java.elementAt(exprs.nn()?, i, vm, mut th)?.r, vm)?.r, vm)?
+            strArray.set(i, Str.cast(Vector_java.elementAt(strs.nn()?, i, vm, mut th)?.r, vm)?.r, vm)?
+            nextArray.set(i, TLAExpr.findNextInstanceIn(this, Str { r: strArray.at(i, vm)? }.keep(sf + 4, vm), IntPair.new(0, 0, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.r, vm)?
+            i = i + 1
+        }
+    }
+    let notDone: bool = true
+    while notDone {
+        let nextPos: IntPair = IntPair.null.keep(sf + 3, vm)
+        let nextIdx: i32 = -1
+        // Set nextPos to the smallest non-null IntPair in nextArray, and
+        // nextIdx to its index in nextArray.  The value of nextPos
+        // is set to null if all the elements of nextArray are null;
+        {
+            let i: i32 = 0
+            while i < nextArray.len(vm)? {
+                let pos: IntPair = IntPair { r: nextArray.at(i, vm)? }
+                if pos.r != 0 {
+                    if nextPos.r == 0 {
+                        nextPos = pos.keep(sf + 3, vm)
+                        nextIdx = i
+                    } else if (pos.nn()?.one_(vm) < nextPos.nn()?.one_(vm)) || ((pos.nn()?.one_(vm) == nextPos.nn()?.one_(vm)) && (pos.nn()?.two_(vm) < nextPos.nn()?.two_(vm))) {
+                        nextPos = pos.keep(sf + 3, vm)
+                        nextIdx = i
+                    }
+                }
+                i = i + 1
+            }
+        }
+        if nextPos.r == 0 {
+            notDone = false
+        } else {
+            let afterNextPos: IntPair = TLAExpr.stepCoord(this, nextPos, 1, vm, mut th)?.keep(sf + 4, vm)
+            // This is the next token after nextPos, which will
+            let newPos: IntPair = TLAExpr.substituteAt(this, TLAExpr { r: expArray.at(nextIdx, vm)? }.keep(sf + 5, vm), nextPos, parenthesize, vm, mut th)?.keep(sf + 5, vm)
+            nextArray.set(nextIdx, (if newPos.r == 0 { IntPair.null } else { TLAExpr.findNextInstanceIn(this, Str { r: strArray.at(nextIdx, vm)? }.keep(sf + 6, vm), newPos, vm, mut th)? }).r, vm)?
+            // The values of nextArray[i] for all i # nextIdx need to be adjusted
+            // if the substitution replaced parameter number nextIdx by an
+            // expression consisting of more than a single token-- which is the
+            // case iff newPos # afterNextPos.  We now move those positions
+            // accordingly.  Note that if newPos is null, then there are no tokens
+            // in any position after the replaced token, so nextArray[i] should
+            // be null for all i.
+            {
+                let i: i32 = 0
+                while i < nextArray.len(vm)? {
+                    if ((i != nextIdx) && (IntPair { r: nextArray.at(i, vm)? }.r != 0)) {
+                        Debug.Assert_boolean_Str(newPos.r != 0, S_Doing_substitutions_in_wrong_order, vm, mut th)?
+                        if afterNextPos.nn()?.one_(vm) == newPos.nn()?.one_(vm) {
+                            // The substituted expression occupies a single line.
+                            // Must move nextArray[i] to the right iff it is on the
+                            // same line as nextPos
+                            if (IntPair { r: nextArray.at(i, vm)? }.nn()?.one_(vm) == nextPos.nn()?.one_(vm)) {
+                                let t1: IntPair = IntPair { r: nextArray.at(i, vm)? }; let t2: i32 = IntPair { r: nextArray.at(i, vm)? }.nn()?.two_(vm) + (newPos.nn()?.two_(vm) - afterNextPos.nn()?.two_(vm)); t1.nn()?.two_set(t2, vm)
+                                Debug.Assert_boolean_Str(IntPair { r: nextArray.at(i, vm)? }.nn()?.two_(vm) > nextPos.nn()?.two_(vm), S_Wrong_substitution_order, vm, mut th)?
+                            }
+                        } else if (IntPair { r: nextArray.at(i, vm)? }.nn()?.one_(vm) == nextPos.nn()?.one_(vm)) {
+                            // The substituted expression occupies more than one line.  We have
+                            // to increment the line number, but do it separately in the
+                            // following two cases.
+                            //
+                            // Have to change nextArray[i] iff it was pointing at the same line as nextPos
+                            let t3: IntPair = IntPair { r: nextArray.at(i, vm)? }; let t4: i32 = IntPair { r: nextArray.at(i, vm)? }.nn()?.one_(vm) + (newPos.nn()?.one_(vm) - afterNextPos.nn()?.one_(vm)); t3.nn()?.one_set(t4, vm)
+                            Debug.Assert_boolean_Str(IntPair { r: nextArray.at(i, vm)? }.nn()?.two_(vm) > nextPos.nn()?.two_(vm), S_Wrong_substitution_order, vm, mut th)?
+                            let t5: IntPair = IntPair { r: nextArray.at(i, vm)? }; let t6: i32 = IntPair { r: nextArray.at(i, vm)? }.nn()?.two_(vm) + (newPos.nn()?.two_(vm) - afterNextPos.nn()?.two_(vm)); t5.nn()?.two_set(t6, vm)
+                            // Note: nextArray[i] comes after nextPos implies that, since they
+                            // are on the same line, nextArray[i].two should be >= afterNextPos.two,
+                            // so this sets nextArray[i].two to a non-negative number
+                        } else {
+                            let t7: IntPair = IntPair { r: nextArray.at(i, vm)? }; let t8: i32 = IntPair { r: nextArray.at(i, vm)? }.nn()?.one_(vm) + (newPos.nn()?.one_(vm) - afterNextPos.nn()?.one_(vm)); t7.nn()?.one_set(t8, vm)
+                        }
+                    }
+                    i = i + 1
+                }
+            }
+        }
+    }
+    th.sp = sf; return ()
+}
+
+// of TLAExpr
+// of String
+//      /*********************************************************************
+//      * Substitute each of the expressions in exprs for the corresponding  *
+//      * string in strs.  (The vectors must have the same lengths.)         *
+//      * If parenthesize = true, then parentheses are put around the        *
+//      * substituted string unless it or the current expression consists    *
+//      * of just one token.                                                 *
+//      *********************************************************************/
+//      {
+//        int i = 0 ;
+//        while (i < exprs.size())
+//          { TLAExpr exp = (TLAExpr) exprs.elementAt(i) ;
+//            String  st  = (String)  strs.elementAt(i) ;
+//            substituteFor(exp, st, parenthesize) ;
+//            i = i + 1;
+//          };
+//        return;
+//      }
+pub fn TLAExpr.substituteFor(this: TLAExpr, expr: TLAExpr, id: Str, parenthesize: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let next: IntPair = IntPair.new(0, 0, vm, mut th)?.keep(sf, vm)
+    while next.r != 0 {
+        next = TLAExpr.findNextInstanceIn(this, id, next, vm, mut th)?.keep(sf, vm)
+        if next.r != 0 {
+            next = TLAExpr.substituteAt(this, expr, next, parenthesize, vm, mut th)?.keep(sf, vm)
+        }
+    }
+    th.sp = sf; return ()
+}
+
+// Substitutes expression expr for all tokens in the current          *
+// expression representing the identifier id -- that is, instances    *
+// in which id does not represent the name of a record field.         *
+// If parenthesize = true, then parentheses are put around the        *
+// substituted string unless it or the current expression consists    *
+// of just one token.                                                 *
+@overflow(wrap)
+pub fn TLAExpr.substituteAt(this: TLAExpr, expr: TLAExpr, coord: IntPair, par: bool, vm: VM, mut th: Th) -> IntPair needs { Os } fails { Ex } {
+    let sf = th.enter(15, vm)?
+    // First handle of the case when current expression has a single    *
+    // token.                                                           *
+    // Note that in this case, the origin field of this TLAExpr object
+    // should be unchanged.
+    let tok: TLAToken = TLAExpr.tokenAt(this, coord, vm, mut th)?.keep(sf, vm)
+    let tokSource: Region = tok.nn()?.source_(vm).keep(sf + 1, vm)
+    if TLAExpr.isOneToken(this, vm, mut th)? {
+        let cloned: TLAExpr = TLAExpr.cloneAndNormalize(expr.nn()?, vm, mut th)?.keep(sf + 2, vm)
+        if tokSource.r != 0 {
+            let _ = { let t1: Vector_java = TLAToken.getBeginSubst(TLAExpr.firstToken(cloned.nn()?, vm, mut th)?.nn()?, vm).keep(sf + 4, vm); let t2: Collection = Collection { r: TLAToken.getBeginSubst(tok.nn()?, vm).r }.keep(sf + 3, vm); Vector_java.addAll(t1.nn()?, t2, vm, mut th)? }
+            { let t3: Vector_java = TLAToken.getBeginSubst(TLAExpr.firstToken(cloned.nn()?, vm, mut th)?.nn()?, vm).keep(sf + 4, vm); let t4: Object = Object { r: Region.getBegin(tokSource.nn()?, vm).r }.keep(sf + 3, vm); Vector_java.addElement(t3.nn()?, t4, vm, mut th)? }
+            let _ = { let t5: Vector_java = TLAToken.getEndSubst(TLAExpr.lastToken(cloned.nn()?, vm, mut th)?.nn()?, vm).keep(sf + 4, vm); let t6: Collection = Collection { r: TLAToken.getEndSubst(tok.nn()?, vm).r }.keep(sf + 3, vm); Vector_java.addAll(t5.nn()?, t6, vm, mut th)? }
+            { let t7: Vector_java = TLAToken.getEndSubst(TLAExpr.lastToken(cloned.nn()?, vm, mut th)?.nn()?, vm).keep(sf + 4, vm); let t8: Object = Object { r: Region.getEnd(tokSource.nn()?, vm).r }.keep(sf + 3, vm); Vector_java.addElement(t7.nn()?, t8, vm, mut th)? }
+        }
+        this.tokens_set(cloned.nn()?.tokens_(vm), vm)
+        this.anchorTokens_set(cloned.nn()?.anchorTokens_(vm), vm)
+        this.anchorTokCol_set(cloned.nn()?.anchorTokCol_(vm), vm)
+        // The approach of adding dummy tokens to an expression to indicate
+        // substitution produced an error when normalizing the expression.  Rather
+        // than risking any further bugs appearing because of it, I'm backing out
+        // of that and doing something else that cannot make any changes to the
+        // existing translation.
+        //
+        //            /**
+        //             * Insert BEGIN/END_REPLACEMENT tokens
+        //             */
+        //            Region tokSource = tok.source ;
+        //            if (tokSource != null) {
+        //                Vector line = (Vector) this.tokens.elementAt(0) ;
+        //                line.insertElementAt(new TLAToken("", tok.column, TLAToken.BEGIN_REPLACEMENT,
+        //                          new Region (tokSource.getBegin(),
+        //                                      tokSource.getBegin())), 0) ;
+        //                line.add(new TLAToken("", tok.column, TLAToken.END_REPLACEMENT,
+        //                          new Region (tokSource.getEnd(),
+        //                                      tokSource.getEnd()))) ;
+        //
+        //            }
+        return leave(IntPair.null, sf, mut th)
+    }
+    // Set                                                              *
+    //                                                                  *
+    //    tok = the token being substituted for,                        *
+    //    spaces = number of spaces between tok and token to its right, *
+    //             or 0 if tok at end of line.                          *
+    //    restOfLine = a vector of the tokens to the right of tok,      *
+    //                                                                  *
+    // and delete tokens to right of tok from expr.                     *
+    let tokLine: Vector_java = Vector_java.cast(({ let t9: i32 = coord.nn()?.one_(vm); Vector_java.elementAt(this.tokens_(vm).keep(sf + 2, vm).nn()?, t9, vm, mut th)? }).r, vm)?.keep(sf + 2, vm)
+    let spaces: i32 = 0
+    if (coord.nn()?.two_(vm) + 1) < Vector_java.size(tokLine.nn()?, vm, mut th)? {
+        let nextTok: TLAToken = TLAToken.cast(({ let t10: Vector_java = tokLine; let t11: i32 = coord.nn()?.two_(vm) + 1; Vector_java.elementAt(t10.nn()?, t11, vm, mut th)? }).r, vm)?
+        spaces = nextTok.nn()?.column_(vm) - (tok.nn()?.column_(vm) + TLAToken.getWidth(tok.nn()?, vm)?)
+    }
+    let restOfLine: Vector_java = Vector_java.new(vm, mut th)?.keep(sf + 3, vm)
+    while (coord.nn()?.two_(vm) + 1) < Vector_java.size(tokLine.nn()?, vm, mut th)? {
+        let _ = { let t14: Vector_java = restOfLine; let t15: Object = ({ let t12: Vector_java = tokLine; let t13: i32 = coord.nn()?.two_(vm) + 1; Vector_java.elementAt(t12.nn()?, t13, vm, mut th)? }).keep(sf + 4, vm); Vector_java.add_Object(t14.nn()?, t15, vm, mut th)? }
+        let _ = { let t16: Vector_java = tokLine; let t17: i32 = coord.nn()?.two_(vm) + 1; Vector_java.remove_int(t16.nn()?, t17, vm, mut th)? }
+    }
+    // curLine will be set to the line number and line to the line at   *
+    // the end of which the tokens in restOfLine will be appended.      *
+    let curLine: i32 = coord.nn()?.one_(vm)
+    let line: Vector_java = Vector_java.cast(Vector_java.elementAt(this.tokens_(vm).keep(sf + 4, vm).nn()?, curLine, vm, mut th)?.r, vm)?.keep(sf + 4, vm)
+    // Insert the new tokens into the expression.                       *
+    if (Vector_java.size(expr.nn()?.tokens_(vm).keep(sf + 5, vm).nn()?, vm, mut th)? == 1) && (Vector_java.size(Vector_java.cast(Vector_java.elementAt(expr.nn()?.tokens_(vm).keep(sf + 6, vm).nn()?, 0, vm, mut th)?.r, vm)?.keep(sf + 7, vm).nn()?, vm, mut th)? == 1) {
+        // There is a single token etok.                                *
+        let etok: TLAToken = TLAToken.cast(Vector_java.elementAt(Vector_java.cast(Vector_java.elementAt(expr.nn()?.tokens_(vm).keep(sf + 8, vm).nn()?, 0, vm, mut th)?.r, vm)?.keep(sf + 9, vm).nn()?, 0, vm, mut th)?.r, vm)?.keep(sf + 8, vm)
+        let t18: TLAToken = tok; let t19: Str = etok.nn()?.string_(vm); t18.nn()?.string_set(t19, vm)
+        let t20: TLAToken = tok; let t21: i32 = etok.nn()?.type__(vm); t20.nn()?.type__set(t21, vm)
+        let t22: TLAToken = tok; let t23: Region = etok.nn()?.source_(vm); t22.nn()?.source_set(t23, vm)
+        // Set tok.begin/endSubst to the sequence
+        //
+        //   tok.begin/EndSubst \o << tok.source.begin/end >>
+        //      \o etok.begin/EndSubst
+        if tokSource.r != 0 {
+            { let t24: Vector_java = TLAToken.getBeginSubst(tok.nn()?, vm).keep(sf + 10, vm); let t25: Object = Object { r: Region.getBegin(tokSource.nn()?, vm).r }.keep(sf + 9, vm); Vector_java.addElement(t24.nn()?, t25, vm, mut th)? }
+            { let t26: Vector_java = TLAToken.getEndSubst(tok.nn()?, vm).keep(sf + 10, vm); let t27: Object = Object { r: Region.getEnd(tokSource.nn()?, vm).r }.keep(sf + 9, vm); Vector_java.addElement(t26.nn()?, t27, vm, mut th)? }
+        }
+        let _ = { let t28: Vector_java = TLAToken.getBeginSubst(tok.nn()?, vm).keep(sf + 10, vm); let t29: Collection = Collection { r: TLAToken.getBeginSubst(etok.nn()?, vm).r }.keep(sf + 9, vm); Vector_java.addAll(t28.nn()?, t29, vm, mut th)? }
+        let _ = { let t30: Vector_java = TLAToken.getEndSubst(tok.nn()?, vm).keep(sf + 10, vm); let t31: Collection = Collection { r: TLAToken.getEndSubst(etok.nn()?, vm).r }.keep(sf + 9, vm); Vector_java.addAll(t30.nn()?, t31, vm, mut th)? }
+    } else {
+        // Replace tok by "(" token if par = true, and set indent to    *
+        // the amount to indent the first line of inserted tokens.      *
+        let indent: i32 = (if par { 1i32 } else { 0 }) + tok.nn()?.column_(vm)
+        // Set doInsert to true iff the token being substituted for     *
+        // must be replaced with the first token of the expression,     *
+        // otherwise set it to false and substitute a "(" for it.       *
+        let doInsert: bool = true
+        if par {
+            // Turn tok into a new "(" token.  Must reset its
+            // source, beginSubst, and endSubst fields, and add its
+            // original source begin/end to the begin/endSubst vectors
+            // if it's not null.
+            tok.nn()?.string_set(S__b8ab, vm)
+            tok.nn()?.type__set(TLAToken.BUILTIN, vm)
+            doInsert = false
+            tok.nn()?.source_set(Region.null, vm)
+            // Append tokSource to tok.beginSubst.
+            // We need to set tok.endSubst to << >>, but we
+            // do that when we add the ")" token, because we
+            // need to set its endSubst to tok.endSubst \o tokSource.
+            if tokSource.r != 0 {
+                { let t32: Vector_java = TLAToken.getBeginSubst(tok.nn()?, vm).keep(sf + 9, vm); let t33: Object = Object { r: Region.getBegin(tokSource.nn()?, vm).r }.keep(sf + 8, vm); Vector_java.addElement(t32.nn()?, t33, vm, mut th)? }
+            }
+        }
+        let i: i32 = 0
+        let newExpr: TLAExpr = TLAExpr.cloneAndNormalize(expr.nn()?, vm, mut th)?.keep(sf + 8, vm)
+        // If we're not going to insert a parenthesis and tok has a source,
+        // then add its beginning to the first token's beginSubst vector and
+        // its end to the last token's endSubst vector.
+        if !par && (tokSource.r != 0) {
+            { let t34: Vector_java = TLAToken.getBeginSubst(TLAExpr.firstToken(newExpr.nn()?, vm, mut th)?.nn()?, vm).keep(sf + 10, vm); let t35: Object = Object { r: Region.getBegin(tokSource.nn()?, vm).r }.keep(sf + 9, vm); Vector_java.addElement(t34.nn()?, t35, vm, mut th)? }
+            { let t36: Vector_java = TLAToken.getEndSubst(TLAExpr.lastToken(newExpr.nn()?, vm, mut th)?.nn()?, vm).keep(sf + 10, vm); let t37: Object = Object { r: Region.getEnd(tokSource.nn()?, vm).r }.keep(sf + 9, vm); Vector_java.addElement(t36.nn()?, t37, vm, mut th)? }
+        }
+        while i < Vector_java.size(newExpr.nn()?.tokens_(vm).keep(sf + 9, vm).nn()?, vm, mut th)? {
+            let eline: Vector_java = Vector_java.cast(Vector_java.elementAt(newExpr.nn()?.tokens_(vm).keep(sf + 10, vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 10, vm)
+            let j: i32 = 0
+            while j < Vector_java.size(eline.nn()?, vm, mut th)? {
+                let nextTok: TLAToken = TLAToken.cast(Vector_java.elementAt(eline.nn()?, j, vm, mut th)?.r, vm)?.keep(sf + 11, vm)
+                let t38: TLAToken = nextTok; let t39: i32 = nextTok.nn()?.column_(vm) + indent; t38.nn()?.column_set(t39, vm)
+                if doInsert {
+                    let t40: TLAToken = tok; let t41: Str = nextTok.nn()?.string_(vm); t40.nn()?.string_set(t41, vm)
+                    let t42: TLAToken = tok; let t43: i32 = nextTok.nn()?.type__(vm); t42.nn()?.type__set(t43, vm)
+                    // We need to merge the begin/end subst information of tok
+                    // with that of the substituted expression newExpr.  The
+                    // parens represented by the substitution information of newExpr
+                    // should go inside those represented by the substitution
+                    // information of tok.  The left parens represented by
+                    // the beginSubst entries of a token go in the same order as
+                    // in the beginSubst vector, and the inverse is true of right parens.
+                    // Hence, the beginSubst entries of the first token of newExpr
+                    // should go after those of tok, and the endSubst entries
+                    // of tok should go after those of the last token of newExpr.
+                    //
+                    // We also have to set tok.endSubst to nextTok.endSubst
+                    // so we don't lose those substitutions.
+                    let _ = { let t44: Vector_java = TLAToken.getBeginSubst(tok.nn()?, vm).keep(sf + 13, vm); let t45: Collection = Collection { r: TLAToken.getBeginSubst(nextTok.nn()?, vm).r }.keep(sf + 12, vm); Vector_java.addAll(t44.nn()?, t45, vm, mut th)? }
+                    let _ = { let t46: Vector_java = TLAToken.getEndSubst(TLAExpr.lastToken(newExpr.nn()?, vm, mut th)?.nn()?, vm).keep(sf + 13, vm); let t47: Collection = Collection { r: TLAToken.getEndSubst(tok.nn()?, vm).r }.keep(sf + 12, vm); Vector_java.addAll(t46.nn()?, t47, vm, mut th)? }
+                    { let t48: TLAToken = tok; let t49: Vector_java = TLAToken.getEndSubst(nextTok.nn()?, vm); TLAToken.setEndSubst(t48.nn()?, t49, vm) }
+                    doInsert = false
+                } else {
+                    let _ = Vector_java.add_Object(line.nn()?, Object { r: nextTok.r }, vm, mut th)?
+                }
+                j = j + 1
+            }
+            i = i + 1
+            if i < Vector_java.size(newExpr.nn()?.tokens_(vm).keep(sf + 11, vm).nn()?, vm, mut th)? {
+                // Increment curLine, insert a new empty line into      *
+                // expr at this position, insert                        *
+                // newExpr.anchorTokens[curLine] into                   *
+                // this.anchorTokens as item i, and similarly for       *
+                // anchorTokCol.                                        *
+                indent = 0
+                curLine = curLine + 1
+                { let t50: Object = Object { r: Vector_java.new(vm, mut th)?.r }.keep(sf + 12, vm); let t51: i32 = curLine; Vector_java.insertElementAt(this.tokens_(vm).keep(sf + 13, vm).nn()?, t50, t51, vm, mut th)? }
+                line = Vector_java.cast(Vector_java.elementAt(this.tokens_(vm).keep(sf + 12, vm).nn()?, curLine, vm, mut th)?.r, vm)?.keep(sf + 4, vm)
+                let aTok: Arr = Arr.new(Vector_java.size(this.tokens_(vm).keep(sf + 12, vm).nn()?, vm, mut th)?, C_TLAToken, vm, mut th)?.keep(sf + 12, vm)
+                let aTCol: IntArr = IntArr.new(Vector_java.size(this.tokens_(vm).keep(sf + 13, vm).nn()?, vm, mut th)?, vm, mut th)?.keep(sf + 13, vm)
+                let k: i32 = 0
+                while k < Vector_java.size(this.tokens_(vm).keep(sf + 14, vm).nn()?, vm, mut th)? {
+                    if k < curLine {
+                        aTok.set(k, TLAToken { r: this.anchorTokens_(vm).at(k, vm)? }.r, vm)?
+                        aTCol.set(k, this.anchorTokCol_(vm).at(k, vm)?, vm)?
+                    } else if k == curLine {
+                        aTok.set(k, TLAToken { r: newExpr.nn()?.anchorTokens_(vm).at(i, vm)? }.r, vm)?
+                        aTCol.set(k, newExpr.nn()?.anchorTokCol_(vm).at(i, vm)?, vm)?
+                    } else {
+                        aTok.set(k, TLAToken { r: this.anchorTokens_(vm).at(k - 1, vm)? }.r, vm)?
+                        aTCol.set(k, this.anchorTokCol_(vm).at(k - 1, vm)?, vm)?
+                    }
+                    k = k + 1
+                }
+                this.anchorTokens_set(aTok, vm)
+                this.anchorTokCol_set(aTCol, vm)
+            }
+        }
+        let lastTok: TLAToken = TLAToken.cast(({ let t52: Vector_java = line; let t53: i32 = Vector_java.size(line.nn()?, vm, mut th)? - 1; Vector_java.elementAt(t52.nn()?, t53, vm, mut th)? }).r, vm)?
+        let nextTokColumn: i32 = lastTok.nn()?.column_(vm) + TLAToken.getWidth(lastTok.nn()?, vm)?
+        if par {
+            // Create the new ")" token, and add if the replaced token's
+            // source is not null, then add its right endpoint location to
+            // the ")" token's endSubst vector.
+            let rParen: TLAToken = TLAToken.new_Str_int_int(S__56e2, lastTok.nn()?.column_(vm) + TLAToken.getWidth(lastTok.nn()?, vm)?, TLAToken.BUILTIN, vm, mut th)?.keep(sf + 9, vm)
+            { let t54: TLAToken = rParen; let t55: Vector_java = TLAToken.getEndSubst(tok.nn()?, vm); TLAToken.setEndSubst(t54.nn()?, t55, vm) }
+            if tokSource.r != 0 {
+                { let t56: Vector_java = TLAToken.getEndSubst(rParen.nn()?, vm).keep(sf + 11, vm); let t57: Object = Object { r: Region.getEnd(tokSource.nn()?, vm).r }.keep(sf + 10, vm); Vector_java.addElement(t56.nn()?, t57, vm, mut th)? }
+            }
+            // Can now reset tok.endSubst.
+            { let t58: TLAToken = tok; let t59: Vector_java = Vector_java.new_int(2, vm, mut th)?; TLAToken.setEndSubst(t58.nn()?, t59, vm) }
+            let _ = Vector_java.add_Object(line.nn()?, Object { r: rParen.r }, vm, mut th)?
+            nextTokColumn = nextTokColumn + 1
+        }
+        // Removing the replacement tokens because putting them in was apparently
+        // not a safe thing to do.
+        // Add the BEGIN_ and END_REPLACEMENT tokens to the expression,
+        // first adding the END_REPLACEMENT.
+        //
+        // Note: the REPLACEMENT tokens are simply stuck into the
+        // expression rather than inserted by calling insertNewToken.
+        // I think this is safe to do for a zero-width token.
+        //            if (tok.source != null) {
+        //              line.add(new TLAToken("", tok.column, TLAToken.END_REPLACEMENT,
+        //                      new Region (tok.source.getEnd(), tok.source.getEnd()))) ;
+        //            }
+        //            /*
+        //             * Add a BEGIN_REPLACEMENT token.
+        //             */
+        //            if (tok.source != null) {
+        //               ((Vector) this.tokens.elementAt(coord.one)).insertElementAt(
+        //                    new TLAToken("", tok.column, TLAToken.BEGIN_REPLACEMENT,
+        //                            new Region (tok.source.getBegin(),
+        //                                        tok.source.getBegin())), coord.two) ;
+        //            }
+    }
+    let result: IntPair = IntPair.new(curLine, Vector_java.size(line.nn()?, vm, mut th)? - 1, vm, mut th)?.keep(sf + 5, vm)
+    // Put the tokens from restOfLine back into the expression.         *
+    if Vector_java.size(restOfLine.nn()?, vm, mut th)? > 0 {
+        let prevTok: TLAToken = TLAToken.cast(({ let t60: Vector_java = line; let t61: i32 = Vector_java.size(line.nn()?, vm, mut th)? - 1; Vector_java.elementAt(t60.nn()?, t61, vm, mut th)? }).r, vm)?.keep(sf + 6, vm)
+        let firstTok: TLAToken = TLAToken.cast(Vector_java.elementAt(restOfLine.nn()?, 0, vm, mut th)?.r, vm)?
+        let indent: i32 = ((prevTok.nn()?.column_(vm) + TLAToken.getWidth(prevTok.nn()?, vm)?) + spaces) - firstTok.nn()?.column_(vm)
+        let i: i32 = 0
+        while i < Vector_java.size(restOfLine.nn()?, vm, mut th)? {
+            let oldTok: TLAToken = TLAToken.cast(Vector_java.elementAt(restOfLine.nn()?, i, vm, mut th)?.r, vm)?
+            // Correction made 25 Aug 2005.
+            // For some reason I no longer understand, I was replacing the original
+            // tokens with new ones.  This was wrong because any anchorToken that
+            // pointed to one of those tokens was now pointing to the wrong
+            // TLAToken object.  Here's the bad code:
+            //
+            //                TLAToken newTok = new TLAToken(oldTok.string,
+            //                                               oldTok.column + indent ,
+            //                                               oldTok.type) ;
+            //                line.add(newTok) ;
+            let t62: TLAToken = oldTok; let t63: i32 = oldTok.nn()?.column_(vm) + indent; t62.nn()?.column_set(t63, vm)
+            let _ = Vector_java.add_Object(line.nn()?, Object { r: oldTok.r }.keep(sf + 7, vm), vm, mut th)?
+            i = i + 1
+        }
+    }
+    TLAExpr.renormalize(this, vm, mut th)?
+    // System.out.println("Begin to Return") ;
+    // System.out.println(this.toString());
+    // for (int i = 0; i < this.tokens.size(); i++) {
+    //    System.out.println("line " + i + ":") ;
+    //    Debug.printVector((Vector) this.tokens.elementAt(i), "theline") ;
+    // }
+    // Debug.printVector(this.tokens, "foo");
+    // System.out.println("Return");
+    return leave(TLAExpr.stepCoord(this, result, 1, vm, mut th)?, sf, mut th)
+}
+
+// Replaces the token tok with coordinates coord in the current       *
+// expression with the expression expr (adding parentheses when       *
+// needed if par = true), and return the coordinates of the token     *
+// immediately past the substituted expression (or null if the        *
+// substitution was for the last token).  The trick is to do this is  *
+// a way that preserves the alignment information.  In particular,    *
+// we have to be concerned with the possibility that token tok might  *
+// be an anchor token.  If the current expression consists of a       *
+// single token, then we just replace its fields the fields obtained  *
+// by cloning expr.  Otherwise, there are two cases.                  *
+//                                                                    *
+// Case 1: expr consists of a single token etok.                      *
+//    In this case, the `string' and `type' fields of tok are         *
+//    set to the corresponding fields of etok, and the                *
+//    remainder tokens on the current line are shifted                *
+//    to the right if the new string has more characters than the     *
+//    original.                                                       *
+//                                                                    *
+// Case 2: expr consists of multiple tokens.                          *
+//    In this case, tok is changed to "(", and copies of the tokens   *
+//    of expr followed by a ")" token are inserted into the current   *
+//    expression, creating one new line for every line of expr other  *
+//    than the first.  The column of each token from expr is          *
+//    incremented by 1 plus the column number of tok.  The tokens     *
+//    from the current expression that follow on the same line as the *
+//    last line of the newly inserted tokens are incremented by the   *
+//    appropriate amount to shift them to the right of the inserted   *
+//    tokens.                                                         *
+//                                                                    *
+//    Note: if you want to change this method so it doesn't always    *
+//    put parentheses around multi-token expressions, then see the    *
+//    comments preceding TLAToken.beginSubst before doing anything.   *
+pub fn TLAExpr.findNextInstanceIn(this: TLAExpr, id: Str, start: IntPair, vm: VM, mut th: Th) -> IntPair needs { Os } fails { Ex } {
+    let sf = th.enter(13, vm)?
+    let result: IntPair = IntPair.new(start.nn()?.one_(vm), start.nn()?.two_(vm), vm, mut th)?.keep(sf, vm)
+    if TLAExpr.isEmpty(this, vm, mut th)? {
+        result = IntPair.null.keep(sf, vm)
+    }
+    while result.r != 0 {
+        let tok: TLAToken = TLAExpr.tokenAt(this, result, vm, mut th)?.keep(sf + 1, vm)
+        if tok.nn()?.type__(vm) == TLAToken.STRING {
+            result = TLAExpr.stepCoord(this, result, 1, vm, mut th)?.keep(sf, vm)
+        } else if (Str.equals(tok.nn()?.string_(vm).keep(sf + 2, vm).nn()?, Object { r: S__6df7.r }, vm, mut th)?) {
+            result = TLAExpr.stepCoord(this, result, 2, vm, mut th)?.keep(sf, vm)
+        } else if ((((Str.equals(tok.nn()?.string_(vm).keep(sf + 3, vm).nn()?, Object { r: S__3db8.r }, vm, mut th)? || Str.equals(tok.nn()?.string_(vm).keep(sf + 4, vm).nn()?, Object { r: S__3188.r }, vm, mut th)?) && (TLAExpr.stepCoord(this, result, 2, vm, mut th)?.r != 0)) && (TLAExpr.tokenAt(this, TLAExpr.stepCoord(this, result, 2, vm, mut th)?.keep(sf + 5, vm), vm, mut th)?.nn()?.type__(vm) != TLAToken.STRING)) && ((Str.equals(TLAExpr.tokenAt(this, TLAExpr.stepCoord(this, result, 2, vm, mut th)?.keep(sf + 6, vm), vm, mut th)?.nn()?.string_(vm).keep(sf + 7, vm).nn()?, Object { r: S__d891.r }, vm, mut th)? || Str.equals(TLAExpr.tokenAt(this, TLAExpr.stepCoord(this, result, 2, vm, mut th)?.keep(sf + 8, vm), vm, mut th)?.nn()?.string_(vm).keep(sf + 9, vm).nn()?, Object { r: S__e0a5.r }, vm, mut th)?) || Str.equals(TLAExpr.tokenAt(this, TLAExpr.stepCoord(this, result, 2, vm, mut th)?.keep(sf + 10, vm), vm, mut th)?.nn()?.string_(vm).keep(sf + 11, vm).nn()?, Object { r: S__bea8.r }, vm, mut th)?)) {
+            result = TLAExpr.stepCoord(this, result, 3, vm, mut th)?.keep(sf, vm)
+        } else if (Str.equals(tok.nn()?.string_(vm).keep(sf + 12, vm).nn()?, Object { r: id.r }, vm, mut th)?) {
+            return leave(result, sf, mut th)
+        } else {
+            result = TLAExpr.stepCoord(this, result, 1, vm, mut th)?.keep(sf, vm)
+        }
+    }
+    return leave(IntPair.null, sf, mut th)
+}
+
+// If expr is a TLAExpr, then expr.findNextInstanceIn(id, start)      *
+// returns the Java coordinates of the first token with Java          *
+// coordinates at or after "start" with string id that represents an  *
+// identifier.  It ignores tokens with string id that represent       *
+// record labels.  However, in certain exceptional cases, it will     *
+// ignore an instance that binds the identifier id in a quantified    *
+// expression--for example, in the expression "\E x, id : ...".       *
+// This method should therefore not be used in the case when id       *
+// could legally be a bound identifier of a quantified expression.    *
+//                                                                    *
+// The search is performed as if the first token of the expression    *
+// were the one with Java coordinates `start'.  This means that the   *
+// method will mistakenly return `start' if it is the Java            *
+// coordinates of a record label.  For example, if the method is      *
+// invoked for the expression "[id |-> 17]" with `start' equal to     *
+// the coordinates of the token id, then the method will return       *
+// `start', even though id does not represent an identifier in the    *
+// whole expression.                                                  *
+//                                                                    *
+// The method regards an id to be a record label iff it appears in    *
+// the following contexts:                                            *
+//                                                                    *
+//    . id                                                            *
+//    [ id :                                                          *
+//    , id :                                                          *
+//    [ id |->                                                        *
+//    , id :                                                          *
+//                                                                    *
+// I believe this works except that it misidentifies id as a record   *
+// label when it appears as a bound identifier in an unbounded        *
+// quantifier expression such as                                      *
+//                                                                    *
+//    \E x, id : ...                                                  *
+pub fn TLAExpr.tokenAt(this: TLAExpr, coord: IntPair, vm: VM, mut th: Th) -> TLAToken needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    return leave(TLAToken.cast(({ let t2: Vector_java = Vector_java.cast(({ let t1: i32 = coord.nn()?.one_(vm); Vector_java.elementAt(this.tokens_(vm).keep(sf, vm).nn()?, t1, vm, mut th)? }).r, vm)?.keep(sf + 1, vm); let t3: i32 = coord.nn()?.two_(vm); Vector_java.elementAt(t2.nn()?, t3, vm, mut th)? }).r, vm)?, sf, mut th)
+}
+
+// exp.tokenAt(coord) is the TLAToken in TLAExpr exp with Java         *
+// coordinates coord.                                                  *
+@overflow(wrap)
+pub fn TLAExpr.stepCoord(this: TLAExpr, coord: IntPair, incr: i32, vm: VM, mut th: Th) -> IntPair needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    // Check that coord is a valid coordinate pair.                      *
+    if Vector_java.size(this.tokens_(vm).keep(sf, vm).nn()?, vm, mut th)? <= coord.nn()?.one_(vm) {
+        PcalDebug.ReportBug(S_TLAExpr_StepCoord_called_with_line_too, vm, mut th)?
+    }
+    let line: Vector_java = Vector_java.cast(({ let t1: i32 = coord.nn()?.one_(vm); Vector_java.elementAt(this.tokens_(vm).keep(sf, vm).nn()?, t1, vm, mut th)? }).r, vm)?.keep(sf, vm)
+    if Vector_java.size(line.nn()?, vm, mut th)? <= coord.nn()?.two_(vm) {
+        PcalDebug.ReportBug(S_TLAExpr_StepCoord_called_with_col_too_b, vm, mut th)?
+    }
+    let result: IntPair = IntPair.new(coord.nn()?.one_(vm), coord.nn()?.two_(vm), vm, mut th)?.keep(sf + 1, vm)
+    let i: i32 = 0
+    while i < incr {
+        let t2: IntPair = result; let t3: i32 = result.nn()?.two_(vm) + 1; t2.nn()?.two_set(t3, vm)
+        if Vector_java.size(line.nn()?, vm, mut th)? == result.nn()?.two_(vm) {
+            result.nn()?.two_set(0, vm)
+            let t4: IntPair = result; let t5: i32 = result.nn()?.one_(vm) + 1; t4.nn()?.one_set(t5, vm)
+            while ((result.nn()?.one_(vm) < Vector_java.size(this.tokens_(vm).keep(sf + 2, vm).nn()?, vm, mut th)?) && (Vector_java.size(Vector_java.cast(({ let t6: i32 = result.nn()?.one_(vm); Vector_java.elementAt(this.tokens_(vm).keep(sf + 3, vm).nn()?, t6, vm, mut th)? }).r, vm)?.keep(sf + 4, vm).nn()?, vm, mut th)? == 0)) {
+                let t7: IntPair = result; let t8: i32 = result.nn()?.one_(vm) + 1; t7.nn()?.one_set(t8, vm)
+            }
+            if result.nn()?.one_(vm) == Vector_java.size(this.tokens_(vm).keep(sf + 2, vm).nn()?, vm, mut th)? {
+                return leave(IntPair.null, sf, mut th)
+            }
+            line = Vector_java.cast(({ let t9: i32 = result.nn()?.one_(vm); Vector_java.elementAt(this.tokens_(vm).keep(sf + 2, vm).nn()?, t9, vm, mut th)? }).r, vm)?.keep(sf, vm)
+        }
+        i = i + 1
+    }
+    return leave(result, sf, mut th)
+}
+
+// exp.stepCoord(coord, incr) returns the Java coordinates of the      *
+// token in exp that is incr tokens past the one with Java             *
+// coordinates coord.  If there is no such token, then it returns      *
+// null.                                                               *
+pub fn TLAExpr.isEmpty(this: TLAExpr, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave((this.tokens_(vm).r == 0) || (Vector_java.size(this.tokens_(vm).keep(sf, vm).nn()?, vm, mut th)? == 0), sf, mut th)
+}
+
+pub fn TLAExpr.isOneToken(this: TLAExpr, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    return leave((!TLAExpr.isEmpty(this, vm, mut th)? && (Vector_java.size(this.tokens_(vm).keep(sf, vm).nn()?, vm, mut th)? == 1)) && (Vector_java.size(Vector_java.cast(Vector_java.elementAt(this.tokens_(vm).keep(sf + 1, vm).nn()?, 0, vm, mut th)?.r, vm)?.keep(sf + 2, vm).nn()?, vm, mut th)? == 1), sf, mut th)
+}
+
+pub fn TLAExpr.firstToken(this: TLAExpr, vm: VM, mut th: Th) -> TLAToken needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let line: Vector_java = Vector_java.cast(Vector_java.elementAt(this.tokens_(vm).keep(sf, vm).nn()?, 0, vm, mut th)?.r, vm)?
+    return leave(TLAToken.cast(Vector_java.elementAt(line.keep(sf, vm).nn()?, 0, vm, mut th)?.r, vm)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn TLAExpr.lastToken(this: TLAExpr, vm: VM, mut th: Th) -> TLAToken needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let line: Vector_java = Vector_java.cast(({ let t1: i32 = Vector_java.size(this.tokens_(vm).keep(sf, vm).nn()?, vm, mut th)? - 1; Vector_java.elementAt(this.tokens_(vm).keep(sf + 1, vm).nn()?, t1, vm, mut th)? }).r, vm)?
+    return leave(TLAToken.cast(({ let t2: Vector_java = line.keep(sf + 1, vm); let t3: i32 = Vector_java.size(line.keep(sf, vm).nn()?, vm, mut th)? - 1; Vector_java.elementAt(t2.nn()?, t3, vm, mut th)? }).r, vm)?, sf, mut th)
+}
+
+/// private and debugging methods ********************
+@overflow(wrap)
+pub fn TLAExpr.SpacesString(n: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let i: i32 = 0
+    let result: Str = S__00000.keep(sf, vm)
+    if i < 0 {
+        PcalDebug.ReportBug(S_SpacesString_called_with_negative_argu, vm, mut th)?
+    }
+    while i < n {
+        result = cat2(result, S__c6ef, vm, mut th)?.keep(sf, vm)
+        i = i + 1
+    }
+    return leave(result, sf, mut th)
+}
+
+// A string of n spaces.                                                *
+/// For debugging, the following prints a TLAExpr with an indicated name. *
+pub fn TLAExpr.print(this: TLAExpr, name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    PcalDebug.print2DVector(this.tokens_(vm).keep(sf + 1, vm), cat2(name, S_tokens, vm, mut th)?.keep(sf, vm), vm, mut th)?
+    PcalDebug.printObjectArray(this.anchorTokens_(vm).keep(sf + 1, vm), cat2(name, S_anchorTokens, vm, mut th)?.keep(sf, vm), vm, mut th)?
+    PcalDebug.printIntArray(this.anchorTokCol_(vm).keep(sf + 1, vm), cat2(name, S_anchorTokCol, vm, mut th)?.keep(sf, vm), vm, mut th)?
+    th.sp = sf; return ()
+}

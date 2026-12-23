@@ -1,0 +1,144 @@
+namespace stla
+
+// Translated from tlc2/tool/queue/MemStateQueue.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Mon 30 Apr 2007 at 13:15:31 PST by lamport
+//      modified on Mon Dec 18 22:56:08 PST 2000 by yuanyu
+// class tlc2.tool.queue.MemStateQueue extends tlc2.tool.queue.StateQueue
+@derive(Copy, Eq) pub struct MemStateQueue { pub r: u32 }
+pub const MemStateQueue.null: MemStateQueue = MemStateQueue { r: 0 }
+@inline(always) pub fn MemStateQueue.nn(this: MemStateQueue) -> MemStateQueue fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn MemStateQueue.keep(this: MemStateQueue, at: u32, vm: VM) -> MemStateQueue { vm.st(at, this.r); this }
+@inline(always) pub fn MemStateQueue.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MemStateQueue }
+@inline(always) pub fn MemStateQueue.cast(o: u32, vm: VM) -> MemStateQueue fails { Ex } { if o != 0 && !MemStateQueue.is(o, vm) { fail badCast(o, C_MemStateQueue, vm) }; MemStateQueue { r: o } }
+pub const MemStateQueue.InitialSize: i32 = 4096
+@inline(always) pub fn MemStateQueue.states_(this: MemStateQueue, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 7) } }
+@inline(always) pub fn MemStateQueue.states_set(this: MemStateQueue, v: Arr, vm: VM) { vm.putL(this.r, 7, v.r) }
+@inline(always) pub fn MemStateQueue.start_(this: MemStateQueue, vm: VM) -> i32 { vm.getI(this.r, 8) }
+@inline(always) pub fn MemStateQueue.start_set(this: MemStateQueue, v: i32, vm: VM) { vm.putI(this.r, 8, v) }
+@inline(always) pub fn MemStateQueue.diskdir_(this: MemStateQueue, vm: VM) -> Str { Str { r: vm.getL(this.r, 9) } }
+@inline(always) pub fn MemStateQueue.diskdir_set(this: MemStateQueue, v: Str, vm: VM) { vm.putL(this.r, 9, v.r) }
+
+// Fields
+/// TESTING ONLY!
+pub fn MemStateQueue.init(this: MemStateQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    MemStateQueue.init_Str(this, File.toString(Path.toFile(Files.createTempDirectory_Str_FileAttributes(S_MemStateQueue, Arr.new(0, C_FileAttribute, vm, mut th)?.keep(sf, vm), Files.on(vm, mut th)?, mut th)?.keep(sf + 1, vm).nn()?, vm, mut th)?.nn()?, vm).keep(sf + 2, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+pub fn MemStateQueue.new(vm: VM, mut th: Th) -> MemStateQueue needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = MemStateQueue { r: alloc(C_MemStateQueue, 10, vm, mut th)? }.keep(sf, vm)
+    this.init(vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn MemStateQueue.init_Str(this: MemStateQueue, metadir: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    StateQueue.init(StateQueue { r: this.r }, vm, mut th)?
+    this.start_set(0, vm)
+    this.states_set(Arr.new(MemStateQueue.InitialSize, C_TLCState, vm, mut th)?, vm)
+    this.start_set(0, vm)
+    this.diskdir_set(metadir, vm)
+    return ()
+}
+pub fn MemStateQueue.new_Str(a0: Str, vm: VM, mut th: Th) -> MemStateQueue needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = MemStateQueue { r: alloc(C_MemStateQueue, 10, vm, mut th)? }.keep(sf, vm)
+    this.init_Str(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn MemStateQueue.enqueueInner(this: MemStateQueue, state: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    if (StateQueue { r: this.r }.len_(vm) > Integer.MAX_VALUE.to_i64()) {
+        Assert_util.fail__int_Strs(EC.SYSTEM_ERROR_WRITING_STATES, Arr.from([S_queue.r, S_Amount_of_states_exceeds_internal_stor.r], C_Str, vm, mut th)?.keep(sf, vm), vm, mut th)?
+    }
+    if (StateQueue { r: this.r }.len_(vm) == this.states_(vm).len(vm)?.to_i64()) {
+        // grow the array
+        let newStates: Arr = Arr.new(MemStateQueue.getNewLength(this, StateQueue { r: this.r }.len_(vm)), C_TLCState, vm, mut th)?.keep(sf, vm)
+        let copyLen: i32 = this.states_(vm).len(vm)? - this.start_(vm)
+        System.arraycopy(Object { r: this.states_(vm).r }.keep(sf + 1, vm), this.start_(vm), Object { r: newStates.r }, 0, copyLen, System.on(vm, mut th)?, mut th)?
+        System.arraycopy(Object { r: this.states_(vm).r }.keep(sf + 1, vm), 0, Object { r: newStates.r }, copyLen, this.start_(vm), System.on(vm, mut th)?, mut th)?
+        this.states_set(newStates, vm)
+        this.start_set(0, vm)
+    }
+    let last: i32 = irem(this.start_(vm) + StateQueue { r: this.r }.len_(vm).to_i32(), this.states_(vm).len(vm)?)?
+    this.states_(vm).set(last, state.r, vm)?
+    th.sp = sf; return ()
+}
+
+/// @param oldLength
+/// @return The new capacity softly increased
+@overflow(wrap)
+pub fn MemStateQueue.getNewLength(this: MemStateQueue, oldLength: i64) -> i32 {
+    return Math.max_long_long(1i64, ((oldLength * 4i64) / 3i64) + 1i64).to_i32()
+}
+
+@overflow(wrap)
+pub fn MemStateQueue.dequeueInner(this: MemStateQueue, vm: VM) -> TLCState fails { Ex } {
+    let res: TLCState = TLCState { r: this.states_(vm).at(this.start_(vm), vm)? }
+    this.states_(vm).set(this.start_(vm), TLCState.null.r, vm)?
+    this.start_set(irem(this.start_(vm) + 1, this.states_(vm).len(vm)?)?, vm)
+    return res
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.queue.StateQueue#peekInner()
+pub fn MemStateQueue.peekInner(this: MemStateQueue, vm: VM) -> TLCState fails { Ex } {
+    return TLCState { r: this.states_(vm).at(this.start_(vm), vm)? }
+}
+
+// Checkpoint.
+@overflow(wrap)
+pub fn MemStateQueue.beginChkpt(this: MemStateQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let filename: Str = cat3(this.diskdir_(vm), FileUtil.separator_(FileUtil.on(vm, mut th)?), S_queue_tmp, vm, mut th)?
+    let vos: ValueOutputStream = ValueOutputStream.new_Str(filename.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    ValueOutputStream.writeInt(vos.nn()?, StateQueue { r: this.r }.len_(vm).to_i32(), vm, mut th)?
+    let index: i32 = this.start_(vm)
+    {
+        let i: i32 = 0
+        while (i.to_i64() < StateQueue { r: this.r }.len_(vm)) {
+            TLCState.write_v(TLCState { r: this.states_(vm).at({ let t1: i32 = index; index = t1 + 1; t1 }, vm)? }.keep(sf + 1, vm), IValueOutputStream { r: vos.r }, vm, mut th)?
+            if index == this.states_(vm).len(vm)? {
+                index = 0
+            }
+            i = i + 1
+        }
+    }
+    ValueOutputStream.close(vos.nn()?, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn MemStateQueue.commitChkpt(this: MemStateQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    let oldName: Str = cat3(this.diskdir_(vm), FileUtil.separator_(FileUtil.on(vm, mut th)?), S_queue_chkpt, vm, mut th)?.keep(sf, vm)
+    let oldChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(oldName, vm, mut th)? }).keep(sf + 1, vm)
+    let newName: Str = cat3(this.diskdir_(vm), FileUtil.separator_(FileUtil.on(vm, mut th)?), S_queue_tmp, vm, mut th)?.keep(sf + 2, vm)
+    let newChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(newName, vm, mut th)? }).keep(sf + 3, vm)
+    if (File.exists(oldChkpt.nn()?, vm, mut th)? && !File.delete(oldChkpt.nn()?, vm, mut th)?) || !File.renameTo(newChkpt.nn()?, oldChkpt, vm, mut th)? {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(cat2(S_MemStateQueue_commitChkpt_cannot_delet, Str.valueOf_Object(Object { r: oldChkpt.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf + 5, vm), vm, mut th)? }).r)
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn MemStateQueue.recover(this: MemStateQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let filename: Str = cat3(this.diskdir_(vm), FileUtil.separator_(FileUtil.on(vm, mut th)?), S_queue_chkpt, vm, mut th)?
+    let vis: ValueInputStream = ValueInputStream.new_Str(filename.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    StateQueue { r: this.r }.len_set(ValueInputStream.readInt(vis.nn()?, vm, mut th)?.to_i64(), vm)
+    {
+        let i: i32 = 0
+        while (i.to_i64() < StateQueue { r: this.r }.len_(vm)) {
+            this.states_(vm).keep(sf + 2, vm).set(i, TLCState.createEmpty_v(TLCState.Empty_(vm).keep(sf + 1, vm), vm, mut th)?.r, vm)?
+            TLCState.read_v(TLCState { r: this.states_(vm).at(i, vm)? }.keep(sf + 1, vm), IValueInputStream { r: vis.r }, vm, mut th)?
+            i = i + 1
+        }
+    }
+    ValueInputStream.close(vis.nn()?, vm, mut th)?
+    th.sp = sf; return ()
+}

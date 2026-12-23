@@ -1,0 +1,212 @@
+namespace stla
+
+// Translated from java/util/concurrent/atomic/LongAdder.java
+
+// A sum that many threads add to. Each thread has a cell that only it writes, so threads do not wait for each other.
+// class java.util.concurrent.atomic.LongAdder extends java.lang.Number
+@derive(Copy, Eq) pub struct LongAdder { pub r: u32 }
+pub const LongAdder.null: LongAdder = LongAdder { r: 0 }
+@inline(always) pub fn LongAdder.nn(this: LongAdder) -> LongAdder fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn LongAdder.keep(this: LongAdder, at: u32, vm: VM) -> LongAdder { vm.st(at, this.r); this }
+@inline(always) pub fn LongAdder.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_LongAdder }
+@inline(always) pub fn LongAdder.cast(o: u32, vm: VM) -> LongAdder fails { Ex } { if o != 0 && !LongAdder.is(o, vm) { fail badCast(o, C_LongAdder, vm) }; LongAdder { r: o } }
+pub const LongAdder.PAGE: i32 = 256
+pub const LongAdder.MARGIN: i32 = 16
+pub const LongAdder.THREADS: i32 = 1000
+@inline(always) pub fn LongAdder.PAGES_(vm: VM) -> Arr { Arr { r: vm.getL(210, 0) } }
+@inline(always) pub fn LongAdder.PAGES_set(v: Arr, vm: VM) { vm.putL(210, 0, v.r) }
+@inline(always) pub fn LongAdder.NEXT_(vm: VM) -> IntArr { IntArr { r: vm.getL(211, 0) } }
+@inline(always) pub fn LongAdder.NEXT_set(v: IntArr, vm: VM) { vm.putL(211, 0, v.r) }
+@inline(always) pub fn LongAdder.cells_(this: LongAdder, vm: VM) -> LongAdder_Cells { LongAdder_Cells { r: vm.getLv(this.r, 1) } }
+@inline(always) pub fn LongAdder.cells_set(this: LongAdder, v: LongAdder_Cells, vm: VM) { vm.putLv(this.r, 1, v.r) }
+
+// A thread takes its cells from pages of its own, with a margin at both ends. So no cache line has cells of two threads, or a cell and
+// something that other threads read.
+// The number of the running thread.
+// native slot()I
+
+// A cell is a version and the value. The version is odd while the value changes.
+// native bump([JIJ)V
+
+// native read([JI)J
+
+pub fn LongAdder.init(this: LongAdder, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Number.init(Number { r: this.r })
+    this.cells_set(LongAdder_Cells.NONE_(LongAdder_Cells.on(vm, mut th)?), vm)
+    return ()
+}
+pub fn LongAdder.new(vm: VM, mut th: Th) -> LongAdder needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = LongAdder { r: alloc(C_LongAdder, 2, vm, mut th)? }.keep(sf, vm)
+    this.init(vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn LongAdder.add(this: LongAdder, d: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let c: LongAdder_Cells = this.cells_(vm).keep(sf, vm)
+    let s: i32 = LongAdder.slot(mut th)
+    if ((s >= c.nn()?.pages_(vm).len(vm)?) || (LongArr { r: c.nn()?.pages_(vm).at(s, vm)? }.r == 0)) {
+        c = LongAdder.cell(this, s, vm, mut th)?.keep(sf, vm)
+    }
+    LongAdder.bump(LongArr { r: c.nn()?.pages_(vm).at(s, vm)? }, c.nn()?.at_(vm).at(s, vm)?, d, vm)
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn LongAdder.cell(this: LongAdder, s: i32, vm: VM, mut th: Th) -> LongAdder_Cells needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        if ((LongArr { r: LongAdder.PAGES_(vm).at(s, vm)? }.r == 0) || ((LongAdder.NEXT_(vm).at(s, vm)? + 2) > 240)) {
+            LongAdder.PAGES_(vm).set(s, LongArr.new(LongAdder.PAGE, vm, mut th)?.r, vm)?
+            LongAdder.NEXT_(vm).set(s, LongAdder.MARGIN, vm)?
+        }
+        let n: i32 = Math.max_int_int(this.cells_(vm).nn()?.pages_(vm).len(vm)?, ({ let _ = Integer.on(vm, mut th)?; Integer.highestOneBit(s) }) * 2)
+        let c: LongAdder_Cells = { let _ = LongAdder_Cells.on(vm, mut th)?; LongAdder_Cells.new(Arr.cast(Arrays.copyOf_Objects_int(this.cells_(vm).nn()?.pages_(vm).keep(sf, vm), n, vm, mut th)?.r, 2, vm)?.keep(sf + 3, vm), Arrays.copyOf_ints_int(this.cells_(vm).nn()?.at_(vm).keep(sf + 1, vm), n, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }
+        c.nn()?.pages_(vm).set(s, LongArr { r: LongAdder.PAGES_(vm).at(s, vm)? }.r, vm)?
+        c.nn()?.at_(vm).set(s, LongAdder.NEXT_(vm).at(s, vm)?, vm)?
+        let t1: IntArr = LongAdder.NEXT_(vm); t1.set(s, t1.at(s, vm)? + 2, vm)?
+        let rr3: LongAdder_Cells = ({ let t2: LongAdder_Cells = c; this.cells_set(t2, vm); t2 }).keep(sf, vm)
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(rr3, sf, mut th)
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = sf + 4
+        vm.st(sf, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    return LongAdder_Cells.null
+}
+
+pub fn LongAdder.increment(this: LongAdder, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    LongAdder.add(this, 1i64, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn LongAdder.decrement(this: LongAdder, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    LongAdder.add(this, -1i64, vm, mut th)?
+    return ()
+}
+
+@overflow(wrap)
+pub fn LongAdder.sum(this: LongAdder, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let c: LongAdder_Cells = this.cells_(vm).keep(sf, vm)
+    let r: i64 = 0i64
+    {
+        let i: i32 = 0
+        while i < c.nn()?.at_(vm).len(vm)? {
+            th.poll(vm)
+            if (LongArr { r: c.nn()?.pages_(vm).at(i, vm)? }.r != 0) {
+                r = r + LongAdder.read(LongArr { r: c.nn()?.pages_(vm).at(i, vm)? }, c.nn()?.at_(vm).at(i, vm)?, vm)
+            }
+            i = i + 1
+        }
+    }
+    return leave(r, sf, mut th)
+}
+
+pub fn LongAdder.reset(this: LongAdder, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    try {
+        this.cells_set(LongAdder_Cells.NONE_(LongAdder_Cells.on(vm, mut th)?), vm)
+    } catch { ee3 => {
+        th.sp = sf + 1
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}
+
+pub fn LongAdder.sumThenReset(this: LongAdder, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let r: i64 = LongAdder.sum(this, vm, mut th)?
+    LongAdder.reset(this, vm, mut th)?
+    return r
+}
+
+pub fn LongAdder.intValue(this: LongAdder, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    return LongAdder.sum(this, vm, mut th)?.to_i32()
+}
+
+pub fn LongAdder.longValue(this: LongAdder, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    return LongAdder.sum(this, vm, mut th)?
+}
+
+pub fn LongAdder.floatValue(this: LongAdder, vm: VM, mut th: Th) -> f32 needs { Os } fails { Ex } {
+    return LongAdder.sum(this, vm, mut th)?.to_f32()
+}
+
+pub fn LongAdder.doubleValue(this: LongAdder, vm: VM, mut th: Th) -> f64 needs { Os } fails { Ex } {
+    return LongAdder.sum(this, vm, mut th)?.to_f64()
+}
+
+pub fn LongAdder.toString(this: LongAdder, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Long.toString_long(LongAdder.sum(this, vm, mut th)?, Long.on(vm, mut th)?, mut th)?, sf, mut th)
+}
+
+// Static initializers
+pub fn LongAdder.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    LongAdder.PAGES_set(Arr.new(LongAdder.THREADS, 2, vm, mut th)?, vm)
+    LongAdder.NEXT_set(IntArr.new(LongAdder.THREADS, vm, mut th)?, vm)
+    return ()
+}
+@inline(always) pub fn LongAdder.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(209) { return vm }; LongAdder.start(vm, mut th)?; vm }
+@cold pub fn LongAdder.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(209, C_LongAdder, vm, mut th)? { return () }
+    try {
+        LongAdder.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(209, C_LongAdder, e, vm, mut th) } }
+    initEnd(209, vm)
+}
+
+// The cells by the numbers of the threads. It never changes: a new cell makes a new one of these.
+// class java.util.concurrent.atomic.LongAdder$Cells
+@derive(Copy, Eq) pub struct LongAdder_Cells { pub r: u32 }
+pub const LongAdder_Cells.null: LongAdder_Cells = LongAdder_Cells { r: 0 }
+@inline(always) pub fn LongAdder_Cells.nn(this: LongAdder_Cells) -> LongAdder_Cells fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn LongAdder_Cells.keep(this: LongAdder_Cells, at: u32, vm: VM) -> LongAdder_Cells { vm.st(at, this.r); this }
+@inline(always) pub fn LongAdder_Cells.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_LongAdder_Cells }
+@inline(always) pub fn LongAdder_Cells.cast(o: u32, vm: VM) -> LongAdder_Cells fails { Ex } { if o != 0 && !LongAdder_Cells.is(o, vm) { fail badCast(o, C_LongAdder_Cells, vm) }; LongAdder_Cells { r: o } }
+@inline(always) pub fn LongAdder_Cells.NONE_(vm: VM) -> LongAdder_Cells { LongAdder_Cells { r: vm.getL(213, 0) } }
+@inline(always) pub fn LongAdder_Cells.NONE_set(v: LongAdder_Cells, vm: VM) { vm.putL(213, 0, v.r) }
+@inline(always) pub fn LongAdder_Cells.pages_(this: LongAdder_Cells, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn LongAdder_Cells.pages_set(this: LongAdder_Cells, v: Arr, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn LongAdder_Cells.at_(this: LongAdder_Cells, vm: VM) -> IntArr { IntArr { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn LongAdder_Cells.at_set(this: LongAdder_Cells, v: IntArr, vm: VM) { vm.putL(this.r, 2, v.r) }
+
+pub fn LongAdder_Cells.init(this: LongAdder_Cells, pages: Arr, at: IntArr, vm: VM) {
+    this.pages_set(pages, vm)
+    this.at_set(at, vm)
+    return ()
+}
+pub fn LongAdder_Cells.new(a0: Arr, a1: IntArr, vm: VM, mut th: Th) -> LongAdder_Cells needs { Os } fails { Ex } {
+    let this = LongAdder_Cells { r: alloc(C_LongAdder_Cells, 3, vm, mut th)? }
+    this.init(a0, a1, vm)
+    return this
+}
+
+// Static initializers
+pub fn LongAdder_Cells.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    LongAdder_Cells.NONE_set(LongAdder_Cells.new(Arr.new(0, 2, vm, mut th)?.keep(sf + 1, vm), IntArr.new(0, vm, mut th)?.keep(sf, vm), vm, mut th)?, vm)
+    th.sp = sf; return ()
+}
+@inline(always) pub fn LongAdder_Cells.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(212) { return vm }; LongAdder_Cells.start(vm, mut th)?; vm }
+@cold pub fn LongAdder_Cells.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(212, C_LongAdder_Cells, vm, mut th)? { return () }
+    try {
+        LongAdder_Cells.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(212, C_LongAdder_Cells, e, vm, mut th) } }
+    initEnd(212, vm)
+}

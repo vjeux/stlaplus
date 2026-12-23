@@ -1,0 +1,397 @@
+namespace stla
+
+// Translated from tlc2/model/MCState.java
+
+// Encapsulates information about a TLC state.
+// class tlc2.model.MCState
+@derive(Copy, Eq) pub struct MCState { pub r: u32 }
+pub const MCState.null: MCState = MCState { r: 0 }
+@inline(always) pub fn MCState.nn(this: MCState) -> MCState fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn MCState.keep(this: MCState, at: u32, vm: VM) -> MCState { vm.st(at, this.r); this }
+@inline(always) pub fn MCState.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MCState }
+@inline(always) pub fn MCState.cast(o: u32, vm: VM) -> MCState fails { Ex } { if o != 0 && !MCState.is(o, vm) { fail badCast(o, C_MCState, vm) }; MCState { r: o } }
+pub const MCState.BACK_TO_STATE: Str = S_Back_to_state__cd88
+@inline(always) pub fn MCState.variables_(this: MCState, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn MCState.variables_set(this: MCState, v: Arr, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn MCState.name_(this: MCState, vm: VM) -> Str { Str { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn MCState.name_set(this: MCState, v: Str, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn MCState.label_(this: MCState, vm: VM) -> Str { Str { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn MCState.label_set(this: MCState, v: Str, vm: VM) { vm.putL(this.r, 3, v.r) }
+@inline(always) pub fn MCState.location_(this: MCState, vm: VM) -> Location { Location { r: vm.getL(this.r, 4) } }
+@inline(always) pub fn MCState.location_set(this: MCState, v: Location, vm: VM) { vm.putL(this.r, 4, v.r) }
+@inline(always) pub fn MCState.isStuttering_(this: MCState, vm: VM) -> bool { vm.getZ(this.r, 5) }
+@inline(always) pub fn MCState.isStuttering_set(this: MCState, v: bool, vm: VM) { vm.putZ(this.r, 5, v) }
+@inline(always) pub fn MCState.isBackToState_(this: MCState, vm: VM) -> bool { vm.getZ(this.r, 6) }
+@inline(always) pub fn MCState.isBackToState_set(this: MCState, v: bool, vm: VM) { vm.putZ(this.r, 6, v) }
+@inline(always) pub fn MCState.stateNumber_(this: MCState, vm: VM) -> i32 { vm.getI(this.r, 7) }
+@inline(always) pub fn MCState.stateNumber_set(this: MCState, v: i32, vm: VM) { vm.putI(this.r, 7, v) }
+@inline(always) pub fn MCState.record_(this: MCState, vm: VM) -> RecordValue { RecordValue { r: vm.getL(this.r, 8) } }
+@inline(always) pub fn MCState.record_set(this: MCState, v: RecordValue, vm: VM) { vm.putL(this.r, 8, v.r) }
+
+// The variables captured by this state.
+// The name of the next-state-relation taken to arrive in this state.
+// The state label; takes form of <$name $location>
+// The location of the next-state-relation, a parsed representation of (for example):
+// line 7, col 9 to line 11, col 23 of module Alias
+// Whether this state was reached by stuttering.
+// Found in behaviors witnessing a liveness property violation.
+// Whether this state returns to a previous state in the behavior.
+// Found in behaviors witnessing a liveness property violation.
+// The depth of this state in the behavior, counting from 1.
+/// Parses a state from the standard TLC command line output format, for example:
+///
+/// 3: <Next line 7, col 9 to line 11, col 23 of module Alias>
+/// \ x = 3
+/// \ y = FALSE
+///
+/// @param stateInputString The unparsed state in TLC command line output format.
+/// @return A parsed {@link MCState} instance.
+@overflow(wrap)
+pub fn MCState.parseState(stateInputString: Str, vm: VM, mut th: Th) -> MCState needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    // state number
+    let index: i32 = Str.indexOf_Str(stateInputString.nn()?, TLAConstants.COLON, vm)?
+    // multi line
+    let index2: i32 = Str.indexOf_Str_int(stateInputString.nn()?, TLAConstants.CR, index, vm)?
+    if index2 == (-1) {
+        index2 = Str.length(stateInputString.nn()?, vm)?
+    }
+    let stateNumber: i32 = Integer.parseInt_Str(Str.trim(Str.substring_int_int(stateInputString.nn()?, 0, index, vm, mut th)?.keep(sf, vm).nn()?, vm, mut th)?.keep(sf + 1, vm), Integer.on(vm, mut th)?, mut th)?
+    let label: Str = Str.substring_int_int(stateInputString.nn()?, index + 1, index2, vm, mut th)?.keep(sf, vm)
+    let isStuttering: bool = Str.indexOf_Str(label.nn()?, TLAConstants.STUTTERING, vm)? == 0
+    let isBackToState: bool = Str.indexOf_Str(label.nn()?, MCState.BACK_TO_STATE, vm)? == 0
+    let vars: Arr = Arr.null.keep(sf + 1, vm)
+    let name: Str = Str.null
+    let location: Location = Location.null
+    if !isBackToState && !isStuttering {
+        // string from which the variables can be parsed
+        let variableInputString: Str = Str.substring_int(stateInputString.nn()?, index2 + 1, vm, mut th)?
+        vars = MCState.parseVariables(variableInputString.keep(sf + 4, vm), vm, mut th)?.keep(sf + 1, vm)
+        // The format of states in the output of depth-first (iterative deepening)
+        // obviously differs from BFS (why use one implementation when we can have 2 and
+        // more). Thus, take care of states that lack a label.
+        let sublabel: Str = Str.null
+        if Str.length(label.nn()?, vm)? > 2 {
+            sublabel = ({ let t1: Str = label; let t2: i32 = Str.length(label.nn()?, vm)? - 1; Str.substring_int_int(t1.nn()?, 2, t2, vm, mut th)? }).keep(sf + 4, vm)
+            let lineIndex: i32 = Str.indexOf_Str(sublabel.nn()?, TLAConstants.LINE, vm)?
+            if lineIndex != (-1) {
+                name = Str.substring_int_int(sublabel.nn()?, 0, lineIndex - 1, vm, mut th)?.keep(sf + 2, vm)
+                location = Location.parseLocation(Str.substring_int(sublabel.nn()?, lineIndex, vm, mut th)?.keep(sf + 5, vm), Location.on(vm, mut th)?, mut th)?.keep(sf + 3, vm)
+            } else {
+                name = sublabel.keep(sf + 2, vm)
+                location = Location.null.keep(sf + 3, vm)
+            }
+        } else {
+            name = Str.null.keep(sf + 2, vm)
+            location = Location.null.keep(sf + 3, vm)
+        }
+    } else {
+        name = Str.null.keep(sf + 2, vm)
+        location = Location.null.keep(sf + 3, vm)
+    }
+    return leave(MCState.new_MCVariables_Str_Str_Location_boolean_boolean_int(vars, name, label, location, isStuttering, isBackToState, stateNumber, vm, mut th)?, sf, mut th)
+}
+
+/// @param vars            variables in this state.
+/// @param stateName       the name for this state
+/// @param stateLabel      the display label, usually including line location and module
+/// @param moduleLocation  the name of this module whose checking this state is from
+/// @param stuttering      whether this is a stuttering state or not
+/// @param backToState     whether this is a back to state or not
+/// @param ordinal         number of the state in the trace
+pub fn MCState.init_MCVariables_Str_Str_Location_boolean_boolean_int(this: MCState, vars: Arr, stateName: Str, stateLabel: Str, moduleLocation: Location, stuttering: bool, backToState: bool, ordinal: i32, vm: VM) {
+    this.variables_set(vars, vm)
+    this.name_set(stateName, vm)
+    this.label_set(stateLabel, vm)
+    this.location_set(moduleLocation, vm)
+    this.isStuttering_set(stuttering, vm)
+    this.isBackToState_set(backToState, vm)
+    this.stateNumber_set(ordinal, vm)
+    return ()
+}
+pub fn MCState.new_MCVariables_Str_Str_Location_boolean_boolean_int(a0: Arr, a1: Str, a2: Str, a3: Location, a4: bool, a5: bool, a6: i32, vm: VM, mut th: Th) -> MCState needs { Os } fails { Ex } {
+    let this = MCState { r: alloc(C_MCState, 9, vm, mut th)? }
+    this.init_MCVariables_Str_Str_Location_boolean_boolean_int(a0, a1, a2, a3, a4, a5, a6, vm)
+    return this
+}
+
+/// Initializes a new instance of this class.
+/// @param other The state from which to copy values.
+/// @param isStuttering Whether to mark this state as stuttering.
+/// @param isBackToState Whether to mark this state as the end of a lasso.
+pub fn MCState.init_MCState_boolean_boolean(this: MCState, other: MCState, isStuttering: bool, isBackToState: bool, vm: VM) fails { Ex } {
+    this.variables_set(other.nn()?.variables_(vm), vm)
+    this.name_set(other.nn()?.name_(vm), vm)
+    this.label_set(other.nn()?.label_(vm), vm)
+    this.location_set(other.nn()?.location_(vm), vm)
+    this.stateNumber_set(other.nn()?.stateNumber_(vm), vm)
+    this.isStuttering_set(isStuttering, vm)
+    this.isBackToState_set(isBackToState, vm)
+    return ()
+}
+pub fn MCState.new_MCState_boolean_boolean(a0: MCState, a1: bool, a2: bool, vm: VM, mut th: Th) -> MCState needs { Os } fails { Ex } {
+    let this = MCState { r: alloc(C_MCState, 9, vm, mut th)? }
+    this.init_MCState_boolean_boolean(a0, a1, a2, vm)?
+    return this
+}
+
+pub fn MCState.init_TLCStateInfo(this: MCState, tlcState: TLCStateInfo, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    this.name_set(S__00000, vm)
+    this.label_set(S__00000, vm)
+    this.location_set(Location.null, vm)
+    this.isStuttering_set(false, vm)
+    this.isBackToState_set(false, vm)
+    this.stateNumber_set(tlcState.nn()?.stateNumber_(vm).to_i32(), vm)
+    let variableMap: Map = TLCState.getVals(TLCStateInfo.getOriginalState_v(tlcState, vm)?.keep(sf, vm).nn()?, vm, mut th)?.keep(sf, vm)
+    let variableList: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf + 1, vm)
+    {
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: Map.keySet_v(variableMap, vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?.keep(sf + 2, vm)
+        while Iterator.hasNext_v(i_, vm, mut th)? {
+            let key: UniqueString = UniqueString.cast(Iterator.next_v(i_, vm, mut th)?.r, vm)?.keep(sf + 3, vm)
+            {
+                let value: IValue = IValue.cast(Map.get_v(variableMap, Object { r: key.r }, vm, mut th)?.r, vm)?
+                // value is null if the successor state is not completely specified by the
+                // next-state relation. See e.g. IncompleteNextTest.java
+                let variable: MCVariable = MCVariable.new_Str_IValue(UniqueString.toString(key.nn()?, vm).keep(sf + 5, vm), value.keep(sf + 4, vm), vm, mut th)?
+                let _ = List_java.add_Object_v(variableList, Object { r: variable.r }.keep(sf + 4, vm), vm, mut th)?
+            }
+        }
+    }
+    this.variables_set(Arr.cast(Collection.toArray_Objects_v(Collection { r: variableList.r }, Arr.new(Collection.size_v(Collection { r: variableList.r }, vm, mut th)?, C_MCVariable, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.r, C_MCVariable, vm)?, vm)
+    this.record_set({ let _ = RecordValue.on(vm, mut th)?; RecordValue.new_TLCState(TLCStateInfo.getOriginalState_v(tlcState, vm)?.keep(sf + 2, vm), vm, mut th)? }, vm)
+    th.sp = sf; return ()
+}
+pub fn MCState.new_TLCStateInfo(a0: TLCStateInfo, vm: VM, mut th: Th) -> MCState needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = MCState { r: alloc(C_MCState, 9, vm, mut th)? }.keep(sf, vm)
+    this.init_TLCStateInfo(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn MCState.getVariables(this: MCState, vm: VM) -> Arr {
+    return this.variables_(vm)
+}
+
+pub fn MCState.getLabel(this: MCState, vm: VM) -> Str {
+    return this.label_(vm)
+}
+
+pub fn MCState.getName(this: MCState, vm: VM) -> Str {
+    return this.name_(vm)
+}
+
+pub fn MCState.isStuttering(this: MCState, vm: VM) -> bool {
+    return this.isStuttering_(vm)
+}
+
+pub fn MCState.isBackToState(this: MCState, vm: VM) -> bool {
+    return this.isBackToState_(vm)
+}
+
+pub fn MCState.getStateNumber(this: MCState, vm: VM) -> i32 {
+    return this.stateNumber_(vm)
+}
+
+pub fn MCState.getLocation(this: MCState, vm: VM) -> Location {
+    return this.location_(vm)
+}
+
+@overflow(wrap)
+pub fn MCState.asRecord(this: MCState, includeHeader: bool, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let result: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, vm)
+    let _ = StringBuilder.append_Str(result.nn()?, TLAConstants.L_SQUARE_BRACKET, vm, mut th)?
+    let _ = StringBuilder.append_Str(result.nn()?, TLAConstants.CR, vm, mut th)?
+    if includeHeader {
+        let _ = StringBuilder.append_Str(result.nn()?, TLAConstants.SPACE, vm, mut th)?
+        let _ = StringBuilder.append_Str(result.nn()?, TLAConstants_TraceExplore.ACTION, vm, mut th)?
+        let _ = StringBuilder.append_Str(result.nn()?, TLAConstants.RECORD_ARROW, vm, mut th)?
+        let _ = StringBuilder.append_Str(result.nn()?, TLAConstants.L_SQUARE_BRACKET, vm, mut th)?
+        let _ = StringBuilder.append_Str(result.nn()?, TLAConstants.CR, vm, mut th)?
+        let _ = StringBuilder.append_Str(StringBuilder.append_Str(StringBuilder.append_Str(result.nn()?, TLAConstants.SPACE, vm, mut th)?.keep(sf + 1, vm).nn()?, TLAConstants.SPACE, vm, mut th)?.keep(sf + 2, vm).nn()?, TLAConstants.SPACE, vm, mut th)?
+        let _ = StringBuilder.append_Str(result.nn()?, S_position, vm, mut th)?
+        let _ = StringBuilder.append_Str(result.nn()?, TLAConstants.RECORD_ARROW, vm, mut th)?
+        let _ = { let t1: StringBuilder = result; let t2: i32 = MCState.getStateNumber(this, vm); StringBuilder.append_int(t1.nn()?, t2, vm, mut th)? }
+        let _ = StringBuilder.append_Str(StringBuilder.append_Str(result.nn()?, TLAConstants.COMMA, vm, mut th)?.keep(sf + 1, vm).nn()?, TLAConstants.CR, vm, mut th)?
+        let _ = StringBuilder.append_Str(StringBuilder.append_Str(StringBuilder.append_Str(result.nn()?, TLAConstants.SPACE, vm, mut th)?.keep(sf + 1, vm).nn()?, TLAConstants.SPACE, vm, mut th)?.keep(sf + 2, vm).nn()?, TLAConstants.SPACE, vm, mut th)?
+        let _ = StringBuilder.append_Str(result.nn()?, S_name__9660, vm, mut th)?
+        let _ = StringBuilder.append_Str(result.nn()?, TLAConstants.RECORD_ARROW, vm, mut th)?
+        let _ = StringBuilder.append_Str(result.nn()?, TLAConstants.QUOTE, vm, mut th)?
+        let _ = StringBuilder.append_Str(result.nn()?, this.name_(vm), vm, mut th)?
+        let _ = StringBuilder.append_Str(result.nn()?, TLAConstants.QUOTE, vm, mut th)?
+        let _ = StringBuilder.append_Str(StringBuilder.append_Str(result.nn()?, TLAConstants.COMMA, vm, mut th)?.keep(sf + 1, vm).nn()?, TLAConstants.CR, vm, mut th)?
+        let _ = StringBuilder.append_Str(StringBuilder.append_Str(StringBuilder.append_Str(result.nn()?, TLAConstants.SPACE, vm, mut th)?.keep(sf + 1, vm).nn()?, TLAConstants.SPACE, vm, mut th)?.keep(sf + 2, vm).nn()?, TLAConstants.SPACE, vm, mut th)?
+        let _ = StringBuilder.append_Str(result.nn()?, S_location__006c, vm, mut th)?
+        let _ = StringBuilder.append_Str(result.nn()?, TLAConstants.RECORD_ARROW, vm, mut th)?
+        let _ = StringBuilder.append_Str(result.nn()?, TLAConstants.QUOTE, vm, mut th)?
+        let _ = StringBuilder.append_Object(result.nn()?, Object { r: this.location_(vm).r }, vm, mut th)?
+        let _ = StringBuilder.append_Str(result.nn()?, TLAConstants.QUOTE, vm, mut th)?
+        let _ = StringBuilder.append_Str(result.nn()?, TLAConstants.CR, vm, mut th)?
+        let _ = StringBuilder.append_Str(StringBuilder.append_Str(result.nn()?, TLAConstants.SPACE, vm, mut th)?.keep(sf + 1, vm).nn()?, TLAConstants.R_SQUARE_BRACKET, vm, mut th)?
+        if this.variables_(vm).len(vm)? != 0 {
+            // only append comma for additional records iff there are any variables to
+            // append.
+            let _ = StringBuilder.append_Str(StringBuilder.append_Str(result.nn()?, TLAConstants.COMMA, vm, mut th)?.keep(sf + 1, vm).nn()?, TLAConstants.CR, vm, mut th)?
+        }
+    }
+    {
+        let i: i32 = 0
+        while i < this.variables_(vm).len(vm)? {
+            let variable: MCVariable = MCVariable { r: this.variables_(vm).at(i, vm)? }.keep(sf + 1, vm)
+            if MCVariable.isTraceExplorerExpression(variable.nn()?, vm) {
+                let _ = { let t3: StringBuilder = result; let t4: Str = MCVariable.getSingleLineDisplayName(variable.nn()?, vm, mut th)?.keep(sf + 2, vm); StringBuilder.append_Str(t3.nn()?, t4, vm, mut th)? }
+            } else {
+                let _ = { let t5: StringBuilder = result; let t6: Str = MCVariable.getName(variable.nn()?, vm).keep(sf + 2, vm); StringBuilder.append_Str(t5.nn()?, t6, vm, mut th)? }
+            }
+            let _ = StringBuilder.append_Str(result.nn()?, TLAConstants.RECORD_ARROW, vm, mut th)?
+            let _ = { let t7: StringBuilder = result; let t8: Str = MCVariable.getValueAsString(variable.nn()?, vm).keep(sf + 2, vm); StringBuilder.append_Str(t7.nn()?, t8, vm, mut th)? }
+            if i < (this.variables_(vm).len(vm)? - 1) {
+                let _ = StringBuilder.append_Str(StringBuilder.append_Str(result.nn()?, TLAConstants.COMMA, vm, mut th)?.keep(sf + 2, vm).nn()?, TLAConstants.CR, vm, mut th)?
+            }
+            i = i + 1
+        }
+    }
+    let _ = StringBuilder.append_Str(StringBuilder.append_Str(result.nn()?, TLAConstants.CR, vm, mut th)?.keep(sf + 1, vm).nn()?, TLAConstants.R_SQUARE_BRACKET, vm, mut th)?
+    return leave(StringBuilder.toString(result.nn()?, vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn MCState.asSimpleRecord(this: MCState, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let buf_: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, vm)
+    let _ = StringBuilder.append_Str(buf_.nn()?, TLAConstants.L_SQUARE_BRACKET, vm, mut th)?
+    {
+        let i: i32 = 0
+        while i < this.variables_(vm).len(vm)? {
+            let var: MCVariable = MCVariable { r: this.variables_(vm).at(i, vm)? }.keep(sf + 1, vm)
+            let _ = { let t1: StringBuilder = buf_; let t2: Str = MCVariable.getName(var.nn()?, vm).keep(sf + 2, vm); StringBuilder.append_Str(t1.nn()?, t2, vm, mut th)? }
+            let _ = StringBuilder.append_Str(buf_.nn()?, TLAConstants.RECORD_ARROW, vm, mut th)?
+            let _ = { let t3: StringBuilder = buf_; let t4: Str = MCVariable.getValueAsString(var.nn()?, vm).keep(sf + 2, vm); StringBuilder.append_Str(t3.nn()?, t4, vm, mut th)? }
+            if i < (this.variables_(vm).len(vm)? - 1) {
+                let _ = StringBuilder.append_Str(buf_.nn()?, TLAConstants.COMMA, vm, mut th)?
+            }
+            i = i + 1
+        }
+    }
+    let _ = StringBuilder.append_Str(buf_.nn()?, TLAConstants.R_SQUARE_BRACKET, vm, mut th)?
+    return leave(StringBuilder.toString(buf_.nn()?, vm, mut th)?, sf, mut th)
+}
+
+/// The returns a conjunction list of variables.
+///
+/// For variables representing trace explorer expressions, if {@code includeTraceExpressions} is true,
+/// the returned string has:
+///
+/// \ expr = value
+///
+/// where expr is the single line form of the trace explorer expression as shown in the Name column of
+/// the trace viewer.
+///
+/// For all other variables, this method attempts to display them as TLC does.
+///
+/// @param includeTraceExpressions whether trace expressions should be included.
+/// @param indent if non-null, this will be prepended to each line
+/// @return
+pub fn MCState.getConjunctiveDescription_boolean_Str(this: MCState, includeTraceExpressions: bool, indent: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    return MCState.getConjunctiveDescription_boolean_Str_boolean(this, includeTraceExpressions, indent, false, vm, mut th)?
+}
+
+/// The returns a conjunction list of variables.
+///
+/// For variables representing trace explorer expressions, if {@code includeTraceExpressions} is true,
+/// the returned string has:
+///
+/// \ expr = value
+///
+/// where expr is the single line form of the trace explorer expression as shown in the Name column of
+/// the trace viewer.
+///
+/// For all other variables, this method attempts to display them as TLC does.
+///
+/// @param includeTraceExpressions whether trace expressions should be included.
+/// @param indent if non-null, this will be prepended to each line
+/// @param ansiMarkup if true, the String will include ANSI markup for trace expressions; this is currently ignored
+///                             if includeTraceExpressions is false
+/// @return
+@overflow(wrap)
+pub fn MCState.getConjunctiveDescription_boolean_Str_boolean(this: MCState, includeTraceExpressions: bool, indent: Str, ansiMarkup: bool, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let result: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while i < this.variables_(vm).len(vm)? {
+            let var: MCVariable = MCVariable { r: this.variables_(vm).at(i, vm)? }.keep(sf + 1, vm)
+            if MCVariable.isTraceExplorerExpression(var.nn()?, vm) && !includeTraceExpressions {
+                i = i + 1
+                continue
+            }
+            if indent.r != 0 {
+                let _ = StringBuilder.append_Str(result.nn()?, indent, vm, mut th)?
+            }
+            let _ = StringBuilder.append_Str(result.nn()?, S__26ae, vm, mut th)?
+            if MCVariable.isTraceExplorerExpression(var.nn()?, vm) {
+                if ansiMarkup {
+                    let _ = StringBuilder.append_Str(result.nn()?, TLAConstants_ANSI.BOLD_CODE, vm, mut th)?
+                }
+                let _ = { let t1: StringBuilder = result; let t2: Str = MCVariable.getSingleLineDisplayName(var.nn()?, vm, mut th)?.keep(sf + 2, vm); StringBuilder.append_Str(t1.nn()?, t2, vm, mut th)? }
+            } else {
+                let _ = { let t3: StringBuilder = result; let t4: Str = MCVariable.getName(var.nn()?, vm).keep(sf + 2, vm); StringBuilder.append_Str(t3.nn()?, t4, vm, mut th)? }
+            }
+            let _ = { let t5: StringBuilder = StringBuilder.append_Str(result.nn()?, S__42b1, vm, mut th)?.keep(sf + 3, vm); let t6: Str = MCVariable.getValueAsString(var.nn()?, vm).keep(sf + 2, vm); StringBuilder.append_Str(t5.nn()?, t6, vm, mut th)? }
+            if MCVariable.isTraceExplorerExpression(var.nn()?, vm) && ansiMarkup {
+                let _ = StringBuilder.append_Str(result.nn()?, TLAConstants_ANSI.RESET_CODE, vm, mut th)?
+            }
+            let _ = StringBuilder.append_char(result.nn()?, '\n', vm, mut th)?
+            i = i + 1
+        }
+    }
+    return leave(StringBuilder.toString(result.nn()?, vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn MCState.parseVariables(variableInputString: Str, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let lines: Arr = Str.split_Str(variableInputString.nn()?, TLAConstants.CR, vm, mut th)?.keep(sf, vm)
+    let vars: ArrayList = ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).keep(sf + 1, vm)
+    let index: i32 = 0
+    // buffer for accumulating the state variable
+    let stateVarString: Arr = Arr.null.keep(sf + 2, vm)
+    // iterate line-wise
+    {
+        let j: i32 = 0
+        while j < lines.len(vm)? {
+            // find the index of the first /\ in the line
+            index = Str.indexOf_Str(Str { r: lines.at(j, vm)? }.nn()?, TLAConstants.TLA_AND, vm)?
+            // adding the current line to the previous lines
+            if index != (-1) {
+                // there was something in the buffer for the state variable
+                // found an empty line, which means that this is the end of the current state
+                if stateVarString.r != 0 {
+                    let var: MCVariable = MCVariable.new_Str_Str(Str { r: stateVarString.at(0, vm)? }.keep(sf + 4, vm), Str { r: stateVarString.at(1, vm)? }.keep(sf + 3, vm), vm, mut th)?
+                    let _ = ArrayList.add_Object(vars.nn()?, Object { r: var.r }.keep(sf + 3, vm), vm, mut th)?
+                }
+                stateVarString = Str.split_Str(({ let t1: Str = Str { r: lines.at(j, vm)? }.keep(sf + 3, vm); let t2: i32 = (index + Str.length(TLAConstants.TLA_AND, vm)?) + 1; Str.substring_int(t1.nn()?, t2, vm, mut th)? }).keep(sf + 4, vm).nn()?, TLAConstants.EQ, vm, mut th)?.keep(sf + 2, vm)
+            } else if stateVarString.r != 0 {
+                // no index
+                // either an empty line
+                stateVarString.set(1, cat2(Str { r: stateVarString.at(1, vm)? }.keep(sf + 3, vm), TLAConstants.CR, vm, mut th)?.r, vm)?
+                stateVarString.set(1, cat2(Str { r: stateVarString.at(1, vm)? }.keep(sf + 4, vm), Str { r: lines.at(j, vm)? }.keep(sf + 3, vm), vm, mut th)?.r, vm)?
+            } else {
+                // the state has one variable only
+                stateVarString = Str.split_Str(Str { r: lines.at(j, vm)? }.keep(sf + 3, vm).nn()?, TLAConstants.EQ, vm, mut th)?.keep(sf + 2, vm)
+            }
+            j = j + 1
+        }
+    }
+    // write the last one
+    if stateVarString.r != 0 {
+        let var: MCVariable = MCVariable.new_Str_Str(Str { r: stateVarString.at(0, vm)? }.keep(sf + 4, vm), Str { r: stateVarString.at(1, vm)? }.keep(sf + 3, vm), vm, mut th)?
+        let _ = ArrayList.add_Object(vars.nn()?, Object { r: var.r }.keep(sf + 3, vm), vm, mut th)?
+    }
+    return leave(Arr.cast(({ let t3: ArrayList = vars; let t4: Arr = Arr.new(ArrayList.size(vars.nn()?, vm), C_MCVariable, vm, mut th)?.keep(sf + 3, vm); ArrayList.toArray_Objects(t3.nn()?, t4, vm, mut th)? }).r, C_MCVariable, vm)?, sf, mut th)
+}
+
+pub fn MCState.getRecord(this: MCState, vm: VM) -> Value {
+    return Value { r: this.record_(vm).r }
+}

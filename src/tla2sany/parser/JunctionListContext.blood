@@ -1,0 +1,226 @@
+namespace stla
+
+// Translated from tla2sany/parser/JunctionListContext.java
+
+// Handling vertically-aligned conjunction & disjunction lists (called
+// junction lists for short) is one of the most difficult parts of parsing
+// TLA⁺. This class keeps track of the current junction list parsing context
+// by storing a stack of the nested junction lists, their start columns, and
+// their types.
+// class tla2sany.parser.JunctionListContext
+@derive(Copy, Eq) pub struct JunctionListContext { pub r: u32 }
+pub const JunctionListContext.null: JunctionListContext = JunctionListContext { r: 0 }
+@inline(always) pub fn JunctionListContext.nn(this: JunctionListContext) -> JunctionListContext fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn JunctionListContext.keep(this: JunctionListContext, at: u32, vm: VM) -> JunctionListContext { vm.st(at, this.r); this }
+@inline(always) pub fn JunctionListContext.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_JunctionListContext }
+@inline(always) pub fn JunctionListContext.cast(o: u32, vm: VM) -> JunctionListContext fails { Ex } { if o != 0 && !JunctionListContext.is(o, vm) { fail badCast(o, C_JunctionListContext, vm) }; JunctionListContext { r: o } }
+@inline(always) pub fn JunctionListContext.stack_(this: JunctionListContext, vm: VM) -> Deque { Deque { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn JunctionListContext.stack_set(this: JunctionListContext, v: Deque, vm: VM) { vm.putL(this.r, 1, v.r) }
+
+// Conjunction lists, which use the /\ or ∧ bullet symbols.
+// Disjunction lists, which use the \/ or ∨ bullet symbols.
+// The type of the junction list, conjunction or disjunction.
+// The column on which the junction list starts. This counts codepoints,
+// not bytes, and is the number of codepoints before the start of the
+// bullet symbol (codepoints can be thought of as roughly corresponding
+// to the concept of "character" in the Unicode world, although even this
+// is not quite correct due to the concept of multiple modifier symbols
+// combining to form a single displayed "grapheme cluster", which TLA⁺
+// does not support). For example, if x denotes a space, then:
+//
+// xxx/\
+//
+// will have column value 3. Before Unicode support was added, this value
+// recorded the column on which the symbol *ended* (so the above example
+// would have column value 4) but this had to be changed to use the start
+// column since /\ and ∧ have different character lengths.
+//
+// Codepoints need to be counted instead of bytes, because the addition
+// of Unicode symbols means that displayed characters can require
+// multiple bytes. So for example, the ∧ symbol is Unicode codepoint
+// U+2227 (hex) which is 8743 in decimal. This is above the 128 value
+// limit to be represented in a single byte as with ASCII. In fact, it
+// takes 14 bits to represent 8743. Under variable-width UTF-8 encoding,
+// ∧ requires three bytes to store. So a nested conjunction list like:
+//
+// ∧ ∧ x
+//   ∧ y
+//
+// requires us to count codepoints, not bytes, because if you count bytes
+// then the second conjunct will appear to be two bytes below the first
+// conjunct and will thus terminate the conjunction list instead of
+// continuing it.
+// Constructs a new instance of the {@link JunctionListInfo} class.
+//
+// @param type The junction list type.
+// @param column The junction list alignment column.
+// A stack tracking the nested junction list context.
+/// Creates an empty {@link JunctionListContext}.
+pub fn JunctionListContext.init(this: JunctionListContext, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.stack_set(Deque { r: ArrayDeque.new(vm, mut th)?.r }, vm)
+    return ()
+}
+pub fn JunctionListContext.new(vm: VM, mut th: Th) -> JunctionListContext needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = JunctionListContext { r: alloc(C_JunctionListContext, 2, vm, mut th)? }.keep(sf, vm)
+    this.init(vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+/// Determines whether the given {@link TLAplusParserConstants} value is a
+/// junction list bullet token.
+///
+/// @param kind The token kind, a {@link TLAplusParserConstants} value.
+/// @return Whether the given token is a junction list bullet token.
+pub fn JunctionListContext.isJunctionListBulletToken(kind: i32) -> bool {
+    return (TLAplusParserConstants.AND == kind) || (TLAplusParserConstants.OR == kind)
+}
+
+/// Resolves the given {@link TLAplusParserConstants} token value to either
+/// a conjunction or disjunction list type.
+///
+/// @param kind The token kind, a {@link TLAplusParserConstants} value.
+/// @return Either a conjunction or disjunction list.
+/// @throws {@link IllegalArgumentException} if invalid junction list token.
+pub fn JunctionListContext.asJunctionListType(kind: i32, vm: VM, mut th: Th) -> JunctionListContext_JunctionListType needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    match kind {
+        TLAplusParserConstants.AND => {
+            return leave(JunctionListContext_JunctionListType.CONJUNCTION_(JunctionListContext_JunctionListType.on(vm, mut th)?), sf, mut th)
+        }
+        TLAplusParserConstants.OR => {
+            return leave(JunctionListContext_JunctionListType.DISJUNCTION_(JunctionListContext_JunctionListType.on(vm, mut th)?), sf, mut th)
+        }
+        _ => {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(Integer.toString_int(kind, Integer.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)? }).r)
+        }
+    }
+    return JunctionListContext_JunctionListType.null
+}
+
+/// Pushes details of a new junction list onto the stack, indicating the
+/// start of a new junction list.
+///
+/// @param column The start column of the new junction list.
+/// @param kind The token kind, a {@link TLAplusParserConstants} value.
+/// @throws {@link IllegalArgumentException} if invalid junction list token.
+pub fn JunctionListContext.startNewJunctionList(this: JunctionListContext, column: i32, kind: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    Deque.push_v(this.stack_(vm), Object { r: JunctionListContext_JunctionListInfo.new(this, JunctionListContext.asJunctionListType(kind, vm, mut th)?.keep(sf, vm), column, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+/// Removes the topmost junction list record, indicating the end of the
+/// current junction list.
+///
+/// @throws {@link NoSuchElementException} if not inside a junction list.
+pub fn JunctionListContext.terminateCurrentJunctionList(this: JunctionListContext, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let _ = Deque.pop_v(this.stack_(vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+/// Returns true if the given token start column and kind match the current
+/// junction alignment and type, indicating it is another bullet in the
+/// current junction list. If there are no currently active junction lists
+/// then this is always false. This function is not necessarily only called
+/// with valid conjunction or disjunction token kinds.
+///
+/// @param column The token start column.
+/// @param kind The token kind, a {@link TLAplusParserConstants} value.
+/// @return True if token is another bullet in the current junction list.
+pub fn JunctionListContext.isNewBullet(this: JunctionListContext, column: i32, kind: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let headOrNull: JunctionListContext_JunctionListInfo = JunctionListContext_JunctionListInfo.cast(Deque.peekFirst_v(this.stack_(vm), vm)?.r, vm)?
+    return leave((((headOrNull.r != 0) && JunctionListContext.isJunctionListBulletToken(kind)) && (headOrNull.nn()?.Column_(vm) == column)) && (headOrNull.nn()?.Type_(vm).keep(sf, vm).r == JunctionListContext.asJunctionListType(kind, vm, mut th)?.r), sf, mut th)
+}
+
+/// Returns true if the given token start column is to the right of the
+/// current junction list alignment, indicating it is probably contained
+/// within the junction list (with the exception of several keywords or
+/// definition types which terminate junction lists no matter what). If
+/// there is no currently active junction list then this is always true.
+///
+/// @param column The start column of some token.
+/// @return True if strictly greater than current junction list alignment.
+pub fn JunctionListContext.isAboveCurrent(this: JunctionListContext, column: i32, vm: VM) -> bool fails { Ex } {
+    let headOrNull: JunctionListContext_JunctionListInfo = JunctionListContext_JunctionListInfo.cast(Deque.peekFirst_v(this.stack_(vm), vm)?.r, vm)?
+    return (headOrNull.r == 0) || (headOrNull.nn()?.Column_(vm) < column)
+}
+
+// Enumeration of junction list types.
+// enum tla2sany.parser.JunctionListContext$JunctionListType extends java.lang.Enum
+@derive(Copy, Eq) pub struct JunctionListContext_JunctionListType { pub r: u32 }
+pub const JunctionListContext_JunctionListType.null: JunctionListContext_JunctionListType = JunctionListContext_JunctionListType { r: 0 }
+@inline(always) pub fn JunctionListContext_JunctionListType.nn(this: JunctionListContext_JunctionListType) -> JunctionListContext_JunctionListType fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn JunctionListContext_JunctionListType.keep(this: JunctionListContext_JunctionListType, at: u32, vm: VM) -> JunctionListContext_JunctionListType { vm.st(at, this.r); this }
+@inline(always) pub fn JunctionListContext_JunctionListType.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_JunctionListContext_JunctionListType }
+@inline(always) pub fn JunctionListContext_JunctionListType.cast(o: u32, vm: VM) -> JunctionListContext_JunctionListType fails { Ex } { if o != 0 && !JunctionListContext_JunctionListType.is(o, vm) { fail badCast(o, C_JunctionListContext_JunctionListType, vm) }; JunctionListContext_JunctionListType { r: o } }
+@inline(always) pub fn JunctionListContext_JunctionListType.CONJUNCTION_(vm: VM) -> JunctionListContext_JunctionListType { JunctionListContext_JunctionListType { r: vm.getL(1113, 0) } }
+@inline(always) pub fn JunctionListContext_JunctionListType.CONJUNCTION_set(v: JunctionListContext_JunctionListType, vm: VM) { vm.putL(1113, 0, v.r) }
+@inline(always) pub fn JunctionListContext_JunctionListType.DISJUNCTION_(vm: VM) -> JunctionListContext_JunctionListType { JunctionListContext_JunctionListType { r: vm.getL(1114, 0) } }
+@inline(always) pub fn JunctionListContext_JunctionListType.DISJUNCTION_set(v: JunctionListContext_JunctionListType, vm: VM) { vm.putL(1114, 0, v.r) }
+@inline(always) pub fn JunctionListContext_JunctionListType._VALUES_(vm: VM) -> Arr { Arr { r: vm.getL(1115, 0) } }
+@inline(always) pub fn JunctionListContext_JunctionListType._VALUES_set(v: Arr, vm: VM) { vm.putL(1115, 0, v.r) }
+
+pub fn JunctionListContext_JunctionListType._values(vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    return Arr.from([JunctionListContext_JunctionListType.CONJUNCTION_(vm).r, JunctionListContext_JunctionListType.DISJUNCTION_(vm).r], C_JunctionListContext_JunctionListType, vm, mut th)?
+}
+
+pub fn JunctionListContext_JunctionListType.values(vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    return Arr.cast(Object { r: JunctionListContext_JunctionListType._VALUES_(vm).clone_(vm, mut th)?.r }.r, C_JunctionListContext_JunctionListType, vm)?
+}
+
+pub fn JunctionListContext_JunctionListType.valueOf(name: Str, vm: VM, mut th: Th) -> JunctionListContext_JunctionListType needs { Os } fails { Ex } {
+    return JunctionListContext_JunctionListType.cast(Enum.valueOf(classOf(C_JunctionListContext_JunctionListType), name, vm, mut th)?.r, vm)?
+}
+
+pub fn JunctionListContext_JunctionListType.init(this: JunctionListContext_JunctionListType, v__enum_name: Str, v__enum_ordinal: i32, vm: VM) {
+    Enum.init(Enum { r: this.r }, v__enum_name, v__enum_ordinal, vm)
+    return ()
+}
+pub fn JunctionListContext_JunctionListType.new(a0: Str, a1: i32, vm: VM, mut th: Th) -> JunctionListContext_JunctionListType needs { Os } fails { Ex } {
+    let this = JunctionListContext_JunctionListType { r: alloc(C_JunctionListContext_JunctionListType, 3, vm, mut th)? }
+    this.init(a0, a1, vm)
+    return this
+}
+
+// Static initializers
+pub fn JunctionListContext_JunctionListType.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    JunctionListContext_JunctionListType.CONJUNCTION_set(JunctionListContext_JunctionListType.new(S_CONJUNCTION, 0, vm, mut th)?, vm)
+    JunctionListContext_JunctionListType.DISJUNCTION_set(JunctionListContext_JunctionListType.new(S_DISJUNCTION, 1, vm, mut th)?, vm)
+    JunctionListContext_JunctionListType._VALUES_set(JunctionListContext_JunctionListType._values(vm, mut th)?, vm)
+    return ()
+}
+@inline(always) pub fn JunctionListContext_JunctionListType.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(1112) { return vm }; JunctionListContext_JunctionListType.start(vm, mut th)?; vm }
+@cold pub fn JunctionListContext_JunctionListType.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(1112, C_JunctionListContext_JunctionListType, vm, mut th)? { return () }
+    try {
+        JunctionListContext_JunctionListType.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(1112, C_JunctionListContext_JunctionListType, e, vm, mut th) } }
+    initEnd(1112, vm)
+}
+
+// A class holding information about a junction list.
+// class tla2sany.parser.JunctionListContext$JunctionListInfo
+@derive(Copy, Eq) pub struct JunctionListContext_JunctionListInfo { pub r: u32 }
+pub const JunctionListContext_JunctionListInfo.null: JunctionListContext_JunctionListInfo = JunctionListContext_JunctionListInfo { r: 0 }
+@inline(always) pub fn JunctionListContext_JunctionListInfo.nn(this: JunctionListContext_JunctionListInfo) -> JunctionListContext_JunctionListInfo fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn JunctionListContext_JunctionListInfo.keep(this: JunctionListContext_JunctionListInfo, at: u32, vm: VM) -> JunctionListContext_JunctionListInfo { vm.st(at, this.r); this }
+@inline(always) pub fn JunctionListContext_JunctionListInfo.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_JunctionListContext_JunctionListInfo }
+@inline(always) pub fn JunctionListContext_JunctionListInfo.cast(o: u32, vm: VM) -> JunctionListContext_JunctionListInfo fails { Ex } { if o != 0 && !JunctionListContext_JunctionListInfo.is(o, vm) { fail badCast(o, C_JunctionListContext_JunctionListInfo, vm) }; JunctionListContext_JunctionListInfo { r: o } }
+@inline(always) pub fn JunctionListContext_JunctionListInfo.Type_(this: JunctionListContext_JunctionListInfo, vm: VM) -> JunctionListContext_JunctionListType { JunctionListContext_JunctionListType { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn JunctionListContext_JunctionListInfo.Type_set(this: JunctionListContext_JunctionListInfo, v: JunctionListContext_JunctionListType, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn JunctionListContext_JunctionListInfo.Column_(this: JunctionListContext_JunctionListInfo, vm: VM) -> i32 { vm.getI(this.r, 2) }
+@inline(always) pub fn JunctionListContext_JunctionListInfo.Column_set(this: JunctionListContext_JunctionListInfo, v: i32, vm: VM) { vm.putI(this.r, 2, v) }
+
+pub fn JunctionListContext_JunctionListInfo.init(this: JunctionListContext_JunctionListInfo, this_0: JunctionListContext, type_: JunctionListContext_JunctionListType, column: i32, vm: VM) {
+    this.Type_set(type_, vm)
+    this.Column_set(column, vm)
+    return ()
+}
+pub fn JunctionListContext_JunctionListInfo.new(a0: JunctionListContext, a1: JunctionListContext_JunctionListType, a2: i32, vm: VM, mut th: Th) -> JunctionListContext_JunctionListInfo needs { Os } fails { Ex } {
+    let this = JunctionListContext_JunctionListInfo { r: alloc(C_JunctionListContext_JunctionListInfo, 3, vm, mut th)? }
+    this.init(a0, a1, a2, vm)
+    return this
+}

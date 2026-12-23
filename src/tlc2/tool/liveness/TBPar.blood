@@ -1,0 +1,529 @@
+namespace stla
+
+// Translated from tlc2/tool/liveness/TBPar.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Mon 30 Apr 2007 at 13:33:50 PST by lamport
+//      modified on Thu Sep 21 22:20:35 PDT 2000 by yuanyu
+// See Section 5.5 "Particle Tableaux" in Temporal Verification of Reactive
+// Systems *Safety* by Zohar Manna and Amir Pnueli.
+// <p>
+// A {@link TBPar} means Tableau Particle. A particle is an incomplete atom
+// because it only adheres to a relaxed version of atoms. Due to its
+// incompleteness, it results in a more efficient tableau since its size is less
+// than that with complete atoms. However, it does not loose generality.
+// <p>
+// The formulas are in positive form, meaning negation
+// is only applied to state formulas. The state formulas are not keep in
+// {@link TBPar}, but in {@link TBGraphNode#statePreds} instead. There is also where the
+// successors of the particle are held.
+// <p>
+// TLA+ supports only future formulas and no past temporal operators (compare
+// with p. 43 fig. 0.15), thus it uses the PART-TAB algorithm (p. 456) for the
+// tableau construction.
+// class tlc2.tool.liveness.TBPar extends tlc2.util.Vect
+@derive(Copy, Eq) pub struct TBPar { pub r: u32 }
+pub const TBPar.null: TBPar = TBPar { r: 0 }
+@inline(always) pub fn TBPar.nn(this: TBPar) -> TBPar fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn TBPar.keep(this: TBPar, at: u32, vm: VM) -> TBPar { vm.st(at, this.r); this }
+@inline(always) pub fn TBPar.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TBPar }
+@inline(always) pub fn TBPar.cast(o: u32, vm: VM) -> TBPar fails { Ex } { if o != 0 && !TBPar.is(o, vm) { fail badCast(o, C_TBPar, vm) }; TBPar { r: o } }
+
+pub fn TBPar.init(this: TBPar, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Vect.init_int(Vect { r: this.r }, 0, vm, mut th)?
+    return ()
+}
+pub fn TBPar.new(vm: VM, mut th: Th) -> TBPar needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = TBPar { r: alloc(C_TBPar, 3, vm, mut th)? }.keep(sf, vm)
+    this.init(vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn TBPar.init_int(this: TBPar, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Vect.init_int(Vect { r: this.r }, i, vm, mut th)?
+    return ()
+}
+pub fn TBPar.new_int(a0: i32, vm: VM, mut th: Th) -> TBPar needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = TBPar { r: alloc(C_TBPar, 3, vm, mut th)? }.keep(sf, vm)
+    this.init_int(a0, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn TBPar.exprAt(this: TBPar, i: i32, vm: VM) -> LiveExprNode fails { Ex } {
+    return LiveExprNode.cast(Vect.elementAt(Vect { r: this.r }, i, vm)?.r, vm)?
+}
+
+// This method returns true iff this particle is equal to another particle
+pub fn TBPar.equals(this: TBPar, par: TBPar, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return TBPar.contains(this, par, vm, mut th)? && TBPar.contains(par.nn()?, this, vm, mut th)?
+}
+
+/// This method tests whether or not an expression is in a list of
+/// expressions.
+@overflow(wrap)
+pub fn TBPar.member(this: TBPar, e: LiveExprNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: this.r }, vm)) {
+            if LiveExprNode.equals_v(e, TBPar.exprAt(this, i, vm)?.keep(sf, vm), vm, mut th)? {
+                return leave(true, sf, mut th)
+            }
+            i = i + 1
+        }
+    }
+    return leave(false, sf, mut th)
+}
+
+/// This method tests whether a particle par is a subset of this particle.
+@overflow(wrap)
+pub fn TBPar.contains(this: TBPar, par: TBPar, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: par.r }.nn()?, vm)) {
+            if !TBPar.member(this, TBPar.exprAt(par.nn()?, i, vm)?.keep(sf, vm), vm, mut th)? {
+                return leave(false, sf, mut th)
+            }
+            i = i + 1
+        }
+    }
+    return leave(true, sf, mut th)
+}
+
+// This method returns the unions of two particles.
+@overflow(wrap)
+pub fn TBPar.union(this: TBPar, par: TBPar, vm: VM, mut th: Th) -> TBPar needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let res: TBPar = TBPar.new_int(Vect.size(Vect { r: this.r }, vm) + Vect.size(Vect { r: par.r }.nn()?, vm), vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: this.r }, vm)) {
+            if (!({ let t1: TBPar = par; let t2: LiveExprNode = TBPar.exprAt(this, i, vm)?.keep(sf + 1, vm); TBPar.member(t1.nn()?, t2, vm, mut th)? })) {
+                { let t3: Vect = Vect { r: res.r }; let t4: Object = Object { r: TBPar.exprAt(this, i, vm)?.r }.keep(sf + 2, vm); Vect.addElement(t3.nn()?, t4, vm, mut th)? }
+            }
+            i = i + 1
+        }
+    }
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: par.r }.nn()?, vm)) {
+            { let t5: Vect = Vect { r: res.r }; let t6: Object = Object { r: TBPar.exprAt(par.nn()?, i, vm)?.r }.keep(sf + 1, vm); Vect.addElement(t5.nn()?, t6, vm, mut th)? }
+            i = i + 1
+        }
+    }
+    return leave(res, sf, mut th)
+}
+
+// This method appends an expression to the tail of Par.
+@overflow(wrap)
+pub fn TBPar.append_LiveExprNode(this: TBPar, ln: LiveExprNode, vm: VM, mut th: Th) -> TBPar needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let res: TBPar = TBPar.new_int(Vect.size(Vect { r: this.r }, vm) + 1, vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: this.r }, vm)) {
+            { let t1: Vect = Vect { r: res.r }; let t2: Object = Object { r: TBPar.exprAt(this, i, vm)?.r }.keep(sf + 1, vm); Vect.addElement(t1.nn()?, t2, vm, mut th)? }
+            i = i + 1
+        }
+    }
+    Vect.addElement(Vect { r: res.r }.nn()?, Object { r: ln.r }, vm, mut th)?
+    return leave(res, sf, mut th)
+}
+
+// This method appends two expressions to the tail of Par.
+@overflow(wrap)
+pub fn TBPar.append_LiveExprNode_LiveExprNode(this: TBPar, ln1: LiveExprNode, ln2: LiveExprNode, vm: VM, mut th: Th) -> TBPar needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let res: TBPar = TBPar.new_int(Vect.size(Vect { r: this.r }, vm) + 2, vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: this.r }, vm)) {
+            { let t1: Vect = Vect { r: res.r }; let t2: Object = Object { r: TBPar.exprAt(this, i, vm)?.r }.keep(sf + 1, vm); Vect.addElement(t1.nn()?, t2, vm, mut th)? }
+            i = i + 1
+        }
+    }
+    Vect.addElement(Vect { r: res.r }.nn()?, Object { r: ln1.r }, vm, mut th)?
+    Vect.addElement(Vect { r: res.r }.nn()?, Object { r: ln2.r }, vm, mut th)?
+    return leave(res, sf, mut th)
+}
+
+/// The method particleClosure, given a list of terms (initially just a
+/// single term), returns a list of all particles containing those terms.
+/// It's a recursive tree search.
+pub fn TBPar.particleClosure(this: TBPar, vm: VM, mut th: Th) -> TBParVec needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let positive_closure: TBPar = TBPar.positiveClosure(this, vm, mut th)?.keep(sf, vm)
+    let alphas: Vect = TBPar.alphaTriples(positive_closure.nn()?, vm, mut th)?.keep(sf + 1, vm)
+    let betas: Vect = TBPar.betaTriples(positive_closure.nn()?, vm, mut th)?
+    return leave(TBPar.particleClosure_TBPar_Vect_Vect(this, this, alphas, betas.keep(sf + 2, vm), vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn TBPar.particleClosure_TBPar_Vect_Vect(this: TBPar, terms: TBPar, alphas: Vect, betas: Vect, vm: VM, mut th: Th) -> TBParVec needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    // if terms is not locally consistent, then terminate .
+    if !TBPar.isLocallyConsistent(terms.nn()?, vm, mut th)? {
+        // TODO: The calling code does not seem to terminate if the term is
+        // inconsistent.
+        return leave(TBParVec.new(0, vm, mut th)?, sf, mut th)
+    }
+    // if terms is not alpha-closed, then close it.
+    // first, try alpha expansion. See MP page 403
+    // figure 5.1. for alpha expansion rules.
+    let terms1: TBPar = terms.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: terms1.r }.nn()?, vm)) {
+            let ln: LiveExprNode = TBPar.exprAt(terms1.nn()?, i, vm)?.keep(sf + 1, vm)
+            let kappa1: LiveExprNode = LiveExprNode.null.keep(sf + 2, vm)
+            let kappa2: LiveExprNode = LiveExprNode.null.keep(sf + 3, vm)
+            if LNAll.is(ln.r, vm) {
+                // Alpha-Expansion: []p expands to p, ()[]p
+                kappa1 = LNAll.getBody(LNAll.cast(ln.r, vm)?.nn()?, vm).keep(sf + 2, vm)
+                kappa2 = LiveExprNode { r: LNNext.new(ln, vm, mut th)?.r }.keep(sf + 3, vm)
+            } else if LNConj.is(ln.r, vm) {
+                // Alpha-Expansion: p /\ q expands to p, q
+                kappa1 = LNConj.getBody(LNConj.cast(ln.r, vm)?.nn()?, 0, vm)?.keep(sf + 2, vm)
+                kappa2 = LNConj.getBody(LNConj.cast(ln.r, vm)?.nn()?, 1, vm)?.keep(sf + 3, vm)
+            }
+            if kappa1.r != 0 {
+                if TBPar.member(terms1.nn()?, kappa1, vm, mut th)? {
+                    if !TBPar.member(terms1.nn()?, kappa2, vm, mut th)? {
+                        terms1 = TBPar.append_LiveExprNode(terms1.nn()?, kappa2, vm, mut th)?.keep(sf, vm)
+                    }
+                } else if TBPar.member(terms1.nn()?, kappa2, vm, mut th)? {
+                    terms1 = TBPar.append_LiveExprNode(terms1.nn()?, kappa1, vm, mut th)?.keep(sf, vm)
+                } else {
+                    terms1 = TBPar.append_LiveExprNode_LiveExprNode(terms1.nn()?, kappa1, kappa2, vm, mut th)?.keep(sf, vm)
+                }
+            }
+            i = i + 1
+        }
+    }
+    // second, try alpha^-1 expansion (inverse expansion)
+    let done: bool = false
+    loop {
+        done = true
+        {
+            let i: i32 = 0
+            while i < Vect.size(alphas.nn()?, vm) {
+                let alpha: TBTriple = TBTriple.cast(Vect.elementAt(alphas.nn()?, i, vm)?.r, vm)?.keep(sf + 1, vm)
+                if ((({ let t1: TBPar = terms1; let t2: LiveExprNode = TBTriple.getB(alpha.nn()?, vm).keep(sf + 2, vm); TBPar.member(t1.nn()?, t2, vm, mut th)? }) && ({ let t3: TBPar = terms1; let t4: LiveExprNode = TBTriple.getC(alpha.nn()?, vm).keep(sf + 3, vm); TBPar.member(t3.nn()?, t4, vm, mut th)? })) && !({ let t5: TBPar = terms1; let t6: LiveExprNode = TBTriple.getA(alpha.nn()?, vm).keep(sf + 4, vm); TBPar.member(t5.nn()?, t6, vm, mut th)? })) {
+                    { let t7: Vect = Vect { r: terms1.r }; let t8: Object = Object { r: TBTriple.getA(alpha.nn()?, vm).r }.keep(sf + 5, vm); Vect.addElement(t7.nn()?, t8, vm, mut th)? }
+                    done = false
+                }
+                i = i + 1
+            }
+        }
+        if !(!done) { break }
+    }
+    // finally, recurse only when locally consistent
+    if ((Vect.size(Vect { r: terms1.r }.nn()?, vm) > Vect.size(Vect { r: terms.r }.nn()?, vm)) && !TBPar.isLocallyConsistent(terms1.nn()?, vm, mut th)?) {
+        return leave(TBParVec.new(0, vm, mut th)?, sf, mut th)
+    }
+    return leave(TBPar.particleClosureBeta(this, terms1, alphas, betas, vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn TBPar.particleClosureBeta(this: TBPar, terms: TBPar, alphas: Vect, betas: Vect, vm: VM, mut th: Th) -> TBParVec needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    // try a beta expansion. See MP page 403
+    // figure 5.1. for beta expansion rules.
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: terms.r }.nn()?, vm)) {
+            let ln: LiveExprNode = TBPar.exprAt(terms.nn()?, i, vm)?.keep(sf, vm)
+            let kappa1: LiveExprNode = LiveExprNode.null.keep(sf + 1, vm)
+            let kappa2: LiveExprNode = LiveExprNode.null.keep(sf + 2, vm)
+            if LNEven.is(ln.r, vm) {
+                // Beta-Expansion: <>p expands to p, ()<>p
+                kappa1 = LNEven.getBody(LNEven.cast(ln.r, vm)?.nn()?, vm).keep(sf + 1, vm)
+                kappa2 = LiveExprNode { r: LNNext.new(ln, vm, mut th)?.r }.keep(sf + 2, vm)
+            } else if LNDisj.is(ln.r, vm) {
+                // Beta-Expansion: p \/ expands to p, q
+                kappa1 = LNDisj.getBody(LNDisj.cast(ln.r, vm)?.nn()?, 0, vm)?.keep(sf + 1, vm)
+                kappa2 = LNDisj.getBody(LNDisj.cast(ln.r, vm)?.nn()?, 1, vm)?.keep(sf + 2, vm)
+            }
+            if ((kappa1.r != 0) && !TBPar.member(terms.nn()?, kappa1, vm, mut th)?) && !TBPar.member(terms.nn()?, kappa2, vm, mut th)? {
+                let ps1: TBParVec = TBPar.particleClosure_TBPar_Vect_Vect(this, TBPar.append_LiveExprNode(terms.nn()?, kappa1, vm, mut th)?.keep(sf + 3, vm), alphas, betas, vm, mut th)?.keep(sf + 3, vm)
+                let ps2: TBParVec = TBPar.particleClosure_TBPar_Vect_Vect(this, TBPar.append_LiveExprNode(terms.nn()?, kappa2, vm, mut th)?.keep(sf + 4, vm), alphas, betas, vm, mut th)?
+                return leave(TBParVec.union(ps1.nn()?, ps2.keep(sf + 4, vm), vm, mut th)?, sf, mut th)
+            }
+            i = i + 1
+        }
+    }
+    // try a beta^-1 expansion
+    {
+        let i: i32 = 0
+        while i < Vect.size(betas.nn()?, vm) {
+            let beta: TBTriple = TBTriple.cast(Vect.elementAt(betas.nn()?, i, vm)?.r, vm)?.keep(sf, vm)
+            if ((({ let t1: TBPar = terms; let t2: LiveExprNode = TBTriple.getB(beta.nn()?, vm).keep(sf + 1, vm); TBPar.member(t1.nn()?, t2, vm, mut th)? }) || ({ let t3: TBPar = terms; let t4: LiveExprNode = TBTriple.getC(beta.nn()?, vm).keep(sf + 2, vm); TBPar.member(t3.nn()?, t4, vm, mut th)? })) && !({ let t5: TBPar = terms; let t6: LiveExprNode = TBTriple.getA(beta.nn()?, vm).keep(sf + 3, vm); TBPar.member(t5.nn()?, t6, vm, mut th)? })) {
+                return leave(TBPar.particleClosure_TBPar_Vect_Vect(this, ({ let t7: TBPar = terms; let t8: LiveExprNode = TBTriple.getA(beta.nn()?, vm).keep(sf + 4, vm); TBPar.append_LiveExprNode(t7.nn()?, t8, vm, mut th)? }).keep(sf + 5, vm), alphas, betas, vm, mut th)?, sf, mut th)
+            }
+            i = i + 1
+        }
+    }
+    // if there are not any more expansions to do, return the terms
+    // we've got as the only particle in a list of particles.
+    let res: TBParVec = TBParVec.new(1, vm, mut th)?.keep(sf, vm)
+    Vect.addElement(Vect { r: res.r }.nn()?, Object { r: terms.r }, vm, mut th)?
+    return leave(res, sf, mut th)
+}
+
+/// The methods alphaTriples and betaTriples, given a positive closure,
+/// figure out the alpha and beta triples. The way the algorithm works, by
+/// the time we extract triples, it should already have been positively
+/// closed. All junctions must have been binarified at this stage by
+/// makeBinary, otherwise it may give the wrong answer and crash.
+@overflow(wrap)
+pub fn TBPar.alphaTriples(this: TBPar, vm: VM, mut th: Th) -> Vect needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    let ts: Vect = Vect.new(vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: this.r }, vm)) {
+            let ln: LiveExprNode = TBPar.exprAt(this, i, vm)?.keep(sf + 1, vm)
+            if LNAll.is(ln.r, vm) {
+                { let t1: Vect = ts; let t2: Object = Object { r: TBTriple.new(ln, LNAll.getBody(LNAll.cast(ln.r, vm)?.nn()?, vm).keep(sf + 3, vm), LiveExprNode { r: LNNext.new(ln, vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?.r }.keep(sf + 4, vm); Vect.addElement(t1.nn()?, t2, vm, mut th)? }
+            } else if LNConj.is(ln.r, vm) {
+                let lnc: LNConj = LNConj.cast(ln.r, vm)?
+                { let t3: Vect = ts; let t4: Object = Object { r: TBTriple.new(LiveExprNode { r: lnc.r }.keep(sf + 4, vm), LNConj.getBody(lnc.nn()?, 0, vm)?.keep(sf + 3, vm), LNConj.getBody(lnc.nn()?, 1, vm)?.keep(sf + 2, vm), vm, mut th)?.r }.keep(sf + 5, vm); Vect.addElement(t3.nn()?, t4, vm, mut th)? }
+            }
+            i = i + 1
+        }
+    }
+    return leave(ts, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn TBPar.betaTriples(this: TBPar, vm: VM, mut th: Th) -> Vect needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    let ts: Vect = Vect.new(vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: this.r }, vm)) {
+            let ln: LiveExprNode = TBPar.exprAt(this, i, vm)?.keep(sf + 1, vm)
+            if LNEven.is(ln.r, vm) {
+                { let t1: Vect = ts; let t2: Object = Object { r: TBTriple.new(ln, LNEven.getBody(LNEven.cast(ln.r, vm)?.nn()?, vm).keep(sf + 3, vm), LiveExprNode { r: LNNext.new(ln, vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?.r }.keep(sf + 4, vm); Vect.addElement(t1.nn()?, t2, vm, mut th)? }
+            } else if LNDisj.is(ln.r, vm) {
+                let lnd: LNDisj = LNDisj.cast(ln.r, vm)?
+                { let t3: Vect = ts; let t4: Object = Object { r: TBTriple.new(LiveExprNode { r: lnd.r }.keep(sf + 4, vm), LNDisj.getBody(lnd.nn()?, 0, vm)?.keep(sf + 3, vm), LNDisj.getBody(lnd.nn()?, 1, vm)?.keep(sf + 2, vm), vm, mut th)?.r }.keep(sf + 5, vm); Vect.addElement(t3.nn()?, t4, vm, mut th)? }
+            }
+            i = i + 1
+        }
+    }
+    return leave(ts, sf, mut th)
+}
+
+/// The method isLocallyConsistent determines whether a list of state predicates
+/// is locally consistent.
+/// <p>
+/// Manna &Pnueli (p.444): A set of temporal formulae B is (locally) consistent
+/// if it does *not* contain a formulae and its negation, and the conjunction of
+/// all state formulae state(B) is satisfiable.
+/// <p>
+/// Check Manna & Pnueli book page 444ff and 453 specifically for the theory of
+/// locally consistent.
+@overflow(wrap)
+pub fn TBPar.isLocallyConsistent(this: TBPar, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    // Pre-conditions per Manna & Pnueli and the calling code:
+    // assert !this.containsActions (no LNAction instances)
+    // assert this.isPositiveForm()
+    // First put the elements into positive or negative bin
+    let pos: TBPar = TBPar.new_int(Vect.size(Vect { r: this.r }, vm), vm, mut th)?.keep(sf, vm)
+    let neg: TBPar = TBPar.new_int(Vect.size(Vect { r: this.r }, vm), vm, mut th)?.keep(sf + 1, vm)
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: this.r }, vm)) {
+            let ln: LiveExprNode = TBPar.exprAt(this, i, vm)?.keep(sf + 2, vm)
+            // Implementation not aligned with TBGraphNode::new because here we split into
+            // pos and neg bins.
+            if LNState.is(ln.r, vm) || LNBool.is(ln.r, vm) {
+                Vect.addElement(Vect { r: pos.r }.nn()?, Object { r: ln.r }, vm, mut th)?
+            } else if LNNeg.is(ln.r, vm) {
+                let body: LiveExprNode = LNNeg.getBody(LNNeg.cast(ln.r, vm)?.nn()?, vm)
+                // Because tf has been brought into positive form by the nested pushNeg of
+                // toDNF, the sub-terms of LNNeg can only be LNState and LNBool, but not
+                // arbitrary terms such as ~[]p or []<>p.
+                // assert body instanceof LNState || body instanceof LNBool;
+                if LNState.is(body.r, vm) || LNBool.is(body.r, vm) {
+                    Vect.addElement(Vect { r: neg.r }.nn()?, Object { r: body.r }.keep(sf + 3, vm), vm, mut th)?
+                }
+            }
+            i = i + 1
+        }
+    }
+    // If any positive is in the negative bin, that's a clash.
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: pos.r }.nn()?, vm)) {
+            if ({ let t1: TBPar = neg; let t2: LiveExprNode = TBPar.exprAt(pos.nn()?, i, vm)?.keep(sf + 2, vm); TBPar.member(t1.nn()?, t2, vm, mut th)? }) {
+                // This is reachable if two LNState instances have the same tag
+                // (LNState#tetTag), which are set in Liveness before the liveness constraints
+                // and properties are brought into disjunct normal form.  Thus, for two (or more)
+                // LNState to have the same tag, LiveExprNode.toDNF() would have to duplicate
+                // the LNState instance.
+                // For two LNBool to be equal, their boolean values have to be the same.
+                return leave(false, sf, mut th)
+            }
+            i = i + 1
+        }
+    }
+    return leave(true, sf, mut th)
+}
+
+/// This method, given a list of terms, returns all those terms and subterms that
+/// are positive (i.e. whose major operator is not a negation). For LNAll and
+/// LNEven, it also adds LNNext particles.
+/// <p>
+/// There can not be LNActs in the expression.
+@overflow(wrap)
+pub fn TBPar.positiveClosure(this: TBPar, vm: VM, mut th: Th) -> TBPar needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    // tps is the queue of terms to be processed.
+    let tps: TBPar = TBPar.new_int(Vect.size(Vect { r: this.r }, vm) * 2, vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: this.r }, vm)) {
+            { let t1: Vect = Vect { r: tps.r }; let t2: Object = Object { r: LiveExprNode.cast(Vect.elementAt(Vect { r: this.r }, i, vm)?.r, vm)?.r }.keep(sf + 1, vm); Vect.addElement(t1.nn()?, t2, vm, mut th)? }
+            i = i + 1
+        }
+    }
+    let result: TBPar = TBPar.new_int(Vect.size(Vect { r: this.r }, vm) * 2, vm, mut th)?.keep(sf + 1, vm)
+    while (Vect.size(Vect { r: tps.r }.nn()?, vm) > 0) {
+        let ln: LiveExprNode = ({ let t3: TBPar = tps; let t4: i32 = Vect.size(Vect { r: tps.r }.nn()?, vm) - 1; TBPar.exprAt(t3.nn()?, t4, vm)? }).keep(sf + 2, vm)
+        Vect.removeLastElement(Vect { r: tps.r }.nn()?, vm, mut th)?
+        if LNNeg.is(ln.r, vm) {
+            // LNNeg is obviously not positive, but its subterms might.
+            { let t5: Vect = Vect { r: tps.r }; let t6: Object = Object { r: LNNeg.getBody(LNNeg.cast(ln.r, vm)?.nn()?, vm).r }.keep(sf + 3, vm); Vect.addElement(t5.nn()?, t6, vm, mut th)? }
+        } else if LNNext.is(ln.r, vm) {
+            Vect.addElement(Vect { r: result.r }.nn()?, Object { r: ln.r }, vm, mut th)?
+            { let t7: Vect = Vect { r: tps.r }; let t8: Object = Object { r: LNNext.getBody(LNNext.cast(ln.r, vm)?.nn()?, vm).r }.keep(sf + 3, vm); Vect.addElement(t7.nn()?, t8, vm, mut th)? }
+        } else if LNEven.is(ln.r, vm) {
+            Vect.addElement(Vect { r: result.r }.nn()?, Object { r: ln.r }, vm, mut th)?
+            // See page 452, Closure and Particles, 3. item
+            { let t9: Vect = Vect { r: result.r }; let t10: Object = Object { r: LNNext.new(ln, vm, mut th)?.r }.keep(sf + 3, vm); Vect.addElement(t9.nn()?, t10, vm, mut th)? }
+            { let t11: Vect = Vect { r: tps.r }; let t12: Object = Object { r: LNEven.getBody(LNEven.cast(ln.r, vm)?.nn()?, vm).r }.keep(sf + 3, vm); Vect.addElement(t11.nn()?, t12, vm, mut th)? }
+        } else if LNAll.is(ln.r, vm) {
+            Vect.addElement(Vect { r: result.r }.nn()?, Object { r: ln.r }, vm, mut th)?
+            // See page 452, Closure and Particles, 3. item
+            { let t13: Vect = Vect { r: result.r }; let t14: Object = Object { r: LNNext.new(ln, vm, mut th)?.r }.keep(sf + 3, vm); Vect.addElement(t13.nn()?, t14, vm, mut th)? }
+            { let t15: Vect = Vect { r: tps.r }; let t16: Object = Object { r: LNAll.getBody(LNAll.cast(ln.r, vm)?.nn()?, vm).r }.keep(sf + 3, vm); Vect.addElement(t15.nn()?, t16, vm, mut th)? }
+        } else if LNConj.is(ln.r, vm) {
+            let lnc: LNConj = LNConj.cast(ln.r, vm)?.keep(sf + 3, vm)
+            {
+                let i: i32 = 0
+                while i < LNConj.getCount(lnc.nn()?, vm)? {
+                    { let t17: Vect = Vect { r: tps.r }; let t18: Object = Object { r: LNConj.getBody(lnc.nn()?, i, vm)?.r }.keep(sf + 4, vm); Vect.addElement(t17.nn()?, t18, vm, mut th)? }
+                    i = i + 1
+                }
+            }
+            Vect.addElement(Vect { r: result.r }.nn()?, Object { r: ln.r }, vm, mut th)?
+        } else if LNDisj.is(ln.r, vm) {
+            let lnd: LNDisj = LNDisj.cast(ln.r, vm)?.keep(sf + 3, vm)
+            {
+                let i: i32 = 0
+                while i < LNDisj.getCount(lnd.nn()?, vm)? {
+                    { let t19: Vect = Vect { r: tps.r }; let t20: Object = Object { r: LNDisj.getBody(lnd.nn()?, i, vm)?.r }.keep(sf + 4, vm); Vect.addElement(t19.nn()?, t20, vm, mut th)? }
+                    i = i + 1
+                }
+            }
+            Vect.addElement(Vect { r: result.r }.nn()?, Object { r: ln.r }, vm, mut th)?
+        } else if LNState.is(ln.r, vm) {
+            Vect.addElement(Vect { r: result.r }.nn()?, Object { r: ln.r }, vm, mut th)?
+        } else if LNBool.is(ln.r, vm) {
+            Vect.addElement(Vect { r: result.r }.nn()?, Object { r: ln.r }, vm, mut th)?
+        } else {
+            Assert_util.fail__int(EC.TLC_LIVE_ENCOUNTERED_ACTIONS, vm, mut th)?
+        }
+    }
+    return leave(result, sf, mut th)
+}
+
+/// This method returns a list of implied successors of a given particle.
+/// PART-TAB particle tableau construction on page 456 in Manna & Pnueli.
+@overflow(wrap)
+pub fn TBPar.impliedSuccessors(this: TBPar, vm: VM, mut th: Th) -> TBPar needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let successors: TBPar = TBPar.new_int(Vect.size(Vect { r: this.r }, vm), vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while (i < Vect.size(Vect { r: this.r }, vm)) {
+            let ln: LiveExprNode = TBPar.exprAt(this, i, vm)?
+            if LNNext.is(ln.r, vm) {
+                { let t1: Vect = Vect { r: successors.r }; let t2: Object = Object { r: LNNext.getBody(LNNext.cast(ln.r, vm)?.nn()?, vm).r }.keep(sf + 1, vm); Vect.addElement(t1.nn()?, t2, vm, mut th)? }
+            }
+            i = i + 1
+        }
+    }
+    return leave(successors, sf, mut th)
+}
+
+/// This methods returns true iff this particle (TBPar) fulfills the given
+/// promise.
+/// <p>
+/// A particle/atom A is said to fulfill formula &#966; which promises r if either:
+/// <ul>
+/// <li>&#966; \notin A</li>
+/// <li>r \in A</li>
+/// </ul>
+pub fn TBPar.isFulfilling(this: TBPar, promise: LNEven, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(!TBPar.member(this, LiveExprNode { r: promise.r }, vm, mut th)? || TBPar.member(this, LNEven.getBody(promise.nn()?, vm).keep(sf, vm), vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn TBPar.toString_StringBuffer_Str(this: TBPar, sb: StringBuffer, padding: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let _ = StringBuffer.append_Str(sb.nn()?, S__04a7, vm, mut th)?
+    let padding1: Str = cat2(padding, S__c6ef, vm, mut th)?.keep(sf, vm)
+    if (Vect.size(Vect { r: this.r }, vm) != 0) {
+        LiveExprNode.toString_StringBuffer_Str_v(LiveExprNode.cast(Vect.elementAt(Vect { r: this.r }, 0, vm)?.r, vm)?.keep(sf + 1, vm), sb, padding1, vm, mut th)?
+    }
+    {
+        let i: i32 = 1
+        while (i < Vect.size(Vect { r: this.r }, vm)) {
+            let _ = StringBuffer.append_Str(sb.nn()?, S__2dbf, vm, mut th)?
+            let _ = StringBuffer.append_Str(sb.nn()?, padding1, vm, mut th)?
+            LiveExprNode.toString_StringBuffer_Str_v(LiveExprNode.cast(Vect.elementAt(Vect { r: this.r }, i, vm)?.r, vm)?.keep(sf + 1, vm), sb, padding1, vm, mut th)?
+            i = i + 1
+        }
+    }
+    let _ = StringBuffer.append_Str(sb.nn()?, S__4116, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn TBPar.toString(this: TBPar, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    TBPar.toString_StringBuffer_Str(this, sb, S__00000, vm, mut th)?
+    return leave(StringBuffer.toString(sb.nn()?, vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn TBPar.toDotViz(this: TBPar, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    let _ = StringBuffer.append_Str(sb.nn()?, S__04a7, vm, mut th)?
+    if (Vect.size(Vect { r: this.r }, vm) != 0) {
+        let liveExprNode: LiveExprNode = LiveExprNode.cast(Vect.elementAt(Vect { r: this.r }, 0, vm)?.r, vm)?
+        let _ = { let t1: StringBuffer = sb; let t2: Str = LiveExprNode.toDotViz_v(liveExprNode.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm); StringBuffer.append_Str(t1.nn()?, t2, vm, mut th)? }
+    }
+    {
+        let i: i32 = 1
+        while (i < Vect.size(Vect { r: this.r }, vm)) {
+            let _ = StringBuffer.append_Str(sb.nn()?, S__2dbf, vm, mut th)?
+            let liveExprNode: LiveExprNode = LiveExprNode.cast(Vect.elementAt(Vect { r: this.r }, i, vm)?.r, vm)?
+            let _ = { let t3: StringBuffer = sb; let t4: Str = LiveExprNode.toDotViz_v(liveExprNode.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm); StringBuffer.append_Str(t3.nn()?, t4, vm, mut th)? }
+            i = i + 1
+        }
+    }
+    let _ = StringBuffer.append_Str(sb.nn()?, S__4116, vm, mut th)?
+    // properly escape the "/\" to "/\\" or "\A" to "\\A"
+    return leave(Str.replace_CharSequence_CharSequence(StringBuffer.toString(sb.nn()?, vm, mut th)?.keep(sf + 1, vm).nn()?, CharSequence { r: S__dbef.r }, CharSequence { r: S__7df7.r }, vm, mut th)?, sf, mut th)
+}

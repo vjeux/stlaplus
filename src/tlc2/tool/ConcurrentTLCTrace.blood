@@ -1,0 +1,520 @@
+namespace stla
+
+// Translated from tlc2/tool/ConcurrentTLCTrace.java
+
+// Copyright (c) 2018 Microsoft Research. All rights reserved.
+// Copyright (c) 2024, Oracle and/or its affiliates.
+//
+// The MIT License (MIT)
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+// of the Software, and to permit persons to whom the Software is furnished to do
+// so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+// FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+// COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+// AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+// WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+// Contributors:
+//   Markus Alexander Kuppe - initial API and implementation
+// This implementation of a Trace is concurrent in that multiple workers can add
+// states to it whereas with {@link TLCTrace} concurrent adds/appends block and
+// are serialized. The latter has been identified to be a scalability bottleneck
+// of bread-first search (safety checking).
+// <p>
+// {@link ConcurrentTLCTrace} - in comparison to {@link TLCTrace} - maintains
+// one trace file per worker and thus supports concurrent appends: Each worker
+// adds/appends an entry to its (dedicate) file. When a counter-example has to be
+// created, the actual error-trace gets created from the union of all (partial)
+// trace files.
+// class tlc2.tool.ConcurrentTLCTrace extends tlc2.tool.TLCTrace
+@derive(Copy, Eq) pub struct ConcurrentTLCTrace { pub r: u32 }
+pub const ConcurrentTLCTrace.null: ConcurrentTLCTrace = ConcurrentTLCTrace { r: 0 }
+@inline(always) pub fn ConcurrentTLCTrace.nn(this: ConcurrentTLCTrace) -> ConcurrentTLCTrace fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ConcurrentTLCTrace.keep(this: ConcurrentTLCTrace, at: u32, vm: VM) -> ConcurrentTLCTrace { vm.st(at, this.r); this }
+@inline(always) pub fn ConcurrentTLCTrace.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ConcurrentTLCTrace }
+@inline(always) pub fn ConcurrentTLCTrace.cast(o: u32, vm: VM) -> ConcurrentTLCTrace fails { Ex } { if o != 0 && !ConcurrentTLCTrace.is(o, vm) { fail badCast(o, C_ConcurrentTLCTrace, vm) }; ConcurrentTLCTrace { r: o } }
+@inline(always) pub fn ConcurrentTLCTrace.workers_(this: ConcurrentTLCTrace, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 6) } }
+@inline(always) pub fn ConcurrentTLCTrace.workers_set(this: ConcurrentTLCTrace, v: Arr, vm: VM) { vm.putL(this.r, 6, v.r) }
+
+pub fn ConcurrentTLCTrace.init(this: ConcurrentTLCTrace, metadir: Str, specFile: Str, tool: TraceApp, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    TLCTrace.init(TLCTrace { r: this.r }, metadir, specFile, tool, vm, mut th)?
+    this.workers_set(Arr.new(TLCGlobals.getNumWorkers(TLCGlobals.on(vm, mut th)?, mut th)?, C_Worker, vm, mut th)?, vm)
+    return ()
+}
+pub fn ConcurrentTLCTrace.new(a0: Str, a1: Str, a2: TraceApp, vm: VM, mut th: Th) -> ConcurrentTLCTrace needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = ConcurrentTLCTrace { r: alloc(C_ConcurrentTLCTrace, 7, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, a2, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+pub fn ConcurrentTLCTrace.addWorker(this: ConcurrentTLCTrace, worker: Worker, vm: VM) -> Worker fails { Ex } {
+    this.workers_(vm).set(IdThread.myGetId(IdThread { r: worker.r }.nn()?, vm), worker.r, vm)?
+    return worker
+}
+
+/// @see ConcurrentTLCTrace#getLevel()
+pub fn ConcurrentTLCTrace.getLevelForReporting(this: ConcurrentTLCTrace, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    return ConcurrentTLCTrace.getLevel(this, vm, mut th)?
+}
+
+@overflow(wrap)
+pub fn ConcurrentTLCTrace.getLevel(this: ConcurrentTLCTrace, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        let maxLevel: i32 = 1
+        // With a single, init state the level/progress/diameter is 1, not 0!
+        {
+            let arr_: Arr = this.workers_(vm).keep(sf, vm)
+            let len_: i32 = arr_.len(vm)?
+            let i_: i32 = 0
+            while i_ < len_ {
+                th.poll(vm)
+                let worker: Worker = Worker { r: arr_.at(i_, vm)? }
+                {
+                    maxLevel = Math.max_int_int(maxLevel, Worker.getMaxLevel(worker.nn()?, vm))
+                }
+                i_ = i_ + 1
+            }
+        }
+        let rr3: i32 = maxLevel
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(rr3, sf, mut th)
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = sf + 1
+        vm.st(sf, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    return 0
+}
+
+/// @see TLCTrace#getTrace(LongVec)
+pub fn ConcurrentTLCTrace.getTrace_TLCState(this: ConcurrentTLCTrace, state: TLCState, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    if TLCState.isInitial(state.nn()?, vm) {
+        return leave(Arr.from([TLCStateInfo.new_TLCState(state, vm, mut th)?.keep(sf, vm).r], C_TLCStateInfo, vm, mut th)?, sf, mut th)
+    }
+    let records: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_int(TLCState.getLevel(state.nn()?, vm), vm, mut th)? }).r }.keep(sf, vm)
+    let _ = List_java.add_Object_v(records, Object { r: ConcurrentTLCTrace_Record.getRecord(state, this.workers_(vm), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?
+    // Starting at the given start fingerprint (which is the end of the
+    // trace from the point of the initial states), the sequence of
+    // predecessors fingerprints are reconstructed from the trace files up to
+    // an initial state.
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        {
+            let record: ConcurrentTLCTrace_Record = ConcurrentTLCTrace_Record.getPredecessor_TLCState_Workers(state, this.workers_(vm), vm, mut th)?.keep(sf + 1, vm)
+            while !ConcurrentTLCTrace_Record.isInitial(record.nn()?, vm) {
+                let _ = List_java.add_Object_v(records, Object { r: record.r }, vm, mut th)?
+                record = ConcurrentTLCTrace_Record.getPredecessor(record.nn()?, vm, mut th)?.keep(sf + 1, vm)
+            }
+            // The fp of the final initial state.
+            let _ = List_java.add_Object_v(records, Object { r: record.r }, vm, mut th)?
+            if (!vm.noAssert && !((0 <= Collection.size_v(Collection { r: records.r }, vm, mut th)?) && (Collection.size_v(Collection { r: records.r }, vm, mut th)? <= ConcurrentTLCTrace.getLevel(this, vm, mut th)?))) && vm.asserts(C_ConcurrentTLCTrace) {
+                fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+            }
+            let rr3: Arr = ConcurrentTLCTrace.getTrace_TLCStateInfo_List_java(this, TLCStateInfo.null, records, vm, mut th)?.keep(sf + 2, vm)
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return leave(rr3, sf, mut th)
+        }
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = sf + 3
+        vm.st(sf + 1, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    return Arr.null
+}
+
+@overflow(wrap)
+pub fn ConcurrentTLCTrace.getTrace_TLCState_TLCState(this: ConcurrentTLCTrace, from_: TLCState, to: TLCState, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    if (TLCState.isInitial(to.nn()?, vm) || Object.equals_v(Object { r: from_.r }, Object { r: to.r }, vm, mut th)?) {
+        return leave(Arr.from([TLCStateInfo.new_TLCState(to, vm, mut th)?.keep(sf, vm).r], C_TLCStateInfo, vm, mut th)?, sf, mut th)
+    }
+    let records: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_int(TLCState.getLevel(to.nn()?, vm) - TLCState.getLevel(from_.nn()?, vm), vm, mut th)? }).r }.keep(sf, vm)
+    let _ = List_java.add_Object_v(records, Object { r: ConcurrentTLCTrace_Record.getRecord(to, this.workers_(vm), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?
+    // Starting at the given start fingerprint (which is the end of the
+    // trace from the point of the initial states), the sequence of
+    // predecessors fingerprints are reconstructed from the trace files up to
+    // an initial state.
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        {
+            let record: ConcurrentTLCTrace_Record = ConcurrentTLCTrace_Record.getPredecessor_TLCState_Workers(to, this.workers_(vm), vm, mut th)?.keep(sf + 1, vm)
+            while record.nn()?.fp_(vm) != TLCState.fingerPrint_v(from_, vm, mut th)? {
+                let _ = List_java.add_Object_v(records, Object { r: record.r }, vm, mut th)?
+                record = ConcurrentTLCTrace_Record.getPredecessor(record.nn()?, vm, mut th)?.keep(sf + 1, vm)
+            }
+            // The fp of the final initial state.
+            let _ = List_java.add_Object_v(records, Object { r: record.r }, vm, mut th)?
+            if (!vm.noAssert && !((0 <= Collection.size_v(Collection { r: records.r }, vm, mut th)?) && (Collection.size_v(Collection { r: records.r }, vm, mut th)? <= ConcurrentTLCTrace.getLevel(this, vm, mut th)?))) && vm.asserts(C_ConcurrentTLCTrace) {
+                fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+            }
+            let rr3: Arr = ConcurrentTLCTrace.getTrace_TLCStateInfo_List_java(this, TLCStateInfo.new_TLCState(from_, vm, mut th)?.keep(sf + 2, vm), records, vm, mut th)?.keep(sf + 3, vm)
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return leave(rr3, sf, mut th)
+        }
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = sf + 4
+        vm.st(sf + 1, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    return Arr.null
+}
+
+@overflow(wrap)
+pub fn ConcurrentTLCTrace.getTrace_TLCStateInfo_List_java(this: ConcurrentTLCTrace, sinfo: TLCStateInfo, records: List_java, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let sinfo: TLCStateInfo = sinfo.keep(sf, vm)
+    // Re-Initialize the rng with the seed value recorded and used during the model
+    // checking phase. Otherwise, we won't be able to reconstruct the error trace
+    // because the set of initial states is likely to be different.
+    // This is only necessary though, if TLCGlobals.enumFraction was < 1 during
+    // the generation of inits.
+    let snapshot: Random = RandomEnumerableValues.reset(RandomEnumerableValues.on(vm, mut th)?, mut th)?.keep(sf + 1, vm)
+    // The vector of fingerprints is now being followed forward from the
+    // initial state (which is the last state in the long vector), to the
+    // end state.
+    //
+    // At each fingerprint of the sequence, the equivalent state gets
+    // reconstructed. For the initial state it's just the fingerprint, for
+    // successor states the predecessor p to the successor state s and the
+    // fingerprint that are passed to Tool. Tool generates *all* next states
+    // of p and throws away all except the one that has a matching
+    // fingerprint.
+    let stateNum: i32 = 0
+    let len: i32 = Collection.size_v(Collection { r: records.r }, vm, mut th)? - 1
+    let res: Arr = Arr.new(len, C_TLCStateInfo, vm, mut th)?.keep(sf + 2, vm)
+    if len > 0 {
+        if sinfo.r == 0 {
+            // Recreate initial state from its fingerprint.
+            let record: ConcurrentTLCTrace_Record = ConcurrentTLCTrace_Record.cast(List_java.get_v(records, len, vm, mut th)?.r, vm)?.keep(sf + 3, vm)
+            if !vm.noAssert && !ConcurrentTLCTrace_Record.isInitial(record.nn()?, vm) && vm.asserts(C_ConcurrentTLCTrace) {
+                fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+            }
+            sinfo = TraceApp.getState_long_v(TLCTrace { r: this.r }.tool_(vm), record.nn()?.fp_(vm), vm, mut th)?.keep(sf, vm)
+            let prev: ConcurrentTLCTrace_Record = ConcurrentTLCTrace_Record.cast(List_java.get_v(records, len - 1, vm, mut th)?.r, vm)?
+            let t1: TLCState = sinfo.nn()?.state_(vm); let t2: i16 = prev.nn()?.worker_(vm).to_i16(); t1.nn()?.workerId_set(t2, vm)
+            let t3: TLCState = sinfo.nn()?.state_(vm); let t4: i64 = prev.nn()?.ptr_(vm); t3.nn()?.uid_set(t4, vm)
+        }
+        // Recover successor states from its predecessor and its fingerprint.
+        res.set({ let t5: i32 = stateNum; stateNum = t5 + 1; t5 }, sinfo.r, vm)?
+        {
+            let i: i32 = len - 2
+            while i >= 0 {
+                let record: ConcurrentTLCTrace_Record = ConcurrentTLCTrace_Record.cast(List_java.get_v(records, i + 1, vm, mut th)?.r, vm)?
+                let fp: i64 = record.nn()?.fp_(vm)
+                sinfo = TraceApp.getState_long_TLCState_v(TLCTrace { r: this.r }.tool_(vm), fp, sinfo.nn()?.state_(vm), vm, mut th)?.keep(sf, vm)
+                if sinfo.r == 0 {
+                    // The following error message is misleading, because it's triggered when TLC
+                    // can't find a non-initial state from its fingerprint when it's generating an
+                    // error trace. LL 7 Mar 2012
+                    let _ = MP.printError_int(EC.TLC_FAILED_TO_RECOVER_INIT, MP.on(vm, mut th)?, mut th)?
+                    let _ = MP.printError_int_Str(EC.TLC_BUG, cat2(S_2__bad2, Long.toString_long(fp, Long.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 4, vm), MP.on(vm, mut th)?, mut th)?
+                    System.exit_(1, System.on(vm, mut th)?, mut th)?
+                }
+                let prev: ConcurrentTLCTrace_Record = ConcurrentTLCTrace_Record.cast(List_java.get_v(records, i, vm, mut th)?.r, vm)?
+                let t6: TLCState = sinfo.nn()?.state_(vm); let t7: i16 = prev.nn()?.worker_(vm).to_i16(); t6.nn()?.workerId_set(t7, vm)
+                let t8: TLCState = sinfo.nn()?.state_(vm); let t9: i64 = prev.nn()?.ptr_(vm); t8.nn()?.uid_set(t9, vm)
+                res.set({ let t10: i32 = stateNum; stateNum = t10 + 1; t10 }, sinfo.r, vm)?
+                i = i - 1
+            }
+        }
+    }
+    let _ = RandomEnumerableValues.set(snapshot, RandomEnumerableValues.on(vm, mut th)?, mut th)?
+    return leave(res, sf, mut th)
+}
+
+/// Write out a sequence of states that reaches s2 from an initial state,
+/// according to the spec. s2 is a next state of s1.
+///
+/// @param s1
+///            may not be null.
+/// @param s2
+///            may be null.
+/// @throws IOException
+/// @throws WorkerException
+pub fn ConcurrentTLCTrace.printTrace(this: ConcurrentTLCTrace, s1: TLCState, s2: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if TLCState.isInitial(s1.nn()?, vm) {
+        TLCTrace.printTrace_TLCState_TLCState_TLCStateInfos(TLCTrace { r: this.r }, s1, s2, Arr.new(0, C_TLCStateInfo, vm, mut th)?.keep(sf, vm), vm, mut th)?
+    } else {
+        TLCTrace.printTrace_TLCState_TLCState_TLCStateInfos(TLCTrace { r: this.r }, s1, s2, ConcurrentTLCTrace.getTrace_TLCState(this, s1, vm, mut th)?.keep(sf, vm), vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+
+// Checkpoint.
+@overflow(wrap)
+pub fn ConcurrentTLCTrace.beginChkpt(this: ConcurrentTLCTrace, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    try {
+        {
+            let arr_: Arr = this.workers_(vm).keep(sf, vm)
+            let len_: i32 = arr_.len(vm)?
+            let i_: i32 = 0
+            while i_ < len_ {
+                let worker: Worker = Worker { r: arr_.at(i_, vm)? }
+                {
+                    Worker.beginChkpt(worker.keep(sf + 1, vm).nn()?, vm, mut th)?
+                }
+                i_ = i_ + 1
+            }
+        }
+    } catch { ee3 => {
+        th.sp = sf + 2
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn ConcurrentTLCTrace.commitChkpt(this: ConcurrentTLCTrace, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    {
+        let arr_: Arr = this.workers_(vm).keep(sf, vm)
+        let len_: i32 = arr_.len(vm)?
+        let i_: i32 = 0
+        while i_ < len_ {
+            let worker: Worker = Worker { r: arr_.at(i_, vm)? }
+            {
+                Worker.commitChkpt(worker.keep(sf + 1, vm).nn()?, vm, mut th)?
+            }
+            i_ = i_ + 1
+        }
+    }
+    // MAK 06/08/2020:
+    // Touch MC.st.chkpt (in addition to the worker-created MC-${N}.chkpt files)
+    // that (single-worker) TLCTrace creates. The Toolbox checks for the existence
+    // of checkpoints by looking for this file (see
+    // org.lamport.tla.toolbox.tool.tlc.model.Model.getCheckpoints(boolean)). If
+    // the Toolbox check fails, a user cannot resume/restart model-checking from
+    // the checkpoint. Addresses Github issue #469 at
+    // https://github.com/tlaplus/tlaplus/issues/469
+    //
+    // We create an empty file here instead of changing the Toolbox in case 3rd party
+    // integrations and scripts rely on the file's existence.  Reading the empty
+    // MC.st.chkpt with an older TLC release will crash and thus make a user aware
+    // that recovery fails.
+    //
+    // createNewFile is safe to call periodically when a checkpoint get taken
+    // because it does *not* throw an exception if the file already exists.
+    let _ = File.createNewFile(({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(TLCTrace.filename_(vm).keep(sf, vm), S_chkpt__ec01, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).keep(sf + 2, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn ConcurrentTLCTrace.recover(this: ConcurrentTLCTrace, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    // TODO Check that the number of disk .st files is >= workers.length. If it is
+    // lower, TLC runs with fewer workers than when the checkpoint was taken. Take
+    // this case into account.
+    {
+        let arr_: Arr = this.workers_(vm).keep(sf, vm)
+        let len_: i32 = arr_.len(vm)?
+        let i_: i32 = 0
+        while i_ < len_ {
+            let worker: Worker = Worker { r: arr_.at(i_, vm)? }
+            {
+                Worker.recover(worker.keep(sf + 1, vm).nn()?, vm, mut th)?
+            }
+            i_ = i_ + 1
+        }
+    }
+    th.sp = sf; return ()
+}
+
+// Enumerator
+@overflow(wrap)
+pub fn ConcurrentTLCTrace.elements(this: ConcurrentTLCTrace, vm: VM, mut th: Th) -> TLCTrace_Enumerator needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        let enums: Arr = Arr.new(this.workers_(vm).len(vm)?, C_Worker_Enumerator, vm, mut th)?.keep(sf, vm)
+        {
+            let j: i32 = 0
+            while j < this.workers_(vm).len(vm)? {
+                enums.set(j, Worker.elements(Worker { r: this.workers_(vm).at(j, vm)? }.keep(sf + 1, vm).nn()?, vm, mut th)?.r, vm)?
+                j = j + 1
+            }
+        }
+        let rr3: TLCTrace_Enumerator = TLCTrace_Enumerator { r: ConcurrentTLCTrace_1.new(this, enums, vm, mut th)?.r }.keep(sf + 1, vm)
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(rr3, sf, mut th)
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = sf + 2
+        vm.st(sf + 1, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    return TLCTrace_Enumerator.null
+}
+
+// class tlc2.tool.ConcurrentTLCTrace$1 implements tlc2.tool.TLCTrace$Enumerator
+@derive(Copy, Eq) pub struct ConcurrentTLCTrace_1 { pub r: u32 }
+pub const ConcurrentTLCTrace_1.null: ConcurrentTLCTrace_1 = ConcurrentTLCTrace_1 { r: 0 }
+@inline(always) pub fn ConcurrentTLCTrace_1.nn(this: ConcurrentTLCTrace_1) -> ConcurrentTLCTrace_1 fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ConcurrentTLCTrace_1.keep(this: ConcurrentTLCTrace_1, at: u32, vm: VM) -> ConcurrentTLCTrace_1 { vm.st(at, this.r); this }
+@inline(always) pub fn ConcurrentTLCTrace_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ConcurrentTLCTrace_1 }
+@inline(always) pub fn ConcurrentTLCTrace_1.cast(o: u32, vm: VM) -> ConcurrentTLCTrace_1 fails { Ex } { if o != 0 && !ConcurrentTLCTrace_1.is(o, vm) { fail badCast(o, C_ConcurrentTLCTrace_1, vm) }; ConcurrentTLCTrace_1 { r: o } }
+@inline(always) pub fn ConcurrentTLCTrace_1.this_0_(this: ConcurrentTLCTrace_1, vm: VM) -> ConcurrentTLCTrace { ConcurrentTLCTrace { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn ConcurrentTLCTrace_1.this_0_set(this: ConcurrentTLCTrace_1, v: ConcurrentTLCTrace, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn ConcurrentTLCTrace_1.val_enums_(this: ConcurrentTLCTrace_1, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 2) } }
+@inline(always) pub fn ConcurrentTLCTrace_1.val_enums_set(this: ConcurrentTLCTrace_1, v: Arr, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn ConcurrentTLCTrace_1.idx_(this: ConcurrentTLCTrace_1, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn ConcurrentTLCTrace_1.idx_set(this: ConcurrentTLCTrace_1, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+
+pub fn ConcurrentTLCTrace_1.init(this: ConcurrentTLCTrace_1, this_0: ConcurrentTLCTrace, val_enums: Arr, vm: VM) {
+    this.this_0_set(this_0, vm)
+    this.val_enums_set(val_enums, vm)
+    this.idx_set(0, vm)
+    return ()
+}
+pub fn ConcurrentTLCTrace_1.new(a0: ConcurrentTLCTrace, a1: Arr, vm: VM, mut th: Th) -> ConcurrentTLCTrace_1 needs { Os } fails { Ex } {
+    let this = ConcurrentTLCTrace_1 { r: alloc(C_ConcurrentTLCTrace_1, 4, vm, mut th)? }
+    this.init(a0, a1, vm)
+    return this
+}
+
+@overflow(wrap)
+pub fn ConcurrentTLCTrace_1.nextPos(this: ConcurrentTLCTrace_1, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    if this.idx_(vm) >= this.this_0_(vm).workers_(vm).len(vm)? {
+        return leave(-1i64, sf, mut th)
+    }
+    if (Worker_Enumerator.hasMoreFP(Worker_Enumerator { r: this.val_enums_(vm).at(this.idx_(vm), vm)? }.keep(sf, vm).nn()?, vm, mut th)?) {
+        return leave(42i64, sf, mut th)
+    } else if (this.idx_(vm) + 1) >= this.this_0_(vm).workers_(vm).len(vm)? {
+        return leave(-1i64, sf, mut th)
+    } else {
+        this.idx_set(this.idx_(vm) + 1, vm)
+        return leave(if (Worker_Enumerator.hasMoreFP(Worker_Enumerator { r: this.val_enums_(vm).at(this.idx_(vm), vm)? }.keep(sf + 1, vm).nn()?, vm, mut th)?) { 42i64 } else { -1i64 }, sf, mut th)
+    }
+}
+
+@overflow(wrap)
+pub fn ConcurrentTLCTrace_1.nextFP(this: ConcurrentTLCTrace_1, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if (!Worker_Enumerator.hasMoreFP(Worker_Enumerator { r: this.val_enums_(vm).at(this.idx_(vm), vm)? }.keep(sf, vm).nn()?, vm, mut th)?) {
+        this.idx_set(this.idx_(vm) + 1, vm)
+    }
+    return leave(Worker_Enumerator.nextFP(Worker_Enumerator { r: this.val_enums_(vm).at(this.idx_(vm), vm)? }.keep(sf, vm).nn()?, vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn ConcurrentTLCTrace_1.close(this: ConcurrentTLCTrace_1, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    {
+        let arr_: Arr = this.val_enums_(vm).keep(sf, vm)
+        let len_: i32 = arr_.len(vm)?
+        let i_: i32 = 0
+        while i_ < len_ {
+            let enumerator: Worker_Enumerator = Worker_Enumerator { r: arr_.at(i_, vm)? }
+            {
+                Worker_Enumerator.close(enumerator.keep(sf + 1, vm).nn()?, vm, mut th)?
+            }
+            i_ = i_ + 1
+        }
+    }
+    th.sp = sf; return ()
+}
+
+pub fn ConcurrentTLCTrace_1.reset(this: ConcurrentTLCTrace_1, i: i64, vm: VM) {
+    this.idx_set(0, vm)
+    return ()
+}
+
+// class tlc2.tool.ConcurrentTLCTrace$Record
+@derive(Copy, Eq) pub struct ConcurrentTLCTrace_Record { pub r: u32 }
+pub const ConcurrentTLCTrace_Record.null: ConcurrentTLCTrace_Record = ConcurrentTLCTrace_Record { r: 0 }
+@inline(always) pub fn ConcurrentTLCTrace_Record.nn(this: ConcurrentTLCTrace_Record) -> ConcurrentTLCTrace_Record fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ConcurrentTLCTrace_Record.keep(this: ConcurrentTLCTrace_Record, at: u32, vm: VM) -> ConcurrentTLCTrace_Record { vm.st(at, this.r); this }
+@inline(always) pub fn ConcurrentTLCTrace_Record.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ConcurrentTLCTrace_Record }
+@inline(always) pub fn ConcurrentTLCTrace_Record.cast(o: u32, vm: VM) -> ConcurrentTLCTrace_Record fails { Ex } { if o != 0 && !ConcurrentTLCTrace_Record.is(o, vm) { fail badCast(o, C_ConcurrentTLCTrace_Record, vm) }; ConcurrentTLCTrace_Record { r: o } }
+@inline(always) pub fn ConcurrentTLCTrace_Record.ptr_(this: ConcurrentTLCTrace_Record, vm: VM) -> i64 { vm.getJ(this.r, 1) }
+@inline(always) pub fn ConcurrentTLCTrace_Record.ptr_set(this: ConcurrentTLCTrace_Record, v: i64, vm: VM) { vm.putJ(this.r, 1, v) }
+@inline(always) pub fn ConcurrentTLCTrace_Record.worker_(this: ConcurrentTLCTrace_Record, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn ConcurrentTLCTrace_Record.worker_set(this: ConcurrentTLCTrace_Record, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+@inline(always) pub fn ConcurrentTLCTrace_Record.fp_(this: ConcurrentTLCTrace_Record, vm: VM) -> i64 { vm.getJ(this.r, 4) }
+@inline(always) pub fn ConcurrentTLCTrace_Record.fp_set(this: ConcurrentTLCTrace_Record, v: i64, vm: VM) { vm.putJ(this.r, 4, v) }
+@inline(always) pub fn ConcurrentTLCTrace_Record.workers_(this: ConcurrentTLCTrace_Record, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 6) } }
+@inline(always) pub fn ConcurrentTLCTrace_Record.workers_set(this: ConcurrentTLCTrace_Record, v: Arr, vm: VM) { vm.putL(this.r, 6, v.r) }
+
+pub fn ConcurrentTLCTrace_Record.getRecord(state: TLCState, workers: Arr, vm: VM, mut th: Th) -> ConcurrentTLCTrace_Record needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let record: ConcurrentTLCTrace_Record = { let t1: Worker = Worker { r: workers.at(state.nn()?.workerId_(vm).to_i32(), vm)? }.keep(sf, vm); let t2: i64 = state.nn()?.uid_(vm); Worker.readStateRecord(t1.nn()?, t2, vm, mut th)? }
+    record.nn()?.workers_set(workers, vm)
+    return leave(record, sf, mut th)
+}
+
+pub fn ConcurrentTLCTrace_Record.getPredecessor_TLCState_Workers(state: TLCState, workers: Arr, vm: VM, mut th: Th) -> ConcurrentTLCTrace_Record needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(ConcurrentTLCTrace_Record.getPredecessor(ConcurrentTLCTrace_Record.getRecord(state, workers, vm, mut th)?.keep(sf, vm).nn()?, vm, mut th)?, sf, mut th)
+}
+
+pub fn ConcurrentTLCTrace_Record.init(this: ConcurrentTLCTrace_Record, ptr: i64, worker: i32, fp: i64, vm: VM) {
+    this.ptr_set(ptr, vm)
+    this.worker_set(worker, vm)
+    this.fp_set(fp, vm)
+    return ()
+}
+pub fn ConcurrentTLCTrace_Record.new(a0: i64, a1: i32, a2: i64, vm: VM, mut th: Th) -> ConcurrentTLCTrace_Record needs { Os } fails { Ex } {
+    let this = ConcurrentTLCTrace_Record { r: alloc(C_ConcurrentTLCTrace_Record, 7, vm, mut th)? }
+    this.init(a0, a1, a2, vm)
+    return this
+}
+
+pub fn ConcurrentTLCTrace_Record.getWorker(this: ConcurrentTLCTrace_Record, vm: VM) -> Worker fails { Ex } {
+    return Worker { r: this.workers_(vm).at(this.worker_(vm), vm)? }
+}
+
+pub fn ConcurrentTLCTrace_Record.isInitial(this: ConcurrentTLCTrace_Record, vm: VM) -> bool {
+    return this.ptr_(vm) == 1i64
+}
+
+pub fn ConcurrentTLCTrace_Record.toString(this: ConcurrentTLCTrace_Record, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    return leave(cat2(cat8(S_Record_ptr, Str.valueOf_long(this.ptr_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_worker__2ee8, Str.valueOf_int(this.worker_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_fp__bd49, Str.valueOf_long(this.fp_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_initial__231f, ({ let t1: bool = ConcurrentTLCTrace_Record.isInitial(this, vm); let _ = Str.on(vm, mut th)?; Str.valueOf_boolean(t1) }).keep(sf, vm), vm, mut th)?.keep(sf + 4, vm), S__7a27, vm, mut th)?, sf, mut th)
+}
+
+pub fn ConcurrentTLCTrace_Record.getPredecessor(this: ConcurrentTLCTrace_Record, vm: VM, mut th: Th) -> ConcurrentTLCTrace_Record needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let record: ConcurrentTLCTrace_Record = Worker.readStateRecord(ConcurrentTLCTrace_Record.getWorker(this, vm)?.keep(sf, vm).nn()?, this.ptr_(vm), vm, mut th)?
+    record.nn()?.workers_set(this.workers_(vm), vm)
+    return leave(record, sf, mut th)
+}

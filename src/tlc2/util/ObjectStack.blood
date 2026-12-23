@@ -1,0 +1,178 @@
+namespace stla
+
+// Translated from tlc2/util/ObjectStack.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Mon 30 Apr 2007 at 13:26:35 PST by lamport
+//      modified on Tue Feb 13 18:38:24 PST 2001 by yuanyu
+// abstract class tlc2.util.ObjectStack
+@derive(Copy, Eq) pub struct ObjectStack { pub r: u32 }
+pub const ObjectStack.null: ObjectStack = ObjectStack { r: 0 }
+@inline(always) pub fn ObjectStack.nn(this: ObjectStack) -> ObjectStack fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ObjectStack.keep(this: ObjectStack, at: u32, vm: VM) -> ObjectStack { vm.st(at, this.r); this }
+@inline(always) pub fn ObjectStack.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_ObjectStack && k <= 2170 }
+@inline(always) pub fn ObjectStack.cast(o: u32, vm: VM) -> ObjectStack fails { Ex } { if o != 0 && !ObjectStack.is(o, vm) { fail badCast(o, C_ObjectStack, vm) }; ObjectStack { r: o } }
+@inline(always) pub fn ObjectStack.len_(this: ObjectStack, vm: VM) -> i32 { vm.getI(this.r, 1) }
+@inline(always) pub fn ObjectStack.len_set(this: ObjectStack, v: i32, vm: VM) { vm.putI(this.r, 1, v) }
+
+pub fn ObjectStack.init(this: ObjectStack, vm: VM) {
+    this.len_set(0, vm)
+    return ()
+}
+
+// A stack of objects.
+// the queue length
+// Enqueues the state. It is not thread-safe.
+@overflow(wrap)
+pub fn ObjectStack.push(this: ObjectStack, state: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    ObjectStack.enqueueInner_v(this, state, vm, mut th)?
+    this.len_set(this.len_(vm) + 1, vm)
+    th.sp = sf; return ()
+}
+
+/// Returns the first element in the queue. It returns null if the
+/// queue is empty. It is not thread-safe.
+@overflow(wrap)
+pub fn ObjectStack.pop(this: ObjectStack, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if this.len_(vm) == 0 {
+        return leave(Object.null, sf, mut th)
+    }
+    let state: Object = ObjectStack.dequeueInner_v(this, vm, mut th)?
+    this.len_set(this.len_(vm) - 1, vm)
+    return leave(state, sf, mut th)
+}
+
+// Enqueues a state. Wake up any waiting thread.
+@overflow(wrap)
+pub fn ObjectStack.spush_Object(this: ObjectStack, state: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    try {
+        ObjectStack.enqueueInner_v(this, state, vm, mut th)?
+        this.len_set(this.len_(vm) + 1, vm)
+    } catch { ee3 => {
+        th.sp = sf + 1
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}
+
+// Enqueues a list of states. Wake up any waiting thread.
+@overflow(wrap)
+pub fn ObjectStack.spush_Objects(this: ObjectStack, states: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    try {
+        {
+            let i: i32 = 0
+            while i < states.len(vm)? {
+                ObjectStack.enqueueInner_v(this, Object { r: states.at(i, vm)? }.keep(sf, vm), vm, mut th)?
+                i = i + 1
+            }
+        }
+        this.len_set(this.len_(vm) + states.len(vm)?, vm)
+    } catch { ee3 => {
+        th.sp = sf + 1
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}
+
+// Return the first element in the queue.  Wait if empty.
+@overflow(wrap)
+pub fn ObjectStack.spop(this: ObjectStack, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        let state: Object = ObjectStack.dequeueInner_v(this, vm, mut th)?
+        this.len_set(this.len_(vm) - 1, vm)
+        let rr3: Object = state.keep(sf, vm)
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(rr3, sf, mut th)
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = sf + 1
+        vm.st(sf, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    return Object.null
+}
+
+// Return (up to) the first cnt elements in the queue. Wait if empty.
+@overflow(wrap)
+pub fn ObjectStack.spop_int(this: ObjectStack, cnt: i32, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        let states: Arr = Arr.new(cnt, C_Object, vm, mut th)?.keep(sf, vm)
+        let idx: i32 = 0
+        {
+            idx = 0
+            while (idx < cnt) && (this.len_(vm) > 0) {
+                states.set(idx, ObjectStack.dequeueInner_v(this, vm, mut th)?.r, vm)?
+                this.len_set(this.len_(vm) - 1, vm)
+                idx = idx + 1
+            }
+        }
+        if idx == cnt {
+            let rr3: Arr = states
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return leave(rr3, sf, mut th)
+        }
+        let res: Arr = Arr.new(idx, C_Object, vm, mut th)?
+        {
+            let i: i32 = 0
+            while i < idx {
+                res.set(i, Object { r: states.at(i, vm)? }.r, vm)?
+                i = i + 1
+            }
+        }
+        let rr4: Arr = res.keep(sf + 1, vm)
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(rr4, sf, mut th)
+    } catch { ee5 => {
+        if ff2 { fail ee5 }
+        th.sp = sf + 2
+        vm.st(sf + 1, ee5.ref())
+        mm1.exit(vm, mut th)
+        fail ee5
+    } }
+    return Arr.null
+}
+
+// This method returns the size of the state queue.
+pub fn ObjectStack.size(this: ObjectStack, vm: VM) -> i32 {
+    return this.len_(vm)
+}
+
+// This method must be implemented in the subclass.
+// abstract enqueueInner(Ljava.lang.Object;)V
+
+// This method must be implemented in the subclass.
+// abstract dequeueInner()Ljava.lang.Object;
+
+// Checkpoint.
+// abstract beginChkpt()V
+
+// abstract commitChkpt()V
+
+// abstract recover()V

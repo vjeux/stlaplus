@@ -1,0 +1,748 @@
+namespace stla
+
+// Translated from tlc2/tool/queue/ByteArrayQueue.java
+
+// Copyright (c) 2003 Compaq Corporation.  All rights reserved.
+// Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
+// Last modified on Mon 30 Apr 2007 at 13:18:27 PST by lamport
+//      modified on Tue Feb 13 18:38:24 PST 2001 by yuanyu
+// This class is identical to StateQueue except that it internally works
+// on byte[] whereas StateQueue's internal data is TLCStates. In other words,
+// serialization of TLCState to a byte[] occurs outside the critical section.
+// abstract class tlc2.tool.queue.ByteArrayQueue implements tlc2.tool.queue.IStateQueue
+@derive(Copy, Eq) pub struct ByteArrayQueue { pub r: u32 }
+pub const ByteArrayQueue.null: ByteArrayQueue = ByteArrayQueue { r: 0 }
+@inline(always) pub fn ByteArrayQueue.nn(this: ByteArrayQueue) -> ByteArrayQueue fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ByteArrayQueue.keep(this: ByteArrayQueue, at: u32, vm: VM) -> ByteArrayQueue { vm.st(at, this.r); this }
+@inline(always) pub fn ByteArrayQueue.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_ByteArrayQueue && k <= 2133 }
+@inline(always) pub fn ByteArrayQueue.cast(o: u32, vm: VM) -> ByteArrayQueue fails { Ex } { if o != 0 && !ByteArrayQueue.is(o, vm) { fail badCast(o, C_ByteArrayQueue, vm) }; ByteArrayQueue { r: o } }
+@inline(always) pub fn ByteArrayQueue.len_(this: ByteArrayQueue, vm: VM) -> i64 { vm.getJ(this.r, 1) }
+@inline(always) pub fn ByteArrayQueue.len_set(this: ByteArrayQueue, v: i64, vm: VM) { vm.putJ(this.r, 1, v) }
+@inline(always) pub fn ByteArrayQueue.numWaiting_(this: ByteArrayQueue, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn ByteArrayQueue.numWaiting_set(this: ByteArrayQueue, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+@inline(always) pub fn ByteArrayQueue.finish_(this: ByteArrayQueue, vm: VM) -> bool { vm.getZv(this.r, 4) }
+@inline(always) pub fn ByteArrayQueue.finish_set(this: ByteArrayQueue, v: bool, vm: VM) { vm.putZv(this.r, 4, v) }
+@inline(always) pub fn ByteArrayQueue.stop_(this: ByteArrayQueue, vm: VM) -> bool { vm.getZ(this.r, 5) }
+@inline(always) pub fn ByteArrayQueue.stop_set(this: ByteArrayQueue, v: bool, vm: VM) { vm.putZ(this.r, 5, v) }
+@inline(always) pub fn ByteArrayQueue.mu_(this: ByteArrayQueue, vm: VM) -> Object { Object { r: vm.getL(this.r, 6) } }
+@inline(always) pub fn ByteArrayQueue.mu_set(this: ByteArrayQueue, v: Object, vm: VM) { vm.putL(this.r, 6, v.r) }
+
+pub fn ByteArrayQueue.init(this: ByteArrayQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.len_set(0i64, vm)
+    this.numWaiting_set(0, vm)
+    this.finish_set(false, vm)
+    this.stop_set(false, vm)
+    this.mu_set(Object.new(vm, mut th)?, vm)
+    return ()
+}
+
+// In model checking, this is the sequence of states waiting to be explored
+// further. When the queue is empty, the checking is completed.
+// the queue length
+// the number of waiting threads
+// terminate
+// Signals {@link Worker} that checkpointing is going happen next.
+// suspend all workers.
+// Synchronizes between workers and checkpointing. More precisely it is used
+// to notify (wake up) the checkpointing thread once the last worker is
+// done.
+pub fn ByteArrayQueue.toBytes_TLCState(this: ByteArrayQueue, state: TLCState, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    try {
+        let vos: DiskByteArrayQueue_ByteValueOutputStream = DiskByteArrayQueue_ByteValueOutputStream.new(vm, mut th)?.keep(sf, vm)
+        TLCState.write_v(state, IValueOutputStream { r: vos.r }, vm, mut th)?
+        return leave(DiskByteArrayQueue_ByteValueOutputStream.toByteArray(vos.nn()?, vm, mut th)?, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 2
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if IOException.is(xx2.r, vm) {
+            let notExpectedToHappen: IOException = IOException { r: xx2.r }
+            // With ByteArrayOutputStream
+            Throwable.printStackTrace(Throwable { r: notExpectedToHappen.r }.keep(sf + 1, vm).nn()?, vm, mut th)?
+        } else { fail ee1 }
+    } }
+    return leave(ByteArr.null, sf, mut th)
+}
+
+pub fn ByteArrayQueue.toBytes_TLCState_DiskByteArrayQueue_ByteValueOutputStream(this: ByteArrayQueue, state: TLCState, vos: DiskByteArrayQueue_ByteValueOutputStream, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    try {
+        TLCState.write_v(state, IValueOutputStream { r: vos.r }, vm, mut th)?
+        return leave(DiskByteArrayQueue_ByteValueOutputStream.toByteArray(vos.nn()?, vm, mut th)?, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 2
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if IOException.is(xx2.r, vm) {
+            let notExpectedToHappen: IOException = IOException { r: xx2.r }
+            // With ByteArrayOutputStream
+            Throwable.printStackTrace(Throwable { r: notExpectedToHappen.r }.keep(sf + 1, vm).nn()?, vm, mut th)?
+        } else { fail ee1 }
+    } }
+    return leave(ByteArr.null, sf, mut th)
+}
+
+pub fn ByteArrayQueue.toState(this: ByteArrayQueue, bytes: ByteArr, vm: VM, mut th: Th) -> TLCState needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    try {
+        let state: TLCState = TLCState.createEmpty_v(TLCState.Empty_(vm).keep(sf, vm), vm, mut th)?.keep(sf, vm)
+        TLCState.read_v(state, IValueInputStream { r: DiskByteArrayQueue_ByteValueInputStream.new(bytes, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?
+        return leave(state, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 2
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if IOException.is(xx2.r, vm) {
+            let notExpectedToHappen: IOException = IOException { r: xx2.r }
+            // With ByteValueInputStream
+            Throwable.printStackTrace(Throwable { r: notExpectedToHappen.r }.keep(sf + 1, vm).nn()?, vm, mut th)?
+        } else { fail ee1 }
+    } }
+    return leave(TLCState.null, sf, mut th)
+}
+
+// Enqueues the state. It is not thread-safe.
+// (non-Javadoc)
+// @see tlc2.tool.queue.IStateQueue#enqueue(tlc2.tool.TLCState)
+pub fn ByteArrayQueue.enqueue_TLCState(this: ByteArrayQueue, state: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    ByteArrayQueue.enqueue_bytes(this, ByteArrayQueue.toBytes_TLCState(this, state, vm, mut th)?.keep(sf, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn ByteArrayQueue.enqueue_bytes(this: ByteArrayQueue, state: ByteArr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    DiskByteArrayQueue.enqueueInner(DiskByteArrayQueue { r: this.r }, state, vm, mut th)?
+    this.len_set(this.len_(vm) + 1i64, vm)
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.queue.IStateQueue#dequeue()
+pub fn ByteArrayQueue.dequeue(this: ByteArrayQueue, vm: VM, mut th: Th) -> TLCState needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let bytes: ByteArr = ByteArrayQueue.dequeueRaw(this, vm, mut th)?
+    if bytes.r != 0 {
+        return leave(ByteArrayQueue.toState(this, bytes.keep(sf, vm), vm, mut th)?, sf, mut th)
+    }
+    return leave(TLCState.null, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn ByteArrayQueue.dequeueRaw(this: ByteArrayQueue, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
+    if ByteArrayQueue.isEmpty(this, vm) {
+        return ByteArr.null
+    }
+    let state: ByteArr = DiskByteArrayQueue.dequeueInner(DiskByteArrayQueue { r: this.r }, vm, mut th)?
+    this.len_set(this.len_(vm) - 1i64, vm)
+    return state
+}
+
+// Enqueues a state. Wake up any waiting thread.
+// (non-Javadoc)
+// @see tlc2.tool.queue.IStateQueue#sEnqueue(tlc2.tool.TLCState)
+pub fn ByteArrayQueue.sEnqueue_TLCState(this: ByteArrayQueue, state: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    ByteArrayQueue.sEnqueue_bytes(this, ByteArrayQueue.toBytes_TLCState(this, state, vm, mut th)?.keep(sf, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn ByteArrayQueue.sEnqueue_bytes(this: ByteArrayQueue, state: ByteArr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    try {
+        DiskByteArrayQueue.enqueueInner(DiskByteArrayQueue { r: this.r }, state, vm, mut th)?
+        this.len_set(this.len_(vm) + 1i64, vm)
+        if (this.numWaiting_(vm) > 0) && !this.stop_(vm) {
+            Object.notifyAll(Object { r: this.r }, vm, mut th)?
+        }
+    } catch { ee3 => {
+        th.sp = sf + 1
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}
+
+// Enqueues a list of states. Wake up any waiting thread.
+// (non-Javadoc)
+// @see tlc2.tool.queue.IStateQueue#sEnqueue(tlc2.tool.TLCState[])
+@overflow(wrap)
+pub fn ByteArrayQueue.sEnqueue_TLCStates(this: ByteArrayQueue, states: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let bytes: Arr = Arr.new(states.len(vm)?, 3, vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while i < states.len(vm)? {
+            bytes.set(i, ByteArrayQueue.toBytes_TLCState(this, TLCState { r: states.at(i, vm)? }.keep(sf + 1, vm), vm, mut th)?.r, vm)?
+            i = i + 1
+        }
+    }
+    ByteArrayQueue.sEnqueue_bytess(this, bytes, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn ByteArrayQueue.sEnqueue_bytess(this: ByteArrayQueue, states: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    try {
+        {
+            let i: i32 = 0
+            while i < states.len(vm)? {
+                DiskByteArrayQueue.enqueueInner(DiskByteArrayQueue { r: this.r }, ByteArr { r: states.at(i, vm)? }.keep(sf, vm), vm, mut th)?
+                i = i + 1
+            }
+        }
+        this.len_set(this.len_(vm) + states.len(vm)?.to_i64(), vm)
+        if (this.numWaiting_(vm) > 0) && !this.stop_(vm) {
+            Object.notifyAll(Object { r: this.r }, vm, mut th)?
+        }
+    } catch { ee3 => {
+        th.sp = sf + 1
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}
+
+pub fn ByteArrayQueue.sEnqueue_StateVec(this: ByteArrayQueue, stateVec: StateVec, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    ByteArrayQueue.sEnqueue_StateVec_int(this, stateVec, StateVec.size(stateVec.nn()?, vm), vm, mut th)?
+    return ()
+}
+
+//    @Override
+@overflow(wrap)
+pub fn ByteArrayQueue.sEnqueue_StateVec_int(this: ByteArrayQueue, stateVec: StateVec, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let n: i32 = n
+    if n == 0 {
+        th.sp = sf; return ()
+    }
+    let vos: DiskByteArrayQueue_ByteValueOutputStream = DiskByteArrayQueue_ByteValueOutputStream.new(vm, mut th)?.keep(sf, vm)
+    let bytes: Arr = Arr.new(n, 3, vm, mut th)?.keep(sf + 1, vm)
+    {
+        let i: i32 = 0
+        while i < StateVec.size(stateVec.nn()?, vm) {
+            let state: TLCState = StateVec.elementAt(stateVec.nn()?, i, vm)?
+            if state.r != 0 {
+                bytes.set(n - 1, ByteArrayQueue.toBytes_TLCState_DiskByteArrayQueue_ByteValueOutputStream(this, state.keep(sf + 2, vm), vos, vm, mut th)?.r, vm)?
+                n = n - 1
+            }
+            i = i + 1
+        }
+    }
+    ByteArrayQueue.sEnqueue_bytess(this, bytes, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn ByteArrayQueue.sPeek(this: ByteArrayQueue, vm: VM, mut th: Th) -> TLCState needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let bytes: ByteArr = ByteArrayQueue.sPeekRaw(this, vm, mut th)?
+    if bytes.r != 0 {
+        return leave(ByteArrayQueue.toState(this, bytes.keep(sf, vm), vm, mut th)?, sf, mut th)
+    }
+    return leave(TLCState.null, sf, mut th)
+}
+
+pub fn ByteArrayQueue.sPeekRaw(this: ByteArrayQueue, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        if ByteArrayQueue.isAvail(this, vm, mut th)? {
+            let rr3: ByteArr = DiskByteArrayQueue.peekInner(DiskByteArrayQueue { r: this.r }, vm, mut th)?.keep(sf, vm)
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return leave(rr3, sf, mut th)
+        }
+        let rr4: ByteArr = ByteArr.null
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(rr4, sf, mut th)
+    } catch { ee5 => {
+        if ff2 { fail ee5 }
+        th.sp = sf + 1
+        vm.st(sf, ee5.ref())
+        mm1.exit(vm, mut th)
+        fail ee5
+    } }
+    return ByteArr.null
+}
+
+// Return the first element in the queue. Wait if empty.
+// (non-Javadoc)
+// @see tlc2.tool.queue.IStateQueue#sDequeue()
+pub fn ByteArrayQueue.sDequeue(this: ByteArrayQueue, vm: VM, mut th: Th) -> TLCState needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let bytes: ByteArr = ByteArrayQueue.sDequeueRaw(this, vm, mut th)?
+    if bytes.r != 0 {
+        return leave(ByteArrayQueue.toState(this, bytes.keep(sf, vm), vm, mut th)?, sf, mut th)
+    }
+    return leave(TLCState.null, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn ByteArrayQueue.sDequeueRaw(this: ByteArrayQueue, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        if ByteArrayQueue.isAvail(this, vm, mut th)? {
+            let state: ByteArr = DiskByteArrayQueue.dequeueInner(DiskByteArrayQueue { r: this.r }, vm, mut th)?.keep(sf, vm)
+            if !vm.noAssert && !(state.r != 0) && vm.asserts(C_ByteArrayQueue) {
+                fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_Null_state_found_on_queue.r }, vm, mut th)? }).r)
+            }
+            this.len_set(this.len_(vm) - 1i64, vm)
+            let rr3: ByteArr = state
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return leave(rr3, sf, mut th)
+        }
+        let rr4: ByteArr = ByteArr.null
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(rr4, sf, mut th)
+    } catch { ee5 => {
+        if ff2 { fail ee5 }
+        th.sp = sf + 1
+        vm.st(sf, ee5.ref())
+        mm1.exit(vm, mut th)
+        fail ee5
+    } }
+    return ByteArr.null
+}
+
+@overflow(wrap)
+pub fn ByteArrayQueue.sDequeue_int(this: ByteArrayQueue, cnt: i32, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let bytes: Arr = ByteArrayQueue.sDequeueRaw_int(this, cnt, vm, mut th)?.keep(sf, vm)
+    if bytes.r != 0 {
+        let array: Arr = Arr.new(cnt, C_TLCState, vm, mut th)?.keep(sf + 1, vm)
+        {
+            let i: i32 = 0
+            while i < array.len(vm)? {
+                array.set(i, ByteArrayQueue.toState(this, ByteArr { r: bytes.at(i, vm)? }.keep(sf + 2, vm), vm, mut th)?.r, vm)?
+                i = i + 1
+            }
+        }
+        return leave(array, sf, mut th)
+    }
+    return leave(Arr.null, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn ByteArrayQueue.sDequeueRaw_int(this: ByteArrayQueue, cnt: i32, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let cnt: i32 = cnt
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        if !vm.noAssert && !(cnt > 0) && vm.asserts(C_ByteArrayQueue) {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_Nonpositive_number_of_states_requested.r }, vm, mut th)? }).r)
+        }
+        if ByteArrayQueue.isAvail(this, vm, mut th)? {
+            if cnt.to_i64() > this.len_(vm) {
+                // in this case, casting len to int is safe
+                cnt = this.len_(vm).to_i32()
+            }
+            let states: Arr = Arr.new(cnt, 3, vm, mut th)?.keep(sf, vm)
+            let idx: i32 = 0
+            {
+                idx = 0
+                while (idx < cnt) && (this.len_(vm) > 0i64) {
+                    states.set(idx, DiskByteArrayQueue.dequeueInner(DiskByteArrayQueue { r: this.r }, vm, mut th)?.r, vm)?
+                    this.len_set(this.len_(vm) - 1i64, vm)
+                    idx = idx + 1
+                }
+            }
+            if idx == cnt {
+                let rr3: Arr = states
+                ff2 = true
+                mm1.exit(vm, mut th)
+                return leave(rr3, sf, mut th)
+            }
+            // cnt >= index, shrink resulting array
+            // dead code due to resetting cnt == len if cnt > len
+            let res: Arr = Arr.new(idx, 3, vm, mut th)?
+            {
+                let i: i32 = 0
+                while i < idx {
+                    res.set(i, ByteArr { r: states.at(i, vm)? }.r, vm)?
+                    i = i + 1
+                }
+            }
+            let rr4: Arr = res.keep(sf + 1, vm)
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return leave(rr4, sf, mut th)
+        }
+        let rr5: Arr = Arr.null
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return leave(rr5, sf, mut th)
+    } catch { ee6 => {
+        if ff2 { fail ee6 }
+        th.sp = sf + 2
+        vm.st(sf, ee6.ref())
+        mm1.exit(vm, mut th)
+        fail ee6
+    } }
+    return Arr.null
+}
+
+/// Checks if states are available. If no states are available, the callee
+/// will be put to sleep until new states are available or another callee
+/// signals work done. This is determined by the fact, that all other workers
+/// are waiting for states.
+///
+/// @return true if states are available in the queue.
+@overflow(wrap)
+pub fn ByteArrayQueue.isAvail(this: ByteArrayQueue, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    // isAvail is only called from within sDequeue() and sDequeue(..) and
+    // thus is always synchronized on this.
+    if this.finish_(vm) {
+        return leave(false, sf, mut th)
+    }
+    while ByteArrayQueue.isEmpty(this, vm) || this.stop_(vm) {
+        this.numWaiting_set(this.numWaiting_(vm) + 1, vm)
+        // the last worker accessing notices that all other workers are
+        // waiting. This indicates that all work is done.
+        if this.numWaiting_(vm) >= TLCGlobals.getNumWorkers(TLCGlobals.on(vm, mut th)?, mut th)? {
+            if ByteArrayQueue.isEmpty(this, vm) {
+                this.numWaiting_set(this.numWaiting_(vm) - 1, vm)
+                return leave(false, sf, mut th)
+            }
+            // TODO what happens if control flow exits without ever
+            // notifying the checkpoint (mu.wait()) thread? In case
+            // of distributed TLC, this is the main thread of
+            // TLCServer.
+            let mm1: Object = this.mu_(vm)
+            mm1.enter(vm, mut th)?
+            try {
+                {
+                    Object.notify(this.mu_(vm).nn()?, vm, mut th)?
+                }
+            } catch { ee3 => {
+                th.sp = sf + 2
+                vm.st(sf, ee3.ref())
+                mm1.exit(vm, mut th)
+                fail ee3
+            } }
+            mm1.exit(vm, mut th)
+        }
+        try {
+            Object.wait(Object { r: this.r }, vm, mut th)?
+        } catch { ee4 => {
+            th.sp = sf + 2
+            let xx5: Throwable = caught(ee4, sf, vm, mut th)
+            if Exception.is(xx5.r, vm) {
+                let e: Exception = Exception { r: xx5.r }
+                MP.printError_int_Str_Throwable(EC.GENERAL, S_making_a_worker_wait_for_a_state_from_t, Throwable { r: e.r }.keep(sf + 1, vm), MP.on(vm, mut th)?, mut th)?
+                // LL changed call 7 April 2012
+                System.exit_(1, System.on(vm, mut th)?, mut th)?
+            } else { fail ee4 }
+        } }
+        this.numWaiting_set(this.numWaiting_(vm) - 1, vm)
+        if this.finish_(vm) {
+            return leave(false, sf, mut th)
+        }
+    }
+    return leave(true, sf, mut th)
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.queue.IStateQueue#finishAll()
+pub fn ByteArrayQueue.finishAll(this: ByteArrayQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    try {
+        this.finish_set(true, vm)
+        // Notify all other worker threads.
+        Object.notifyAll(Object { r: this.r }, vm, mut th)?
+        // Need to wake main thread that waits (mu.wait()) to suspend access to
+        // the squeue (see suspendAll). The main thread might attempt to do its
+        // periodic work (tlc2.tool.ModelChecker.doPeriodicWork()) the moment
+        // all worker threads finish. Since suspendAll assumes the main thread
+        // is woken up (potentially) multiple times from sleeping indefinitely
+        // in the while loop before it finally returns after locking the
+        // StateQueue, we have to live up to this assumption.
+        //
+        // synchronized(this.mu) does not block when the main thread waits on
+        // this.mu in suspend all. We merely have to follow proper thread access.
+        let mm3: Object = this.mu_(vm)
+        mm3.enter(vm, mut th)?
+        try {
+            {
+                // Technically notify() would do.
+                Object.notify(this.mu_(vm).nn()?, vm, mut th)?
+            }
+        } catch { ee5 => {
+            th.sp = sf + 1
+            vm.st(sf, ee5.ref())
+            mm3.exit(vm, mut th)
+            fail ee5
+        } }
+        mm3.exit(vm, mut th)
+    } catch { ee6 => {
+        th.sp = sf + 1
+        vm.st(sf, ee6.ref())
+        mm1.exit(vm, mut th)
+        fail ee6
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.queue.IStateQueue#suspendAll()
+pub fn ByteArrayQueue.suspendAll(this: ByteArrayQueue, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let needWait: bool = false
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        {
+            if this.finish_(vm) {
+                ff2 = true
+                mm1.exit(vm, mut th)
+                return leave(false, sf, mut th)
+            }
+            this.stop_set(true, vm)
+            needWait = ByteArrayQueue.needsWaiting(this, vm, mut th)?
+        }
+    } catch { ee3 => {
+        if ff2 { fail ee3 }
+        th.sp = sf + 2
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    // Wait for all worker threads to stop.
+    while needWait {
+        let mm4: Object = this.mu_(vm)
+        mm4.enter(vm, mut th)?
+        let ff5: bool = false
+        try {
+            {
+                try {
+                    // finishAll & suspendAll race:
+                    //
+                    // suspendAll from main is on the heels of finishAll, but
+                    // not quite as fast. SuspendAll's synchronized(this.mu)
+                    // is executed one clock tick after finishAll's thus waiting
+                    // for finishAll() to notify all waiters of this.mu.
+                    // With main being the only potential waiter in the system
+                    // nobody gets notified and the lock on this released
+                    // subsequently.
+                    // Now it's suspendAll's turn. It acquires the lock on
+                    // this.mu and immediately after goes to wait on it
+                    // (this.mu) to be waken by worker threads eventually.
+                    // Unfortunately, there are none left in the system. All
+                    // have long finishedAll.
+                    //
+                    // The fix is to check the this.finish variable one more
+                    // time directly after suspendAll acquires the lock this.mu,
+                    // it checks if it still has to wait for workers. To make
+                    // sure it reads the most recent value, it's declared
+                    // volatile to establish a happens-before relation (since
+                    // Java5's memory model) between workers and main. Otherwise
+                    // the VM might decide to let main read a cached value of
+                    // false of this.finish.
+                    if this.finish_(vm) {
+                        ff5 = true
+                        mm4.exit(vm, mut th)
+                        return leave(false, sf, mut th)
+                    }
+                    // A worker can reach the suspension barrier after
+                    // needsWaiting() was checked but before this thread starts
+                    // waiting. Recheck while holding mu so its notification
+                    // cannot be lost between this check and wait().
+                    //
+                    // Although numWaiting is normally guarded by 'this', this
+                    // read is safe: either the final worker released mu and
+                    // published its update, or this thread holds mu and prevents
+                    // the worker's notification from being lost before wait().
+                    // Acquiring 'this' while holding mu would instead introduce a
+                    // textbook lock-order inversion because isAvail() acquires
+                    // the same monitors in the order 'this', then mu.
+                    //
+                    // Commit 0818132bb added the finish recheck above and made
+                    // it volatile. Volatile is not required for deadlock freedom
+                    // here: releasing mu first publishes finish and numWaiting;
+                    // acquiring mu first prevents the subsequent notification
+                    // from being lost. Checking that commit with JPF both with
+                    // and without volatile finish confirms this interleaving
+                    // argument.
+                    if !ByteArrayQueue.needsWaiting(this, vm, mut th)? {
+                        ff5 = true
+                        mm4.exit(vm, mut th)
+                        return leave(true, sf, mut th)
+                    }
+                    // waiting here assumes that subsequently a worker
+                    // is going to wake us up by calling isAvail() or
+                    // this.mu.notify*()
+                    Object.wait(this.mu_(vm).nn()?, vm, mut th)?
+                } catch { ee6 => {
+                    if ff5 { fail ee6 }
+                    th.sp = sf + 2
+                    let xx7: Throwable = caught(ee6, sf, vm, mut th)
+                    if Exception.is(xx7.r, vm) {
+                        let e: Exception = Exception { r: xx7.r }
+                        MP.printError_int_Str_Throwable(EC.GENERAL, S_waiting_for_a_worker_to_wake_up, Throwable { r: e.r }.keep(sf + 1, vm), MP.on(vm, mut th)?, mut th)?
+                        // LL changed call 7 April 2012
+                        System.exit_(1, System.on(vm, mut th)?, mut th)?
+                    } else { fail ee6 }
+                } }
+            }
+        } catch { ee8 => {
+            if ff5 { fail ee8 }
+            th.sp = sf + 2
+            vm.st(sf, ee8.ref())
+            mm4.exit(vm, mut th)
+            fail ee8
+        } }
+        mm4.exit(vm, mut th)
+        let mm9: Object = Object { r: this.r }
+        mm9.enter(vm, mut th)?
+        let ff10: bool = false
+        try {
+            {
+                if this.finish_(vm) {
+                    ff10 = true
+                    mm9.exit(vm, mut th)
+                    return leave(false, sf, mut th)
+                }
+                needWait = ByteArrayQueue.needsWaiting(this, vm, mut th)?
+            }
+        } catch { ee11 => {
+            if ff10 { fail ee11 }
+            th.sp = sf + 2
+            vm.st(sf, ee11.ref())
+            mm9.exit(vm, mut th)
+            fail ee11
+        } }
+        mm9.exit(vm, mut th)
+    }
+    return leave(true, sf, mut th)
+}
+
+/// @return
+pub fn ByteArrayQueue.needsWaiting(this: ByteArrayQueue, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    // MAK 04/2012: Commented to fix an EOFException when liveness checking is enabled
+    //        // no need to wait without workers present
+    //        if (this.numWaiting < 1) {
+    //            return false;
+    //        }
+    // if all workers wait at once, it indicates that all work is
+    // done and suspending all workers can happen right away without
+    // waiting.
+    return this.numWaiting_(vm) < TLCGlobals.getNumWorkers(TLCGlobals.on(vm, mut th)?, mut th)?
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.queue.IStateQueue#resumeAll()
+pub fn ByteArrayQueue.resumeAll(this: ByteArrayQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    try {
+        this.stop_set(false, vm)
+        Object.notifyAll(Object { r: this.r }, vm, mut th)?
+    } catch { ee3 => {
+        th.sp = sf + 1
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}
+
+// (non-Javadoc)
+// @see tlc2.tool.queue.IStateQueue#resumeAllStuck()
+pub fn ByteArrayQueue.resumeAllStuck(this: ByteArrayQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // needsWaiting() read might have been incorrect if a TLCWorkerRMI dies
+    // unexpectedly, thus this recovers a potentially stuck checkpointing
+    // run.
+    if this.stop_(vm) {
+        let mm1: Object = this.mu_(vm)
+        mm1.enter(vm, mut th)?
+        try {
+            {
+                Object.notifyAll(this.mu_(vm).nn()?, vm, mut th)?
+            }
+        } catch { ee3 => {
+            th.sp = sf + 1
+            vm.st(sf, ee3.ref())
+            mm1.exit(vm, mut th)
+            fail ee3
+        } }
+        mm1.exit(vm, mut th)
+    }
+    //
+    if (!this.stop_(vm) && !ByteArrayQueue.isEmpty(this, vm)) && (this.numWaiting_(vm) > 0) {
+        let mm4: Object = Object { r: this.r }
+        mm4.enter(vm, mut th)?
+        try {
+            {
+                Object.notifyAll(Object { r: this.r }, vm, mut th)?
+            }
+        } catch { ee6 => {
+            th.sp = sf + 1
+            vm.st(sf, ee6.ref())
+            mm4.exit(vm, mut th)
+            fail ee6
+        } }
+        mm4.exit(vm, mut th)
+    }
+    th.sp = sf; return ()
+}
+
+// This method returns the size of the state queue.
+// (non-Javadoc)
+// @see tlc2.tool.queue.IStateQueue#size()
+pub fn ByteArrayQueue.size(this: ByteArrayQueue, vm: VM) -> i64 {
+    return this.len_(vm)
+}
+
+/// @return true iff the inner queue does not contain states
+pub fn ByteArrayQueue.isEmpty(this: ByteArrayQueue, vm: VM) -> bool {
+    return this.len_(vm) < 1i64
+}
+
+// This method must be implemented in the subclass.
+// abstract enqueueInner([B)V
+
+// This method must be implemented in the subclass.
+// abstract dequeueInner()[B
+
+// This method must be implemented in the subclass.
+// abstract peekInner()[B
+
+// Checkpoint.
+// (non-Javadoc)
+// @see tlc2.tool.queue.IStateQueue#beginChkpt()
+// abstract beginChkpt()V
+
+// (non-Javadoc)
+// @see tlc2.tool.queue.IStateQueue#commitChkpt()
+// abstract commitChkpt()V
+
+// (non-Javadoc)
+// @see tlc2.tool.queue.IStateQueue#recover()
+// abstract recover()V

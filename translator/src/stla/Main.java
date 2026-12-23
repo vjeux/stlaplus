@@ -7,13 +7,14 @@ import stla.Model.*;
 
 /**
  * Translates Java sources to Blood: `Main --lib DIR --ext DIRS --src DIR... --cp JARS --out DIR --reflect PREFIXES
- * --suids FILE --skip REGEX --resources DIR`.
- * `--lib` has the Java library, `--ext` other libraries, `--src` the program.
+ * --suids FILE --skip REGEX --resources DIR`, or `Main @FILE` with one option and its value per line.
+ * `--lib` has the Java library, `--ext` other libraries, `--src` the program. `--cp` may be a directory: then it stands for all jars in it.
  * OUT/runtime has the part that is written by hand; `--reflect` names the classes whose members programs look up:
  * beginnings of names, with a `!` at the end if private members count too, a `~` in front if only fields do, or `@FILE` for a file with one per line.
  */
 public final class Main {
   public static void main(String[] a) throws Exception {
+    if (a.length == 1 && a[0].startsWith("@")) a = Files.readAllLines(Paths.get(a[0].substring(1))).stream().filter(l -> !l.isBlank() && !l.startsWith("#")).flatMap(l -> Stream.of(l.split(" ", 2))).toArray(String[]::new);
     List<Path> src = new ArrayList<>(), lib = new ArrayList<>(), ext = new ArrayList<>();
     String cp = "";
     Path out = null;
@@ -23,7 +24,7 @@ public final class Main {
         case "--lib": lib.add(Paths.get(a[i + 1])); break;
         case "--ext": for (String d : a[i + 1].split(",")) ext.add(Paths.get(d)); break;
         case "--src": src.add(Paths.get(a[i + 1])); break;
-        case "--cp": cp = a[i + 1]; break;
+        case "--cp": cp = Files.isDirectory(Paths.get(a[i + 1])) ? jars(Paths.get(a[i + 1])) : a[i + 1]; break;
         case "--out": out = Paths.get(a[i + 1]); break;
         case "--resources": Out.resources = Paths.get(a[i + 1]); break;
         case "--skip": Front.skip = a[i + 1]; break;
@@ -89,6 +90,8 @@ public final class Main {
     lap("output", t);
     if (!bugs.isEmpty()) System.exit(1);
   }
+
+  private static String jars(Path dir) throws java.io.IOException { try (Stream<Path> l = Files.walk(dir)) { return l.map(Path::toString).filter(p -> p.endsWith(".jar")).sorted().collect(Collectors.joining(":")); } }
 
   static long lap(String what, long t) {
     long n = System.nanoTime();

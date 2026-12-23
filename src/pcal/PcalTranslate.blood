@@ -1,0 +1,1404 @@
+namespace stla
+
+// Translated from pcal/PcalTranslate.java
+
+// CLASS PcalTranslate                                                      *
+// last modified on Mon 20 Mar 2006 at  9:04:28 PST by lamport              *
+//      modified on Fri  9 Sep 2005 at 20:58:27 UT by keith                 *
+//                                                                          *
+// Given an AST, "explode" it: generate a new AST that has all Call,        *
+//   Return, CallReturn, GoTo and While replaced by variable, stack and     *
+//   pc manipulation; add explicit pc testing and pc setting for control    *
+//   flow; replace LabelIf with LabeledStmt and control flow                *
+//   implementation. The exploded AST maintains the structure except        *
+//   that once down to the LabeledStmt level, it is flat. The only depth    *
+//   is introduced by the If statement (since this depth is reflected in    *
+//   the generated TLA+ code).                                              *
+//                                                                          *
+// LL comment added 25 Jan 2006.  I don't understand what the preceding     *
+// sentence means.  I presume that Either should be added as a              *
+// "depth-introducing" statement.  But what about a With, since Withs can   *
+// also be nested?                                                          *
+//                                                                          *
+//      AST Explode (AST ast, PcalSymTab symtab)                            *
+//                                                                          *
+//   There are a few other public methods that can be used to generate      *
+//   snippets of TLAExpr. I only use them here.                             *
+// class pcal.PcalTranslate
+@derive(Copy, Eq) pub struct PcalTranslate { pub r: u32 }
+pub const PcalTranslate.null: PcalTranslate = PcalTranslate { r: 0 }
+@inline(always) pub fn PcalTranslate.nn(this: PcalTranslate) -> PcalTranslate fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn PcalTranslate.keep(this: PcalTranslate, at: u32, vm: VM) -> PcalTranslate { vm.st(at, this.r); this }
+@inline(always) pub fn PcalTranslate.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_PcalTranslate }
+@inline(always) pub fn PcalTranslate.cast(o: u32, vm: VM) -> PcalTranslate fails { Ex } { if o != 0 && !PcalTranslate.is(o, vm) { fail badCast(o, C_PcalTranslate, vm) }; PcalTranslate { r: o } }
+@inline(always) pub fn PcalTranslate.st_(vm: VM) -> PcalSymTab { PcalSymTab { r: vm.getL(1034, 0) } }
+@inline(always) pub fn PcalTranslate.st_set(v: PcalSymTab, vm: VM) { vm.putL(1034, 0, v.r) }
+@inline(always) pub fn PcalTranslate.currentProcedure_(vm: VM) -> Str { Str { r: vm.getL(1035, 0) } }
+@inline(always) pub fn PcalTranslate.currentProcedure_set(v: Str, vm: VM) { vm.putL(1035, 0, v.r) }
+
+pub fn PcalTranslate.init(this: PcalTranslate) {
+    return ()
+}
+pub fn PcalTranslate.new(vm: VM, mut th: Th) -> PcalTranslate needs { Os } fails { Ex } {
+    let this = PcalTranslate { r: alloc(C_PcalTranslate, 1, vm, mut th)? }
+    this.init()
+    return this
+}
+
+// Set by invocation of Explode
+//  The following field added by LL on 7 June 2010 to allow return statements
+//  to be used in macros.  It is initialized to null by Explode and is
+//  set and reset by ExplodeProcedure so it equals the name of the current
+//  procedure iff Exploding statements within a procedure.
+//
+//  See the comments for ExplodeReturn for more details.
+/// Routines for constructing snippets of +cal code                       *
+@overflow(wrap)
+pub fn PcalTranslate.DiscardLastElement(v: Vector_java, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
+    if Vector_java.size(v.nn()?, vm, mut th)? > 0 {
+        let _ = { let t1: Vector_java = v; let t2: i32 = Vector_java.size(v.nn()?, vm, mut th)? - 1; Vector_java.remove_int(t1.nn()?, t2, vm, mut th)? }
+    }
+    return v
+}
+
+pub fn PcalTranslate.Singleton(obj: Object, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // If we think of a vector as a sequence, then this returns <<obj>>. *
+    let result: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, vm)
+    Vector_java.addElement(result.nn()?, obj, vm, mut th)?
+    return leave(result, sf, mut th)
+}
+
+pub fn PcalTranslate.Pair(obj1: Object, obj2: Object, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // If we think of a vector as a sequence, then this returns          *
+    // << obj1,  obj2 >>.                                                *
+    let result: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, vm)
+    Vector_java.addElement(result.nn()?, obj1, vm, mut th)?
+    Vector_java.addElement(result.nn()?, obj2, vm, mut th)?
+    return leave(result, sf, mut th)
+}
+
+pub fn PcalTranslate.Triple(obj1: Object, obj2: Object, obj3: Object, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // If we think of a vector as a sequence, then this returns          *
+    // << obj1,  obj2, obj3 >>.                                          *
+    let result: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, vm)
+    Vector_java.addElement(result.nn()?, obj1, vm, mut th)?
+    Vector_java.addElement(result.nn()?, obj2, vm, mut th)?
+    Vector_java.addElement(result.nn()?, obj3, vm, mut th)?
+    return leave(result, sf, mut th)
+}
+
+pub fn PcalTranslate.Singleton2(obj: Object, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // If we think of a vector as a sequence, then this returns          *
+    // << <<obj>> >>.                                                    *
+    return leave(PcalTranslate.Singleton(Object { r: PcalTranslate.Singleton(obj, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?, sf, mut th)
+}
+
+// We need to pass a boolean as an element of a triple.  But the      *
+// brain-damaged Java language makes that impossible.  While we can   *
+// put booleans in a vector, there's no way to get them out.  We can  *
+// only extract objects from a vector.  So we define an class         *
+// BoolObj of objects containing a boolean val field.  The default    *
+// object has val field equal to true.                                *
+pub fn PcalTranslate.BO(v: bool, vm: VM, mut th: Th) -> PcalTranslate_BoolObj needs { Os } fails { Ex } {
+    // What I want to do is define a constructor for the BoolObj class    *
+    // with an argument that is the value of the val field.  But I don't  *
+    // remember how to do that and don't have access to any Java          *
+    // documentation, so I'm defining BO to be that constructor.          *
+    let res: PcalTranslate_BoolObj = PcalTranslate_BoolObj.new(vm, mut th)?
+    res.nn()?.val_set(v, vm)
+    return res
+}
+
+pub fn PcalTranslate.StringToken(str: Str, vm: VM, mut th: Th) -> TLAToken needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // Returns a new STRING token with string str.                       *
+    let result: TLAToken = TLAToken.new(vm, mut th)?
+    result.nn()?.string_set(str, vm)
+    result.nn()?.type__set(TLAToken.STRING, vm)
+    return leave(result, sf, mut th)
+}
+
+pub fn PcalTranslate.AddedToken(str: Str, vm: VM, mut th: Th) -> TLAToken needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // Returns a new ADDED token with string str.                       *
+    let result: TLAToken = TLAToken.new(vm, mut th)?
+    result.nn()?.string_set(str, vm)
+    result.nn()?.type__set(TLAToken.ADDED, vm)
+    return leave(result, sf, mut th)
+}
+
+pub fn PcalTranslate.BuiltInToken(str: Str, vm: VM, mut th: Th) -> TLAToken needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let result: TLAToken = TLAToken.new(vm, mut th)?
+    result.nn()?.string_set(str, vm)
+    result.nn()?.type__set(TLAToken.BUILTIN, vm)
+    return leave(result, sf, mut th)
+}
+
+// Returns a new BUILTIN token with string str.  (A token like "="    *
+// has type BUILTIN, though in the translation phase, there will      *
+// probably be no difference in how BUILTIN and IDENT tokens are      *
+// handled.)                                                          *
+pub fn PcalTranslate.IdentToken(str: Str, vm: VM, mut th: Th) -> TLAToken needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // Returns a new IDENT token for identifier str.                     *
+    let result: TLAToken = TLAToken.new(vm, mut th)?
+    result.nn()?.string_set(str, vm)
+    result.nn()?.type__set(TLAToken.IDENT, vm)
+    return leave(result, sf, mut th)
+}
+
+pub fn PcalTranslate.MakeExpr(vec: Vector_java, vm: VM, mut th: Th) -> TLAExpr needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    // Makes a normalized expression exp with exp.tokens = vec.           *
+    let result: TLAExpr = TLAExpr.new_Vector_java(vec, vm, mut th)?.keep(sf, vm)
+    TLAExpr.normalize(result.nn()?, vm, mut th)?
+    return leave(result, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn PcalTranslate.TokVectorToExpr(vec: Vector_java, spaces: i32, vm: VM, mut th: Th) -> TLAExpr needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let firstLine: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, vm)
+    let nextCol: i32 = 0
+    let i: i32 = 0
+    while i < Vector_java.size(vec.nn()?, vm, mut th)? {
+        let tok: TLAToken = TLAToken.new_TLAToken(TLAToken.cast(Vector_java.elementAt(vec.nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 1, vm)
+        tok.nn()?.column_set(nextCol, vm)
+        Vector_java.addElement(firstLine.nn()?, Object { r: tok.r }, vm, mut th)?
+        nextCol = (nextCol + TLAToken.getWidth(tok.nn()?, vm)?) + spaces
+        i = i + 1
+    }
+    return leave(PcalTranslate.MakeExpr(PcalTranslate.Singleton(Object { r: firstLine.r }, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+}
+
+// If vec is a vector of TLAToken objects, then this method returns   *
+// a TLAExpr describing a one-line expression composed of clones of   *
+// the tokens in vec separated by `spaces' spaces.                    *
+// Called only by PcalTranslate.CheckPC.                              *
+@overflow(wrap)
+pub fn PcalTranslate.MakeNewStackTopExprPretty(expr: TLAExpr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(10, vm)?
+    // Sets columns so this expr looks nice.                             *
+    // Assumes exprs that this module generates for Call and CallReturn. *
+    // Lines up the |-> tokens with the one for [ << procedure |-> ...   *
+    // (that is, at column 16) when it can. The record names all appear  *
+    // in column 6.                                                      *
+    let line: Vector_java = Vector_java.null
+    // Vector of TLAToken
+    let nextCol: i32 = 0
+    {
+        let i: i32 = 0
+        while i < Vector_java.size(expr.nn()?.tokens_(vm).keep(sf + 1, vm).nn()?, vm, mut th)? {
+            line = Vector_java.cast(Vector_java.elementAt(expr.nn()?.tokens_(vm).keep(sf + 2, vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf, vm)
+            if (i == 0) || (i == (Vector_java.size(expr.nn()?.tokens_(vm).keep(sf + 2, vm).nn()?, vm, mut th)? - 1)) {
+                nextCol = 1
+            } else {
+                nextCol = 6
+            }
+            {
+                let j: i32 = 0
+                while j < Vector_java.size(line.nn()?, vm, mut th)? {
+                    let tok: TLAToken = TLAToken.cast(Vector_java.elementAt(line.nn()?, j, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+                    tok.nn()?.column_set(nextCol, vm)
+                    nextCol = nextCol + TLAToken.getWidth(tok.nn()?, vm)?
+                    if ((tok.nn()?.type__(vm) == TLAToken.BUILTIN) && (Str.equals(tok.nn()?.string_(vm).keep(sf + 3, vm).nn()?, Object { r: S__e0a5.r }, vm, mut th)? || Str.equals(tok.nn()?.string_(vm).keep(sf + 4, vm).nn()?, Object { r: S__bea8.r }, vm, mut th)?)) {
+                        let t1: TLAToken = tok; let t2: i32 = tok.nn()?.column_(vm) + 1; t1.nn()?.column_set(t2, vm)
+                        if tok.nn()?.column_(vm) < 16 {
+                            tok.nn()?.column_set(16, vm)
+                        }
+                        nextCol = tok.nn()?.column_(vm) + 5
+                    } else if ((tok.nn()?.type__(vm) == TLAToken.BUILTIN) && Str.equals(tok.nn()?.string_(vm).keep(sf + 5, vm).nn()?, Object { r: S__3db8.r }, vm, mut th)?) {
+                        nextCol = nextCol + 1
+                    } else if ((tok.nn()?.type__(vm) == TLAToken.BUILTIN) && Str.equals(tok.nn()?.string_(vm).keep(sf + 6, vm).nn()?, Object { r: S__7a27.r }, vm, mut th)?) {
+                        let t3: TLAToken = tok; let t4: i32 = tok.nn()?.column_(vm) + 1; t3.nn()?.column_set(t4, vm)
+                        nextCol = nextCol + 1
+                    } else if ((tok.nn()?.type__(vm) == TLAToken.BUILTIN) && Str.equals(tok.nn()?.string_(vm).keep(sf + 7, vm).nn()?, Object { r: S__a010.r }, vm, mut th)?) {
+                        nextCol = nextCol + 1
+                    } else if ((tok.nn()?.type__(vm) == TLAToken.BUILTIN) && Str.equals(tok.nn()?.string_(vm).keep(sf + 8, vm).nn()?, Object { r: S__2def.r }, vm, mut th)?) {
+                        let t5: TLAToken = tok; let t6: i32 = tok.nn()?.column_(vm) + 1; t5.nn()?.column_set(t6, vm)
+                        nextCol = nextCol + 1
+                    } else if ((tok.nn()?.type__(vm) == TLAToken.BUILTIN) && Str.equals(tok.nn()?.string_(vm).keep(sf + 9, vm).nn()?, Object { r: S_o__3c15.r }, vm, mut th)?) {
+                        let t7: TLAToken = tok; let t8: i32 = tok.nn()?.column_(vm) + 1; t7.nn()?.column_set(t8, vm)
+                        nextCol = nextCol + 2
+                    }
+                    j = j + 1
+                }
+            }
+            i = i + 1
+        }
+    }
+    th.sp = sf; return ()
+}
+
+pub fn PcalTranslate.MakeAssign(id: Str, exp: TLAExpr, vm: VM, mut th: Th) -> AST_Assign needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    // Makes the assignment statement id := exp.                         *
+    //                                                                   *
+    // It is called only by UpdatePC, with id = "pc".                    *
+    let sAss: AST_SingleAssign = ({ let _ = AST.on(vm, mut th)?; AST_SingleAssign.new(vm, mut th)? }).keep(sf, vm)
+    sAss.nn()?.lhs_(vm).nn()?.var_set(id, vm)
+    let t1: AST_Lhs = sAss.nn()?.lhs_(vm).keep(sf + 2, vm); let t2: TLAExpr = PcalTranslate.MakeExpr(Vector_java.new(vm, mut th)?.keep(sf + 1, vm), vm, mut th)?; t1.nn()?.sub_set(t2, vm)
+    sAss.nn()?.rhs_set(exp, vm)
+    let result: AST_Assign = ({ let _ = AST.on(vm, mut th)?; AST_Assign.new(vm, mut th)? }).keep(sf + 1, vm)
+    let t3: AST_Assign = result; let t4: Vector_java = PcalTranslate.Singleton(Object { r: sAss.r }, vm, mut th)?; t3.nn()?.ass_set(t4, vm)
+    return leave(result, sf, mut th)
+}
+
+/// true if expr is TRUE or ( TRUE )                                   *
+pub fn PcalTranslate.IsTRUE(expr: TLAExpr, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(8, vm)?
+    let tokens: Vector_java = expr.nn()?.tokens_(vm).keep(sf, vm)
+    if Vector_java.size(tokens.nn()?, vm, mut th)? > 1 {
+        return leave(false, sf, mut th)
+    }
+    let line: Vector_java = Vector_java.cast(Vector_java.elementAt(tokens.nn()?, 0, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+    if Vector_java.size(line.nn()?, vm, mut th)? == 1 {
+        let tok: TLAToken = TLAToken.cast(Vector_java.elementAt(line.nn()?, 0, vm, mut th)?.r, vm)?
+        return leave(if (Str.equals(tok.nn()?.string_(vm).keep(sf + 2, vm).nn()?, Object { r: S_TRUE__eb8c.r }, vm, mut th)?) { true } else { false }, sf, mut th)
+    } else if Vector_java.size(line.nn()?, vm, mut th)? == 3 {
+        let tok1: TLAToken = TLAToken.cast(Vector_java.elementAt(line.nn()?, 0, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+        let tok2: TLAToken = TLAToken.cast(Vector_java.elementAt(line.nn()?, 1, vm, mut th)?.r, vm)?.keep(sf + 3, vm)
+        let tok3: TLAToken = TLAToken.cast(Vector_java.elementAt(line.nn()?, 2, vm, mut th)?.r, vm)?.keep(sf + 4, vm)
+        return leave(if ((Str.equals(tok1.nn()?.string_(vm).keep(sf + 5, vm).nn()?, Object { r: S__b8ab.r }, vm, mut th)? && Str.equals(tok2.nn()?.string_(vm).keep(sf + 6, vm).nn()?, Object { r: S_TRUE__eb8c.r }, vm, mut th)?) && Str.equals(tok3.nn()?.string_(vm).keep(sf + 7, vm).nn()?, Object { r: S__56e2.r }, vm, mut th)?) { true } else { false }, sf, mut th)
+    } else {
+        return leave(false, sf, mut th)
+    }
+}
+
+pub fn PcalTranslate.CheckPC(label: Str, vm: VM, mut th: Th) -> AST_When needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    // Generate when pc = label ;                                         *
+    let checkPC: AST_When = ({ let _ = AST.on(vm, mut th)?; AST_When.new(vm, mut th)? }).keep(sf, vm)
+    let toks: Vector_java = Vector_java.new(vm, mut th)?.keep(sf + 1, vm)
+    { let t1: Vector_java = toks; let t2: Object = Object { r: PcalTranslate.AddedToken(S_pc__ffd6, vm, mut th)?.r }.keep(sf + 2, vm); Vector_java.addElement(t1.nn()?, t2, vm, mut th)? }
+    { let t3: Vector_java = toks; let t4: Object = Object { r: PcalTranslate.BuiltInToken(S__b337, vm, mut th)?.r }.keep(sf + 2, vm); Vector_java.addElement(t3.nn()?, t4, vm, mut th)? }
+    { let t5: Vector_java = toks; let t6: Object = Object { r: PcalTranslate.StringToken(label, vm, mut th)?.r }.keep(sf + 2, vm); Vector_java.addElement(t5.nn()?, t6, vm, mut th)? }
+    let t7: AST_When = checkPC; let t8: TLAExpr = PcalTranslate.TokVectorToExpr(toks, 1, vm, mut th)?; t7.nn()?.exp_set(t8, vm)
+    return leave(checkPC, sf, mut th)
+}
+
+pub fn PcalTranslate.UpdatePC(next: Str, vm: VM, mut th: Th) -> AST_Assign needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    // Generate pc := next ;                                              *
+    return leave(PcalTranslate.MakeAssign(S_pc__ffd6, PcalTranslate.MakeExpr(PcalTranslate.Singleton2(Object { r: PcalTranslate.StringToken(next, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)?, sf, mut th)
+}
+
+/// @deprecated method not used
+pub fn PcalTranslate.IfForLabelIf(test_: TLAExpr, unlabThen: Vector_java, nextThen: Str, unlabElse: Vector_java, nextElse: Str, vm: VM, mut th: Th) -> AST_If needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    // Generate  if test then unlabThen; pc := nextThen ;                 *
+    //           else unlabElse; pc := nextElse ;                         *
+    let ifForLabelIf: AST_If = ({ let _ = AST.on(vm, mut th)?; AST_If.new(vm, mut th)? }).keep(sf, vm)
+    ifForLabelIf.nn()?.test__set(test_, vm)
+    ifForLabelIf.nn()?.Then_set(unlabThen, vm)
+    { let t1: Vector_java = ifForLabelIf.nn()?.Then_(vm).keep(sf + 2, vm); let t2: Object = Object { r: PcalTranslate.UpdatePC(nextThen, vm, mut th)?.r }.keep(sf + 1, vm); Vector_java.addElement(t1.nn()?, t2, vm, mut th)? }
+    ifForLabelIf.nn()?.Else_set(unlabElse, vm)
+    { let t3: Vector_java = ifForLabelIf.nn()?.Else_(vm).keep(sf + 2, vm); let t4: Object = Object { r: PcalTranslate.UpdatePC(nextElse, vm, mut th)?.r }.keep(sf + 1, vm); Vector_java.addElement(t3.nn()?, t4, vm, mut th)? }
+    return leave(ifForLabelIf, sf, mut th)
+}
+
+/// Explode
+pub fn PcalTranslate.Explode(ast: AST, symtab: PcalSymTab, vm: VM, mut th: Th) -> AST needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    // Expand while, labeled if, and nexted labeled with a sequence of    *
+    // of flat labeled statements. Control flow is added via assignments  *
+    // to pc. This expansion produces a new AST.                          *
+    PcalTranslate.st_set(symtab, vm)
+    PcalTranslate.currentProcedure_set(Str.null, vm)
+    // added by LL on 7 June 2010
+    if (Object.equals_v(Object { r: Object.getClass(Object { r: ast.r }.nn()?, vm, mut th)?.r }.keep(sf + 2, vm), Object { r: Object.getClass(Object { r: AST.UniprocessObj_(AST.on(vm, mut th)?).r }.keep(sf, vm).nn()?, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?) {
+        return leave(AST { r: PcalTranslate.ExplodeUniprocess(AST_Uniprocess.cast(ast.r, vm)?, vm, mut th)?.r }, sf, mut th)
+    } else if (Object.equals_v(Object { r: Object.getClass(Object { r: ast.r }.nn()?, vm, mut th)?.r }.keep(sf + 5, vm), Object { r: Object.getClass(Object { r: AST.MultiprocessObj_(AST.on(vm, mut th)?).r }.keep(sf + 3, vm).nn()?, vm, mut th)?.r }.keep(sf + 4, vm), vm, mut th)?) {
+        return leave(AST { r: PcalTranslate.ExplodeMultiprocess(AST_Multiprocess.cast(ast.r, vm)?, vm, mut th)?.r }, sf, mut th)
+    } else {
+        PcalDebug.ReportBug(S_Unexpected_AST_type__8192, vm, mut th)?
+        return leave(AST.null, sf, mut th)
+    }
+}
+
+@overflow(wrap)
+pub fn PcalTranslate.ExplodeUniprocess(ast: AST_Uniprocess, vm: VM, mut th: Th) -> AST_Uniprocess needs { Os } fails { Ex } {
+    let sf = th.enter(7, vm)?
+    // Generate new AST.Uniprocess that has exploded labeled statements.  *
+    let i: i32 = 0
+    let newast: AST_Uniprocess = ({ let _ = AST.on(vm, mut th)?; AST_Uniprocess.new(vm, mut th)? }).keep(sf, vm)
+    let t1: AST = AST { r: newast.r }; let t2: i32 = AST { r: ast.r }.nn()?.col_(vm); t1.nn()?.col_set(t2, vm)
+    let t3: AST = AST { r: newast.r }; let t4: i32 = AST { r: ast.r }.nn()?.line_(vm); t3.nn()?.line_set(t4, vm)
+    let t5: AST_Uniprocess = newast; let t6: Str = ast.nn()?.name_(vm); t5.nn()?.name_set(t6, vm)
+    let t7: AST_Uniprocess = newast; let t8: Vector_java = ast.nn()?.decls_(vm); t7.nn()?.decls_set(t8, vm)
+    let t9: AST_Uniprocess = newast; let t10: Vector_java = Vector_java.new_int_int(Vector_java.size(ast.nn()?.prcds_(vm).keep(sf + 1, vm).nn()?, vm, mut th)?, 10, vm, mut th)?; t9.nn()?.prcds_set(t10, vm)
+    let t11: AST_Uniprocess = newast; let t12: TLAExpr = ast.nn()?.defs_(vm); t11.nn()?.defs_set(t12, vm)
+    // added 25 Jan 2006 by LL
+    { let t13: AST = AST { r: newast.r }; let t14: Region = AST.getOrigin(AST { r: ast.r }.nn()?, vm); AST.setOrigin(t13.nn()?, t14, vm) }
+    i = 0
+    while i < Vector_java.size(ast.nn()?.prcds_(vm).keep(sf + 1, vm).nn()?, vm, mut th)? {
+        { let t15: Vector_java = newast.nn()?.prcds_(vm).keep(sf + 5, vm); let t16: Object = Object { r: PcalTranslate.ExplodeProcedure(AST_Procedure.cast(Vector_java.elementAt(ast.nn()?.prcds_(vm).keep(sf + 2, vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 3, vm), vm, mut th)?.r }.keep(sf + 4, vm); Vector_java.addElement(t15.nn()?, t16, vm, mut th)? }
+        i = i + 1
+    }
+    i = 0
+    let t17: AST_Uniprocess = newast; let t18: Vector_java = Vector_java.new_int_int(Vector_java.size(ast.nn()?.body_(vm).keep(sf + 1, vm).nn()?, vm, mut th)?, 10, vm, mut th)?; t17.nn()?.body_set(t18, vm)
+    let thisLS: AST_LabeledStmt = (if Vector_java.size(ast.nn()?.body_(vm).keep(sf + 1, vm).nn()?, vm, mut th)? > 0 { AST_LabeledStmt.cast(Vector_java.elementAt(ast.nn()?.body_(vm).keep(sf + 2, vm).nn()?, 0, vm, mut th)?.r, vm)? } else { AST_LabeledStmt.null }).keep(sf + 1, vm)
+    let nextLS: AST_LabeledStmt = (if Vector_java.size(ast.nn()?.body_(vm).keep(sf + 2, vm).nn()?, vm, mut th)? > 1 { AST_LabeledStmt.cast(Vector_java.elementAt(ast.nn()?.body_(vm).keep(sf + 3, vm).nn()?, 1, vm, mut th)?.r, vm)? } else { AST_LabeledStmt.null }).keep(sf + 2, vm)
+    while i < Vector_java.size(ast.nn()?.body_(vm).keep(sf + 3, vm).nn()?, vm, mut th)? {
+        let next: Str = if nextLS.r == 0 { S_Done__0e02 } else { nextLS.nn()?.label_(vm) }
+        // Replacement of following line by LL on 3 Feb 2006, since
+        // label "Done" never has to be renamed, since "Done" is not
+        // a legal user label.
+        //                ? st.UseThis(PcalSymTab.LABEL, "Done", "")
+        let _ = { let t19: Vector_java = newast.nn()?.body_(vm).keep(sf + 6, vm); let t20: Collection = Collection { r: PcalTranslate.ExplodeLabeledStmt(thisLS, next.keep(sf + 4, vm), vm, mut th)?.r }.keep(sf + 5, vm); Vector_java.addAll(t19.nn()?, t20, vm, mut th)? }
+        i = i + 1
+        thisLS = nextLS.keep(sf + 1, vm)
+        nextLS = (if Vector_java.size(ast.nn()?.body_(vm).keep(sf + 4, vm).nn()?, vm, mut th)? > (i + 1) { AST_LabeledStmt.cast(Vector_java.elementAt(ast.nn()?.body_(vm).keep(sf + 5, vm).nn()?, i + 1, vm, mut th)?.r, vm)? } else { AST_LabeledStmt.null }).keep(sf + 2, vm)
+    }
+    return leave(newast, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn PcalTranslate.ExplodeMultiprocess(ast: AST_Multiprocess, vm: VM, mut th: Th) -> AST_Multiprocess needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    // Generate new AST.Multiprocess with exploded labeled statements.    *
+    let i: i32 = 0
+    let newast: AST_Multiprocess = ({ let _ = AST.on(vm, mut th)?; AST_Multiprocess.new(vm, mut th)? }).keep(sf, vm)
+    let t1: AST = AST { r: newast.r }; let t2: i32 = AST { r: ast.r }.nn()?.col_(vm); t1.nn()?.col_set(t2, vm)
+    let t3: AST = AST { r: newast.r }; let t4: i32 = AST { r: ast.r }.nn()?.line_(vm); t3.nn()?.line_set(t4, vm)
+    let t5: AST_Multiprocess = newast; let t6: Str = ast.nn()?.name_(vm); t5.nn()?.name_set(t6, vm)
+    let t7: AST_Multiprocess = newast; let t8: Vector_java = ast.nn()?.decls_(vm); t7.nn()?.decls_set(t8, vm)
+    let t9: AST_Multiprocess = newast; let t10: Vector_java = Vector_java.new_int_int(Vector_java.size(ast.nn()?.prcds_(vm).keep(sf + 1, vm).nn()?, vm, mut th)?, 10, vm, mut th)?; t9.nn()?.prcds_set(t10, vm)
+    let t11: AST_Multiprocess = newast; let t12: TLAExpr = ast.nn()?.defs_(vm); t11.nn()?.defs_set(t12, vm)
+    // added 25 Jan 2006 by LL
+    { let t13: AST = AST { r: newast.r }; let t14: Region = AST.getOrigin(AST { r: ast.r }.nn()?, vm); AST.setOrigin(t13.nn()?, t14, vm) }
+    while i < Vector_java.size(ast.nn()?.prcds_(vm).keep(sf + 1, vm).nn()?, vm, mut th)? {
+        { let t15: Vector_java = newast.nn()?.prcds_(vm).keep(sf + 5, vm); let t16: Object = Object { r: PcalTranslate.ExplodeProcedure(AST_Procedure.cast(Vector_java.elementAt(ast.nn()?.prcds_(vm).keep(sf + 2, vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 3, vm), vm, mut th)?.r }.keep(sf + 4, vm); Vector_java.addElement(t15.nn()?, t16, vm, mut th)? }
+        i = i + 1
+    }
+    i = 0
+    let t17: AST_Multiprocess = newast; let t18: Vector_java = Vector_java.new_int_int(Vector_java.size(ast.nn()?.procs_(vm).keep(sf + 1, vm).nn()?, vm, mut th)?, 10, vm, mut th)?; t17.nn()?.procs_set(t18, vm)
+    while i < Vector_java.size(ast.nn()?.procs_(vm).keep(sf + 1, vm).nn()?, vm, mut th)? {
+        { let t19: Vector_java = newast.nn()?.procs_(vm).keep(sf + 5, vm); let t20: Object = Object { r: PcalTranslate.ExplodeProcess(AST_Process.cast(Vector_java.elementAt(ast.nn()?.procs_(vm).keep(sf + 2, vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 3, vm), vm, mut th)?.r }.keep(sf + 4, vm); Vector_java.addElement(t19.nn()?, t20, vm, mut th)? }
+        i = i + 1
+    }
+    return leave(newast, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn PcalTranslate.ExplodeProcedure(ast: AST_Procedure, vm: VM, mut th: Th) -> AST needs { Os } fails { Ex } {
+    let sf = th.enter(7, vm)?
+    // Generate new AST.Procedure with exploded labeled statements.       *
+    let i: i32 = 0
+    let newast: AST_Procedure = ({ let _ = AST.on(vm, mut th)?; AST_Procedure.new(vm, mut th)? }).keep(sf, vm)
+    { let t1: AST = AST { r: newast.r }; let t2: Region = AST.getOrigin(AST { r: ast.r }.nn()?, vm); AST.setOrigin(t1.nn()?, t2, vm) }
+    let t3: AST = AST { r: newast.r }; let t4: i32 = AST { r: ast.r }.nn()?.col_(vm); t3.nn()?.col_set(t4, vm)
+    let t5: AST = AST { r: newast.r }; let t6: i32 = AST { r: ast.r }.nn()?.line_(vm); t5.nn()?.line_set(t6, vm)
+    let t7: AST_Procedure = newast; let t8: Str = ast.nn()?.name_(vm); t7.nn()?.name_set(t8, vm)
+    PcalTranslate.currentProcedure_set(ast.nn()?.name_(vm), vm)
+    // Added by LL on 7 June 2010
+    let t9: AST_Procedure = newast; let t10: Vector_java = ast.nn()?.params_(vm); t9.nn()?.params_set(t10, vm)
+    let t11: AST_Procedure = newast; let t12: Vector_java = ast.nn()?.decls_(vm); t11.nn()?.decls_set(t12, vm)
+    let t13: AST_Procedure = newast; let t14: Vector_java = Vector_java.new_int_int(Vector_java.size(ast.nn()?.body_(vm).keep(sf + 1, vm).nn()?, vm, mut th)?, 10, vm, mut th)?; t13.nn()?.body_set(t14, vm)
+    let thisLS: AST_LabeledStmt = (if Vector_java.size(ast.nn()?.body_(vm).keep(sf + 1, vm).nn()?, vm, mut th)? > 0 { AST_LabeledStmt.cast(Vector_java.elementAt(ast.nn()?.body_(vm).keep(sf + 2, vm).nn()?, 0, vm, mut th)?.r, vm)? } else { AST_LabeledStmt.null }).keep(sf + 1, vm)
+    let nextLS: AST_LabeledStmt = (if Vector_java.size(ast.nn()?.body_(vm).keep(sf + 2, vm).nn()?, vm, mut th)? > 1 { AST_LabeledStmt.cast(Vector_java.elementAt(ast.nn()?.body_(vm).keep(sf + 3, vm).nn()?, 1, vm, mut th)?.r, vm)? } else { AST_LabeledStmt.null }).keep(sf + 2, vm)
+    while i < Vector_java.size(ast.nn()?.body_(vm).keep(sf + 3, vm).nn()?, vm, mut th)? {
+        let next: Str = if nextLS.r == 0 { PcalSymTab.UseThis_int_Str_Str(PcalTranslate.st_(vm).keep(sf + 4, vm).nn()?, PcalSymTab.LABEL, S_Error__61eb, S__00000, vm, mut th)? } else { nextLS.nn()?.label_(vm) }
+        let _ = { let t15: Vector_java = newast.nn()?.body_(vm).keep(sf + 6, vm); let t16: Collection = Collection { r: PcalTranslate.ExplodeLabeledStmt(thisLS, next.keep(sf + 4, vm), vm, mut th)?.r }.keep(sf + 5, vm); Vector_java.addAll(t15.nn()?, t16, vm, mut th)? }
+        i = i + 1
+        thisLS = nextLS.keep(sf + 1, vm)
+        nextLS = (if Vector_java.size(ast.nn()?.body_(vm).keep(sf + 4, vm).nn()?, vm, mut th)? > (i + 1) { AST_LabeledStmt.cast(Vector_java.elementAt(ast.nn()?.body_(vm).keep(sf + 5, vm).nn()?, i + 1, vm, mut th)?.r, vm)? } else { AST_LabeledStmt.null }).keep(sf + 2, vm)
+    }
+    PcalTranslate.currentProcedure_set(Str.null, vm)
+    // Added by LL on 7 June 2010
+    return leave(AST { r: newast.r }, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn PcalTranslate.ExplodeProcess(ast: AST_Process, vm: VM, mut th: Th) -> AST needs { Os } fails { Ex } {
+    let sf = th.enter(7, vm)?
+    // Generate new AST.Process with exploded labeled statements.         *
+    let i: i32 = 0
+    let newast: AST_Process = ({ let _ = AST.on(vm, mut th)?; AST_Process.new(vm, mut th)? }).keep(sf, vm)
+    { let t1: AST = AST { r: newast.r }; let t2: Region = AST.getOrigin(AST { r: ast.r }.nn()?, vm); AST.setOrigin(t1.nn()?, t2, vm) }
+    let t3: AST = AST { r: newast.r }; let t4: i32 = AST { r: ast.r }.nn()?.col_(vm); t3.nn()?.col_set(t4, vm)
+    let t5: AST = AST { r: newast.r }; let t6: i32 = AST { r: ast.r }.nn()?.line_(vm); t5.nn()?.line_set(t6, vm)
+    let t7: AST_Process = newast; let t8: Str = ast.nn()?.name_(vm); t7.nn()?.name_set(t8, vm)
+    let t9: AST_Process = newast; let t10: bool = ast.nn()?.isEq_(vm); t9.nn()?.isEq_set(t10, vm)
+    let t11: AST_Process = newast; let t12: TLAExpr = ast.nn()?.id_(vm); t11.nn()?.id_set(t12, vm)
+    let t13: AST_Process = newast; let t14: Vector_java = ast.nn()?.decls_(vm); t13.nn()?.decls_set(t14, vm)
+    let t15: AST_Process = newast; let t16: Vector_java = Vector_java.new(vm, mut th)?; t15.nn()?.body_set(t16, vm)
+    let thisLS: AST_LabeledStmt = (if Vector_java.size(ast.nn()?.body_(vm).keep(sf + 1, vm).nn()?, vm, mut th)? > 0 { AST_LabeledStmt.cast(Vector_java.elementAt(ast.nn()?.body_(vm).keep(sf + 2, vm).nn()?, 0, vm, mut th)?.r, vm)? } else { AST_LabeledStmt.null }).keep(sf + 1, vm)
+    let nextLS: AST_LabeledStmt = (if Vector_java.size(ast.nn()?.body_(vm).keep(sf + 2, vm).nn()?, vm, mut th)? > 1 { AST_LabeledStmt.cast(Vector_java.elementAt(ast.nn()?.body_(vm).keep(sf + 3, vm).nn()?, 1, vm, mut th)?.r, vm)? } else { AST_LabeledStmt.null }).keep(sf + 2, vm)
+    while i < Vector_java.size(ast.nn()?.body_(vm).keep(sf + 3, vm).nn()?, vm, mut th)? {
+        let next: Str = if nextLS.r == 0 { S_Done__0e02 } else { nextLS.nn()?.label_(vm) }
+        // Replacement of following line by LL on 3 Feb 2006, since
+        // label "Done" never has to be renamed, since "Done" is not
+        // a legal user label.
+        //                ? st.UseThis(PcalSymTab.LABEL, "Done", "")
+        let _ = { let t17: Vector_java = newast.nn()?.body_(vm).keep(sf + 6, vm); let t18: Collection = Collection { r: PcalTranslate.ExplodeLabeledStmt(thisLS, next.keep(sf + 4, vm), vm, mut th)?.r }.keep(sf + 5, vm); Vector_java.addAll(t17.nn()?, t18, vm, mut th)? }
+        i = i + 1
+        thisLS = nextLS.keep(sf + 1, vm)
+        nextLS = (if Vector_java.size(ast.nn()?.body_(vm).keep(sf + 4, vm).nn()?, vm, mut th)? > (i + 1) { AST_LabeledStmt.cast(Vector_java.elementAt(ast.nn()?.body_(vm).keep(sf + 5, vm).nn()?, i + 1, vm, mut th)?.r, vm)? } else { AST_LabeledStmt.null }).keep(sf + 2, vm)
+    }
+    return leave(AST { r: newast.r }, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn PcalTranslate.CopyAndExplodeLastStmt(stmts: Vector_java, next: Str, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
+    let sf = th.enter(36, vm)?
+    // The arguments are:                                               *
+    //                                                                  *
+    //    stmts : a (perhaps null) Vector of statements                 *
+    //    next  : the label of the next control point following stmts.  *
+    //                                                                  *
+    // It returns a triple <<result1, result2, needsGoto>>, where       *
+    //                                                                  *
+    //   result1 : A vector equal to stmts with the last statement      *
+    //             replaced if necessary by the exploded version--      *
+    //             namely, if it is a goto, call, return, or            *
+    //             callreturn, or if it is a statement with one of      *
+    //             these statements or a labeled statement nested       *
+    //             within it.                                           *
+    //                                                                  *
+    //   result2 : A (possibly empty) vector that is the sequence of    *
+    //             labeled statements generated by exploding the last   *
+    //             statement of stmts.                                  *
+    //                                                                  *
+    //   needsGoto : A boolean that equals true iff the sequence        *
+    //               result1 of statements needs a goto at the end to   *
+    //               transfer control to `next'.  In other words, it    *
+    //               equals false if result1 contains the necessary     *
+    //               goto statements and no goto must be added.         *
+    //                                                                  *
+    // Modified by LL on 25 Jan 2006 to handle the `either' statement   *
+    // and to correct the following bug.  If a labeled statement ended  *
+    // with an `if' statement, then gotos were added to both the then   *
+    // and else clause, even if there was no transfer of control        *
+    // within those clauses, so a single goto after the `if' would      *
+    // work.  Similarly, if the statement ended with a `with', the      *
+    // goto at the end would always be placed inside the `with' when    *
+    // it logically belonged outside.                                   *
+    let result1: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, vm)
+    // a vector of statements
+    let result2: Vector_java = Vector_java.new(vm, mut th)?.keep(sf + 1, vm)
+    // a vector of labeled statements
+    let needsGoto: bool = false
+    if (stmts.r != 0) && (Vector_java.size(stmts.nn()?, vm, mut th)? > 0) {
+        let last: AST = AST.cast(({ let t1: Vector_java = stmts; let t2: i32 = Vector_java.size(stmts.nn()?, vm, mut th)? - 1; Vector_java.elementAt(t1.nn()?, t2, vm, mut th)? }).r, vm)?.keep(sf + 2, vm)
+        result1 = stmts.keep(sf, vm)
+        if (Object.equals_v(Object { r: Object.getClass(Object { r: last.r }.nn()?, vm, mut th)?.r }.keep(sf + 5, vm), Object { r: Object.getClass(Object { r: AST.LabelIfObj_(AST.on(vm, mut th)?).r }.keep(sf + 3, vm).nn()?, vm, mut th)?.r }.keep(sf + 4, vm), vm, mut th)?) {
+            let pair: Vector_java = PcalTranslate.ExplodeLabelIf(AST_LabelIf.cast(last.r, vm)?, next, vm, mut th)?.keep(sf + 6, vm)
+            // Because a LabelIf has a label in the `then' or `else'  *
+            // clause, ExplodeLabelIf always has to add the           *
+            // necessary gotos.                                       *
+            { let t3: Vector_java = result1; let t4: i32 = Vector_java.size(result1.nn()?, vm, mut th)? - 1; Vector_java.removeElementAt(t3.nn()?, t4, vm, mut th)? }
+            let _ = { let t5: Vector_java = result1; let t6: Collection = Collection { r: Vector_java.cast(Vector_java.elementAt(pair.nn()?, 0, vm, mut th)?.r, vm)?.r }.keep(sf + 7, vm); Vector_java.addAll(t5.nn()?, t6, vm, mut th)? }
+            result2 = Vector_java.cast(Vector_java.elementAt(pair.nn()?, 1, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+        } else if (Object.equals_v(Object { r: Object.getClass(Object { r: last.r }.nn()?, vm, mut th)?.r }.keep(sf + 8, vm), Object { r: Object.getClass(Object { r: AST.LabelEitherObj_(AST.on(vm, mut th)?).r }.keep(sf + 6, vm).nn()?, vm, mut th)?.r }.keep(sf + 7, vm), vm, mut th)?) {
+            // LabelEither added by LL on 25 Jan 2006
+            let pair: Vector_java = PcalTranslate.ExplodeLabelEither(AST_LabelEither.cast(last.r, vm)?, next, vm, mut th)?.keep(sf + 9, vm)
+            // Because a LabelEither has a label in some clause,      *
+            // ExplodeLabelEither always has to add the necessary     *
+            // gotos.                                                 *
+            { let t7: Vector_java = result1; let t8: i32 = Vector_java.size(result1.nn()?, vm, mut th)? - 1; Vector_java.removeElementAt(t7.nn()?, t8, vm, mut th)? }
+            let _ = { let t9: Vector_java = result1; let t10: Collection = Collection { r: Vector_java.cast(Vector_java.elementAt(pair.nn()?, 0, vm, mut th)?.r, vm)?.r }.keep(sf + 10, vm); Vector_java.addAll(t9.nn()?, t10, vm, mut th)? }
+            result2 = Vector_java.cast(Vector_java.elementAt(pair.nn()?, 1, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+        } else if (Object.equals_v(Object { r: Object.getClass(Object { r: last.r }.nn()?, vm, mut th)?.r }.keep(sf + 11, vm), Object { r: Object.getClass(Object { r: AST.GotoObj_(AST.on(vm, mut th)?).r }.keep(sf + 9, vm).nn()?, vm, mut th)?.r }.keep(sf + 10, vm), vm, mut th)?) {
+            let g: AST_Goto = AST_Goto.cast(last.r, vm)?.keep(sf + 12, vm)
+            { let t11: Vector_java = result1; let t12: i32 = Vector_java.size(result1.nn()?, vm, mut th)? - 1; Vector_java.removeElementAt(t11.nn()?, t12, vm, mut th)? }
+            // Note: if there's a GotoObj, then omitPC should be false.
+            { let t13: Vector_java = result1; let t14: Object = Object { r: PcalTranslate.UpdatePC(g.nn()?.to_(vm).keep(sf + 13, vm), vm, mut th)?.r }.keep(sf + 14, vm); Vector_java.addElement(t13.nn()?, t14, vm, mut th)? }
+        } else if (Object.equals_v(Object { r: Object.getClass(Object { r: last.r }.nn()?, vm, mut th)?.r }.keep(sf + 14, vm), Object { r: Object.getClass(Object { r: AST.CallObj_(AST.on(vm, mut th)?).r }.keep(sf + 12, vm).nn()?, vm, mut th)?.r }.keep(sf + 13, vm), vm, mut th)?) {
+            { let t15: Vector_java = result1; let t16: i32 = Vector_java.size(result1.nn()?, vm, mut th)? - 1; Vector_java.removeElementAt(t15.nn()?, t16, vm, mut th)? }
+            let _ = { let t17: Vector_java = result1; let t18: Collection = Collection { r: PcalTranslate.ExplodeCall(AST_Call.cast(last.r, vm)?, next, vm, mut th)?.r }.keep(sf + 15, vm); Vector_java.addAll(t17.nn()?, t18, vm, mut th)? }
+        } else if (Object.equals_v(Object { r: Object.getClass(Object { r: last.r }.nn()?, vm, mut th)?.r }.keep(sf + 17, vm), Object { r: Object.getClass(Object { r: AST.ReturnObj_(AST.on(vm, mut th)?).r }.keep(sf + 15, vm).nn()?, vm, mut th)?.r }.keep(sf + 16, vm), vm, mut th)?) {
+            { let t19: Vector_java = result1; let t20: i32 = Vector_java.size(result1.nn()?, vm, mut th)? - 1; Vector_java.removeElementAt(t19.nn()?, t20, vm, mut th)? }
+            let _ = { let t21: Vector_java = result1; let t22: Collection = Collection { r: PcalTranslate.ExplodeReturn(AST_Return.cast(last.r, vm)?, next, vm, mut th)?.r }.keep(sf + 18, vm); Vector_java.addAll(t21.nn()?, t22, vm, mut th)? }
+        } else if (Object.equals_v(Object { r: Object.getClass(Object { r: last.r }.nn()?, vm, mut th)?.r }.keep(sf + 20, vm), Object { r: Object.getClass(Object { r: AST.CallReturnObj_(AST.on(vm, mut th)?).r }.keep(sf + 18, vm).nn()?, vm, mut th)?.r }.keep(sf + 19, vm), vm, mut th)?) {
+            { let t23: Vector_java = result1; let t24: i32 = Vector_java.size(result1.nn()?, vm, mut th)? - 1; Vector_java.removeElementAt(t23.nn()?, t24, vm, mut th)? }
+            let _ = { let t25: Vector_java = result1; let t26: Collection = Collection { r: PcalTranslate.ExplodeCallReturn(AST_CallReturn.cast(last.r, vm)?, next, vm, mut th)?.r }.keep(sf + 21, vm); Vector_java.addAll(t25.nn()?, t26, vm, mut th)? }
+        } else if (Object.equals_v(Object { r: Object.getClass(Object { r: last.r }.nn()?, vm, mut th)?.r }.keep(sf + 23, vm), Object { r: Object.getClass(Object { r: AST.CallGotoObj_(AST.on(vm, mut th)?).r }.keep(sf + 21, vm).nn()?, vm, mut th)?.r }.keep(sf + 22, vm), vm, mut th)?) {
+            { let t27: Vector_java = result1; let t28: i32 = Vector_java.size(result1.nn()?, vm, mut th)? - 1; Vector_java.removeElementAt(t27.nn()?, t28, vm, mut th)? }
+            let _ = { let t29: Vector_java = result1; let t30: Collection = Collection { r: PcalTranslate.ExplodeCallGoto(AST_CallGoto.cast(last.r, vm)?, next, vm, mut th)?.r }.keep(sf + 24, vm); Vector_java.addAll(t29.nn()?, t30, vm, mut th)? }
+        } else if (Object.equals_v(Object { r: Object.getClass(Object { r: last.r }.nn()?, vm, mut th)?.r }.keep(sf + 26, vm), Object { r: Object.getClass(Object { r: AST.IfObj_(AST.on(vm, mut th)?).r }.keep(sf + 24, vm).nn()?, vm, mut th)?.r }.keep(sf + 25, vm), vm, mut th)?) {
+            let v_If: AST_If = AST_If.cast(last.r, vm)?.keep(sf + 27, vm)
+            let p1: Vector_java = PcalTranslate.CopyAndExplodeLastStmt(v_If.nn()?.Then_(vm).keep(sf + 28, vm), next, vm, mut th)?.keep(sf + 28, vm)
+            let p2: Vector_java = PcalTranslate.CopyAndExplodeLastStmt(v_If.nn()?.Else_(vm).keep(sf + 29, vm), next, vm, mut th)?.keep(sf + 29, vm)
+            let _ = { let t31: Vector_java = result2; let t32: Collection = Collection { r: Vector_java.cast(Vector_java.elementAt(p1.nn()?, 1, vm, mut th)?.r, vm)?.r }.keep(sf + 30, vm); Vector_java.addAll(t31.nn()?, t32, vm, mut th)? }
+            let _ = { let t33: Vector_java = result2; let t34: Collection = Collection { r: Vector_java.cast(Vector_java.elementAt(p2.nn()?, 1, vm, mut th)?.r, vm)?.r }.keep(sf + 30, vm); Vector_java.addAll(t33.nn()?, t34, vm, mut th)? }
+            let t35: AST_If = v_If; let t36: Vector_java = Vector_java.cast(Vector_java.elementAt(p1.nn()?, 0, vm, mut th)?.r, vm)?; t35.nn()?.Then_set(t36, vm)
+            let t37: AST_If = v_If; let t38: Vector_java = Vector_java.cast(Vector_java.elementAt(p2.nn()?, 0, vm, mut th)?.r, vm)?; t37.nn()?.Else_set(t38, vm)
+            if !ParseAlgorithm.omitPC_(ParseAlgorithm.on(vm, mut th)?) {
+                let thenNeedsGoto: bool = PcalTranslate_BoolObj.cast(Vector_java.elementAt(p1.nn()?, 2, vm, mut th)?.r, vm)?.nn()?.val_(vm)
+                let elseNeedsGoto: bool = PcalTranslate_BoolObj.cast(Vector_java.elementAt(p2.nn()?, 2, vm, mut th)?.r, vm)?.nn()?.val_(vm)
+                needsGoto = thenNeedsGoto && elseNeedsGoto
+                if !needsGoto {
+                    if thenNeedsGoto {
+                        { let t39: Vector_java = v_If.nn()?.Then_(vm).keep(sf + 31, vm); let t40: Object = Object { r: PcalTranslate.UpdatePC(next, vm, mut th)?.r }.keep(sf + 30, vm); Vector_java.addElement(t39.nn()?, t40, vm, mut th)? }
+                    }
+                    if elseNeedsGoto {
+                        { let t41: Vector_java = v_If.nn()?.Else_(vm).keep(sf + 31, vm); let t42: Object = Object { r: PcalTranslate.UpdatePC(next, vm, mut th)?.r }.keep(sf + 30, vm); Vector_java.addElement(t41.nn()?, t42, vm, mut th)? }
+                    }
+                }
+            }
+        } else if (Object.equals_v(Object { r: Object.getClass(Object { r: last.r }.nn()?, vm, mut th)?.r }.keep(sf + 29, vm), Object { r: Object.getClass(Object { r: AST.EitherObj_(AST.on(vm, mut th)?).r }.keep(sf + 27, vm).nn()?, vm, mut th)?.r }.keep(sf + 28, vm), vm, mut th)?) {
+            // EitherObj added by LL on 25 Jan 2006
+            needsGoto = true
+            let needsGotoVec: Vector_java = Vector_java.new(vm, mut th)?.keep(sf + 30, vm)
+            let v_Either: AST_Either = AST_Either.cast(last.r, vm)?.keep(sf + 31, vm)
+            {
+                let i: i32 = 0
+                while i < Vector_java.size(v_Either.nn()?.ors_(vm).keep(sf + 32, vm).nn()?, vm, mut th)? {
+                    let thisP: Vector_java = PcalTranslate.CopyAndExplodeLastStmt(Vector_java.cast(Vector_java.elementAt(v_Either.nn()?.ors_(vm).keep(sf + 33, vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 34, vm), next, vm, mut th)?.keep(sf + 33, vm)
+                    { let t43: Vector_java = v_Either.nn()?.ors_(vm).keep(sf + 35, vm); let t44: Object = Vector_java.elementAt(thisP.nn()?, 0, vm, mut th)?.keep(sf + 34, vm); let t45: i32 = i; Vector_java.setElementAt(t43.nn()?, t44, t45, vm, mut th)? }
+                    let _ = { let t46: Vector_java = result2; let t47: Collection = Collection { r: Vector_java.cast(Vector_java.elementAt(thisP.nn()?, 1, vm, mut th)?.r, vm)?.r }.keep(sf + 34, vm); Vector_java.addAll(t46.nn()?, t47, vm, mut th)? }
+                    needsGoto = needsGoto && PcalTranslate_BoolObj.cast(Vector_java.elementAt(thisP.nn()?, 2, vm, mut th)?.r, vm)?.nn()?.val_(vm)
+                    { let t48: Vector_java = needsGotoVec; let t49: Object = Vector_java.elementAt(thisP.nn()?, 2, vm, mut th)?.keep(sf + 34, vm); Vector_java.addElement(t48.nn()?, t49, vm, mut th)? }
+                    i = i + 1
+                }
+            }
+            if !ParseAlgorithm.omitPC_(ParseAlgorithm.on(vm, mut th)?) {
+                if !needsGoto {
+                    // Each `or' clause needs a goto.
+                    {
+                        let i: i32 = 0
+                        while i < Vector_java.size(v_Either.nn()?.ors_(vm).keep(sf + 32, vm).nn()?, vm, mut th)? {
+                            if PcalTranslate_BoolObj.cast(Vector_java.elementAt(needsGotoVec.nn()?, i, vm, mut th)?.r, vm)?.nn()?.val_(vm) {
+                                { let t50: Vector_java = Vector_java.cast(Vector_java.elementAt(v_Either.nn()?.ors_(vm).keep(sf + 33, vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 35, vm); let t51: Object = Object { r: PcalTranslate.UpdatePC(next, vm, mut th)?.r }.keep(sf + 34, vm); Vector_java.addElement(t50.nn()?, t51, vm, mut th)? }
+                            }
+                            i = i + 1
+                        }
+                    }
+                }
+            }
+        } else if (Object.equals_v(Object { r: Object.getClass(Object { r: last.r }.nn()?, vm, mut th)?.r }.keep(sf + 32, vm), Object { r: Object.getClass(Object { r: AST.WithObj_(AST.on(vm, mut th)?).r }.keep(sf + 30, vm).nn()?, vm, mut th)?.r }.keep(sf + 31, vm), vm, mut th)?) {
+            let with: AST_With = AST_With.cast(last.r, vm)?.keep(sf + 33, vm)
+            let p: Vector_java = PcalTranslate.CopyAndExplodeLastStmt(with.nn()?.Do_(vm).keep(sf + 34, vm), next, vm, mut th)?.keep(sf + 34, vm)
+            let t52: AST_With = with; let t53: Vector_java = Vector_java.cast(Vector_java.elementAt(p.nn()?, 0, vm, mut th)?.r, vm)?; t52.nn()?.Do_set(t53, vm)
+            let _ = { let t54: Vector_java = result2; let t55: Collection = Collection { r: Vector_java.cast(Vector_java.elementAt(p.nn()?, 1, vm, mut th)?.r, vm)?.r }.keep(sf + 35, vm); Vector_java.addAll(t54.nn()?, t55, vm, mut th)? }
+            // This statement should be a no-op because a `with'      *
+            // should have no labels inside it.  Perhaps we should    *
+            // add a test for this.  (LL comment)                     *
+            needsGoto = PcalTranslate_BoolObj.cast(Vector_java.elementAt(p.nn()?, 2, vm, mut th)?.r, vm)?.nn()?.val_(vm)
+        } else {
+            needsGoto = true
+        }
+        // result1.addElement(UpdatePC(next));
+    } else {
+        // This is an empty sequence of statements.
+        needsGoto = true
+    }
+    //        else  result1.addElement(UpdatePC(next));
+    if ParseAlgorithm.omitPC_(ParseAlgorithm.on(vm, mut th)?) {
+        needsGoto = false
+    }
+    return leave(PcalTranslate.Triple(Object { r: result1.r }, Object { r: result2.r }, Object { r: PcalTranslate.BO(needsGoto, vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?, sf, mut th)
+}
+
+pub fn PcalTranslate.CopyAndExplodeLastStmtWithGoto(stmts: Vector_java, next: Str, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    // Added by LL on 5 Feb 2011: The following comment seems to be       *
+    // wrong, and the method adds a goto iff the 3rd element of the       *
+    // value returned by CopyAndExplodeLastStmt equals true.              *
+    //                                                                    *
+    // Like CopyAndExplodeLastStmt, but it always adds a goto and         *
+    // returns only a pair consisting of the first two elements of the    *
+    // triple returned by CopyAndExplodeLastStmt.                         *
+    let res: Vector_java = PcalTranslate.CopyAndExplodeLastStmt(stmts, next, vm, mut th)?.keep(sf, vm)
+    if PcalTranslate_BoolObj.cast(Vector_java.elementAt(res.nn()?, 2, vm, mut th)?.r, vm)?.nn()?.val_(vm) {
+        { let t1: Vector_java = Vector_java.cast(Vector_java.elementAt(res.nn()?, 0, vm, mut th)?.r, vm)?.keep(sf + 2, vm); let t2: Object = Object { r: PcalTranslate.UpdatePC(next, vm, mut th)?.r }.keep(sf + 1, vm); Vector_java.addElement(t1.nn()?, t2, vm, mut th)? }
+    }
+    return leave(PcalTranslate.Pair(Vector_java.elementAt(res.nn()?, 0, vm, mut th)?.keep(sf + 2, vm), Vector_java.elementAt(res.nn()?, 1, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+}
+
+pub fn PcalTranslate.ExplodeLabeledStmt(ast: AST_LabeledStmt, next: Str, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    // label SL -->                                                    *
+    // label when pc = "label" ;                                       *
+    //       SL                                                        *
+    //       pc := next;                                               *
+    //                                                                 *
+    // Comment added by LL on 30 Jan 2006.                             *
+    // I have no idea what the comment above is supposed to mean, but  *
+    // this seems to return a sequence of labeled statements,          *
+    // consisting of the exploded version of the labeled stmt ast      *
+    // followed by the exploded labeled statements contained within    *
+    // it.                                                             *
+    // Handle case of initial while separately
+    if ((Vector_java.size(ast.nn()?.stmts_(vm).keep(sf, vm).nn()?, vm, mut th)? > 0) && Object.equals_v(Object { r: Object.getClass(Vector_java.elementAt(ast.nn()?.stmts_(vm).keep(sf + 1, vm).nn()?, 0, vm, mut th)?.keep(sf + 2, vm).nn()?, vm, mut th)?.r }.keep(sf + 5, vm), Object { r: Object.getClass(Object { r: AST.WhileObj_(AST.on(vm, mut th)?).r }.keep(sf + 3, vm).nn()?, vm, mut th)?.r }.keep(sf + 4, vm), vm, mut th)?) {
+        return leave(PcalTranslate.ExplodeWhile(ast, next, vm, mut th)?, sf, mut th)
+    }
+    let newast: AST_LabeledStmt = ({ let _ = AST.on(vm, mut th)?; AST_LabeledStmt.new(vm, mut th)? }).keep(sf, vm)
+    let pair: Vector_java = PcalTranslate.CopyAndExplodeLastStmtWithGoto(Vector_java.new_Collection(Collection { r: ast.nn()?.stmts_(vm).r }.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm), next, vm, mut th)?.keep(sf + 1, vm)
+    let result: Vector_java = Vector_java.new(vm, mut th)?.keep(sf + 2, vm)
+    { let t1: AST = AST { r: newast.r }; let t2: Region = AST.getOrigin(AST { r: ast.r }.nn()?, vm); AST.setOrigin(t1.nn()?, t2, vm) }
+    let t3: AST = AST { r: newast.r }; let t4: i32 = AST { r: ast.r }.nn()?.col_(vm); t3.nn()?.col_set(t4, vm)
+    let t5: AST = AST { r: newast.r }; let t6: i32 = AST { r: ast.r }.nn()?.line_(vm); t5.nn()?.line_set(t6, vm)
+    let t7: AST_LabeledStmt = newast; let t8: Str = ast.nn()?.label_(vm); t7.nn()?.label_set(t8, vm)
+    // add the statements with last exploded
+    let t9: AST_LabeledStmt = newast; let t10: Vector_java = Vector_java.cast(Vector_java.elementAt(pair.nn()?, 0, vm, mut th)?.r, vm)?; t9.nn()?.stmts_set(t10, vm)
+    if !ParseAlgorithm.omitPC_(ParseAlgorithm.on(vm, mut th)?) {
+        // prepend pc check
+        { let t11: Vector_java = newast.nn()?.stmts_(vm).keep(sf + 5, vm); let t12: Object = Object { r: PcalTranslate.CheckPC(newast.nn()?.label_(vm).keep(sf + 3, vm), vm, mut th)?.r }.keep(sf + 4, vm); Vector_java.insertElementAt(t11.nn()?, t12, 0, vm, mut th)? }
+        Vector_java.addElement(result.nn()?, Object { r: newast.r }, vm, mut th)?
+    }
+    // add recursively generated labeled statements
+    let _ = { let t13: Vector_java = result; let t14: Collection = Collection { r: Vector_java.cast(Vector_java.elementAt(pair.nn()?, 1, vm, mut th)?.r, vm)?.r }.keep(sf + 3, vm); Vector_java.addAll(t13.nn()?, t14, vm, mut th)? }
+    return leave(result, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn PcalTranslate.ExplodeLabeledStmtSeq(seq: Vector_java, next: Str, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    // seq is a sequence of LabeledStmts, and `next' is the label that     *
+    // follows them.  Returns the sequence of LabeledStmts obtained by     *
+    // iteratively calling ExplodeLabeledStmt to explode the statements    *
+    // in seq.                                                             *
+    //                                                                     *
+    // Added by LL on 30 Jan 2006.  I don't know why this method did not   *
+    // already exist, since it must have been written in-line about 5      *
+    // times in various other methods.                                     *
+    let result: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while i < Vector_java.size(seq.nn()?, vm, mut th)? {
+            let stmt: AST_LabeledStmt = AST_LabeledStmt.cast(Vector_java.elementAt(seq.nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+            let nxt: Str = if i < (Vector_java.size(seq.nn()?, vm, mut th)? - 1) { AST_LabeledStmt.cast(Vector_java.elementAt(seq.nn()?, i + 1, vm, mut th)?.r, vm)?.nn()?.label_(vm) } else { next }
+            let _ = { let t1: Vector_java = result; let t2: Collection = Collection { r: PcalTranslate.ExplodeLabeledStmt(stmt, nxt.keep(sf + 2, vm), vm, mut th)?.r }.keep(sf + 3, vm); Vector_java.addAll(t1.nn()?, t2, vm, mut th)? }
+            i = i + 1
+        }
+    }
+    return leave(result, sf, mut th)
+}
+
+// Experimentation shows that the following method is called with ast
+// equal to a LabeledStmt such that the first elementof ast.stmts
+// is an AST.While node, and the remaining elements are the unlabeled
+// statements following the source `while' statement.
+@overflow(wrap)
+pub fn PcalTranslate.ExplodeWhile(ast: AST_LabeledStmt, next: Str, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
+    let sf = th.enter(16, vm)?
+    // label test unlabDo labDo next -->                                *
+    // label when pc = "label" ;                                        *
+    //       if test then unlabDo; pc := ld1;                           *
+    //       else rest of statements                                    *
+    //            pc := next                                            *
+    // ld1   ...                                                        *
+    // ldk   ...                                                        *
+    //       pc := "label";                                             *
+    //                                                                  *
+    // Returns a pair that's like the first two elements of the         *
+    // triple returned by CopyAndExplodeLastStmt.  (It always adds      *
+    // the necessary goto to transfer control.)                         *
+    //                                                                  *
+    // If the test is TRUE or (TRUE) then the exploded code is          *
+    // simplified to eliminate the if statement.  Any code that would   *
+    // be executed in the "else" clause is discarded.  A warning        *
+    // message is generated when the exploded code is simplified.       *
+    let result: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, vm)
+    let w: AST_While = AST_While.cast(Vector_java.elementAt(ast.nn()?.stmts_(vm).keep(sf + 1, vm).nn()?, 0, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+    let newast: AST_LabeledStmt = ({ let _ = AST.on(vm, mut th)?; AST_LabeledStmt.new(vm, mut th)? }).keep(sf + 2, vm)
+    // We set the origin of the new LabeledStatement to that of
+    // ast, if there is a statement that follows the While.  Otherwise,
+    // it goes from the label to the end of the If constructed from the while.
+    //
+    // We set the origin of the If constructed from the while to the end
+    // its unLabDo if there is a non-empty labDo, otherwise to the end
+    // of the While.
+    let newastBeginLoc: PCalLocation = Region.getBegin(AST.getOrigin(AST { r: ast.r }.nn()?, vm).nn()?, vm).keep(sf + 3, vm)
+    let whileBeginLoc: PCalLocation = Region.getBegin(AST.getOrigin(AST { r: w.r }.nn()?, vm).nn()?, vm).keep(sf + 4, vm)
+    let whileBeginUnlabDoLoc: PCalLocation = if Vector_java.size(w.nn()?.unlabDo_(vm).keep(sf + 5, vm).nn()?, vm, mut th)? != 0 { Region.getBegin(AST.getOrigin(AST.cast(Vector_java.elementAt(w.nn()?.unlabDo_(vm).keep(sf + 6, vm).nn()?, 0, vm, mut th)?.r, vm)?.nn()?, vm).nn()?, vm) } else { Region.getEnd(TLAExpr.getOrigin(w.nn()?.test__(vm).nn()?, vm).nn()?, vm) }
+    let whileEndUnlabDoLoc: PCalLocation = (if Vector_java.size(w.nn()?.unlabDo_(vm).keep(sf + 5, vm).nn()?, vm, mut th)? != 0 { Region.getEnd(AST.getOrigin(AST.cast(({ let t1: Vector_java = w.nn()?.unlabDo_(vm).keep(sf + 7, vm); let t2: i32 = Vector_java.size(w.nn()?.unlabDo_(vm).keep(sf + 6, vm).nn()?, vm, mut th)? - 1; Vector_java.elementAt(t1.nn()?, t2, vm, mut th)? }).r, vm)?.nn()?, vm).nn()?, vm) } else { Region.getEnd(TLAExpr.getOrigin(w.nn()?.test__(vm).nn()?, vm).nn()?, vm) }).keep(sf + 5, vm)
+    let whileEndLoc: PCalLocation = (if Vector_java.size(ast.nn()?.stmts_(vm).keep(sf + 6, vm).nn()?, vm, mut th)? != 1 { Region.getEnd(AST.getOrigin(AST { r: ast.r }.nn()?, vm).nn()?, vm) } else { whileEndUnlabDoLoc }).keep(sf + 6, vm)
+    // The original code contained
+    //
+    //     (w.labDo.size() != 0) ? w.getOrigin().getEnd() : whileEndUnlabDoLoc ;
+    //
+    // which does not implement the comment above.
+    { let t3: AST = AST { r: newast.r }; let t4: Region = Region.new_PCalLocation_PCalLocation(newastBeginLoc, whileEndLoc, vm, mut th)?; AST.setOrigin(t3.nn()?, t4, vm) }
+    let t5: AST = AST { r: newast.r }; let t6: i32 = AST { r: ast.r }.nn()?.col_(vm); t5.nn()?.col_set(t6, vm)
+    let t7: AST = AST { r: newast.r }; let t8: i32 = AST { r: ast.r }.nn()?.line_(vm); t7.nn()?.line_set(t8, vm)
+    let t9: AST_LabeledStmt = newast; let t10: Str = ast.nn()?.label_(vm); t9.nn()?.label_set(t10, vm)
+    let t11: AST_LabeledStmt = newast; let t12: Vector_java = Vector_java.new(vm, mut th)?; t11.nn()?.stmts_set(t12, vm)
+    if !ParseAlgorithm.omitPC_(ParseAlgorithm.on(vm, mut th)?) {
+        { let t13: Vector_java = newast.nn()?.stmts_(vm).keep(sf + 9, vm); let t14: Object = Object { r: PcalTranslate.CheckPC(ast.nn()?.label_(vm).keep(sf + 7, vm), vm, mut th)?.r }.keep(sf + 8, vm); Vector_java.addElement(t13.nn()?, t14, vm, mut th)? }
+        // pc test
+    }
+    // determine where control goes after unlabDo is executed
+    let firstLS: AST_LabeledStmt = (if Vector_java.size(w.nn()?.labDo_(vm).keep(sf + 7, vm).nn()?, vm, mut th)? == 0 { AST_LabeledStmt.null } else { AST_LabeledStmt.cast(Vector_java.elementAt(w.nn()?.labDo_(vm).keep(sf + 8, vm).nn()?, 0, vm, mut th)?.r, vm)? }).keep(sf + 7, vm)
+    // explode unlabDo
+    let unlabDoNext: Str = (if firstLS.r == 0 { ast.nn()?.label_(vm) } else { firstLS.nn()?.label_(vm) }).keep(sf + 8, vm)
+    let pair1: Vector_java = PcalTranslate.CopyAndExplodeLastStmtWithGoto(Vector_java.new_Collection(Collection { r: w.nn()?.unlabDo_(vm).r }.keep(sf + 9, vm), vm, mut th)?.keep(sf + 10, vm), unlabDoNext, vm, mut th)?.keep(sf + 9, vm)
+    // explode the rest of the statements
+    let rest: Vector_java = Vector_java.new_Collection(Collection { r: ast.nn()?.stmts_(vm).r }.keep(sf + 10, vm), vm, mut th)?.keep(sf + 10, vm)
+    // Note: `rest` is a shallow copy, so
+    // the elements of rest are == to the elements of ast.stmts.
+    let _ = Vector_java.remove_int(rest.nn()?, 0, vm, mut th)?
+    let pair2: Vector_java = PcalTranslate.CopyAndExplodeLastStmtWithGoto(rest, next, vm, mut th)?.keep(sf + 11, vm)
+    if PcalTranslate.IsTRUE(w.nn()?.test__(vm).keep(sf + 12, vm), vm, mut th)? {
+        // Optimized translation of while TRUE do
+        let _ = { let t15: Vector_java = newast.nn()?.stmts_(vm).keep(sf + 14, vm); let t16: Collection = Collection { r: Vector_java.cast(Vector_java.elementAt(pair1.nn()?, 0, vm, mut th)?.r, vm)?.r }.keep(sf + 13, vm); Vector_java.addAll(t15.nn()?, t16, vm, mut th)? }
+    } else {
+        let ifS: AST_If = ({ let _ = AST.on(vm, mut th)?; AST_If.new(vm, mut th)? }).keep(sf + 13, vm)
+        let t17: AST_If = ifS; let t18: TLAExpr = w.nn()?.test__(vm); t17.nn()?.test__set(t18, vm)
+        let t19: AST_If = ifS; let t20: Vector_java = Vector_java.cast(Vector_java.elementAt(pair1.nn()?, 0, vm, mut th)?.r, vm)?; t19.nn()?.Then_set(t20, vm)
+        let t21: AST_If = ifS; let t22: Vector_java = Vector_java.cast(Vector_java.elementAt(pair2.nn()?, 0, vm, mut th)?.r, vm)?; t21.nn()?.Else_set(t22, vm)
+        { let t23: AST = AST { r: ifS.r }; let t24: Region = Region.new_PCalLocation_PCalLocation(whileBeginLoc, whileEndLoc, vm, mut th)?; AST.setOrigin(t23.nn()?, t24, vm) }
+        Vector_java.addElement(newast.nn()?.stmts_(vm).keep(sf + 14, vm).nn()?, Object { r: ifS.r }, vm, mut th)?
+    }
+    Vector_java.addElement(result.nn()?, Object { r: newast.r }, vm, mut th)?
+    // explode the enclosed labeled statements and add to the result
+    {
+        let i: i32 = 0
+        while i < Vector_java.size(w.nn()?.labDo_(vm).keep(sf + 12, vm).nn()?, vm, mut th)? {
+            let nextLS: AST_LabeledStmt = (if Vector_java.size(w.nn()?.labDo_(vm).keep(sf + 13, vm).nn()?, vm, mut th)? > (i + 1) { AST_LabeledStmt.cast(Vector_java.elementAt(w.nn()?.labDo_(vm).keep(sf + 14, vm).nn()?, i + 1, vm, mut th)?.r, vm)? } else { AST_LabeledStmt.null }).keep(sf + 13, vm)
+            let nextLSL: Str = if nextLS.r == 0 { ast.nn()?.label_(vm) } else { nextLS.nn()?.label_(vm) }
+            let _ = { let t25: Vector_java = result; let t26: Collection = Collection { r: PcalTranslate.ExplodeLabeledStmt(firstLS, nextLSL.keep(sf + 14, vm), vm, mut th)?.r }.keep(sf + 15, vm); Vector_java.addAll(t25.nn()?, t26, vm, mut th)? }
+            firstLS = nextLS.keep(sf + 7, vm)
+            i = i + 1
+        }
+    }
+    let _ = { let t27: Vector_java = result; let t28: Collection = Collection { r: Vector_java.cast(Vector_java.elementAt(pair1.nn()?, 1, vm, mut th)?.r, vm)?.r }.keep(sf + 12, vm); Vector_java.addAll(t27.nn()?, t28, vm, mut th)? }
+    // If IsTRUE(w.test) is true and pair2.elementAt(1) is not an empty
+    // list, then there are unreachable statements after the While and
+    // we should probably report an error.
+    if !PcalTranslate.IsTRUE(w.nn()?.test__(vm).keep(sf + 12, vm), vm, mut th)? {
+        let _ = { let t29: Vector_java = result; let t30: Collection = Collection { r: Vector_java.cast(Vector_java.elementAt(pair2.nn()?, 1, vm, mut th)?.r, vm)?.r }.keep(sf + 13, vm); Vector_java.addAll(t29.nn()?, t30, vm, mut th)? }
+    }
+    return leave(result, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn PcalTranslate.ExplodeLabelIf(ast: AST_LabelIf, next: Str, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
+    let sf = th.enter(12, vm)?
+    //       test unlabThen labThen unlabElse labElse next -->     *
+    //       if test then                                          *
+    //          unlabThen                                          *
+    //          pc := lt1                                          *
+    //       else                                                  *
+    //          unlabElse                                          *
+    //          pc := le1                                          *
+    // lt1   ...                                                   *
+    // ltk   ...                                                   *
+    //       pc := next;                                           *
+    // le1   ...                                                   *
+    // lek   ...                                                   *
+    //       pc := next;                                           *
+    //                                                             *
+    // The result is a pair: the first is a vector of statements   *
+    // corresponding to the block before lt1, and the second is    *
+    // is a vector of the remaining labeled statements.            *
+    let i: i32 = 0
+    let result1: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, vm)
+    // If for unlabeled statements
+    let result2: Vector_java = Vector_java.new(vm, mut th)?.keep(sf + 1, vm)
+    // the labeled statements
+    let newif: AST_If = ({ let _ = AST.on(vm, mut th)?; AST_If.new(vm, mut th)? }).keep(sf + 2, vm)
+    let firstThen: AST_LabeledStmt = (if Vector_java.size(ast.nn()?.labThen_(vm).keep(sf + 3, vm).nn()?, vm, mut th)? > 0 { AST_LabeledStmt.cast(Vector_java.elementAt(ast.nn()?.labThen_(vm).keep(sf + 4, vm).nn()?, 0, vm, mut th)?.r, vm)? } else { AST_LabeledStmt.null }).keep(sf + 3, vm)
+    let firstElse: AST_LabeledStmt = (if Vector_java.size(ast.nn()?.labElse_(vm).keep(sf + 4, vm).nn()?, vm, mut th)? > 0 { AST_LabeledStmt.cast(Vector_java.elementAt(ast.nn()?.labElse_(vm).keep(sf + 5, vm).nn()?, 0, vm, mut th)?.r, vm)? } else { AST_LabeledStmt.null }).keep(sf + 4, vm)
+    let explodedThen: Vector_java = PcalTranslate.CopyAndExplodeLastStmtWithGoto(ast.nn()?.unlabThen_(vm).keep(sf + 6, vm), (if firstThen.r == 0 { next } else { firstThen.nn()?.label_(vm) }).keep(sf + 5, vm), vm, mut th)?.keep(sf + 5, vm)
+    let explodedElse: Vector_java = PcalTranslate.CopyAndExplodeLastStmtWithGoto(ast.nn()?.unlabElse_(vm).keep(sf + 7, vm), (if firstElse.r == 0 { next } else { firstElse.nn()?.label_(vm) }).keep(sf + 6, vm), vm, mut th)?.keep(sf + 6, vm)
+    // Construct if statement
+    let t1: AST_If = newif; let t2: TLAExpr = ast.nn()?.test__(vm); t1.nn()?.test__set(t2, vm)
+    let t3: AST = AST { r: newif.r }; let t4: i32 = AST { r: ast.r }.nn()?.col_(vm); t3.nn()?.col_set(t4, vm)
+    let t5: AST = AST { r: newif.r }; let t6: i32 = AST { r: ast.r }.nn()?.line_(vm); t5.nn()?.line_set(t6, vm)
+    let t7: AST_If = newif; let t8: Vector_java = Vector_java.cast(Vector_java.elementAt(explodedThen.nn()?, 0, vm, mut th)?.r, vm)?; t7.nn()?.Then_set(t8, vm)
+    let t9: AST_If = newif; let t10: Vector_java = Vector_java.cast(Vector_java.elementAt(explodedElse.nn()?, 0, vm, mut th)?.r, vm)?; t9.nn()?.Else_set(t10, vm)
+    { let t11: AST = AST { r: newif.r }; let t12: Region = AST.getOrigin(AST { r: ast.r }.nn()?, vm); AST.setOrigin(t11.nn()?, t12, vm) }
+    // The LabelIf object ast has a labeled statement in its then clause iff
+    // ast.labThen or explodedThen.elementAt(1) has non-zero length.
+    // It has a labeled statement in its else clause iff
+    // ast.labElse or explodedElse.elementAt(1) has non-zero length.
+    { let t13: AST_If = newif; let t14: i32 = (if (Vector_java.size(ast.nn()?.labThen_(vm).keep(sf + 7, vm).nn()?, vm, mut th)? != 0) || (Vector_java.size(Vector_java.cast(Vector_java.elementAt(explodedThen.nn()?, 1, vm, mut th)?.r, vm)?.keep(sf + 8, vm).nn()?, vm, mut th)? != 0) { { let _ = AST.IfObj_(AST.on(vm, mut th)?); AST_If.BROKEN_THEN } } else { 0 }) + (if (Vector_java.size(ast.nn()?.labElse_(vm).keep(sf + 9, vm).nn()?, vm, mut th)? != 0) || (Vector_java.size(Vector_java.cast(Vector_java.elementAt(explodedElse.nn()?, 1, vm, mut th)?.r, vm)?.keep(sf + 10, vm).nn()?, vm, mut th)? != 0) { { let _ = AST.IfObj_(AST.on(vm, mut th)?); AST_If.BROKEN_ELSE } } else { 0 }); AST_If.setSource(t13.nn()?, t14, vm) }
+    Vector_java.addElement(result1.nn()?, Object { r: newif.r }, vm, mut th)?
+    // Explode the labeled then statements
+    let nextThen: AST_LabeledStmt = (if Vector_java.size(ast.nn()?.labThen_(vm).keep(sf + 7, vm).nn()?, vm, mut th)? > 1 { AST_LabeledStmt.cast(Vector_java.elementAt(ast.nn()?.labThen_(vm).keep(sf + 8, vm).nn()?, 1, vm, mut th)?.r, vm)? } else { AST_LabeledStmt.null }).keep(sf + 7, vm)
+    i = 0
+    while i < Vector_java.size(ast.nn()?.labThen_(vm).keep(sf + 8, vm).nn()?, vm, mut th)? {
+        let nextThenLabel: Str = if nextThen.r == 0 { next } else { nextThen.nn()?.label_(vm) }
+        let _ = { let t15: Vector_java = result2; let t16: Collection = Collection { r: PcalTranslate.ExplodeLabeledStmt(firstThen, nextThenLabel.keep(sf + 9, vm), vm, mut th)?.r }.keep(sf + 10, vm); Vector_java.addAll(t15.nn()?, t16, vm, mut th)? }
+        i = i + 1
+        firstThen = nextThen.keep(sf + 3, vm)
+        nextThen = (if Vector_java.size(ast.nn()?.labThen_(vm).keep(sf + 9, vm).nn()?, vm, mut th)? > (i + 1) { AST_LabeledStmt.cast(Vector_java.elementAt(ast.nn()?.labThen_(vm).keep(sf + 10, vm).nn()?, i + 1, vm, mut th)?.r, vm)? } else { AST_LabeledStmt.null }).keep(sf + 7, vm)
+    }
+    // Explode the labeled else statements
+    let nextElse: AST_LabeledStmt = (if Vector_java.size(ast.nn()?.labElse_(vm).keep(sf + 8, vm).nn()?, vm, mut th)? > 1 { AST_LabeledStmt.cast(Vector_java.elementAt(ast.nn()?.labElse_(vm).keep(sf + 9, vm).nn()?, 1, vm, mut th)?.r, vm)? } else { AST_LabeledStmt.null }).keep(sf + 8, vm)
+    i = 0
+    while i < Vector_java.size(ast.nn()?.labElse_(vm).keep(sf + 9, vm).nn()?, vm, mut th)? {
+        let nextElseLabel: Str = if nextElse.r == 0 { next } else { nextElse.nn()?.label_(vm) }
+        let _ = { let t17: Vector_java = result2; let t18: Collection = Collection { r: PcalTranslate.ExplodeLabeledStmt(firstElse, nextElseLabel.keep(sf + 10, vm), vm, mut th)?.r }.keep(sf + 11, vm); Vector_java.addAll(t17.nn()?, t18, vm, mut th)? }
+        i = i + 1
+        firstElse = nextElse.keep(sf + 4, vm)
+        nextElse = (if Vector_java.size(ast.nn()?.labElse_(vm).keep(sf + 10, vm).nn()?, vm, mut th)? > (i + 1) { AST_LabeledStmt.cast(Vector_java.elementAt(ast.nn()?.labElse_(vm).keep(sf + 11, vm).nn()?, i + 1, vm, mut th)?.r, vm)? } else { AST_LabeledStmt.null }).keep(sf + 8, vm)
+    }
+    // Add labeled statements from exploding unlabThen and unlabElse
+    let _ = { let t19: Vector_java = result2; let t20: Collection = Collection { r: Vector_java.cast(Vector_java.elementAt(explodedThen.nn()?, 1, vm, mut th)?.r, vm)?.r }.keep(sf + 9, vm); Vector_java.addAll(t19.nn()?, t20, vm, mut th)? }
+    let _ = { let t21: Vector_java = result2; let t22: Collection = Collection { r: Vector_java.cast(Vector_java.elementAt(explodedElse.nn()?, 1, vm, mut th)?.r, vm)?.r }.keep(sf + 9, vm); Vector_java.addAll(t21.nn()?, t22, vm, mut th)? }
+    return leave(PcalTranslate.Pair(Object { r: result1.r }, Object { r: result2.r }, vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn PcalTranslate.ExplodeLabelEither(ast: AST_LabelEither, next: Str, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
+    let sf = th.enter(9, vm)?
+    // Analogous to ExplodeLabelIf, except it hasa sequence of clauses  *
+    // rather than just the then and else clauses.                      *
+    //                                                                  *
+    // The result is a pair: the first is a vector of statements        *
+    // corresponding to the block before lt1, and the second is         *
+    // is a vector of the remaining labeled statements.                 *
+    let result1: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, vm)
+    // For the Either object.
+    let result2: Vector_java = Vector_java.new(vm, mut th)?.keep(sf + 1, vm)
+    // The internal labeled statements.
+    let newEither: AST_Either = ({ let _ = AST.on(vm, mut th)?; AST_Either.new(vm, mut th)? }).keep(sf + 2, vm)
+    // Construct Either object
+    let t1: AST = AST { r: newEither.r }; let t2: i32 = AST { r: ast.r }.nn()?.col_(vm); t1.nn()?.col_set(t2, vm)
+    let t3: AST = AST { r: newEither.r }; let t4: i32 = AST { r: ast.r }.nn()?.line_(vm); t3.nn()?.line_set(t4, vm)
+    { let t5: AST = AST { r: newEither.r }; let t6: Region = AST.getOrigin(AST { r: ast.r }.nn()?, vm); AST.setOrigin(t5.nn()?, t6, vm) }
+    let t7: AST_Either = newEither; let t8: Vector_java = Vector_java.new(vm, mut th)?; t7.nn()?.ors_set(t8, vm)
+    {
+        let i: i32 = 0
+        while i < Vector_java.size(ast.nn()?.clauses_(vm).keep(sf + 3, vm).nn()?, vm, mut th)? {
+            let clause: AST_Clause = AST_Clause.cast(Vector_java.elementAt(ast.nn()?.clauses_(vm).keep(sf + 4, vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 4, vm)
+            let res: Vector_java = PcalTranslate.CopyAndExplodeLastStmtWithGoto(clause.nn()?.unlabOr_(vm).keep(sf + 8, vm), (if Vector_java.size(clause.nn()?.labOr_(vm).keep(sf + 5, vm).nn()?, vm, mut th)? > 0 { AST_LabeledStmt.cast(Vector_java.elementAt(clause.nn()?.labOr_(vm).keep(sf + 6, vm).nn()?, 0, vm, mut th)?.r, vm)?.nn()?.label_(vm) } else { next }).keep(sf + 7, vm), vm, mut th)?.keep(sf + 5, vm)
+            // Set clause.broken, which should be true iff clause.labOr or
+            // res.elementAt(1) is non-empty.
+            if (Vector_java.size(clause.nn()?.labOr_(vm).keep(sf + 6, vm).nn()?, vm, mut th)? != 0) || (Vector_java.size(Vector_java.cast(Vector_java.elementAt(res.nn()?, 1, vm, mut th)?.r, vm)?.keep(sf + 7, vm).nn()?, vm, mut th)? != 0) {
+                AST_Clause.setBroken(clause.nn()?, true, vm)
+            }
+            { let t9: Vector_java = newEither.nn()?.ors_(vm).keep(sf + 7, vm); let t10: Object = Object { r: Vector_java.cast(Vector_java.elementAt(res.nn()?, 0, vm, mut th)?.r, vm)?.r }.keep(sf + 6, vm); Vector_java.addElement(t9.nn()?, t10, vm, mut th)? }
+            let _ = { let t11: Vector_java = result2; let t12: Collection = Collection { r: Vector_java.cast(Vector_java.elementAt(res.nn()?, 1, vm, mut th)?.r, vm)?.r }.keep(sf + 6, vm); Vector_java.addAll(t11.nn()?, t12, vm, mut th)? }
+            let _ = { let t13: Vector_java = result2; let t14: Collection = Collection { r: PcalTranslate.ExplodeLabeledStmtSeq(clause.nn()?.labOr_(vm).keep(sf + 6, vm), next, vm, mut th)?.r }.keep(sf + 7, vm); Vector_java.addAll(t13.nn()?, t14, vm, mut th)? }
+            i = i + 1
+        }
+    }
+    Vector_java.addElement(result1.nn()?, Object { r: newEither.r }, vm, mut th)?
+    return leave(PcalTranslate.Pair(Object { r: result1.r }, Object { r: result2.r }, vm, mut th)?, sf, mut th)
+}
+
+/// Generate sequence of statements corresponding to call                *
+///                                                                      *
+/// Modified 1 Feb 2006 by LL to put the initialization of the           *
+/// procedure's local variables as a sequence of separate assignment     *
+/// statements, executed after the initialization of the formal          *
+/// parameters.                                                          *
+///                                                                      *
+/// Modified by LL on 2 Feb 2006 to add line and column numbers to the   *
+/// newly created statements for error reporting.
+@overflow(wrap)
+pub fn PcalTranslate.ExplodeCall(ast: AST_Call, next: Str, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
+    let sf = th.enter(10, vm)?
+    let result: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, vm)
+    let to: i32 = { let t1: Str = ast.nn()?.to_(vm).keep(sf + 1, vm); PcalSymTab.FindProc(PcalTranslate.st_(vm).keep(sf + 2, vm).nn()?, t1, vm, mut th)? }
+    // Error check added by LL on 30 Jan 2006 to fix bug_05_12_10.      *
+    if to == Vector_java.size(PcalTranslate.st_(vm).nn()?.procs_(vm).keep(sf + 1, vm).nn()?, vm, mut th)? {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; PcalTranslateException.new_Str_AST(cat2(S_Call_of_non_existent_procedure, ast.nn()?.to_(vm).keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), AST { r: ast.r }, vm, mut th)? }).r)
+    }
+    let pe: PcalSymTab_ProcedureEntry = PcalSymTab_ProcedureEntry.cast(Vector_java.elementAt(PcalTranslate.st_(vm).nn()?.procs_(vm).keep(sf + 1, vm).nn()?, to, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+    // Set ass to a multiple assignment that pushes the call record on  *
+    // the stack, sets the called procedure's parameters.               *
+    //                                                                  *
+    // The call record put on the stack is:                             *
+    //   procedure |-> ast.to                                           *
+    //   pc |-> next                                                    *
+    //   for each procedure variable v of ast.to v |-> v                *
+    //   for each parameter p of ast.to p |-> p                         *
+    let ass: AST_Assign = ({ let _ = AST.on(vm, mut th)?; AST_Assign.new(vm, mut th)? }).keep(sf + 2, vm)
+    let t2: AST_Assign = ass; let t3: Vector_java = Vector_java.new(vm, mut th)?; t2.nn()?.ass_set(t3, vm)
+    let t4: AST = AST { r: ass.r }; let t5: i32 = AST { r: ast.r }.nn()?.line_(vm); t4.nn()?.line_set(t5, vm)
+    let t6: AST = AST { r: ass.r }; let t7: i32 = AST { r: ast.r }.nn()?.col_(vm); t6.nn()?.col_set(t7, vm)
+    let sass: AST_SingleAssign = ({ let _ = AST.on(vm, mut th)?; AST_SingleAssign.new(vm, mut th)? }).keep(sf + 3, vm)
+    let t8: AST = AST { r: sass.r }; let t9: i32 = AST { r: ast.r }.nn()?.line_(vm); t8.nn()?.line_set(t9, vm)
+    let t10: AST = AST { r: sass.r }; let t11: i32 = AST { r: ast.r }.nn()?.col_(vm); t10.nn()?.col_set(t11, vm)
+    sass.nn()?.lhs_(vm).nn()?.var_set(S_stack__d71a, vm)
+    let t12: AST_Lhs = sass.nn()?.lhs_(vm).keep(sf + 5, vm); let t13: TLAExpr = PcalTranslate.MakeExpr(Vector_java.new(vm, mut th)?.keep(sf + 4, vm), vm, mut th)?; t12.nn()?.sub_set(t13, vm)
+    let expr: TLAExpr = TLAExpr.new(vm, mut th)?.keep(sf + 4, vm)
+    TLAExpr.addLine(expr.nn()?, vm, mut th)?
+    { let t14: TLAExpr = expr; let t15: TLAToken = PcalTranslate.BuiltInToken(S__a010, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t14.nn()?, t15, vm, mut th)? }
+    { let t16: TLAExpr = expr; let t17: TLAToken = PcalTranslate.BuiltInToken(S__3db8, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t16.nn()?, t17, vm, mut th)? }
+    { let t18: TLAExpr = expr; let t19: TLAToken = PcalTranslate.IdentToken(S_procedure, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t18.nn()?, t19, vm, mut th)? }
+    { let t20: TLAExpr = expr; let t21: TLAToken = PcalTranslate.BuiltInToken(S__e0a5, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t20.nn()?, t21, vm, mut th)? }
+    { let t22: TLAExpr = expr; let t23: TLAToken = PcalTranslate.StringToken(ast.nn()?.to_(vm).keep(sf + 5, vm), vm, mut th)?.keep(sf + 6, vm); TLAExpr.addToken(t22.nn()?, t23, vm, mut th)? }
+    { let t24: TLAExpr = expr; let t25: TLAToken = PcalTranslate.BuiltInToken(S__3188, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t24.nn()?, t25, vm, mut th)? }
+    TLAExpr.addLine(expr.nn()?, vm, mut th)?
+    { let t26: TLAExpr = expr; let t27: TLAToken = PcalTranslate.IdentToken(S_pc__ffd6, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t26.nn()?, t27, vm, mut th)? }
+    { let t28: TLAExpr = expr; let t29: TLAToken = PcalTranslate.BuiltInToken(S__e0a5, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t28.nn()?, t29, vm, mut th)? }
+    { let t30: TLAExpr = expr; let t31: TLAToken = PcalTranslate.StringToken(next, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t30.nn()?, t31, vm, mut th)? }
+    {
+        let i: i32 = 0
+        while i < Vector_java.size(pe.nn()?.decls_(vm).nn()?, vm, mut th)? {
+            let decl: AST_PVarDecl = AST_PVarDecl.cast(Vector_java.elementAt(pe.nn()?.decls_(vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 5, vm)
+            { let t32: TLAExpr = expr; let t33: TLAToken = PcalTranslate.BuiltInToken(S__3188, vm, mut th)?.keep(sf + 6, vm); TLAExpr.addToken(t32.nn()?, t33, vm, mut th)? }
+            TLAExpr.addLine(expr.nn()?, vm, mut th)?
+            { let t34: TLAExpr = expr; let t35: TLAToken = PcalTranslate.IdentToken(decl.nn()?.var_(vm).keep(sf + 6, vm), vm, mut th)?.keep(sf + 7, vm); TLAExpr.addToken(t34.nn()?, t35, vm, mut th)? }
+            { let t36: TLAExpr = expr; let t37: TLAToken = PcalTranslate.BuiltInToken(S__e0a5, vm, mut th)?.keep(sf + 6, vm); TLAExpr.addToken(t36.nn()?, t37, vm, mut th)? }
+            { let t38: TLAExpr = expr; let t39: TLAToken = PcalTranslate.IdentToken(decl.nn()?.var_(vm).keep(sf + 6, vm), vm, mut th)?.keep(sf + 7, vm); TLAExpr.addToken(t38.nn()?, t39, vm, mut th)? }
+            i = i + 1
+        }
+    }
+    {
+        let i: i32 = 0
+        while i < Vector_java.size(pe.nn()?.params_(vm).nn()?, vm, mut th)? {
+            let decl: AST_PVarDecl = AST_PVarDecl.cast(Vector_java.elementAt(pe.nn()?.params_(vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 5, vm)
+            { let t40: TLAExpr = expr; let t41: TLAToken = PcalTranslate.BuiltInToken(S__3188, vm, mut th)?.keep(sf + 6, vm); TLAExpr.addToken(t40.nn()?, t41, vm, mut th)? }
+            TLAExpr.addLine(expr.nn()?, vm, mut th)?
+            { let t42: TLAExpr = expr; let t43: TLAToken = PcalTranslate.IdentToken(decl.nn()?.var_(vm).keep(sf + 6, vm), vm, mut th)?.keep(sf + 7, vm); TLAExpr.addToken(t42.nn()?, t43, vm, mut th)? }
+            { let t44: TLAExpr = expr; let t45: TLAToken = PcalTranslate.BuiltInToken(S__e0a5, vm, mut th)?.keep(sf + 6, vm); TLAExpr.addToken(t44.nn()?, t45, vm, mut th)? }
+            { let t46: TLAExpr = expr; let t47: TLAToken = PcalTranslate.IdentToken(decl.nn()?.var_(vm).keep(sf + 6, vm), vm, mut th)?.keep(sf + 7, vm); TLAExpr.addToken(t46.nn()?, t47, vm, mut th)? }
+            i = i + 1
+        }
+    }
+    { let t48: TLAExpr = expr; let t49: TLAToken = PcalTranslate.BuiltInToken(S__7a27, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t48.nn()?, t49, vm, mut th)? }
+    { let t50: TLAExpr = expr; let t51: TLAToken = PcalTranslate.BuiltInToken(S__2def, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t50.nn()?, t51, vm, mut th)? }
+    TLAExpr.addLine(expr.nn()?, vm, mut th)?
+    { let t52: TLAExpr = expr; let t53: TLAToken = PcalTranslate.BuiltInToken(S_o__3c15, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t52.nn()?, t53, vm, mut th)? }
+    { let t54: TLAExpr = expr; let t55: TLAToken = PcalTranslate.AddedToken(S_stack__d71a, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t54.nn()?, t55, vm, mut th)? }
+    PcalTranslate.MakeNewStackTopExprPretty(expr, vm, mut th)?
+    TLAExpr.normalize(expr.nn()?, vm, mut th)?
+    sass.nn()?.rhs_set(expr, vm)
+    Vector_java.addElement(ass.nn()?.ass_(vm).keep(sf + 5, vm).nn()?, Object { r: sass.r }, vm, mut th)?
+    // for each parameter p of ast.to                        *
+    //   p := matching expr in ast.arg                       *
+    // Assert changed to ReportErrorAt by LL on 30 Jan 2006.            *
+    if Vector_java.size(pe.nn()?.params_(vm).nn()?, vm, mut th)? != Vector_java.size(ast.nn()?.args_(vm).keep(sf + 5, vm).nn()?, vm, mut th)? {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; PcalTranslateException.new_Str_AST(cat3(S_Procedure__d8dc, ast.nn()?.to_(vm).keep(sf + 6, vm), S_called_with_wrong_number_of_arguments, vm, mut th)?.keep(sf + 7, vm), AST { r: ast.r }, vm, mut th)? }).r)
+    }
+    // Set the origin of the AST.Assign object ass.origin to the region occupied
+    // by the parameter declarations, and set the origin of each of its SingleAssign
+    // subobjects that set the parameters to that parameter's declaration as a parameter
+    // of the procedure.  (This code assumes that  the declarations appear in the params
+    // list of an AST.Procedure in the order in which they appear in the PCal code.)
+    // Since we're setting the origin to the entire declaration, if the declaration
+    // specifies an initial value, then this will set the origin to the entire
+    // declaration, rather than just the variable name.  This could be fixed easily,
+    // but it's not worth the effort.
+    let beginLoc: PCalLocation = PCalLocation.null.keep(sf + 5, vm)
+    let endLoc: PCalLocation = PCalLocation.null.keep(sf + 6, vm)
+    {
+        let i: i32 = 0
+        while i < Vector_java.size(pe.nn()?.params_(vm).nn()?, vm, mut th)? {
+            let decl: AST_PVarDecl = AST_PVarDecl.cast(Vector_java.elementAt(pe.nn()?.params_(vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 7, vm)
+            if i == 0 {
+                beginLoc = Region.getBegin(AST.getOrigin(AST { r: decl.r }.nn()?, vm).nn()?, vm).keep(sf + 5, vm)
+            }
+            if i == (Vector_java.size(pe.nn()?.params_(vm).nn()?, vm, mut th)? - 1) {
+                endLoc = Region.getEnd(AST.getOrigin(AST { r: decl.r }.nn()?, vm).nn()?, vm).keep(sf + 6, vm)
+            }
+            sass = ({ let _ = AST.on(vm, mut th)?; AST_SingleAssign.new(vm, mut th)? }).keep(sf + 3, vm)
+            let t56: AST = AST { r: sass.r }; let t57: i32 = AST { r: ast.r }.nn()?.line_(vm); t56.nn()?.line_set(t57, vm)
+            let t58: AST = AST { r: sass.r }; let t59: i32 = AST { r: ast.r }.nn()?.col_(vm); t58.nn()?.col_set(t59, vm)
+            { let t60: AST = AST { r: sass.r }; let t61: Region = AST.getOrigin(AST { r: decl.r }.nn()?, vm); AST.setOrigin(t60.nn()?, t61, vm) }
+            let t62: AST_Lhs = sass.nn()?.lhs_(vm); let t63: Str = decl.nn()?.var_(vm); t62.nn()?.var_set(t63, vm)
+            let t64: AST_Lhs = sass.nn()?.lhs_(vm).keep(sf + 9, vm); let t65: TLAExpr = PcalTranslate.MakeExpr(Vector_java.new(vm, mut th)?.keep(sf + 8, vm), vm, mut th)?; t64.nn()?.sub_set(t65, vm)
+            let t66: AST_SingleAssign = sass; let t67: TLAExpr = TLAExpr.cast(Vector_java.elementAt(ast.nn()?.args_(vm).keep(sf + 8, vm).nn()?, i, vm, mut th)?.r, vm)?; t66.nn()?.rhs_set(t67, vm)
+            Vector_java.addElement(ass.nn()?.ass_(vm).keep(sf + 8, vm).nn()?, Object { r: sass.r }, vm, mut th)?
+            i = i + 1
+        }
+    }
+    if beginLoc.r != 0 {
+        { let t68: AST = AST { r: ass.r }; let t69: Region = Region.new_PCalLocation_PCalLocation(beginLoc, endLoc, vm, mut th)?; AST.setOrigin(t68.nn()?, t69, vm) }
+    }
+    Vector_java.addElement(result.nn()?, Object { r: ass.r }, vm, mut th)?
+    // Add a sequence of assignment statements to initialize each       *
+    // procedure variable v of ast.to with                              *
+    //   v := initial value                                             *
+    {
+        let i: i32 = 0
+        while i < Vector_java.size(pe.nn()?.decls_(vm).nn()?, vm, mut th)? {
+            ass = ({ let _ = AST.on(vm, mut th)?; AST_Assign.new(vm, mut th)? }).keep(sf + 2, vm)
+            let t70: AST_Assign = ass; let t71: Vector_java = Vector_java.new(vm, mut th)?; t70.nn()?.ass_set(t71, vm)
+            let t72: AST = AST { r: ass.r }; let t73: i32 = AST { r: ast.r }.nn()?.line_(vm); t72.nn()?.line_set(t73, vm)
+            let t74: AST = AST { r: ass.r }; let t75: i32 = AST { r: ast.r }.nn()?.col_(vm); t74.nn()?.col_set(t75, vm)
+            let decl: AST_PVarDecl = AST_PVarDecl.cast(Vector_java.elementAt(pe.nn()?.decls_(vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 7, vm)
+            sass = ({ let _ = AST.on(vm, mut th)?; AST_SingleAssign.new(vm, mut th)? }).keep(sf + 3, vm)
+            let t76: AST = AST { r: sass.r }; let t77: i32 = AST { r: ast.r }.nn()?.line_(vm); t76.nn()?.line_set(t77, vm)
+            let t78: AST = AST { r: sass.r }; let t79: i32 = AST { r: ast.r }.nn()?.col_(vm); t78.nn()?.col_set(t79, vm)
+            { let t80: AST = AST { r: sass.r }; let t81: Region = AST.getOrigin(AST { r: decl.r }.nn()?, vm); AST.setOrigin(t80.nn()?, t81, vm) }
+            let t82: AST_Lhs = sass.nn()?.lhs_(vm); let t83: Str = decl.nn()?.var_(vm); t82.nn()?.var_set(t83, vm)
+            let t84: AST_Lhs = sass.nn()?.lhs_(vm).keep(sf + 9, vm); let t85: TLAExpr = PcalTranslate.MakeExpr(Vector_java.new(vm, mut th)?.keep(sf + 8, vm), vm, mut th)?; t84.nn()?.sub_set(t85, vm)
+            let t86: AST_SingleAssign = sass; let t87: TLAExpr = decl.nn()?.val_(vm); t86.nn()?.rhs_set(t87, vm)
+            { let t88: AST = AST { r: ass.r }; let t89: Region = AST.getOrigin(AST { r: decl.r }.nn()?, vm); AST.setOrigin(t88.nn()?, t89, vm) }
+            Vector_java.addElement(ass.nn()?.ass_(vm).keep(sf + 8, vm).nn()?, Object { r: sass.r }, vm, mut th)?
+            Vector_java.addElement(result.nn()?, Object { r: ass.r }, vm, mut th)?
+            i = i + 1
+        }
+    }
+    // Add assignment to set pc:                                        *
+    //   pc := entry point of ast.to                                    *
+    // Note: omitPC must be false if there's a call statement (and hence
+    // a procedure being called).
+    { let t90: Vector_java = result; let t91: Object = Object { r: PcalTranslate.UpdatePC(pe.nn()?.iPC_(vm).keep(sf + 7, vm), vm, mut th)?.r }.keep(sf + 8, vm); Vector_java.addElement(t90.nn()?, t91, vm, mut th)? }
+    return leave(result, sf, mut th)
+}
+
+/// Modified by LL on 2 Feb 2006 to add line and column numbers to the   *
+/// newly created statements for error reporting.
+@overflow(wrap)
+pub fn PcalTranslate.ExplodeReturn(ast: AST_Return, next: Str, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
+    let sf = th.enter(8, vm)?
+    let result: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, vm)
+    // On 30 Mar 2006, added code to throw a PcalTranslateException     *
+    // when ast.from equals null to raise an error if a return          *
+    // statement appears outside a procedure.  That error was not       *
+    // caught by the parsing phase for reasons explained in the         *
+    // comments for ParseAlgorithm.GetReturn.                           *
+    //                                                                  *
+    // Unfortunately, that test raised an error if the return actually  *
+    // was inside a procedure but was generated by macro expansion.     *
+    // To allow that case, on 7 June 2010 LL added the                  *
+    // currentProcedure field (see comments for that field) and         *
+    // modified the test accordingly.  (This was after an incorrect     *
+    // attempt to fix the problem on 6 June 2010.)                      *
+    if ast.nn()?.from__(vm).r == 0 {
+        ast.nn()?.from__set(PcalTranslate.currentProcedure_(vm), vm)
+    }
+    if ast.nn()?.from__(vm).r == 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; PcalTranslateException.new_Str_AST(S_return_statement_not_in_procedure, AST { r: ast.r }, vm, mut th)? }).r)
+    }
+    let from_: i32 = { let t1: Str = ast.nn()?.from__(vm).keep(sf + 1, vm); PcalSymTab.FindProc(PcalTranslate.st_(vm).keep(sf + 2, vm).nn()?, t1, vm, mut th)? }
+    // The following added by LL on 13 Jan 2011.
+    if !(from_ < Vector_java.size(PcalTranslate.st_(vm).nn()?.procs_(vm).keep(sf + 1, vm).nn()?, vm, mut th)?) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; PcalTranslateException.new_Str_AST(S_Error_in_procedure_perhaps_name_used_e, AST { r: ast.r }, vm, mut th)? }).r)
+    }
+    let pe: PcalSymTab_ProcedureEntry = PcalSymTab_ProcedureEntry.cast(Vector_java.elementAt(PcalTranslate.st_(vm).nn()?.procs_(vm).keep(sf + 1, vm).nn()?, from_, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+    // With h being the head of stack                        *
+    //   pc := h.pc                                          *
+    //   for each procedure variable v of ast.from v := h.v  *
+    //   for each parameter p of ast.from p := h.p           *
+    let ass: AST_Assign = ({ let _ = AST.on(vm, mut th)?; AST_Assign.new(vm, mut th)? }).keep(sf + 2, vm)
+    let t2: AST = AST { r: ass.r }; let t3: i32 = AST { r: ast.r }.nn()?.line_(vm); t2.nn()?.line_set(t3, vm)
+    let t4: AST = AST { r: ass.r }; let t5: i32 = AST { r: ast.r }.nn()?.col_(vm); t4.nn()?.col_set(t5, vm)
+    let sass: AST_SingleAssign = ({ let _ = AST.on(vm, mut th)?; AST_SingleAssign.new(vm, mut th)? }).keep(sf + 3, vm)
+    let t6: AST = AST { r: sass.r }; let t7: i32 = AST { r: ast.r }.nn()?.line_(vm); t6.nn()?.line_set(t7, vm)
+    let t8: AST = AST { r: sass.r }; let t9: i32 = AST { r: ast.r }.nn()?.col_(vm); t8.nn()?.col_set(t9, vm)
+    let expr: TLAExpr = TLAExpr.new(vm, mut th)?.keep(sf + 4, vm)
+    sass.nn()?.lhs_(vm).nn()?.var_set(S_pc__ffd6, vm)
+    let t10: AST_Lhs = sass.nn()?.lhs_(vm).keep(sf + 5, vm); let t11: TLAExpr = TLAExpr.new(vm, mut th)?; t10.nn()?.sub_set(t11, vm)
+    TLAExpr.addLine(expr.nn()?, vm, mut th)?
+    { let t12: TLAExpr = expr; let t13: TLAToken = PcalTranslate.IdentToken(S_Head, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t12.nn()?, t13, vm, mut th)? }
+    { let t14: TLAExpr = expr; let t15: TLAToken = PcalTranslate.BuiltInToken(S__b8ab, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t14.nn()?, t15, vm, mut th)? }
+    { let t16: TLAExpr = expr; let t17: TLAToken = PcalTranslate.AddedToken(S_stack__d71a, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t16.nn()?, t17, vm, mut th)? }
+    { let t18: TLAExpr = expr; let t19: TLAToken = PcalTranslate.BuiltInToken(S__56e2, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t18.nn()?, t19, vm, mut th)? }
+    { let t20: TLAExpr = expr; let t21: TLAToken = PcalTranslate.BuiltInToken(S__6df7, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t20.nn()?, t21, vm, mut th)? }
+    { let t22: TLAExpr = expr; let t23: TLAToken = PcalTranslate.IdentToken(S_pc__ffd6, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t22.nn()?, t23, vm, mut th)? }
+    TLAExpr.normalize(expr.nn()?, vm, mut th)?
+    sass.nn()?.rhs_set(expr, vm)
+    let t24: AST_Assign = ass; let t25: Vector_java = PcalTranslate.Singleton(Object { r: sass.r }, vm, mut th)?; t24.nn()?.ass_set(t25, vm)
+    Vector_java.addElement(result.nn()?, Object { r: ass.r }, vm, mut th)?
+    {
+        let i: i32 = 0
+        while i < Vector_java.size(pe.nn()?.decls_(vm).nn()?, vm, mut th)? {
+            let decl: AST_PVarDecl = AST_PVarDecl.cast(Vector_java.elementAt(pe.nn()?.decls_(vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 5, vm)
+            ass = ({ let _ = AST.on(vm, mut th)?; AST_Assign.new(vm, mut th)? }).keep(sf + 2, vm)
+            let t26: AST = AST { r: ass.r }; let t27: i32 = AST { r: ast.r }.nn()?.line_(vm); t26.nn()?.line_set(t27, vm)
+            let t28: AST = AST { r: ass.r }; let t29: i32 = AST { r: ast.r }.nn()?.col_(vm); t28.nn()?.col_set(t29, vm)
+            sass = ({ let _ = AST.on(vm, mut th)?; AST_SingleAssign.new(vm, mut th)? }).keep(sf + 3, vm)
+            let t30: AST = AST { r: sass.r }; let t31: i32 = AST { r: ast.r }.nn()?.line_(vm); t30.nn()?.line_set(t31, vm)
+            let t32: AST = AST { r: sass.r }; let t33: i32 = AST { r: ast.r }.nn()?.col_(vm); t32.nn()?.col_set(t33, vm)
+            expr = TLAExpr.new(vm, mut th)?.keep(sf + 4, vm)
+            let t34: AST_Lhs = sass.nn()?.lhs_(vm); let t35: Str = decl.nn()?.var_(vm); t34.nn()?.var_set(t35, vm)
+            let t36: AST_Lhs = sass.nn()?.lhs_(vm).keep(sf + 6, vm); let t37: TLAExpr = TLAExpr.new(vm, mut th)?; t36.nn()?.sub_set(t37, vm)
+            TLAExpr.addLine(expr.nn()?, vm, mut th)?
+            { let t38: TLAExpr = expr; let t39: TLAToken = PcalTranslate.IdentToken(S_Head, vm, mut th)?.keep(sf + 6, vm); TLAExpr.addToken(t38.nn()?, t39, vm, mut th)? }
+            { let t40: TLAExpr = expr; let t41: TLAToken = PcalTranslate.BuiltInToken(S__b8ab, vm, mut th)?.keep(sf + 6, vm); TLAExpr.addToken(t40.nn()?, t41, vm, mut th)? }
+            { let t42: TLAExpr = expr; let t43: TLAToken = PcalTranslate.AddedToken(S_stack__d71a, vm, mut th)?.keep(sf + 6, vm); TLAExpr.addToken(t42.nn()?, t43, vm, mut th)? }
+            { let t44: TLAExpr = expr; let t45: TLAToken = PcalTranslate.BuiltInToken(S__56e2, vm, mut th)?.keep(sf + 6, vm); TLAExpr.addToken(t44.nn()?, t45, vm, mut th)? }
+            { let t46: TLAExpr = expr; let t47: TLAToken = PcalTranslate.BuiltInToken(S__6df7, vm, mut th)?.keep(sf + 6, vm); TLAExpr.addToken(t46.nn()?, t47, vm, mut th)? }
+            { let t48: TLAExpr = expr; let t49: TLAToken = PcalTranslate.IdentToken(decl.nn()?.var_(vm).keep(sf + 6, vm), vm, mut th)?.keep(sf + 7, vm); TLAExpr.addToken(t48.nn()?, t49, vm, mut th)? }
+            TLAExpr.normalize(expr.nn()?, vm, mut th)?
+            sass.nn()?.rhs_set(expr, vm)
+            // For assignments that restore procedure variables, there's no
+            // good origin.  I decided to set them to the origin of the return statement.
+            { let t50: AST = AST { r: sass.r }; let t51: Region = AST.getOrigin(AST { r: ast.r }.nn()?, vm); AST.setOrigin(t50.nn()?, t51, vm) }
+            { let t52: AST = AST { r: ass.r }; let t53: Region = AST.getOrigin(AST { r: ast.r }.nn()?, vm); AST.setOrigin(t52.nn()?, t53, vm) }
+            let t54: AST_Assign = ass; let t55: Vector_java = PcalTranslate.Singleton(Object { r: sass.r }, vm, mut th)?; t54.nn()?.ass_set(t55, vm)
+            Vector_java.addElement(result.nn()?, Object { r: ass.r }, vm, mut th)?
+            i = i + 1
+        }
+    }
+    {
+        let i: i32 = 0
+        while i < Vector_java.size(pe.nn()?.params_(vm).nn()?, vm, mut th)? {
+            let decl: AST_PVarDecl = AST_PVarDecl.cast(Vector_java.elementAt(pe.nn()?.params_(vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 5, vm)
+            ass = ({ let _ = AST.on(vm, mut th)?; AST_Assign.new(vm, mut th)? }).keep(sf + 2, vm)
+            let t56: AST = AST { r: ass.r }; let t57: i32 = AST { r: ast.r }.nn()?.line_(vm); t56.nn()?.line_set(t57, vm)
+            let t58: AST = AST { r: ass.r }; let t59: i32 = AST { r: ast.r }.nn()?.col_(vm); t58.nn()?.col_set(t59, vm)
+            sass = ({ let _ = AST.on(vm, mut th)?; AST_SingleAssign.new(vm, mut th)? }).keep(sf + 3, vm)
+            let t60: AST = AST { r: sass.r }; let t61: i32 = AST { r: ast.r }.nn()?.line_(vm); t60.nn()?.line_set(t61, vm)
+            let t62: AST = AST { r: sass.r }; let t63: i32 = AST { r: ast.r }.nn()?.col_(vm); t62.nn()?.col_set(t63, vm)
+            // For assignments that restore procedure parameter values, there's no
+            // good origin.  I decided to set them to the origin of the return statement.
+            { let t64: AST = AST { r: sass.r }; let t65: Region = AST.getOrigin(AST { r: ast.r }.nn()?, vm); AST.setOrigin(t64.nn()?, t65, vm) }
+            { let t66: AST = AST { r: ass.r }; let t67: Region = AST.getOrigin(AST { r: ast.r }.nn()?, vm); AST.setOrigin(t66.nn()?, t67, vm) }
+            expr = TLAExpr.new(vm, mut th)?.keep(sf + 4, vm)
+            let t68: AST_Lhs = sass.nn()?.lhs_(vm); let t69: Str = decl.nn()?.var_(vm); t68.nn()?.var_set(t69, vm)
+            let t70: AST_Lhs = sass.nn()?.lhs_(vm).keep(sf + 6, vm); let t71: TLAExpr = TLAExpr.new(vm, mut th)?; t70.nn()?.sub_set(t71, vm)
+            TLAExpr.addLine(expr.nn()?, vm, mut th)?
+            { let t72: TLAExpr = expr; let t73: TLAToken = PcalTranslate.IdentToken(S_Head, vm, mut th)?.keep(sf + 6, vm); TLAExpr.addToken(t72.nn()?, t73, vm, mut th)? }
+            { let t74: TLAExpr = expr; let t75: TLAToken = PcalTranslate.BuiltInToken(S__b8ab, vm, mut th)?.keep(sf + 6, vm); TLAExpr.addToken(t74.nn()?, t75, vm, mut th)? }
+            { let t76: TLAExpr = expr; let t77: TLAToken = PcalTranslate.AddedToken(S_stack__d71a, vm, mut th)?.keep(sf + 6, vm); TLAExpr.addToken(t76.nn()?, t77, vm, mut th)? }
+            { let t78: TLAExpr = expr; let t79: TLAToken = PcalTranslate.BuiltInToken(S__56e2, vm, mut th)?.keep(sf + 6, vm); TLAExpr.addToken(t78.nn()?, t79, vm, mut th)? }
+            { let t80: TLAExpr = expr; let t81: TLAToken = PcalTranslate.BuiltInToken(S__6df7, vm, mut th)?.keep(sf + 6, vm); TLAExpr.addToken(t80.nn()?, t81, vm, mut th)? }
+            { let t82: TLAExpr = expr; let t83: TLAToken = PcalTranslate.IdentToken(decl.nn()?.var_(vm).keep(sf + 6, vm), vm, mut th)?.keep(sf + 7, vm); TLAExpr.addToken(t82.nn()?, t83, vm, mut th)? }
+            TLAExpr.normalize(expr.nn()?, vm, mut th)?
+            sass.nn()?.rhs_set(expr, vm)
+            let t84: AST_Assign = ass; let t85: Vector_java = PcalTranslate.Singleton(Object { r: sass.r }, vm, mut th)?; t84.nn()?.ass_set(t85, vm)
+            Vector_java.addElement(result.nn()?, Object { r: ass.r }, vm, mut th)?
+            i = i + 1
+        }
+    }
+    // stack := Tail(stack)                                  *
+    ass = ({ let _ = AST.on(vm, mut th)?; AST_Assign.new(vm, mut th)? }).keep(sf + 2, vm)
+    let t86: AST = AST { r: ass.r }; let t87: i32 = AST { r: ast.r }.nn()?.line_(vm); t86.nn()?.line_set(t87, vm)
+    let t88: AST = AST { r: ass.r }; let t89: i32 = AST { r: ast.r }.nn()?.col_(vm); t88.nn()?.col_set(t89, vm)
+    sass = ({ let _ = AST.on(vm, mut th)?; AST_SingleAssign.new(vm, mut th)? }).keep(sf + 3, vm)
+    { let t90: AST = AST { r: sass.r }; let t91: Region = AST.getOrigin(AST { r: ast.r }.nn()?, vm); AST.setOrigin(t90.nn()?, t91, vm) }
+    { let t92: AST = AST { r: ass.r }; let t93: Region = AST.getOrigin(AST { r: ast.r }.nn()?, vm); AST.setOrigin(t92.nn()?, t93, vm) }
+    let t94: AST = AST { r: sass.r }; let t95: i32 = AST { r: ast.r }.nn()?.line_(vm); t94.nn()?.line_set(t95, vm)
+    let t96: AST = AST { r: sass.r }; let t97: i32 = AST { r: ast.r }.nn()?.col_(vm); t96.nn()?.col_set(t97, vm)
+    expr = TLAExpr.new(vm, mut th)?.keep(sf + 4, vm)
+    sass.nn()?.lhs_(vm).nn()?.var_set(S_stack__d71a, vm)
+    let t98: AST_Lhs = sass.nn()?.lhs_(vm).keep(sf + 5, vm); let t99: TLAExpr = TLAExpr.new(vm, mut th)?; t98.nn()?.sub_set(t99, vm)
+    TLAExpr.addLine(expr.nn()?, vm, mut th)?
+    { let t100: TLAExpr = expr; let t101: TLAToken = PcalTranslate.IdentToken(S_Tail, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t100.nn()?, t101, vm, mut th)? }
+    { let t102: TLAExpr = expr; let t103: TLAToken = PcalTranslate.BuiltInToken(S__b8ab, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t102.nn()?, t103, vm, mut th)? }
+    { let t104: TLAExpr = expr; let t105: TLAToken = PcalTranslate.AddedToken(S_stack__d71a, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t104.nn()?, t105, vm, mut th)? }
+    { let t106: TLAExpr = expr; let t107: TLAToken = PcalTranslate.BuiltInToken(S__56e2, vm, mut th)?.keep(sf + 5, vm); TLAExpr.addToken(t106.nn()?, t107, vm, mut th)? }
+    TLAExpr.normalize(expr.nn()?, vm, mut th)?
+    sass.nn()?.rhs_set(expr, vm)
+    let t108: AST_Assign = ass; let t109: Vector_java = PcalTranslate.Singleton(Object { r: sass.r }, vm, mut th)?; t108.nn()?.ass_set(t109, vm)
+    Vector_java.addElement(result.nn()?, Object { r: ass.r }, vm, mut th)?
+    return leave(result, sf, mut th)
+}
+
+/// Generate sequence of statements corresponding to call followed by a  *
+/// returen.                                                             *
+///                                                                      *
+/// Modified 1 Feb 2006 by LL for the case of the calling and called     *
+/// procedures being different to put the initialization of the          *
+/// procedure's local variables as a sequence of separate assignment     *
+/// statements, executed after the initialization of the formal          *
+/// parameters.                                                          *
+///                                                                      *
+/// Modified by LL on 2 Feb 2006 to add line and column numbers to the   *
+/// newly created statements for error reporting.
+@overflow(wrap)
+pub fn PcalTranslate.ExplodeCallReturn(ast: AST_CallReturn, next: Str, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
+    let sf = th.enter(11, vm)?
+    let result: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, vm)
+    // The following test for a return not in a procedure was added by  *
+    // LL on 30 Mar 2006.  This error isn't caught by the parsing       *
+    // phase for reasons explained in the comments for                  *
+    // ParseAlgorithm.GetReturn.                                        *
+    if ast.nn()?.from__(vm).r == 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; PcalTranslateException.new_Str(cat3(S_return_statement_following_call_at, AST.location(AST { r: ast.r }.nn()?, vm, mut th)?.keep(sf + 1, vm), S_not_in_a_procedure, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+    }
+    let from_: i32 = { let t1: Str = ast.nn()?.from__(vm).keep(sf + 1, vm); PcalSymTab.FindProc(PcalTranslate.st_(vm).keep(sf + 2, vm).nn()?, t1, vm, mut th)? }
+    let peFrom: PcalSymTab_ProcedureEntry = PcalSymTab_ProcedureEntry.cast(Vector_java.elementAt(PcalTranslate.st_(vm).nn()?.procs_(vm).keep(sf + 1, vm).nn()?, from_, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+    let to: i32 = { let t2: Str = ast.nn()?.to_(vm).keep(sf + 2, vm); PcalSymTab.FindProc(PcalTranslate.st_(vm).keep(sf + 3, vm).nn()?, t2, vm, mut th)? }
+    // Assert changed to ReportErrorAt by LL on 30 Jan 2006, and moved  *
+    // to where it belongs.                                             *
+    if to == Vector_java.size(PcalTranslate.st_(vm).nn()?.procs_(vm).keep(sf + 2, vm).nn()?, vm, mut th)? {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; PcalTranslateException.new_Str_AST(cat2(S_Call_of_non_existent_procedure, ast.nn()?.to_(vm).keep(sf + 3, vm), vm, mut th)?.keep(sf + 4, vm), AST { r: ast.r }, vm, mut th)? }).r)
+    }
+    let peTo: PcalSymTab_ProcedureEntry = PcalSymTab_ProcedureEntry.cast(Vector_java.elementAt(PcalTranslate.st_(vm).nn()?.procs_(vm).keep(sf + 2, vm).nn()?, to, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+    PcalDebug.Assert_boolean(from_ < Vector_java.size(PcalTranslate.st_(vm).nn()?.procs_(vm).keep(sf + 3, vm).nn()?, vm, mut th)?, vm, mut th)?
+    let ass: AST_Assign = ({ let _ = AST.on(vm, mut th)?; AST_Assign.new(vm, mut th)? }).keep(sf + 3, vm)
+    let t3: AST_Assign = ass; let t4: Vector_java = Vector_java.new(vm, mut th)?; t3.nn()?.ass_set(t4, vm)
+    let t5: AST = AST { r: ass.r }; let t6: i32 = AST { r: ast.r }.nn()?.line_(vm); t5.nn()?.line_set(t6, vm)
+    let t7: AST = AST { r: ass.r }; let t8: i32 = AST { r: ast.r }.nn()?.col_(vm); t7.nn()?.col_set(t8, vm)
+    let sass: AST_SingleAssign = AST_SingleAssign.null.keep(sf + 4, vm)
+    let expr: TLAExpr = TLAExpr.null.keep(sf + 5, vm)
+    // Add a single multiple assignment statement that                  *
+    //   - restores the local variables of ast.from from the head of    *
+    //     the stack.                                                   *
+    //   - replaces the head of the stack with a record used to reset   *
+    //     the local variables.                                         *
+    //   - sets the parameters of ast.to.                               *
+    //                                                                  *
+    // First, with h being the head of the stack, restore each local    *
+    // variable v of ast.from with v := h.v .                           *
+    if (!({ let t9: Str = ast.nn()?.from__(vm).keep(sf + 7, vm); let t10: Object = Object { r: ast.nn()?.to_(vm).r }.keep(sf + 6, vm); Str.equals(t9.nn()?, t10, vm, mut th)? })) {
+        {
+            let i: i32 = 0
+            while i < Vector_java.size(peFrom.nn()?.decls_(vm).nn()?, vm, mut th)? {
+                let decl: AST_PVarDecl = AST_PVarDecl.cast(Vector_java.elementAt(peFrom.nn()?.decls_(vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 8, vm)
+                sass = ({ let _ = AST.on(vm, mut th)?; AST_SingleAssign.new(vm, mut th)? }).keep(sf + 4, vm)
+                let t11: AST = AST { r: sass.r }; let t12: i32 = AST { r: ast.r }.nn()?.line_(vm); t11.nn()?.line_set(t12, vm)
+                let t13: AST = AST { r: sass.r }; let t14: i32 = AST { r: ast.r }.nn()?.col_(vm); t13.nn()?.col_set(t14, vm)
+                expr = TLAExpr.new(vm, mut th)?.keep(sf + 5, vm)
+                let t15: AST_Lhs = sass.nn()?.lhs_(vm); let t16: Str = decl.nn()?.var_(vm); t15.nn()?.var_set(t16, vm)
+                let t17: AST_Lhs = sass.nn()?.lhs_(vm).keep(sf + 9, vm); let t18: TLAExpr = TLAExpr.new(vm, mut th)?; t17.nn()?.sub_set(t18, vm)
+                TLAExpr.addLine(expr.nn()?, vm, mut th)?
+                { let t19: TLAExpr = expr; let t20: TLAToken = PcalTranslate.IdentToken(S_Head, vm, mut th)?.keep(sf + 9, vm); TLAExpr.addToken(t19.nn()?, t20, vm, mut th)? }
+                { let t21: TLAExpr = expr; let t22: TLAToken = PcalTranslate.BuiltInToken(S__b8ab, vm, mut th)?.keep(sf + 9, vm); TLAExpr.addToken(t21.nn()?, t22, vm, mut th)? }
+                { let t23: TLAExpr = expr; let t24: TLAToken = PcalTranslate.AddedToken(S_stack__d71a, vm, mut th)?.keep(sf + 9, vm); TLAExpr.addToken(t23.nn()?, t24, vm, mut th)? }
+                { let t25: TLAExpr = expr; let t26: TLAToken = PcalTranslate.BuiltInToken(S__56e2, vm, mut th)?.keep(sf + 9, vm); TLAExpr.addToken(t25.nn()?, t26, vm, mut th)? }
+                { let t27: TLAExpr = expr; let t28: TLAToken = PcalTranslate.BuiltInToken(S__6df7, vm, mut th)?.keep(sf + 9, vm); TLAExpr.addToken(t27.nn()?, t28, vm, mut th)? }
+                { let t29: TLAExpr = expr; let t30: TLAToken = PcalTranslate.IdentToken(decl.nn()?.var_(vm).keep(sf + 9, vm), vm, mut th)?.keep(sf + 10, vm); TLAExpr.addToken(t29.nn()?, t30, vm, mut th)? }
+                TLAExpr.normalize(expr.nn()?, vm, mut th)?
+                sass.nn()?.rhs_set(expr, vm)
+                Vector_java.addElement(ass.nn()?.ass_(vm).keep(sf + 9, vm).nn()?, Object { r: sass.r }, vm, mut th)?
+                i = i + 1
+            }
+        }
+        // Replace head of stack with record                    *
+        //   procedure |-> ast.to                               *
+        //   pc |-> h.pc (for current head h)                   *
+        //   for each procedure variable v of ast.to v |-> v    *
+        //   for each parameter variable p of ast.to p |-> p    *
+        sass = ({ let _ = AST.on(vm, mut th)?; AST_SingleAssign.new(vm, mut th)? }).keep(sf + 4, vm)
+        let t31: AST = AST { r: sass.r }; let t32: i32 = AST { r: ast.r }.nn()?.line_(vm); t31.nn()?.line_set(t32, vm)
+        let t33: AST = AST { r: sass.r }; let t34: i32 = AST { r: ast.r }.nn()?.col_(vm); t33.nn()?.col_set(t34, vm)
+        sass.nn()?.lhs_(vm).nn()?.var_set(S_stack__d71a, vm)
+        let t35: AST_Lhs = sass.nn()?.lhs_(vm).keep(sf + 9, vm); let t36: TLAExpr = PcalTranslate.MakeExpr(Vector_java.new(vm, mut th)?.keep(sf + 8, vm), vm, mut th)?; t35.nn()?.sub_set(t36, vm)
+        expr = TLAExpr.new(vm, mut th)?.keep(sf + 5, vm)
+        TLAExpr.addLine(expr.nn()?, vm, mut th)?
+        { let t37: TLAExpr = expr; let t38: TLAToken = PcalTranslate.BuiltInToken(S__a010, vm, mut th)?.keep(sf + 8, vm); TLAExpr.addToken(t37.nn()?, t38, vm, mut th)? }
+        { let t39: TLAExpr = expr; let t40: TLAToken = PcalTranslate.BuiltInToken(S__3db8, vm, mut th)?.keep(sf + 8, vm); TLAExpr.addToken(t39.nn()?, t40, vm, mut th)? }
+        { let t41: TLAExpr = expr; let t42: TLAToken = PcalTranslate.IdentToken(S_procedure, vm, mut th)?.keep(sf + 8, vm); TLAExpr.addToken(t41.nn()?, t42, vm, mut th)? }
+        { let t43: TLAExpr = expr; let t44: TLAToken = PcalTranslate.BuiltInToken(S__e0a5, vm, mut th)?.keep(sf + 8, vm); TLAExpr.addToken(t43.nn()?, t44, vm, mut th)? }
+        { let t45: TLAExpr = expr; let t46: TLAToken = PcalTranslate.StringToken(ast.nn()?.to_(vm).keep(sf + 8, vm), vm, mut th)?.keep(sf + 9, vm); TLAExpr.addToken(t45.nn()?, t46, vm, mut th)? }
+        { let t47: TLAExpr = expr; let t48: TLAToken = PcalTranslate.BuiltInToken(S__3188, vm, mut th)?.keep(sf + 8, vm); TLAExpr.addToken(t47.nn()?, t48, vm, mut th)? }
+        TLAExpr.addLine(expr.nn()?, vm, mut th)?
+        { let t49: TLAExpr = expr; let t50: TLAToken = PcalTranslate.IdentToken(S_pc__ffd6, vm, mut th)?.keep(sf + 8, vm); TLAExpr.addToken(t49.nn()?, t50, vm, mut th)? }
+        { let t51: TLAExpr = expr; let t52: TLAToken = PcalTranslate.BuiltInToken(S__e0a5, vm, mut th)?.keep(sf + 8, vm); TLAExpr.addToken(t51.nn()?, t52, vm, mut th)? }
+        { let t53: TLAExpr = expr; let t54: TLAToken = PcalTranslate.IdentToken(S_Head, vm, mut th)?.keep(sf + 8, vm); TLAExpr.addToken(t53.nn()?, t54, vm, mut th)? }
+        { let t55: TLAExpr = expr; let t56: TLAToken = PcalTranslate.BuiltInToken(S__b8ab, vm, mut th)?.keep(sf + 8, vm); TLAExpr.addToken(t55.nn()?, t56, vm, mut th)? }
+        { let t57: TLAExpr = expr; let t58: TLAToken = PcalTranslate.AddedToken(S_stack__d71a, vm, mut th)?.keep(sf + 8, vm); TLAExpr.addToken(t57.nn()?, t58, vm, mut th)? }
+        { let t59: TLAExpr = expr; let t60: TLAToken = PcalTranslate.BuiltInToken(S__56e2, vm, mut th)?.keep(sf + 8, vm); TLAExpr.addToken(t59.nn()?, t60, vm, mut th)? }
+        { let t61: TLAExpr = expr; let t62: TLAToken = PcalTranslate.BuiltInToken(S__6df7, vm, mut th)?.keep(sf + 8, vm); TLAExpr.addToken(t61.nn()?, t62, vm, mut th)? }
+        { let t63: TLAExpr = expr; let t64: TLAToken = PcalTranslate.IdentToken(S_pc__ffd6, vm, mut th)?.keep(sf + 8, vm); TLAExpr.addToken(t63.nn()?, t64, vm, mut th)? }
+        {
+            let i: i32 = 0
+            while i < Vector_java.size(peTo.nn()?.decls_(vm).nn()?, vm, mut th)? {
+                let decl: AST_PVarDecl = AST_PVarDecl.cast(Vector_java.elementAt(peTo.nn()?.decls_(vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 8, vm)
+                { let t65: TLAExpr = expr; let t66: TLAToken = PcalTranslate.BuiltInToken(S__3188, vm, mut th)?.keep(sf + 9, vm); TLAExpr.addToken(t65.nn()?, t66, vm, mut th)? }
+                TLAExpr.addLine(expr.nn()?, vm, mut th)?
+                { let t67: TLAExpr = expr; let t68: TLAToken = PcalTranslate.IdentToken(decl.nn()?.var_(vm).keep(sf + 9, vm), vm, mut th)?.keep(sf + 10, vm); TLAExpr.addToken(t67.nn()?, t68, vm, mut th)? }
+                { let t69: TLAExpr = expr; let t70: TLAToken = PcalTranslate.BuiltInToken(S__e0a5, vm, mut th)?.keep(sf + 9, vm); TLAExpr.addToken(t69.nn()?, t70, vm, mut th)? }
+                { let t71: TLAExpr = expr; let t72: TLAToken = PcalTranslate.IdentToken(decl.nn()?.var_(vm).keep(sf + 9, vm), vm, mut th)?.keep(sf + 10, vm); TLAExpr.addToken(t71.nn()?, t72, vm, mut th)? }
+                i = i + 1
+            }
+        }
+        {
+            let i: i32 = 0
+            while i < Vector_java.size(peTo.nn()?.params_(vm).nn()?, vm, mut th)? {
+                let decl: AST_PVarDecl = AST_PVarDecl.cast(Vector_java.elementAt(peTo.nn()?.params_(vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 8, vm)
+                { let t73: TLAExpr = expr; let t74: TLAToken = PcalTranslate.BuiltInToken(S__3188, vm, mut th)?.keep(sf + 9, vm); TLAExpr.addToken(t73.nn()?, t74, vm, mut th)? }
+                TLAExpr.addLine(expr.nn()?, vm, mut th)?
+                { let t75: TLAExpr = expr; let t76: TLAToken = PcalTranslate.IdentToken(decl.nn()?.var_(vm).keep(sf + 9, vm), vm, mut th)?.keep(sf + 10, vm); TLAExpr.addToken(t75.nn()?, t76, vm, mut th)? }
+                { let t77: TLAExpr = expr; let t78: TLAToken = PcalTranslate.BuiltInToken(S__e0a5, vm, mut th)?.keep(sf + 9, vm); TLAExpr.addToken(t77.nn()?, t78, vm, mut th)? }
+                { let t79: TLAExpr = expr; let t80: TLAToken = PcalTranslate.IdentToken(decl.nn()?.var_(vm).keep(sf + 9, vm), vm, mut th)?.keep(sf + 10, vm); TLAExpr.addToken(t79.nn()?, t80, vm, mut th)? }
+                i = i + 1
+            }
+        }
+        { let t81: TLAExpr = expr; let t82: TLAToken = PcalTranslate.BuiltInToken(S__7a27, vm, mut th)?.keep(sf + 8, vm); TLAExpr.addToken(t81.nn()?, t82, vm, mut th)? }
+        { let t83: TLAExpr = expr; let t84: TLAToken = PcalTranslate.BuiltInToken(S__2def, vm, mut th)?.keep(sf + 8, vm); TLAExpr.addToken(t83.nn()?, t84, vm, mut th)? }
+        TLAExpr.addLine(expr.nn()?, vm, mut th)?
+        { let t85: TLAExpr = expr; let t86: TLAToken = PcalTranslate.BuiltInToken(S_o__3c15, vm, mut th)?.keep(sf + 8, vm); TLAExpr.addToken(t85.nn()?, t86, vm, mut th)? }
+        { let t87: TLAExpr = expr; let t88: TLAToken = PcalTranslate.IdentToken(S_Tail, vm, mut th)?.keep(sf + 8, vm); TLAExpr.addToken(t87.nn()?, t88, vm, mut th)? }
+        { let t89: TLAExpr = expr; let t90: TLAToken = PcalTranslate.BuiltInToken(S__b8ab, vm, mut th)?.keep(sf + 8, vm); TLAExpr.addToken(t89.nn()?, t90, vm, mut th)? }
+        { let t91: TLAExpr = expr; let t92: TLAToken = PcalTranslate.AddedToken(S_stack__d71a, vm, mut th)?.keep(sf + 8, vm); TLAExpr.addToken(t91.nn()?, t92, vm, mut th)? }
+        { let t93: TLAExpr = expr; let t94: TLAToken = PcalTranslate.BuiltInToken(S__56e2, vm, mut th)?.keep(sf + 8, vm); TLAExpr.addToken(t93.nn()?, t94, vm, mut th)? }
+        PcalTranslate.MakeNewStackTopExprPretty(expr, vm, mut th)?
+        TLAExpr.normalize(expr.nn()?, vm, mut th)?
+        sass.nn()?.rhs_set(expr, vm)
+        Vector_java.addElement(ass.nn()?.ass_(vm).keep(sf + 8, vm).nn()?, Object { r: sass.r }, vm, mut th)?
+    }
+    // for each parameter p of ast.to                        *
+    //   p := matching expr in ast.arg                       *
+    // Assert changed to ReportErrorAt by LL on 30 Jan 2006.            *
+    if Vector_java.size(peTo.nn()?.params_(vm).nn()?, vm, mut th)? != Vector_java.size(ast.nn()?.args_(vm).keep(sf + 6, vm).nn()?, vm, mut th)? {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; PcalTranslateException.new_Str_AST(cat3(S_Procedure__d8dc, ast.nn()?.to_(vm).keep(sf + 7, vm), S_called_with_wrong_number_of_arguments, vm, mut th)?.keep(sf + 8, vm), AST { r: ast.r }, vm, mut th)? }).r)
+    }
+    // Setting of origins of created AST.Assign and AST.SingleAssign objects
+    // essentialy the same as in ExplodeCall.
+    let beginLoc: PCalLocation = PCalLocation.null.keep(sf + 6, vm)
+    let endLoc: PCalLocation = PCalLocation.null.keep(sf + 7, vm)
+    {
+        let i: i32 = 0
+        while i < Vector_java.size(peTo.nn()?.params_(vm).nn()?, vm, mut th)? {
+            let decl: AST_PVarDecl = AST_PVarDecl.cast(Vector_java.elementAt(peTo.nn()?.params_(vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 8, vm)
+            if i == 0 {
+                beginLoc = Region.getBegin(AST.getOrigin(AST { r: decl.r }.nn()?, vm).nn()?, vm).keep(sf + 6, vm)
+            }
+            if i == (Vector_java.size(peTo.nn()?.params_(vm).nn()?, vm, mut th)? - 1) {
+                endLoc = Region.getEnd(AST.getOrigin(AST { r: decl.r }.nn()?, vm).nn()?, vm).keep(sf + 7, vm)
+            }
+            sass = ({ let _ = AST.on(vm, mut th)?; AST_SingleAssign.new(vm, mut th)? }).keep(sf + 4, vm)
+            let t95: AST = AST { r: sass.r }; let t96: i32 = AST { r: ast.r }.nn()?.line_(vm); t95.nn()?.line_set(t96, vm)
+            let t97: AST = AST { r: sass.r }; let t98: i32 = AST { r: ast.r }.nn()?.col_(vm); t97.nn()?.col_set(t98, vm)
+            let t99: AST_Lhs = sass.nn()?.lhs_(vm); let t100: Str = decl.nn()?.var_(vm); t99.nn()?.var_set(t100, vm)
+            let t101: AST_Lhs = sass.nn()?.lhs_(vm).keep(sf + 10, vm); let t102: TLAExpr = PcalTranslate.MakeExpr(Vector_java.new(vm, mut th)?.keep(sf + 9, vm), vm, mut th)?; t101.nn()?.sub_set(t102, vm)
+            let t103: AST_SingleAssign = sass; let t104: TLAExpr = TLAExpr.cast(Vector_java.elementAt(ast.nn()?.args_(vm).keep(sf + 9, vm).nn()?, i, vm, mut th)?.r, vm)?; t103.nn()?.rhs_set(t104, vm)
+            Vector_java.addElement(ass.nn()?.ass_(vm).keep(sf + 9, vm).nn()?, Object { r: sass.r }, vm, mut th)?
+            i = i + 1
+        }
+    }
+    if beginLoc.r != 0 {
+        { let t105: AST = AST { r: ass.r }; let t106: Region = Region.new_PCalLocation_PCalLocation(beginLoc, endLoc, vm, mut th)?; AST.setOrigin(t105.nn()?, t106, vm) }
+    }
+    Vector_java.addElement(result.nn()?, Object { r: ass.r }, vm, mut th)?
+    // Add a sequence of assignment statements to initialize each       *
+    // procedure variable v of ast.to with                              *
+    //   v := initial value                                             *
+    {
+        let i: i32 = 0
+        while i < Vector_java.size(peTo.nn()?.decls_(vm).nn()?, vm, mut th)? {
+            ass = ({ let _ = AST.on(vm, mut th)?; AST_Assign.new(vm, mut th)? }).keep(sf + 3, vm)
+            let t107: AST = AST { r: ass.r }; let t108: i32 = AST { r: ast.r }.nn()?.line_(vm); t107.nn()?.line_set(t108, vm)
+            let t109: AST = AST { r: ass.r }; let t110: i32 = AST { r: ast.r }.nn()?.col_(vm); t109.nn()?.col_set(t110, vm)
+            let t111: AST_Assign = ass; let t112: Vector_java = Vector_java.new(vm, mut th)?; t111.nn()?.ass_set(t112, vm)
+            let decl: AST_PVarDecl = AST_PVarDecl.cast(Vector_java.elementAt(peTo.nn()?.decls_(vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 8, vm)
+            sass = ({ let _ = AST.on(vm, mut th)?; AST_SingleAssign.new(vm, mut th)? }).keep(sf + 4, vm)
+            let t113: AST = AST { r: sass.r }; let t114: i32 = AST { r: ast.r }.nn()?.line_(vm); t113.nn()?.line_set(t114, vm)
+            let t115: AST = AST { r: sass.r }; let t116: i32 = AST { r: ast.r }.nn()?.col_(vm); t115.nn()?.col_set(t116, vm)
+            { let t117: AST = AST { r: sass.r }; let t118: Region = AST.getOrigin(AST { r: decl.r }.nn()?, vm); AST.setOrigin(t117.nn()?, t118, vm) }
+            let t119: AST_Lhs = sass.nn()?.lhs_(vm); let t120: Str = decl.nn()?.var_(vm); t119.nn()?.var_set(t120, vm)
+            let t121: AST_Lhs = sass.nn()?.lhs_(vm).keep(sf + 10, vm); let t122: TLAExpr = PcalTranslate.MakeExpr(Vector_java.new(vm, mut th)?.keep(sf + 9, vm), vm, mut th)?; t121.nn()?.sub_set(t122, vm)
+            let t123: AST_SingleAssign = sass; let t124: TLAExpr = decl.nn()?.val_(vm); t123.nn()?.rhs_set(t124, vm)
+            { let t125: AST = AST { r: ass.r }; let t126: Region = AST.getOrigin(AST { r: decl.r }.nn()?, vm); AST.setOrigin(t125.nn()?, t126, vm) }
+            Vector_java.addElement(ass.nn()?.ass_(vm).keep(sf + 9, vm).nn()?, Object { r: sass.r }, vm, mut th)?
+            Vector_java.addElement(result.nn()?, Object { r: ass.r }, vm, mut th)?
+            i = i + 1
+        }
+    }
+    // pc := entry point of ast.to                           *
+    { let t127: Vector_java = result; let t128: Object = Object { r: PcalTranslate.UpdatePC(peTo.nn()?.iPC_(vm).keep(sf + 8, vm), vm, mut th)?.r }.keep(sf + 9, vm); Vector_java.addElement(t127.nn()?, t128, vm, mut th)? }
+    return leave(result, sf, mut th)
+}
+
+/// Generate sequence of statements corresponding to call followed by a  *
+/// goto.                                                                *
+pub fn PcalTranslate.ExplodeCallGoto(ast: AST_CallGoto, next: Str, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let call: AST_Call = { let _ = AST.on(vm, mut th)?; AST_Call.new(vm, mut th)? }
+    let t1: AST_Call = call; let t2: Str = ast.nn()?.to_(vm); t1.nn()?.to_set(t2, vm)
+    let t3: AST_Call = call; let t4: Vector_java = ast.nn()?.args_(vm); t3.nn()?.args_set(t4, vm)
+    let t5: AST = AST { r: call.r }; let t6: i32 = AST { r: ast.r }.nn()?.line_(vm); t5.nn()?.line_set(t6, vm)
+    let t7: AST = AST { r: call.r }; let t8: i32 = AST { r: ast.r }.nn()?.col_(vm); t7.nn()?.col_set(t8, vm)
+    { let t9: AST = AST { r: call.r }; let t10: Region = AST.getOrigin(AST { r: ast.r }.nn()?, vm); AST.setOrigin(t9.nn()?, t10, vm) }
+    return leave(PcalTranslate.ExplodeCall(call.keep(sf + 1, vm), ast.nn()?.after_(vm).keep(sf, vm), vm, mut th)?, sf, mut th)
+}
+
+// class pcal.PcalTranslate$BoolObj
+@derive(Copy, Eq) pub struct PcalTranslate_BoolObj { pub r: u32 }
+pub const PcalTranslate_BoolObj.null: PcalTranslate_BoolObj = PcalTranslate_BoolObj { r: 0 }
+@inline(always) pub fn PcalTranslate_BoolObj.nn(this: PcalTranslate_BoolObj) -> PcalTranslate_BoolObj fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn PcalTranslate_BoolObj.keep(this: PcalTranslate_BoolObj, at: u32, vm: VM) -> PcalTranslate_BoolObj { vm.st(at, this.r); this }
+@inline(always) pub fn PcalTranslate_BoolObj.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_PcalTranslate_BoolObj }
+@inline(always) pub fn PcalTranslate_BoolObj.cast(o: u32, vm: VM) -> PcalTranslate_BoolObj fails { Ex } { if o != 0 && !PcalTranslate_BoolObj.is(o, vm) { fail badCast(o, C_PcalTranslate_BoolObj, vm) }; PcalTranslate_BoolObj { r: o } }
+@inline(always) pub fn PcalTranslate_BoolObj.val_(this: PcalTranslate_BoolObj, vm: VM) -> bool { vm.getZ(this.r, 1) }
+@inline(always) pub fn PcalTranslate_BoolObj.val_set(this: PcalTranslate_BoolObj, v: bool, vm: VM) { vm.putZ(this.r, 1, v) }
+
+pub fn PcalTranslate_BoolObj.init(this: PcalTranslate_BoolObj, vm: VM) {
+    this.val_set(true, vm)
+    return ()
+}
+pub fn PcalTranslate_BoolObj.new(vm: VM, mut th: Th) -> PcalTranslate_BoolObj needs { Os } fails { Ex } {
+    let this = PcalTranslate_BoolObj { r: alloc(C_PcalTranslate_BoolObj, 2, vm, mut th)? }
+    this.init(vm)
+    return this
+}
