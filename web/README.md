@@ -59,8 +59,8 @@ One model with 5,854 states and temporal properties, on the same machine:
 
 | Workers | Java | Native | Chromium | Firefox |
 |---|---|---|---|---|
-| 1 | 3.7 s | 5.6 s | 10.4 s | 17.2 s |
-| 8 | 3.0 s | 0.8 s | 2.3 s | 5.2 s |
+| 1 | 3.7 s | 5.6 s | 10.7 s | 15.1 s |
+| 8 | 3.0 s | 0.8 s | 2.2 s | 5.2 s |
 
 ## How it works
 

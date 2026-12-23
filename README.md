@@ -66,7 +66,7 @@ Each is a program of its own, translated from its original sources in the same w
 - [`cpp/`](cpp/README.md): Z3 and LS4.
 - [`sml/`](sml): the part of Isabelle that the TLA+ theory needs, with the theory itself.
 
-They have been compared with the originals one by one, and all together: with only ported programs, tlapm proves the same obligations as the original installation in 577 of 579 modules. In the other two, 5 of 6,217 obligations can reach the time limit of 5 seconds that tlapm gives Z3, depending on how busy the machine is. Their pages say how, and what is open.
+They have been compared with the originals one by one, and all together: with only ported programs, tlapm proves the same obligations as the original installation in 577 of 579 modules. In the other two, 5 of 6,217 obligations reached a time limit that tlapm gives Z3. Z3 has become quicker since, and one of them is still close to its limit: the original needs 4.2 to 4.5 of the 5 seconds, the port 4.8 to 5.1 on a busy machine. Their pages say how, and what is open.
 
 ## What is missing
 
