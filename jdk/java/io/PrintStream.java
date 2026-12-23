@@ -28,9 +28,15 @@ public class PrintStream extends FilterOutputStream implements Appendable, Close
   public void write(byte[] b, int off, int n) { try { synchronized (this) { open(); out.write(b, off, n); if (autoFlush) out.flush(); } } catch (IOException e) { failed(e); } }
   public void write(byte[] b) throws IOException { write(b, 0, b.length); }
 
+  /** Subclasses see the text in `write`, in pieces of at most 8192 bytes. */
   private void text(String s) {
     try {
-      synchronized (this) { open(); byte[] b = s.getBytes(charset); out.write(b, 0, b.length); if (autoFlush && s.indexOf('\n') >= 0) out.flush(); }
+      synchronized (this) {
+        open();
+        byte[] b = s.getBytes(charset);
+        for (int i = 0; i < b.length; i += 8192) write(b, i, Math.min(8192, b.length - i));
+        if (autoFlush && s.indexOf('\n') >= 0) out.flush();
+      }
     } catch (IOException e) { failed(e); }
   }
   public void print(boolean v) { text(String.valueOf(v)); }
@@ -43,22 +49,20 @@ public class PrintStream extends FilterOutputStream implements Appendable, Close
   public void print(String v) { text(String.valueOf(v)); }
   public void print(Object v) { text(String.valueOf(v)); }
   public void println() { text("\n"); }
-  /** One write for the whole line, unless a subclass wants to see its parts. */
-  private void line(String s) {
-    if (getClass() == PrintStream.class) text(s + "\n"); else synchronized (this) { print(s); text("\n"); }
-  }
-  public void println(boolean v) { line(String.valueOf(v)); }
-  public void println(char v) { line(String.valueOf(v)); }
-  public void println(int v) { line(String.valueOf(v)); }
-  public void println(long v) { line(String.valueOf(v)); }
-  public void println(float v) { line(String.valueOf(v)); }
-  public void println(double v) { line(String.valueOf(v)); }
-  public void println(char[] v) { line(new String(v)); }
-  public void println(String v) { line(v); }
-  public void println(Object v) { line(String.valueOf(v)); }
+  // One write for the whole line, unless a subclass wants to see its parts.
+  private boolean plain() { return getClass() == PrintStream.class; }
+  public void println(boolean v) { if (plain()) text(v + "\n"); else synchronized (this) { print(v); text("\n"); } }
+  public void println(char v) { if (plain()) text(v + "\n"); else synchronized (this) { print(v); text("\n"); } }
+  public void println(int v) { if (plain()) text(v + "\n"); else synchronized (this) { print(v); text("\n"); } }
+  public void println(long v) { if (plain()) text(v + "\n"); else synchronized (this) { print(v); text("\n"); } }
+  public void println(float v) { if (plain()) text(v + "\n"); else synchronized (this) { print(v); text("\n"); } }
+  public void println(double v) { if (plain()) text(v + "\n"); else synchronized (this) { print(v); text("\n"); } }
+  public void println(char[] v) { if (plain()) text(new String(v) + "\n"); else synchronized (this) { print(v); text("\n"); } }
+  public void println(String v) { if (plain()) text(v + "\n"); else synchronized (this) { print(v); text("\n"); } }
+  public void println(Object v) { String s = String.valueOf(v); if (plain()) text(s + "\n"); else synchronized (this) { print(s); text("\n"); } }
   public PrintStream printf(String f, Object... a) { return format(f, a); }
   public PrintStream printf(Locale l, String f, Object... a) { return format(f, a); }
-  public PrintStream format(String f, Object... a) { print(String.format(f, a)); return this; }
+  public PrintStream format(String f, Object... a) { synchronized (this) { if (out == null) trouble = true; else new java.util.Formatter(this).format(f, a); } return this; }
   public PrintStream format(Locale l, String f, Object... a) { return format(f, a); }
   public PrintStream append(CharSequence s) { print(String.valueOf(s)); return this; }
   public PrintStream append(CharSequence s, int a, int b) { return append((s == null ? "null" : s).subSequence(a, b)); }

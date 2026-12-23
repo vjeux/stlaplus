@@ -19,10 +19,11 @@ public class DataOutputStream extends FilterOutputStream implements DataOutput {
   public final void writeChars(String s) throws IOException { for (int i = 0; i < s.length(); i++) writeShort(s.charAt(i)); }
   public final void writeUTF(String s) throws IOException {
     byte[] b = utf(s);
-    if (b.length > 65535) throw new UTFDataFormatException("encoded string (" + s.substring(0, 8) + "..." + s.substring(s.length() - 8) + ") too long: " + b.length + " bytes");
+    if (b.length > 65535) throw new UTFDataFormatException(tooLong(s, b.length));
     writeShort(b.length);
     write(b, 0, b.length);
   }
+  static String tooLong(String s, int n) { return "encoded string (" + s.substring(0, 8) + "..." + s.substring(s.length() - 8) + ") too long: " + n + " bytes"; }
   static byte[] utf(String s) {
     int n = 0;
     for (int i = 0; i < s.length(); i++) { char c = s.charAt(i); n += c >= 1 && c < 0x80 ? 1 : c < 0x800 ? 2 : 3; }

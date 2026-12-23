@@ -1,5 +1,6 @@
 package java.io;
 
+/** Subclasses override the basic operations and see what the other ones do with them, so each one has to call the same as in Java. */
 public class RandomAccessFile implements DataOutput, DataInput, Closeable {
   private final FileDescriptor fd;
   private final byte[] tmp = new byte[8];
@@ -26,39 +27,47 @@ public class RandomAccessFile implements DataOutput, DataInput, Closeable {
   public void write(int b) throws IOException { tmp[0] = (byte) b; fd.write(tmp, 0, 1); }
   public void write(byte[] b) throws IOException { fd.write(b, 0, b.length); }
   public void write(byte[] b, int off, int n) throws IOException { fd.write(b, off, n); }
-  public long getFilePointer() throws IOException { open(); return check(Sys.seek(fd.fd, 0, 1)); }
+  private long at() throws IOException { open(); return check(Sys.seek(fd.fd, 0, 1)); }
+  public long getFilePointer() throws IOException { return at(); }
   public void seek(long at) throws IOException { if (at < 0) throw new IOException("Negative seek offset"); open(); check(Sys.seek(fd.fd, at, 0)); }
   public long length() throws IOException { open(); long[] s = new long[8]; check(Sys.fstat(fd.fd, s)); return s[1]; }
-  public void setLength(long n) throws IOException { open(); long at = getFilePointer(); check(Sys.truncate(fd.fd, n)); if (at > n) seek(n); }
+  public void setLength(long n) throws IOException { long at = at(); check(Sys.truncate(fd.fd, n)); if (at > n) check(Sys.seek(fd.fd, n, 0)); }
   public void close() throws IOException { fd.close(); }
-  private int one() throws IOException { int c = read(); if (c < 0) throw new EOFException(); return c; }
-  public final boolean readBoolean() throws IOException { return one() != 0; }
-  public final byte readByte() throws IOException { return (byte) one(); }
-  public final int readUnsignedByte() throws IOException { return one(); }
-  public final short readShort() throws IOException { return (short) readUnsignedShort(); }
-  public final int readUnsignedShort() throws IOException { int a = one(); return a << 8 | one(); }
-  public final char readChar() throws IOException { return (char) readUnsignedShort(); }
-  public final int readInt() throws IOException { int a = readUnsignedShort(); return a << 16 | readUnsignedShort(); }
-  public final long readLong() throws IOException { long a = readInt(); return a << 32 | readInt() & 0xffffffffL; }
-  public final float readFloat() throws IOException { return Float.intBitsToFloat(readInt()); }
-  public final double readDouble() throws IOException { return Double.longBitsToDouble(readLong()); }
+  public final boolean readBoolean() throws IOException { return readUnsignedByte() != 0; }
+  public final byte readByte() throws IOException { return (byte) readUnsignedByte(); }
+  public final int readUnsignedByte() throws IOException { int b = read(); if (b < 0) throw new EOFException(); return b; }
+  private long number(int n) throws IOException { byte[] b = new byte[n]; readFully(b, 0, n); long r = 0; for (int i = 0; i < n; i++) r = r << 8 | b[i] & 0xff; return r; }
+  public final short readShort() throws IOException { return (short) number(2); }
+  public final int readUnsignedShort() throws IOException { return readShort() & 0xffff; }
+  public final char readChar() throws IOException { return (char) readShort(); }
+  public final int readInt() throws IOException { return (int) number(4); }
+  public final long readLong() throws IOException { return number(8); }
+  public final float readFloat() throws IOException { return Float.intBitsToFloat((int) number(4)); }
+  public final double readDouble() throws IOException { return Double.longBitsToDouble(number(8)); }
   public final String readLine() throws IOException {
     StringBuilder b = new StringBuilder();
     int c = read();
-    if (c < 0) return null;
     for (; c >= 0 && c != '\n'; c = read()) { if (c == '\r') { long at = getFilePointer(); if (read() != '\n') seek(at); break; } b.append((char) c); }
-    return b.toString();
+    return c < 0 && b.length() == 0 ? null : b.toString();
   }
   public final String readUTF() throws IOException { return DataInputStream.readUTF(this); }
   public final void writeBoolean(boolean v) throws IOException { write(v ? 1 : 0); }
   public final void writeByte(int v) throws IOException { write(v); }
-  public final void writeShort(int v) throws IOException { tmp[0] = (byte) (v >> 8); tmp[1] = (byte) v; fd.write(tmp, 0, 2); }
+  private void number(long v, int n) throws IOException { byte[] b = new byte[n]; for (int i = n - 1; i >= 0; i--, v >>= 8) b[i] = (byte) v; write(b, 0, n); }
+  public final void writeShort(int v) throws IOException { number(v, 2); }
   public final void writeChar(int v) throws IOException { writeShort(v); }
-  public final void writeInt(int v) throws IOException { for (int i = 0; i < 4; i++) tmp[i] = (byte) (v >> 24 - 8 * i); fd.write(tmp, 0, 4); }
-  public final void writeLong(long v) throws IOException { for (int i = 0; i < 8; i++) tmp[i] = (byte) (v >> 56 - 8 * i); fd.write(tmp, 0, 8); }
-  public final void writeFloat(float v) throws IOException { writeInt(Float.floatToIntBits(v)); }
-  public final void writeDouble(double v) throws IOException { writeLong(Double.doubleToLongBits(v)); }
-  public final void writeBytes(String s) throws IOException { byte[] b = new byte[s.length()]; s.getBytes(0, b.length, b, 0); write(b, 0, b.length); }
-  public final void writeChars(String s) throws IOException { for (int i = 0; i < s.length(); i++) writeShort(s.charAt(i)); }
-  public final void writeUTF(String s) throws IOException { byte[] b = DataOutputStream.utf(s); if (b.length > 65535) throw new UTFDataFormatException("encoded string too long: " + b.length + " bytes"); writeShort(b.length); write(b, 0, b.length); }
+  public final void writeInt(int v) throws IOException { number(v, 4); }
+  public final void writeLong(long v) throws IOException { number(v, 8); }
+  public final void writeFloat(float v) throws IOException { number(Float.floatToIntBits(v), 4); }
+  public final void writeDouble(double v) throws IOException { number(Double.doubleToLongBits(v), 8); }
+  public final void writeBytes(String s) throws IOException { byte[] b = new byte[s.length()]; s.getBytes(0, b.length, b, 0); fd.write(b, 0, b.length); }
+  public final void writeChars(String s) throws IOException { byte[] b = new byte[2 * s.length()]; for (int i = 0; i < s.length(); i++) { b[2 * i] = (byte) (s.charAt(i) >> 8); b[2 * i + 1] = (byte) s.charAt(i); } fd.write(b, 0, b.length); }
+  public final void writeUTF(String s) throws IOException {
+    byte[] b = DataOutputStream.utf(s), c = new byte[b.length + 2];
+    if (b.length > 65535) throw new UTFDataFormatException(DataOutputStream.tooLong(s, b.length));
+    c[0] = (byte) (b.length >> 8);
+    c[1] = (byte) b.length;
+    System.arraycopy(b, 0, c, 2, b.length);
+    write(c, 0, c.length);
+  }
 }

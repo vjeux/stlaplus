@@ -48,15 +48,15 @@ pub struct Mem {
     pub largeAt: std.sync.Atomic<u32>
     /// Lines with live objects at the last collection.
     pub alive: std.sync.Atomic<u32>
-    /// Collect at every chance, and overwrite what is free: finds references that the collector cannot see.
-    pub stress: bool
+    /// Collect after this many allocations, and overwrite what is free: finds references that the collector cannot see.
+    pub stress: u32
     // For each class the words of an object, and where its references are.
     pub words: Vec<u32>
     pub refsAt: Vec<u32>
     pub refs: Vec<u32>
 }
 
-pub fn Mem.new(first: u32, size: u32, stress: bool, classes: Vec<ClassInfo>) -> Mem {
+pub fn Mem.new(first: u32, size: u32, stress: u32, classes: Vec<ClassInfo>) -> Mem {
     let n = (size / BLOCK).to_u64()
     let words: Vec<u32> = Vec.new()
     let refsAt: Vec<u32> = Vec.new()
@@ -104,7 +104,18 @@ pub const START_BUDGET: u32 = 4194304
 
 /// Room for an object that does not fit into the thread's current gap.
 @cold @overflow(wrap) pub fn allocSlow(cls: u32, n: u32, vm: VM, mut th: Th) -> u32 needs { Os } fails { Ex } {
-    if vm.gc.stress { th.collect(vm) }
+    if vm.gc.stress != 0 {
+        // The next allocation has to come here again.
+        th.count += 1
+        if th.count >= vm.gc.stress { th.count = 0; th.collect(vm) }
+        if n <= LINE {
+            if n > th.gapEnd - th.gapAt && !th.stressGap(vm) { fail Ex { r: EX_MEMORY, x: 0 } }
+            let p = th.gapAt
+            th.gapAt = p + n
+            vm.st(p, cls | th.color)
+            return p
+        }
+    }
     if n >= LARGE { return allocLarge(cls, n, vm, mut th)? }
     // Larger objects come from a free block: looking for a gap for them would skip many small ones.
     if n > LINE {
@@ -126,14 +137,23 @@ pub const START_BUDGET: u32 = 4194304
     }
     let p = th.cur
     th.cur = p + n
-    // The next object comes here again.
-    if vm.gc.stress { th.cur = th.end }
     vm.st(p, cls | th.color)
     p
 }
 
 @inline(always) @overflow(wrap) fn VM.live(vm: VM, line: u32) -> bool { ((at(vm.gc.lines, line >> 5) >> (line & 31)) & 1) != 0 }
 @overflow(wrap) fn VM.clear(vm: VM, from: u32, end: u32) { let a = from; while a < end { vm.st(a, 0); a += 1 } }
+
+/// Takes a gap away from the fast path.
+fn Th.stressGap(mut th: Th, vm: VM) -> bool needs { Os } {
+    let ok = th.refill(vm)
+    if !ok { th.collect(vm); ok = th.refill(vm) }
+    th.gapAt = th.cur
+    th.gapEnd = th.end
+    th.cur = 0
+    th.end = 0
+    ok
+}
 
 /// Finds the next gap for small objects. False if it is time to collect.
 @overflow(wrap) fn Th.refill(mut th: Th, vm: VM) -> bool needs { Os } {
@@ -264,6 +284,8 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     th.round = r
     th.cur = 0
     th.end = 0
+    th.gapAt = 0
+    th.gapEnd = 0
     th.big = 0
     th.bigEnd = 0
     th.line = 0
@@ -322,7 +344,8 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
             let i: u32 = 0
             while i < l { reach(vm.ld(o + 3 + i), color, vm, mut work); i += 1 }
         } else { n = arrayWords(c, vm.ld(o + 1)).to_u32() }
-        if n >= LARGE { continue }
+        // A large object can also lie in a block for small ones, if it fitted into a gap.
+        if n >= LARGE && at(vm.gc.blocks, o / BLOCK) == B_LARGE { continue }
         let line = o / LINE
         let last = (o + n - 1) / LINE
         while line <= last { setAt(vm.gc.lines, line >> 5, at(vm.gc.lines, line >> 5) | (1u32 << (line & 31))); line += 1 }
@@ -345,7 +368,7 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
             while k < 8 { used += std.u32.popcount(at(vm.gc.lines, b * 8 + k)); k += 1 }
             alive += used
             if used == 0 { setAt(vm.gc.blocks, b, B_FREE); setAt(vm.gc.free, frees, b); frees += 1 } else if used < BLOCK / LINE { setAt(vm.gc.part, parts, b); parts += 1 }
-            if vm.gc.stress { poison(b, vm) }
+            if vm.gc.stress != 0 { poison(b, vm) }
         } else if s == B_LARGE {
             let h = vm.ld(b * BLOCK)
             let kept = (h & COLOR_BIT) == color
@@ -353,7 +376,7 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
             while b + n < top && at(vm.gc.blocks, b + n) == B_MORE { n += 1 }
             if kept { alive += n * (BLOCK / LINE) } else {
                 let i: u32 = 0
-                while i < n { setAt(vm.gc.blocks, b + i, B_FREE); setAt(vm.gc.free, frees, b + i); frees += 1; if vm.gc.stress { poison(b + i, vm) }; i += 1 }
+                while i < n { setAt(vm.gc.blocks, b + i, B_FREE); setAt(vm.gc.free, frees, b + i); frees += 1; if vm.gc.stress != 0 { poison(b + i, vm) }; i += 1 }
             }
             b += n - 1
         }

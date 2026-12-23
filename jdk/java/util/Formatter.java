@@ -5,64 +5,86 @@ import java.math.BigInteger;
 
 /** `String.format`, for the conversions s, S, d, x, X, o, c, b, h, e, f, g, n, % and dates. */
 public final class Formatter implements java.io.Closeable, java.io.Flushable {
-  private final StringBuilder out;
+  private final Appendable out;
+  private java.io.IOException error;
   public Formatter() { out = new StringBuilder(); }
   public Formatter(Locale l) { this(); }
-  public Formatter(StringBuilder b) { out = b; }
+  public Formatter(Appendable a) { out = a == null ? new StringBuilder() : a; }
+  public Formatter(java.io.PrintStream p) { out = Objects.requireNonNull(p); }
   public Appendable out() { return out; }
   public String toString() { return out.toString(); }
-  public void flush() {}
-  public void close() {}
+  public java.io.IOException ioException() { return error; }
+  public void flush() { if (out instanceof java.io.Flushable) try { ((java.io.Flushable) out).flush(); } catch (java.io.IOException e) { error = e; } }
+  public void close() { if (out instanceof java.io.Closeable) try { ((java.io.Closeable) out).close(); } catch (java.io.IOException e) { error = e; } }
   public Formatter format(Locale l, String f, Object... a) { return format(f, a); }
 
-  public Formatter format(String f, Object... args) {
-    int n = f.length(), ordinary = 0, last = -1;
+  /** A part of the format: text, or a conversion. */
+  private static final class Part {
+    int from, to, index, width = -1, precision = -1;
+    char c, t;
+    String flags = "";
+  }
+
+  /** All of the format is checked before anything is written. */
+  private static List<Part> parse(String f) {
+    List<Part> l = new ArrayList<>();
+    int n = f.length();
     for (int i = 0; i < n; ) {
       int p = f.indexOf('%', i);
-      if (p < 0) { out.append(f, i, n); break; }
-      out.append(f, i, p);
+      if (p != i) { Part x = new Part(); x.from = i; x.to = p < 0 ? n : p; l.add(x); if (p < 0) break; }
+      Part x = new Part();
+      x.from = p;
       i = p + 1;
       // %[index$][flags][width][.precision]conversion
       int k = i, num = 0;
       while (k < n && Character.isDigit(f.charAt(k))) num = num * 10 + f.charAt(k++) - '0';
-      int index = 0;
-      if (k > i && k < n && f.charAt(k) == '$') { index = num; i = k + 1; }
-      String flags = "";
+      if (k > i && k < n && f.charAt(k) == '$') { x.index = num; i = k + 1; }
       while (i < n && "-#+ 0,(<".indexOf(f.charAt(i)) >= 0) {
         char c = f.charAt(i++);
-        if (flags.indexOf(c) >= 0) throw new DuplicateFormatFlagsException(flags + c);
-        flags += c;
+        if (x.flags.indexOf(c) >= 0) throw new DuplicateFormatFlagsException(x.flags + c);
+        x.flags += c;
       }
-      int width = -1, precision = -1;
-      if (i < n && Character.isDigit(f.charAt(i))) { width = 0; while (i < n && Character.isDigit(f.charAt(i))) width = width * 10 + f.charAt(i++) - '0'; }
+      if (i < n && Character.isDigit(f.charAt(i))) { x.width = 0; while (i < n && Character.isDigit(f.charAt(i))) x.width = x.width * 10 + f.charAt(i++) - '0'; }
       if (i < n && f.charAt(i) == '.') {
         i++;
         if (i >= n || !Character.isDigit(f.charAt(i))) throw new UnknownFormatConversionException(i < n ? String.valueOf(f.charAt(i - 1)) : "%");
-        precision = 0;
-        while (i < n && Character.isDigit(f.charAt(i))) precision = precision * 10 + f.charAt(i++) - '0';
+        x.precision = 0;
+        while (i < n && Character.isDigit(f.charAt(i))) x.precision = x.precision * 10 + f.charAt(i++) - '0';
       }
       if (i >= n) throw new UnknownFormatConversionException("%");
-      char c = f.charAt(i++), t = 0;
-      if (c == 't' || c == 'T') { if (i >= n) throw new UnknownFormatConversionException(String.valueOf(c)); t = f.charAt(i++); }
-      if (c == 'n') { out.append('\n'); continue; }
-      if (c == '%') { pad("%", width, flags, false); continue; }
-      if ("bBhHsScCdoxXeEfgGaAtT".indexOf(c) < 0) throw new UnknownFormatConversionException(String.valueOf(c));
-      String spec = f.substring(p, i);
-      int at = flags.indexOf('<') >= 0 ? last : index > 0 ? index - 1 : ordinary++;
-      if (at < 0 || args == null && at > 0 || args != null && at >= args.length) throw new MissingFormatArgumentException(spec);
+      x.c = f.charAt(i++);
+      if (x.c == 't' || x.c == 'T') { if (i >= n) throw new UnknownFormatConversionException(String.valueOf(x.c)); x.t = f.charAt(i++); }
+      if ("bBhHsScCdoxXeEfgGaAtTn%".indexOf(x.c) < 0) throw new UnknownFormatConversionException(String.valueOf(x.c));
+      x.to = i;
+      if (x.width < 0 && x.flags.indexOf('-') >= 0) throw new MissingFormatWidthException(f.substring(p, i));
+      if (x.width < 0 && x.flags.indexOf('0') >= 0) throw new MissingFormatWidthException(f.substring(p, i));
+      if (x.precision >= 0 && "doxX".indexOf(x.c) >= 0) throw new IllegalFormatPrecisionException(x.precision);
+      l.add(x);
+    }
+    return l;
+  }
+
+  public Formatter format(String f, Object... args) {
+    int ordinary = 0, last = -1;
+    for (Part x : parse(f)) {
+      if (x.c == 0) { put(f.substring(x.from, x.to)); continue; }
+      if (x.c == 'n') { put("\n"); continue; }
+      if (x.c == '%') { pad("%", x.width, x.flags, false); continue; }
+      int at = x.flags.indexOf('<') >= 0 ? last : x.index > 0 ? x.index - 1 : ordinary++;
+      if (at < 0 || args != null && at >= args.length) throw new MissingFormatArgumentException(f.substring(x.from, x.to));
       last = at;
-      one(c, t, flags, width, precision, args == null ? null : args[at]);
+      one(x.c, x.t, x.flags, x.width, x.precision, args == null ? null : args[at]);
     }
     return this;
   }
 
+  private void put(String s) { try { out.append(s); } catch (java.io.IOException e) { error = e; } }
   private void pad(String s, int width, String flags, boolean upper) {
     if (upper) s = s.toUpperCase();
     boolean left = flags.indexOf('-') >= 0;
-    if (left && width < 0) throw new MissingFormatWidthException("%-");
-    if (left) out.append(s);
-    for (int i = s.length(); i < width; i++) out.append(' ');
-    if (!left) out.append(s);
+    if (left) put(s);
+    try { for (int i = s.length(); i < width; i++) out.append(' '); } catch (java.io.IOException e) { error = e; }
+    if (!left) put(s);
   }
 
   private void one(char c, char t, String flags, int width, int precision, Object a) {
@@ -82,7 +104,6 @@ public final class Formatter implements java.io.Closeable, java.io.Flushable {
       return;
     }
     if (k == 't') { pad(DateText.field(t, a), width, flags, upper); return; }
-    if (precision >= 0 && (k == 'd' || k == 'x' || k == 'o')) throw new IllegalFormatPrecisionException(precision);
     String s;
     boolean neg = false, finite = true;
     if (k == 'd' || k == 'x' || k == 'o') {
@@ -112,7 +133,6 @@ public final class Formatter implements java.io.Closeable, java.io.Flushable {
     }
     String sign = neg ? flags.indexOf('(') >= 0 ? "(" : "-" : flags.indexOf('+') >= 0 ? "+" : flags.indexOf(' ') >= 0 ? " " : "", tail = neg && flags.indexOf('(') >= 0 ? ")" : "";
     if (flags.indexOf('0') >= 0) {
-      if (width < 0) throw new MissingFormatWidthException("%0" + c);
       if (finite) { int zeros = width - sign.length() - tail.length() - s.length(); if (zeros > 0) s = s.startsWith("0x") ? "0x" + "0".repeat(zeros) + s.substring(2) : "0".repeat(zeros) + s; }
     }
     pad(sign + s + tail, width, flags.replace("0", ""), upper);

@@ -47,6 +47,7 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>, Clon
   }
   public synchronized boolean containsKey(Object k) { return find(k) != null; }
   public synchronized V get(Object k) { Node<K, V> e = find(k); return e == null ? null : e.value; }
+  public synchronized V getOrDefault(Object k, V v) { V r = get(k); return r == null ? v : r; }
   protected void rehash() {
     Node<K, V>[] old = table;
     int cap = old.length * 2 + 1;
