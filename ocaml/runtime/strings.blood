@@ -1,0 +1,198 @@
+// Strings, blocks and arrays. Translated from runtime/str.c, runtime/array.c, runtime/obj.c and runtime/alloc.c of OCaml 5.5.2
+// (Copyright 1996 Institut National de Recherche en Informatique et en Automatique, LGPL 2.1 with the linking exception,
+// see LICENSE in this directory).
+
+pub const MAX_STRING: i64 = 144115188075855863
+pub fn caml_create_bytes(n: i64, vm: VM, sp: u64) -> V fails { Ex } { if n.to_u64() > MAX_STRING.to_u64() { fail vm.invalid_arg("Bytes.create", sp) }; vm.clear_string(n.to_u64(), sp) }
+/// The bytes are not defined in OCaml. Zeros here, so that every run does the same.
+@overflow(wrap) fn VM.clear_string(vm: VM, n: u64, sp: u64) -> V {
+    let r = vm.new_string(n, sp)
+    let i: u64 = 0
+    while i < n / 8 { vm.st(r.at() + i, 0); i += 1 }
+    r
+}
+// reads
+pub fn caml_ml_string_length(s: V, vm: VM) -> i64 { vm.len(s) }
+// reads
+pub fn caml_ml_bytes_length(s: V, vm: VM) -> i64 { vm.len(s) }
+// reads
+pub fn caml_string_equal(a: V, b: V, vm: VM) -> bool { vm.str_equal(a, b) }
+// reads
+pub fn caml_string_notequal(a: V, b: V, vm: VM) -> bool { !vm.str_equal(a, b) }
+// reads
+pub fn caml_string_compare(a: V, b: V, vm: VM) -> i64 { vm.str_compare(a, b) }
+// reads
+pub fn caml_string_lessthan(a: V, b: V, vm: VM) -> bool { vm.str_compare(a, b) < 0 }
+// reads
+pub fn caml_string_lessequal(a: V, b: V, vm: VM) -> bool { vm.str_compare(a, b) <= 0 }
+// reads
+pub fn caml_string_greaterthan(a: V, b: V, vm: VM) -> bool { vm.str_compare(a, b) > 0 }
+// reads
+pub fn caml_string_greaterequal(a: V, b: V, vm: VM) -> bool { vm.str_compare(a, b) >= 0 }
+// reads
+pub fn caml_bytes_equal(a: V, b: V, vm: VM) -> bool { vm.str_equal(a, b) }
+// reads
+pub fn caml_bytes_notequal(a: V, b: V, vm: VM) -> bool { !vm.str_equal(a, b) }
+// reads
+pub fn caml_bytes_compare(a: V, b: V, vm: VM) -> i64 { vm.str_compare(a, b) }
+pub fn caml_blit_bytes(s1: V, ofs1: i64, s2: V, ofs2: i64, n: i64, vm: VM) { vm.blit(s1, ofs1.to_u64(), s2, ofs2.to_u64(), n.to_u64()) }
+pub fn caml_blit_string(s1: V, ofs1: i64, s2: V, ofs2: i64, n: i64, vm: VM) { vm.blit(s1, ofs1.to_u64(), s2, ofs2.to_u64(), n.to_u64()) }
+@overflow(wrap) pub fn caml_fill_bytes(s: V, offset: i64, len: i64, init: i64, vm: VM) {
+    let b = init.to_u64() & 255
+    let w = b * 0x0101010101010101
+    let i = offset.to_u64()
+    let end = i + len.to_u64()
+    while i < end && (i & 7) != 0 { vm.set_u8(s, i, b); i += 1 }
+    while i + 8 <= end { vm.st(s.at() + (i >> 3), w); i += 8 }
+    while i < end { vm.set_u8(s, i, b); i += 1 }
+}
+/// `a ^ b`, which OCaml writes with a new string and two copies.
+@overflow(wrap) pub fn VM.concat(vm: VM, a: V, b: V, sp: u64) -> V {
+    vm.root(sp, a)
+    vm.root(sp + 1, b)
+    let n = vm.bytes(a)
+    let m = vm.bytes(b)
+    let r = vm.new_string(n + m, sp + 2)
+    vm.blit(a, 0, r, 0, n)
+    vm.blit(b, 0, r, n, m)
+    r
+}
+
+// ---------------------------------------------------------------- arrays
+
+pub const MAX_WOSIZE: i64 = 18014398509481983
+@overflow(wrap) pub fn caml_make_vect(n: i64, init: V, vm: VM, sp: u64) -> V fails { Ex } {
+    if n == 0 { return V.ATOM }
+    if n.to_u64() > MAX_WOSIZE.to_u64() { fail vm.invalid_arg("Array.make", sp) }
+    vm.root(sp, init)
+    let k = n.to_u64()
+    if !init.is_int() && vm.tag(init) == TAG_DOUBLE {
+        let p = vm.alloc(k, TAG_DOUBLE_ARRAY, sp + 1)
+        let d = vm.ld(init.at())
+        let i: u64 = 0
+        while i < k { vm.st(p + i, d); i += 1 }
+        return V.block(p)
+    }
+    let p = vm.alloc(k, 0, sp + 1)
+    let i: u64 = 0
+    while i < k { vm.st(p + i, init.v); i += 1 }
+    V.block(p)
+}
+pub fn caml_array_make(n: i64, init: V, vm: VM, sp: u64) -> V fails { Ex } { caml_make_vect(n, init, vm, sp)? }
+pub fn caml_floatarray_create(n: i64, vm: VM, sp: u64) -> V fails { Ex } { caml_array_create_float(n, vm, sp)? }
+pub fn caml_make_float_vect(n: i64, vm: VM, sp: u64) -> V fails { Ex } { caml_array_create_float(n, vm, sp)? }
+@overflow(wrap) pub fn caml_array_create_float(n: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    if n == 0 { return V.ATOM }
+    if n.to_u64() > MAX_WOSIZE.to_u64() { fail vm.invalid_arg("Array.create_float", sp) }
+    let p = vm.alloc(n.to_u64(), TAG_DOUBLE_ARRAY, sp)
+    let i: u64 = 0
+    while i < n.to_u64() { vm.st(p + i, 0); i += 1 }
+    V.block(p)
+}
+@overflow(wrap) pub fn caml_floatarray_make(n: i64, x: f64, vm: VM, sp: u64) -> V fails { Ex } { let r = caml_array_create_float(n, vm, sp)?; let i: i64 = 0; while i < n { vm.fset(r, i, x); i += 1 }; r }
+/// An array literal whose type is not known.
+pub fn caml_make_array(init: V, vm: VM, sp: u64) -> V {
+    let n = vm.words(init)
+    if n == 0 { return init }
+    let v = vm.f(init, 0)
+    if v.is_int() || vm.tag(v) != TAG_DOUBLE { return init }
+    vm.root(sp, init)
+    let p = vm.alloc(n, TAG_DOUBLE_ARRAY, sp + 1)
+    let i: u64 = 0
+    while i < n { vm.st(p + i, vm.ld(vm.f(init, i).at())); i += 1 }
+    V.block(p)
+}
+pub fn caml_array_of_uniform_array(init: V, vm: VM, sp: u64) -> V { caml_make_array(init, vm, sp) }
+@overflow(wrap) pub fn caml_array_blit(a: V, ofs1: i64, b: V, ofs2: i64, n: i64, vm: VM) {
+    let p = a.at() + ofs1.to_u64()
+    let q = b.at() + ofs2.to_u64()
+    let k = n.to_u64()
+    if p < q { while k > 0 { k -= 1; vm.st(q + k, vm.ld(p + k)) } } else { let i: u64 = 0; while i < k { vm.st(q + i, vm.ld(p + i)); i += 1 } }
+}
+pub fn caml_floatarray_blit(a: V, ofs1: i64, b: V, ofs2: i64, n: i64, vm: VM) { caml_array_blit(a, ofs1, b, ofs2, n, vm) }
+pub fn caml_array_sub(a: V, ofs: i64, n: i64, vm: VM, sp: u64) -> V {
+    if n == 0 { return V.ATOM }
+    vm.root(sp, a)
+    let p = vm.alloc(n.to_u64(), if vm.tag(a) == TAG_DOUBLE_ARRAY { TAG_DOUBLE_ARRAY } else { 0 }, sp + 1)
+    caml_array_blit(a, ofs, V.block(p), 0, n, vm)
+    V.block(p)
+}
+@overflow(wrap) pub fn caml_array_append(a: V, b: V, vm: VM, sp: u64) -> V {
+    let n = vm.words(a)
+    let m = vm.words(b)
+    if n + m == 0 { return V.ATOM }
+    vm.root(sp, a)
+    vm.root(sp + 1, b)
+    let float = (n > 0 && vm.tag(a) == TAG_DOUBLE_ARRAY) || (m > 0 && vm.tag(b) == TAG_DOUBLE_ARRAY)
+    let r = V.block(vm.alloc(n + m, if float { TAG_DOUBLE_ARRAY } else { 0 }, sp + 2))
+    caml_array_blit(a, 0, r, 0, n.to_i64(), vm)
+    caml_array_blit(b, 0, r, n.to_i64(), m.to_i64(), vm)
+    r
+}
+@overflow(wrap) pub fn caml_array_concat(l: V, vm: VM, sp: u64) -> V {
+    let n: u64 = 0
+    let float = false
+    let x = l
+    while !x.is_int() { let a = vm.f(x, 0); n += vm.words(a); if vm.words(a) > 0 && vm.tag(a) == TAG_DOUBLE_ARRAY { float = true }; x = vm.f(x, 1) }
+    if n == 0 { return V.ATOM }
+    vm.root(sp, l)
+    let r = V.block(vm.alloc(n, if float { TAG_DOUBLE_ARRAY } else { 0 }, sp + 1))
+    let at: i64 = 0
+    x = l
+    while !x.is_int() { let a = vm.f(x, 0); caml_array_blit(a, 0, r, at, vm.size(a), vm); at += vm.size(a); x = vm.f(x, 1) }
+    r
+}
+@overflow(wrap) pub fn caml_array_fill(a: V, ofs: i64, n: i64, x: V, vm: VM) {
+    let v = if vm.tag(a) == TAG_DOUBLE_ARRAY { vm.ld(x.at()) } else { x.v }
+    let p = a.at() + ofs.to_u64()
+    let i: u64 = 0
+    while i < n.to_u64() { vm.st(p + i, v); i += 1 }
+}
+@overflow(wrap) pub fn caml_floatarray_fill(a: V, ofs: i64, n: i64, x: f64, vm: VM) { let i: i64 = 0; while i < n { vm.fset(a, ofs + i, x); i += 1 } }
+
+// ---------------------------------------------------------------- blocks
+
+// reads
+pub fn caml_obj_tag(x: V, vm: VM) -> i64 { if x.is_int() { 1000 } else { vm.tag(x).to_i64() } }
+@overflow(wrap) pub fn caml_obj_block(tag: i64, size: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    if size == 0 { return V.ATOM }
+    let t = tag.to_u64()
+    if t == TAG_CUSTOM { fail vm.invalid_arg("Obj.new_block", sp) }
+    if t == TAG_STRING { let p = vm.alloc(size.to_u64(), t, sp); let i: u64 = 0; while i < size.to_u64() { vm.st(p + i, 0); i += 1 }; vm.st(p + size.to_u64() - 1, 7u64 << 56); return V.block(p) }
+    let p = vm.alloc(size.to_u64(), t, sp)
+    let i: u64 = 0
+    while i < size.to_u64() { vm.st(p + i, 1); i += 1 }
+    V.block(p)
+}
+@overflow(wrap) pub fn caml_obj_with_tag(tag: i64, x: V, vm: VM, sp: u64) -> V {
+    let n = vm.words(x)
+    if n == 0 { return V.ATOM }
+    vm.root(sp, x)
+    let p = vm.alloc(n, tag.to_u64(), sp + 1)
+    let i: u64 = 0
+    while i < n { vm.st(p + i, vm.f(x, i).v); i += 1 }
+    V.block(p)
+}
+pub fn caml_obj_dup(x: V, vm: VM, sp: u64) -> V { caml_obj_with_tag(vm.tag(x).to_i64(), x, vm, sp) }
+@overflow(wrap) pub fn caml_obj_set_tag(x: V, tag: i64, vm: VM) { vm.st(x.at() - 1, (vm.header(x) & ~255u64) | tag.to_u64()) }
+// reads
+pub fn caml_obj_raw_field(x: V, i: i64, vm: VM, sp: u64) -> V { vm.nativeint(vm.f(x, i.to_u64()).v.to_i64(), sp) }
+// reads
+pub fn caml_obj_is_shared(x: V) -> bool { false }
+pub fn caml_lazy_make_forward(x: V, vm: VM, sp: u64) -> V { vm.forward(x, sp) }
+/// 0 if the value has to be computed now, 1 if that is being done, 2 if somebody did it.
+pub fn caml_lazy_update_to_forcing(x: V, vm: VM) -> i64 {
+    if x.is_int() { return 2 }
+    let t = vm.tag(x)
+    if t == TAG_LAZY { caml_obj_set_tag(x, 244, vm); return 0 }
+    if t == TAG_FORCING { 1 } else { 2 }
+}
+pub fn caml_lazy_update_to_forward(x: V, vm: VM) { caml_obj_set_tag(x, 250, vm) }
+pub fn caml_lazy_reset_to_lazy(x: V, vm: VM) { caml_obj_set_tag(x, 246, vm) }
+// pure
+pub fn caml_lazy_read_result(x: V, vm: VM) -> V { vm.forced_value(x) }
+pub fn caml_alloc_dummy(n: i64, vm: VM, sp: u64) -> V { vm.dummy(n.to_u64(), sp) }
+pub fn caml_update_dummy(x: V, new: V, vm: VM) { vm.update(x, new) }
+@overflow(wrap) pub fn caml_fresh_oo_id(u: V, vm: VM) -> i64 { vm.fresh_id() }
+/// Gives a new object its number.
+pub fn caml_set_oo_id(x: V, vm: VM) -> V { vm.seti(x, 1, V.int(vm.fresh_id())); x }

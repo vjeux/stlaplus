@@ -1,0 +1,282 @@
+// Translated from domain.ml of the standard library of OCaml 5.5.2, under the LGPL 2.1 with the linking exception (LICENSE in this directory)
+
+// ************************************************************************
+
+// OCaml
+// KC Sivaramakrishnan, Indian Institute of Technology, Madras
+// Stephen Dolan, University of Cambridge
+// Tom Kelly, OCaml Labs Consultancy
+// Copyright 2019 Indian Institute of Technology, Madras
+// Copyright 2014 University of Cambridge
+// Copyright 2021 OCaml Labs Consultancy Ltd
+// All rights reserved.  This file is distributed under the terms of
+// the GNU Lesser General Public License version 2.1, with the
+// special exception on linking described in the file LICENSE.
+// ************************************************************************
+// Low-level primitives provided by the runtime
+// type t = private int
+
+// The layouts of [state] and [term_sync] are hard-coded in
+// [runtime/domain.c]
+// type 'a state =
+// | Running
+// | Finished of ('a, exn * Printexc.raw_backtrace) result
+// [@warning "-unused-constructor"]
+pub const Domain.Raw.Running: u64 = 1
+pub const Domain.Raw.Finished: u64 = 0
+
+// type 'a term_sync = {
+//   (* protected by [mut] *)
+//   mutable state : 'a state [@warning "-unused-field"] ;
+//   mut : Mutex.t ;
+//   cond : Condition.t ;
+// }
+pub const Domain.Raw.state: u64 = 0
+pub const Domain.Raw.mut_: u64 = 1
+pub const Domain.Raw.cond: u64 = 2
+
+// type id = Raw.t
+
+// type 'a t = {
+//   domain : Raw.t;
+//   term_sync : 'a Raw.term_sync;
+// }
+pub const Domain.domain: u64 = 0
+pub const Domain.term_sync: u64 = 1
+
+// [unsafe_get obj] may only be called safely
+// if [is_some] is true.
+//
+// [unsafe_get (some v)] is equivalent to
+// [Obj.obj (Obj.repr v)].
+// type t = Obj.t
+
+pub fn Domain.DLS.Obj_opt.none_init(vm: VM, sp: u64) {
+    vm.set_global(28, vm.new_ref(V.int(0), sp))
+}
+@inline(always) pub fn Domain.DLS.Obj_opt.none(vm: VM) -> V { vm.global(28) }
+
+// some : 'a -> Obj.t
+pub fn Domain.DLS.Obj_opt.some(v: V) -> V {
+    v
+}
+
+// is_some : Obj.t -> bool
+pub fn Domain.DLS.Obj_opt.is_some(obj: V, vm: VM) -> bool {
+    obj != none(vm)
+}
+
+// unsafe_get : Obj.t -> 'a
+pub fn Domain.DLS.Obj_opt.unsafe_get(obj: V) -> V {
+    obj
+}
+
+// type dls_state = Obj_opt.t array
+
+// create_dls : unit -> unit
+pub fn Domain.DLS.create_dls(vm: VM, sp: u64) fails { Ex } {
+    let st = caml_array_make(8, Domain.DLS.Obj_opt.none(vm), vm, sp)?
+    caml_domain_dls_set(st, vm)
+}
+
+pub fn Domain.DLS.do(vm: VM, sp: u64) fails { Ex } {
+    create_dls(vm, sp)?
+}
+
+// type 'a key = int * (unit -> 'a)
+
+pub fn Domain.DLS.key_counter_init(vm: VM, sp: u64) {
+    vm.set_global(29, Atomic.make(V.int(0), vm, sp))
+}
+@inline(always) pub fn Domain.DLS.key_counter(vm: VM) -> V { vm.global(29) }
+
+// type key_initializer =
+// KI: 'a key * ('a -> 'a) -> key_initializer
+pub const Domain.DLS.KI: u64 = 0
+
+pub fn Domain.DLS.parent_keys_init(vm: VM, sp: u64) {
+    vm.set_global(30, Atomic.make(NIL, vm, sp))
+}
+@inline(always) pub fn Domain.DLS.parent_keys(vm: VM) -> V { vm.global(30) }
+
+// add_parent_key : key_initializer -> unit
+@overflow(wrap) pub fn Domain.DLS.add_parent_key(ki: V, vm: VM, sp: u64) {
+    loop (ki: V = ki) {
+        vm.root(sp, ki)
+        let l = Atomic.get(parent_keys(vm), vm).keep(vm, sp + 1)
+        if !Atomic.compare_and_set(parent_keys(vm), l, vm.cons(ki, l, sp + 2), vm) { continue(ki) } else { return }
+    }
+}
+
+// new_key : ?split_from_parent:('a -> 'a) -> (unit -> 'a) -> int * (unit -> 'a)
+@overflow(wrap) pub fn Domain.DLS.new_key(split_from_parent: V, init_orphan: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, split_from_parent)
+    let idx: i64 = Atomic.fetch_and_add(key_counter(vm), 1, vm)
+    let k = vm.tuple2(V.int(idx), init_orphan, sp + 1).keep(vm, sp + 1)
+    if split_from_parent == NONE {} else {
+        let split = vm.f(split_from_parent, 0)
+        add_parent_key(vm.new2(Domain.DLS.KI, k, split, sp + 2), vm, sp + 2)
+    }
+    k
+}
+
+// If necessary, grow the current domain's local state array such that [idx]
+// * is a valid index in the array.
+pub fn Domain.DLS.maybe_grow_compute_new_size(s: i64, idx: i64) -> i64 {
+    loop (s: i64 = s) {
+        if idx < s { return s } else { continue(i63(2 * s)) }
+    }
+}
+// maybe_grow : int -> dls_state
+pub fn Domain.DLS.maybe_grow(idx: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    loop (idx: i64 = idx) {
+        let st = V { v: vm.ld(G_DLS) }.keep(vm, sp)
+        let sz: i64 = vm.size(st)
+        if idx < sz { return st } else {
+            let new_sz: i64 = maybe_grow_compute_new_size(sz, idx)
+            let new_st = caml_array_make(new_sz, Domain.DLS.Obj_opt.none(vm), vm, sp + 1)?.keep(vm, sp + 1)
+            Array.blit(st, 0, new_st, 0, sz, vm, sp + 2)?
+            // We want a implementation that is safe with respect to
+            // single-domain multi-threading: retry if the DLS state has
+            // changed under our feet.
+            // Note that the number of retries will be very small in
+            // contended scenarios, as the array only grows, with
+            // exponential resizing.
+            if caml_domain_dls_compare_and_set(st, new_st, vm) { return new_st } else { continue(idx) }
+        }
+    }
+}
+
+// set : int * 'b -> 'a -> unit
+@overflow(wrap) pub fn Domain.DLS.set(p: V, x: V, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, x)
+    let idx: i64 = vm.f(p, 0).i()
+    let st = maybe_grow(idx, vm, sp + 1)?
+    // [Sys.opaque_identity] ensures that flambda does not look at the type of
+    // * [x], which may be a [float] and conclude that the [st] is a float array.
+    // * We do not want OCaml's float array optimisation kicking in here.
+    vm.aset(st, idx, Domain.DLS.Obj_opt.some(x))?
+}
+
+// array_compare_and_set : 'a array -> int -> 'a -> 'a -> bool
+@overflow(wrap) pub fn Domain.DLS.array_compare_and_set(a: V, i: i64, oldval: V, newval: V, vm: VM, sp: u64) -> bool fails { Ex } {
+    vm.root(sp, a)
+    vm.root(sp + 1, oldval)
+    vm.root(sp + 2, newval)
+    // Note: we cannot use [@poll error] due to the
+    // allocations on a.(i) in the Double_array case.
+    let curval = vm.aget(a, i, sp + 3)?
+    if curval == oldval {
+        vm.aset_u(a, i, newval)
+        true
+    } else { false }
+}
+
+// get : 'a key -> 'a
+@overflow(wrap) pub fn Domain.DLS.get(idx: i64, init: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, init)
+    let st = maybe_grow(idx, vm, sp + 1)?
+    let obj = vm.aget(st, idx, sp + 1)?.keep(vm, sp + 1)
+    if Domain.DLS.Obj_opt.is_some(obj, vm) { Domain.DLS.Obj_opt.unsafe_get(obj) } else {
+        let v = vm.apply1(init, V.int(0), sp + 2)?.keep(vm, sp + 2)
+        let new_obj = Domain.DLS.Obj_opt.some(v)
+        // At this point, [st] or [st.(idx)] may have been changed
+        // by another thread on the same domain.
+        //
+        // If [st] changed, it was resized into a larger value,
+        // we can just reuse the new value.
+        //
+        // If [st.(idx)] changed, we drop the current value to avoid
+        // letting other threads observe a 'revert' that forgets
+        // previous modifications.
+        let st = V { v: vm.ld(G_DLS) }.keep(vm, sp + 3)
+        if array_compare_and_set(st, idx, obj, new_obj, vm, sp + 4)? { v } else {
+            // if st.(idx) changed, someone must have initialized
+            // the key in the meantime.
+            let updated_obj = vm.aget(st, idx, sp + 4)?
+            if Domain.DLS.Obj_opt.is_some(updated_obj, vm) { Domain.DLS.Obj_opt.unsafe_get(updated_obj) } else { fail raise(vm.tuple2(Assert_failure, lit(9232, "(\"domain.ml\", 187, 13)"), sp + 4)) }
+        }
+    }
+}
+
+// type key_value = KV : 'a key * 'a -> key_value
+pub const Domain.DLS.KV: u64 = 0
+
+// ******* Callbacks *********
+// first spawn, domain startup and at exit functionality
+pub fn Domain.first_domain_spawned_init(vm: VM, sp: u64) {
+    vm.set_global(31, Atomic.make(V.int(0), vm, sp))
+}
+@inline(always) pub fn Domain.first_domain_spawned(vm: VM) -> V { vm.global(31) }
+
+pub fn Domain.first_spawn_function_fun() {
+}
+pub fn Domain.first_spawn_function_init(vm: VM, sp: u64) {
+    vm.set_global(32, vm.new_ref(fun(9240, "Domain.first_spawn_function_fun"), sp))
+}
+@inline(always) pub fn Domain.first_spawn_function(vm: VM) -> V { vm.global(32) }
+
+@overflow(wrap) pub fn Domain.before_first_spawn_new_f(f: V, old_f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    let _ = vm.apply1(old_f, V.int(0), sp + 1)?
+    let _ = vm.apply1(f, V.int(0), sp + 1)?
+}
+// before_first_spawn : (unit -> unit) -> unit
+pub fn Domain.before_first_spawn(f: V, vm: VM, sp: u64) fails { Ex } {
+    if Atomic.get(first_domain_spawned(vm), vm).b() { fail raise(vm.tuple2(Invalid_argument, lit(9244, "first domain already spawned"), sp)) }
+    let old_f = vm.f(first_spawn_function(vm), 0)
+    let new_f = vm.closure(12801, "before_first_spawn_new_f", [f, old_f], sp)
+    vm.set(first_spawn_function(vm), 0, new_f)
+}
+
+// Release the old function
+pub fn Domain.at_exit_key_fun_fun() {
+}
+pub fn Domain.at_exit_key_fun() -> V {
+    fun(9254, "Domain.at_exit_key_fun_fun")
+}
+pub fn Domain.at_exit_key_init(vm: VM, sp: u64) {
+    vm.set_global(33, Domain.DLS.new_key(NONE, fun(9258, "Domain.at_exit_key_fun"), vm, sp))
+}
+@inline(always) pub fn Domain.at_exit_key(vm: VM) -> V { vm.global(33) }
+
+@overflow(wrap) pub fn Domain.at_exit_new_exit(f: V, old_exit: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, old_exit)
+    let _ = vm.apply1(f, V.int(0), sp + 1)?
+    let _ = vm.apply1(old_exit, V.int(0), sp + 1)?
+}
+// at_exit : (unit -> unit) -> unit
+@overflow(wrap) pub fn Domain.at_exit(f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    let old_exit = {
+        let t = at_exit_key(vm)
+        Domain.DLS.get(vm.f(t, 0).i(), vm.f(t, 1), vm, sp + 1)?
+    }
+    let new_exit = vm.closure(13569, "at_exit_new_exit", [f, old_exit], sp + 1)
+    Domain.DLS.set(at_exit_key(vm), new_exit, vm, sp + 1)?
+}
+
+// do_at_exit : unit -> unit
+pub fn Domain.do_at_exit(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let f = {
+        let t = at_exit_key(vm)
+        Domain.DLS.get(vm.f(t, 0).i(), vm.f(t, 1), vm, sp)?
+    }
+    let _ = vm.apply1(f, V.int(0), sp)?
+}
+
+pub fn Domain.do(vm: VM) {
+    vm.set(Stdlib.do_domain_local_at_exit(vm), 0, fun(9262, "Domain.do_at_exit"))
+}
+
+// What runs when the program starts, in order.
+pub fn Domain.start(vm: VM, sp: u64) fails { Ex } {
+    Domain.DLS.Obj_opt.none_init(vm, sp)
+    Domain.DLS.do(vm, sp)?
+    Domain.DLS.key_counter_init(vm, sp)
+    Domain.DLS.parent_keys_init(vm, sp)
+    Domain.first_domain_spawned_init(vm, sp)
+    Domain.first_spawn_function_init(vm, sp)
+    Domain.at_exit_key_init(vm, sp)
+    Domain.do(vm)
+}

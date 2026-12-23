@@ -1,0 +1,298 @@
+// Channels. Translated from runtime/io.c of OCaml 5.5.2 (Copyright 1996 Institut National de Recherche en Informatique et en
+// Automatique, LGPL 2.1 with the linking exception, see LICENSE in this directory).
+
+// A channel is a custom block with its buffer in it. These fields are plain numbers. Positions in the buffer count bytes.
+pub const C_ID: u64 = 1
+pub const C_FD: u64 = 2
+/// Position of the end of the buffer in the file.
+pub const C_OFFSET: u64 = 3
+pub const C_CURR: u64 = 4
+/// End of what was read; for an open output channel `NO_MAX`.
+pub const C_MAX: u64 = 5
+pub const C_END: u64 = 6
+pub const C_FLAGS: u64 = 7
+pub const C_BUFF: u64 = 8
+pub const C_WORDS: u64 = C_BUFF + 8192
+pub const NO_MAX: u64 = 0xffffffffffffffff
+pub const IO_BUFFER_SIZE: u64 = 65536
+pub const UNBUFFERED: u64 = 1
+
+@inline(always) fn VM.c(vm: VM, ch: V, i: u64) -> u64 { vm.ld(ch.at() + i) }
+@inline(always) fn VM.set_c(vm: VM, ch: V, i: u64, x: u64) { vm.st(ch.at() + i, x) }
+fn VM.fd(vm: VM, ch: V) -> i32 { vm.c(ch, C_FD).to_i32() }
+
+/// The text for an error number of the system.
+pub fn error_text(code: i32) -> Vec<u8> needs { Os } {
+    let b: Vec<u8> = std.Vec.zeroed_u8(1024)
+    let _ = Os.strerror(code, mut b, 1024)
+    let n: u64 = 0
+    while n < 1024 && b[n] != 0 { n += 1 }
+    b.truncate(n)
+    b
+}
+/// `Sys_error`, with the name of the file if there is one.
+@overflow(wrap) pub fn VM.sys_error(vm: VM, code: i32, name: V, sp: u64) -> Ex needs { Os } {
+    let t: Vec<u8> = Vec.new()
+    if !name.is_int() { for c in vm.text(name, 0, vm.bytes(name)) { t.push(c) }; t.push(':'); t.push(' ') }
+    for c in error_text(code) { t.push(c) }
+    let s = vm.string(t, sp)
+    raise(vm.new2(0, Sys_error, s, sp))
+}
+fn VM.io_error(vm: VM, code: i32, sp: u64) -> Ex needs { Os } { if code == 11 { return raise(Sys_blocked_io) }; vm.sys_error(code, NIL, sp) }
+
+fn VM.open_channel(vm: VM, fd: i64, out: bool, sp: u64) -> V needs { Os } {
+    let ch = V.block(vm.alloc(C_WORDS, TAG_CUSTOM, sp)).keep(vm, sp)
+    let id = vm.ld(G_CHANNEL_ID)
+    vm.st(G_CHANNEL_ID, id + 1)
+    vm.seti(ch, 0, V.int(KIND_CHANNEL))
+    vm.set_c(ch, C_ID, id)
+    vm.set_c(ch, C_FD, fd.to_u64())
+    let at = try { Os.lseek(fd.to_i32(), 0, 1)? } catch { std.os.Errno { .. } => -1 }
+    vm.set_c(ch, C_OFFSET, at.to_u64())
+    vm.set_c(ch, C_CURR, 0)
+    vm.set_c(ch, C_MAX, if out { NO_MAX } else { 0 })
+    vm.set_c(ch, C_END, IO_BUFFER_SIZE)
+    vm.set_c(ch, C_FLAGS, 0)
+    // Channels for output stay known, so that what is in them is written at the end.
+    if out { let l = vm.cons(ch, V { v: vm.ld(G_CHANNELS) }, sp + 1); vm.st(G_CHANNELS, l.v) }
+    ch
+}
+pub fn caml_ml_open_descriptor_in(fd: i64, vm: VM, sp: u64) -> V needs { Os } { vm.open_channel(fd, false, sp) }
+pub fn caml_ml_open_descriptor_out(fd: i64, vm: VM, sp: u64) -> V needs { Os } { vm.open_channel(fd, true, sp) }
+pub fn caml_ml_set_channel_name(ch: V, name: V, vm: VM) {}
+/// The open output channels, the newest one first.
+pub fn caml_ml_out_channels_list(u: V, vm: VM, sp: u64) -> V {
+    let l: Vec<V> = Vec.new()
+    let x = V { v: vm.ld(G_CHANNELS) }
+    while !x.is_int() { let ch = vm.f(x, 0); if vm.c(ch, C_MAX) == NO_MAX { l.push(ch) }; x = vm.f(x, 1) }
+    vm.list(l, NIL, sp)
+}
+pub fn caml_channel_descriptor(ch: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } { let fd = vm.fd(ch); if fd == -1 { fail vm.sys_error(9, NIL, sp) }; fd.to_i64() }
+@overflow(wrap) pub fn caml_ml_close_channel(ch: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let fd = vm.fd(ch)
+    // If already closed, we are done
+    if fd == -1 { return }
+    vm.set_c(ch, C_FD, NO_MAX)
+    vm.set_c(ch, C_END, 1)
+    // Make sure that every read or write on the channel will cause an immediate flush or refill, thus raising a
+    // Sys_error exception, and that a non-zero seek cannot stay within the buffer.
+    if vm.c(ch, C_MAX) == NO_MAX {
+        // closed output channel: full buffer with a maximum
+        vm.set_c(ch, C_CURR, 1)
+        vm.set_c(ch, C_MAX, 1)
+        // Forget it.
+        let before = NIL
+        let x = V { v: vm.ld(G_CHANNELS) }
+        while !x.is_int() {
+            if vm.f(x, 0) == ch { if before == NIL { vm.st(G_CHANNELS, vm.f(x, 1).v) } else { vm.set(before, 1, vm.f(x, 1)) } } else { before = x }
+            x = vm.f(x, 1)
+        }
+    } else {
+        // closed input channel: empty buffer
+        vm.set_c(ch, C_CURR, 0)
+        vm.set_c(ch, C_MAX, 0)
+    }
+    let _ = try { Os.close(fd)? } catch { std.os.Errno { code } => { fail vm.sys_error(code, NIL, sp) } }
+}
+@overflow(wrap) fn VM.channel_size(vm: VM, ch: V, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let fd = vm.fd(ch)
+    let here = vm.c(ch, C_OFFSET).to_i64()
+    if here == -1 { here = try { Os.lseek(fd, 0, 1)? } catch { std.os.Errno { code } => { fail vm.sys_error(code, NIL, sp) } } }
+    let end = try { Os.lseek(fd, 0, 2)? } catch { std.os.Errno { code } => { fail vm.sys_error(code, NIL, sp) } }
+    let _ = try { Os.lseek(fd, here, 0)? } catch { std.os.Errno { code } => { fail vm.sys_error(code, NIL, sp) } }
+    end
+}
+pub fn caml_ml_channel_size(ch: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } { vm.channel_size(ch, sp)? }
+pub fn caml_ml_channel_size_64(ch: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } { vm.int64(vm.channel_size(ch, sp)?, sp) }
+pub fn caml_ml_set_binary_mode(ch: V, mode: bool, vm: VM) {}
+pub fn caml_ml_is_binary_mode(ch: V, vm: VM) -> bool { true }
+
+// Output
+
+/// Attempt to flush the buffer. This will make room in the buffer for at least one character. Returns true if the buffer is
+/// empty at the end of the flush, or false if some data remains in the buffer.
+@overflow(wrap) fn VM.flush_partial(vm: VM, ch: V, exn_if_closed: bool, sp: u64) -> bool needs { Os } fails { Ex } {
+    if vm.fd(ch) == -1 {
+        if exn_if_closed { fail vm.io_error(9, sp) }
+        return true
+    }
+    let towrite = vm.c(ch, C_CURR)
+    if towrite > 0 {
+        let b = vm.text(ch, C_BUFF * 8, towrite)
+        let written: u64 = 0
+        loop {
+            let code: i32 = 0
+            let n = try { Os.write(vm.fd(ch), b)? } catch { std.os.Errno { code: c } => { code = c; -1 } }
+            if n >= 0 { written = n.to_u64(); break }
+            if code == 4 { continue }
+            // This is a permanent failure: retrying the flush later will not make it go away. If the channel is not
+            // closed, discard the buffered data, so that a subsequent close will succeed.
+            if code == 9 || code == 32 || code == 104 { vm.set_c(ch, C_CURR, 0) }
+            fail vm.io_error(code, sp)
+        }
+        vm.set_c(ch, C_OFFSET, vm.c(ch, C_OFFSET) + written)
+        if written < towrite { vm.blit(ch, C_BUFF * 8 + written, ch, C_BUFF * 8, towrite - written) }
+        vm.set_c(ch, C_CURR, towrite - written)
+    }
+    vm.c(ch, C_CURR) == 0
+}
+/// Flush completely the buffer.
+fn VM.flush(vm: VM, ch: V, sp: u64) needs { Os } fails { Ex } { while !vm.flush_partial(ch, true, sp)? {} }
+/// If the channel is closed, DO NOT raise a "bad file descriptor" exception, but do nothing. This is because some
+/// libraries will flush at exit, even on channels that may be closed.
+pub fn caml_ml_flush(ch: V, vm: VM, sp: u64) needs { Os } fails { Ex } { while !vm.flush_partial(ch, false, sp)? {} }
+fn VM.flush_if_unbuffered(vm: VM, ch: V, sp: u64) needs { Os } fails { Ex } { if (vm.c(ch, C_FLAGS) & UNBUFFERED) != 0 { vm.flush(ch, sp)? } }
+@overflow(wrap) fn VM.putch(vm: VM, ch: V, c: u64, sp: u64) needs { Os } fails { Ex } {
+    if vm.c(ch, C_CURR) >= vm.c(ch, C_END) { let _ = vm.flush_partial(ch, true, sp)? }
+    let at = vm.c(ch, C_CURR)
+    vm.set_u8(ch, C_BUFF * 8 + at, c)
+    vm.set_c(ch, C_CURR, at + 1)
+}
+pub fn caml_ml_output_char(ch: V, c: i64, vm: VM, sp: u64) needs { Os } fails { Ex } { vm.putch(ch, c.to_u64(), sp)?; vm.flush_if_unbuffered(ch, sp)? }
+@overflow(wrap) pub fn caml_ml_output_int(ch: V, w: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.putch(ch, (w >> 24).to_u64(), sp)?
+    vm.putch(ch, (w >> 16).to_u64(), sp)?
+    vm.putch(ch, (w >> 8).to_u64(), sp)?
+    vm.putch(ch, w.to_u64(), sp)?
+    vm.flush_if_unbuffered(ch, sp)?
+}
+@overflow(wrap) pub fn caml_ml_output_bytes(ch: V, buff: V, start: i64, length: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let pos = start.to_u64()
+    let len = length.to_u64()
+    while len > 0 {
+        let curr = vm.c(ch, C_CURR)
+        let free = vm.c(ch, C_END) - curr
+        if len < free {
+            // Write request small enough to fit in buffer: transfer to buffer.
+            vm.blit(buff, pos, ch, C_BUFF * 8 + curr, len)
+            vm.set_c(ch, C_CURR, curr + len)
+            break
+        }
+        // Write request overflows buffer (or just fills it up): transfer whatever fits to buffer and write the buffer
+        vm.blit(buff, pos, ch, C_BUFF * 8 + curr, free)
+        vm.set_c(ch, C_CURR, vm.c(ch, C_END))
+        let _ = vm.flush_partial(ch, true, sp)?
+        pos += free
+        len -= free
+    }
+    vm.flush_if_unbuffered(ch, sp)?
+}
+pub fn caml_ml_output(ch: V, buff: V, start: i64, length: i64, vm: VM, sp: u64) needs { Os } fails { Ex } { caml_ml_output_bytes(ch, buff, start, length, vm, sp)? }
+pub fn caml_ml_set_buffered(ch: V, mode: bool, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    if mode { vm.set_c(ch, C_FLAGS, 0) } else {
+        vm.set_c(ch, C_FLAGS, UNBUFFERED)
+        if vm.fd(ch) != -1 { vm.flush(ch, sp)? }
+    }
+}
+// reads
+pub fn caml_ml_is_buffered(ch: V, vm: VM) -> bool { (vm.c(ch, C_FLAGS) & UNBUFFERED) == 0 }
+fn VM.seek_out(vm: VM, ch: V, dest: i64, sp: u64) needs { Os } fails { Ex } {
+    vm.flush(ch, sp)?
+    let _ = try { Os.lseek(vm.fd(ch), dest, 0)? } catch { std.os.Errno { code } => { fail vm.sys_error(code, NIL, sp) } }
+    vm.set_c(ch, C_OFFSET, dest.to_u64())
+}
+pub fn caml_ml_seek_out(ch: V, dest: i64, vm: VM, sp: u64) needs { Os } fails { Ex } { vm.seek_out(ch, dest, sp)? }
+pub fn caml_ml_seek_out_64(ch: V, dest: V, vm: VM, sp: u64) needs { Os } fails { Ex } { vm.seek_out(ch, dest.j(vm), sp)? }
+// reads
+@overflow(wrap) pub fn caml_ml_pos_out(ch: V, vm: VM) -> i64 { (vm.c(ch, C_OFFSET) + vm.c(ch, C_CURR)).to_i64() }
+pub fn caml_ml_pos_out_64(ch: V, vm: VM, sp: u64) -> V { vm.int64(caml_ml_pos_out(ch, vm), sp) }
+
+// Input
+
+/// Reads into the buffer from `at` on. Gives the number of bytes, 0 at the end of the file.
+@overflow(wrap) fn VM.read_fd(vm: VM, ch: V, at: u64, sp: u64) -> u64 needs { Os } fails { Ex } {
+    let b: Vec<u8> = std.Vec.zeroed_u8(vm.c(ch, C_END) - at)
+    let n: i64 = 0
+    loop {
+        let code: i32 = 0
+        n = try { Os.read(vm.fd(ch), mut b)? } catch { std.os.Errno { code: c } => { code = c; -1 } }
+        if n >= 0 { break }
+        if code == 4 { continue }
+        fail vm.io_error(code, sp)
+    }
+    let k = n.to_u64()
+    vm.fill_bytes(ch, C_BUFF * 8 + at, b.view_of()[0..k])
+    vm.set_c(ch, C_OFFSET, vm.c(ch, C_OFFSET) + k)
+    k
+}
+@overflow(wrap) fn VM.getch(vm: VM, ch: V, sp: u64) -> u64 needs { Os } fails { Ex } {
+    let at = vm.c(ch, C_CURR)
+    if at >= vm.c(ch, C_MAX) {
+        let n = vm.read_fd(ch, 0, sp)?
+        if n == 0 { fail raise(End_of_file) }
+        vm.set_c(ch, C_MAX, n)
+        at = 0
+    }
+    vm.set_c(ch, C_CURR, at + 1)
+    vm.u8(ch, C_BUFF * 8 + at)
+}
+pub fn caml_ml_input_char(ch: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } { vm.getch(ch, sp)?.to_i64() }
+@overflow(wrap) pub fn caml_ml_input_int(ch: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let r: u64 = 0
+    let i: u64 = 0
+    while i < 4 { r = (r << 8) + vm.getch(ch, sp)?; i += 1 }
+    r.to_u32().to_i32().to_i64()
+}
+@overflow(wrap) pub fn caml_ml_input(ch: V, buff: V, start: i64, length: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let n = length.to_u64()
+    let curr = vm.c(ch, C_CURR)
+    let avail = vm.c(ch, C_MAX) - curr
+    if avail > 0 || n == 0 {
+        if n > avail { n = avail }
+        vm.blit(ch, C_BUFF * 8 + curr, buff, start.to_u64(), n)
+        vm.set_c(ch, C_CURR, curr + n)
+        return n.to_i64()
+    }
+    let nread = vm.read_fd(ch, 0, sp)?
+    vm.set_c(ch, C_MAX, nread)
+    if n > nread { n = nread }
+    vm.blit(ch, C_BUFF * 8, buff, start.to_u64(), n)
+    vm.set_c(ch, C_CURR, n)
+    n.to_i64()
+}
+@overflow(wrap) fn VM.seek_in(vm: VM, ch: V, dest: i64, sp: u64) needs { Os } fails { Ex } {
+    let offset = vm.c(ch, C_OFFSET).to_i64()
+    if dest >= offset - vm.c(ch, C_MAX).to_i64() && dest <= offset {
+        vm.set_c(ch, C_CURR, vm.c(ch, C_MAX) - (offset - dest).to_u64())
+        return
+    }
+    let _ = try { Os.lseek(vm.fd(ch), dest, 0)? } catch { std.os.Errno { code } => { fail vm.sys_error(code, NIL, sp) } }
+    vm.set_c(ch, C_OFFSET, dest.to_u64())
+    vm.set_c(ch, C_CURR, 0)
+    vm.set_c(ch, C_MAX, 0)
+}
+pub fn caml_ml_seek_in(ch: V, dest: i64, vm: VM, sp: u64) needs { Os } fails { Ex } { vm.seek_in(ch, dest, sp)? }
+pub fn caml_ml_seek_in_64(ch: V, dest: V, vm: VM, sp: u64) needs { Os } fails { Ex } { vm.seek_in(ch, dest.j(vm), sp)? }
+// reads
+@overflow(wrap) pub fn caml_ml_pos_in(ch: V, vm: VM) -> i64 { (vm.c(ch, C_OFFSET) - (vm.c(ch, C_MAX) - vm.c(ch, C_CURR))).to_i64() }
+pub fn caml_ml_pos_in_64(ch: V, vm: VM, sp: u64) -> V { vm.int64(caml_ml_pos_in(ch, vm), sp) }
+@overflow(wrap) pub fn caml_ml_input_scan_line(ch: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let p = vm.c(ch, C_CURR)
+    loop {
+        if p >= vm.c(ch, C_MAX) {
+            // No more characters available in the buffer
+            let curr = vm.c(ch, C_CURR)
+            if curr > 0 {
+                // Try to make some room in the buffer by shifting the unread portion at the beginning
+                vm.blit(ch, C_BUFF * 8 + curr, ch, C_BUFF * 8, vm.c(ch, C_MAX) - curr)
+                vm.set_c(ch, C_CURR, 0)
+                vm.set_c(ch, C_MAX, vm.c(ch, C_MAX) - curr)
+                p -= curr
+            }
+            // Buffer is full, no room to read more characters from the input. Return the number of characters in the
+            // buffer, with negative sign to indicate that no newline was encountered.
+            if vm.c(ch, C_MAX) >= vm.c(ch, C_END) { return vm.c(ch, C_CURR).to_i64() - vm.c(ch, C_MAX).to_i64() }
+            // Fill the buffer as much as possible
+            let n = vm.read_fd(ch, vm.c(ch, C_MAX), sp)?
+            // End-of-file encountered. Return the number of characters in the buffer, with negative sign since we haven't
+            // encountered a newline.
+            if n == 0 { return vm.c(ch, C_CURR).to_i64() - vm.c(ch, C_MAX).to_i64() }
+            vm.set_c(ch, C_MAX, vm.c(ch, C_MAX) + n)
+        }
+        let c = vm.u8(ch, C_BUFF * 8 + p)
+        p += 1
+        if c == 10 { break }
+    }
+    // Found a newline. Return the length of the line, newline included.
+    (p - vm.c(ch, C_CURR)).to_i64()
+}

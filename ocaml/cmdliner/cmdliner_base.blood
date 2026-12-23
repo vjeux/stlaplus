@@ -1,0 +1,486 @@
+// Translated from cmdliner_base.ml of cmdliner 2.1.2, under the ISC license (LICENSE.md in this directory)
+
+// ---------------------------------------------------------------------------
+//  Copyright (c) 2011 The cmdliner programmers. All rights reserved.
+//  SPDX-License-Identifier: ISC
+// ---------------------------------------------------------------------------
+
+// Unique ids
+pub fn Cmdliner_base.uid_fun(c: V, vm: VM, sp: u64) -> i64 fails { Ex } {
+    let id: i64 = vm.f(c, 0).i()
+    vm.incr(c, 1)
+    if id > vm.f(c, 0).i() { fail raise(vm.tuple2(Assert_failure, lit(11384, "(\"cmdliner_base.ml\", 17, 28)"), sp)) }
+    // too many ids
+    id
+}
+pub fn Cmdliner_base.uid_init(vm: VM, sp: u64) {
+    // Thread-safe UIDs, Oo.id (object end) was used before.
+    // Note this won't be thread-safe in multicore, we should use
+    // Atomic but this is >= 4.12 and we have 4.08 for now.
+    let t1 = {
+        let c = vm.new_ref(V.int(0), sp)
+        vm.closure(50945, "uid_fun", [c], sp)
+    }
+    vm.set_global(72, t1)
+}
+@inline(always) pub fn Cmdliner_base.uid(vm: VM) -> V { vm.global(72) }
+
+// Edit distance
+//
+// The stdlib has much better in but this will be only >= 5.4, maybe
+// in twenty years.
+pub fn Cmdliner_base.edit_distance_minimum(a: i64, b: i64, c: i64, vm: VM) -> i64 fails { Ex } {
+    Stdlib.min(V.int(a), Stdlib.min(V.int(b), V.int(c), vm)?, vm)?.i()
+}
+pub fn Cmdliner_base.edit_distance_rows(row0: V, row: V, i: i64, s0: V, s1: V, m: i64, n: i64, vm: VM) -> i64 fails { Ex } {
+    loop (row0: V = row0, row: V = row, i: i64 = i) {
+        let x = i > n
+        if x { return vm.at(row0, m)?.i() } else {
+            vm.set_at(row, 0, V.int(i))?
+            for j in 1..=m {
+                let t1: i64 = vm.char_at(s1, i63(i - 1))?
+                if vm.char_at(s0, i63(j - 1))? == t1 { vm.set_at(row, j, vm.at(row0, i63(j - 1))?)? } else {
+                    let t2: i64 = i63(vm.at(row, i63(j - 1))?.i() + 1)
+                    let t3: i64 = i63(vm.at(row0, j)?.i() + 1)
+                    vm.set_at(row, j, V.int(edit_distance_minimum(i63(vm.at(row0, i63(j - 1))?.i() + 1), t3, t2, vm)?))?
+                }
+            }
+            continue(row, row0, i63(i + 1))
+        }
+    }
+}
+pub fn Cmdliner_base.edit_distance_fun(x: i64) -> i64 {
+    x
+}
+// edit_distance : string -> string -> int
+@overflow(wrap) pub fn Cmdliner_base.edit_distance(s0: V, s1: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let t = if vm.len(s0) <= vm.len(s1) { vm.tuple2(s0, s1, sp) } else { vm.tuple2(s1, s0, sp) }
+    let s0 = vm.f(t, 0).keep(vm, sp)
+    let s1 = vm.f(t, 1).keep(vm, sp + 1)
+    let m: i64 = vm.len(s0)
+    let n: i64 = vm.len(s1)
+    let t1 = caml_array_make(m + 1, V.int(0), vm, sp + 2)?.keep(vm, sp + 2)
+    edit_distance_rows(Array.init(m + 1, fun(11392, "Cmdliner_base.edit_distance_fun"), vm, sp + 3)?, t1, 1, s0, s1, m, n, vm)?
+}
+
+@overflow(wrap) pub fn Cmdliner_base.suggest_add(p: V, name: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, name)
+    let min: i64 = vm.f(p, 0).i()
+    let acc = vm.f(p, 1).keep(vm, sp + 1)
+    let d: i64 = edit_distance(s, name, vm, sp + 2)?
+    if d == min { vm.tuple2(V.int(min), vm.cons(name, acc, sp + 2), sp + 2) } else if d < min { vm.tuple2(V.int(d), vm.cons(name, V.int(0), sp + 2), sp + 2) } else { vm.tuple2(V.int(min), acc, sp + 2) }
+}
+// suggest : string -> string list -> string list
+@overflow(wrap) pub fn Cmdliner_base.suggest(s: V, candidates: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, candidates)
+    let add = vm.closure(11266, "suggest_add", [s], sp + 1).keep(vm, sp + 1)
+    let t = List.fold_left(add, vm.tuple2(Stdlib.max_int(vm), NIL, sp + 2), candidates, vm, sp + 2)?
+    let dist: i64 = vm.f(t, 0).i()
+    let suggs = vm.f(t, 1)
+    if dist < 3 {
+        // suggest only if not too far
+        suggs
+    } else { NIL }
+}
+
+// Stdlib compatibility
+// is_space : char -> bool
+pub fn Cmdliner_base.is_space(p: i64) -> bool {
+    if p == '\t' || p == '\n' || p == '\r' || p == ' ' { return true }
+    false
+}
+
+pub fn Cmdliner_base.string_starts_with_loop_(i: i64, prefix: V, s: V, prefix_len: i64, vm: VM) -> bool fails { Ex } {
+    loop (i: i64 = i) {
+        if i == prefix_len { return true } else {
+            let t1: i64 = vm.char_at(s, i)?
+            if vm.char_at(prefix, i)? == t1 { continue(i63(i + 1)) } else { return false }
+        }
+    }
+}
+// string_starts_with : prefix:string -> string -> bool
+pub fn Cmdliner_base.string_starts_with(prefix: V, s: V, vm: VM) -> bool fails { Ex } {
+    // available in 4.13
+    let prefix_len: i64 = vm.len(prefix)
+    let s_len: i64 = vm.len(s)
+    if prefix_len > s_len { false } else { string_starts_with_loop_(0, prefix, s, prefix_len, vm)? }
+}
+
+// string_drop_first : int -> string -> string
+pub fn Cmdliner_base.string_drop_first(n: i64, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if n <= 0 { s } else if n >= vm.len(s) { lit(11396, "") } else { String.sub(s, n, i63(vm.len(s) - n), vm, sp)? }
+}
+
+// Invalid argument strings
+pub const Cmdliner_base.err_empty_list: V = V { v: 11400 }
+// lit(11400, "empty list")
+
+// Formatting tools
+// type 'a t = Format.formatter -> 'a -> unit
+
+// nop : 'a -> 'b -> unit
+pub fn Cmdliner_base.Fmt.nop(ppf: V, p: V) {
+}
+
+// comma : Format.formatter -> unit -> unit
+@overflow(wrap) pub fn Cmdliner_base.Fmt.comma(ppf: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ppf)
+    Format.pp_print_char(ppf, ',', vm, sp + 1)?
+    Format.pp_print_space(ppf, vm, sp + 1)?
+}
+
+// indent : Format.formatter -> int -> unit
+@overflow(wrap) pub fn Cmdliner_base.Fmt.indent(ppf: V, c: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ppf)
+    for i in 1..=c {
+        Format.pp_print_char(ppf, ' ', vm, sp + 1)?
+    }
+}
+
+// list : ?sep:(Format.formatter -> unit -> unit) -> (Format.formatter -> 'a -> unit) -> Format.formatter -> 'a list -> unit
+pub fn Cmdliner_base.Fmt.list(sep: V, pp_v: V, ppf: V, l: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Format.pp_print_list(sep, pp_v, ppf, l, vm, sp)?
+}
+
+@overflow(wrap) pub fn Cmdliner_base.Fmt.lines_stop_at(sat: V, start: i64, max: i64, s: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, sat)
+    vm.root(sp + 1, s)
+    loop (start: i64 = start) {
+        if start > max { return start } else if vm.apply1(sat, V.int(vm.char_at(s, start)?), sp + 2)?.b() { return start } else { continue(i63(start + 1)) }
+    }
+}
+pub fn Cmdliner_base.Fmt.lines_sub(s: V, start: i64, stop: i64, max: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if start == stop { lit(11396, "") } else if start == 0 && stop > max { s } else { String.sub(s, start, i63(stop - start), vm, sp)? }
+}
+pub fn Cmdliner_base.Fmt.lines_is_nl(c: i64) -> bool {
+    c == '\n'
+}
+@overflow(wrap) pub fn Cmdliner_base.Fmt.lines_loop_(start: i64, s: V, ppf: V, max: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    vm.root(sp + 1, ppf)
+    loop (start: i64 = start) {
+        let stop: i64 = lines_stop_at(fun(11406, "Cmdliner_base.Fmt.lines_is_nl"), start, max, s, vm, sp + 2)?
+        if stop > max {
+            Format.pp_print_string(ppf, lines_sub(s, start, stop, max, vm, sp + 2)?, vm, sp + 2)?
+            return
+        } else {
+            Format.pp_print_string(ppf, lines_sub(s, start, stop, max, vm, sp + 2)?, vm, sp + 2)?
+            Format.pp_force_newline(ppf, vm, sp + 2)?
+            continue(i63(stop + 1))
+        }
+    }
+}
+// lines : Format.formatter -> string -> unit
+pub fn Cmdliner_base.Fmt.lines(ppf: V, s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let max: i64 = vm.len(s) - 1
+    lines_loop_(0, s, ppf, max, vm, sp)?
+}
+
+@overflow(wrap) pub fn Cmdliner_base.Fmt.tokens_flush(start: i64, stop: i64, ppf: V, s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ppf)
+    Format.pp_print_string(ppf, String.sub(s, start, i63(stop - start + 1), vm, sp + 1)?, vm, sp + 1)?
+}
+pub fn Cmdliner_base.Fmt.tokens_skip_white(i: i64, s: V, i_max: i64, vm: VM) -> i64 fails { Ex } {
+    loop (i: i64 = i) {
+        if i > i_max { return i } else if Cmdliner_base.is_space(vm.char_at(s, i)?) { continue(i63(i + 1)) } else { return i }
+    }
+}
+@overflow(wrap) pub fn Cmdliner_base.Fmt.tokens_loop_(start: i64, i: i64, spaces: bool, ppf: V, s: V, i_max: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ppf)
+    vm.root(sp + 1, s)
+    loop (start: i64 = start, i: i64 = i) {
+        if i > i_max {
+            tokens_flush(start, i_max, ppf, s, vm, sp + 2)?
+            return
+        } else if !Cmdliner_base.is_space(vm.char_at(s, i)?) { continue(start, i63(i + 1)) } else {
+            let next_start: i64 = tokens_skip_white(i, s, i_max, vm)?
+            tokens_flush(start, i63(i - 1), ppf, s, vm, sp + 2)?
+            if spaces { Format.pp_print_space(ppf, vm, sp + 2)? } else { Format.pp_print_char(ppf, ' ', vm, sp + 2)? }
+            if next_start > i_max { return } else { continue(next_start, next_start) }
+        }
+    }
+}
+// tokens : spaces:bool -> Format.formatter -> string -> unit
+pub fn Cmdliner_base.Fmt.tokens(spaces: bool, ppf: V, s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    // collapse white and hint spaces (maybe)
+    let i_max: i64 = vm.len(s) - 1
+    tokens_loop_(0, 0, spaces, ppf, s, i_max, vm, sp)?
+}
+
+// Text styling
+// type styler = Ansi | Plain
+pub const Cmdliner_base.Fmt.Ansi: u64 = 1
+pub const Cmdliner_base.Fmt.Plain: u64 = 3
+
+pub fn Cmdliner_base.Fmt.styler__getenv_opt(a1: V, vm: VM, sp: u64) -> V {
+    caml_sys_getenv_opt(a1, vm, sp)
+}
+pub fn Cmdliner_base.Fmt.styler__getenv_opt2(a1: V, vm: VM, sp: u64) -> V {
+    caml_sys_getenv_opt(a1, vm, sp)
+}
+pub fn Cmdliner_base.Fmt.styler__init(vm: VM, sp: u64) fails { Ex } {
+    let t1 = {
+        let x = styler__getenv_opt(lit(11410, "NO_COLOR"), vm, sp)
+        loop {
+            if x != NONE {
+                let s = vm.f(x, 0)
+                if !vm.is(s, "") { break V.con(Cmdliner_base.Fmt.Plain) }
+            }
+            let x = styler__getenv_opt2(lit(11416, "TERM"), vm, sp)
+            if x != NONE {
+                let x = vm.f(x, 0)
+                if vm.is(x, "dumb") { break V.con(Cmdliner_base.Fmt.Plain) }
+            } else if x == NONE {
+                if !vm.equal(Sys.backend_type, lit(11426, "(\"js_of_ocaml\")"))? { break V.con(Cmdliner_base.Fmt.Plain) }
+            }
+            break V.con(Cmdliner_base.Fmt.Ansi)
+        }
+    }
+    vm.set_global(73, vm.new_ref(t1, sp))
+}
+@inline(always) pub fn Cmdliner_base.Fmt.styler_(vm: VM) -> V { vm.global(73) }
+
+// styler : unit -> styler
+pub fn Cmdliner_base.Fmt.styler(vm: VM) -> V {
+    vm.f(styler_(vm), 0)
+}
+
+// sgr_of_style : [< `Bold | `Fg of [< `Red | `Yellow ] | `Underline ] -> string
+pub fn Cmdliner_base.Fmt.sgr_of_style(p: V, vm: VM, sp: u64) -> V {
+    match vm.variant(p) {
+        Q.Bold => { lit(11430, "01") }
+        Q.Underline => { lit(11434, "04") }
+        _ => {
+            let x = vm.f(p, 1)
+            if vm.variant(x) == Q.Red { Stdlib.string_of_int(30 + 1, vm, sp) } else { Stdlib.string_of_int(30 + 3, vm, sp) }
+        } // Q.Fg
+    }
+}
+
+// sgrs_of_styles : [< `Bold | `Fg of [< `Red | `Yellow ] | `Underline ] list -> string
+pub fn Cmdliner_base.Fmt.sgrs_of_styles(styles: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    String.concat(lit(11442, ";"), List.map(fun(11438, "Cmdliner_base.Fmt.sgr_of_style"), styles, vm, sp)?, vm, sp)?
+}
+
+pub const Cmdliner_base.Fmt.ansi_esc: V = V { v: 11446 }
+// lit(11446, "")
+
+pub const Cmdliner_base.Fmt.sgr_reset: V = V { v: 11450 }
+// lit(11450, "")
+
+// ansi : [< `Bold | `Fg of [< `Red | `Yellow ] | `Underline ] list -> Format.formatter -> string -> unit
+@overflow(wrap) pub fn Cmdliner_base.Fmt.ansi(styles: V, ppf: V, s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ppf)
+    vm.root(sp + 1, s)
+    let sgrs = String.concat(lit(11396, ""), vm.list([ansi_esc, sgrs_of_styles(styles, vm, sp + 2)?], lit(11458, "[\"m\"]"), sp + 2), vm, sp + 2)?
+    Format.pp_print_as(ppf, 0, sgrs, vm, sp + 2)?
+    Format.pp_print_string(ppf, s, vm, sp + 2)?
+    Format.pp_print_as(ppf, 0, sgr_reset, vm, sp + 2)?
+}
+
+// st : [< `Bold | `Fg of [< `Red | `Yellow ] | `Underline ] list -> Format.formatter -> string -> unit
+pub fn Cmdliner_base.Fmt.st(styles: V, ppf: V, s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let x = vm.f(styler_(vm), 0)
+    if x.v == Cmdliner_base.Fmt.Plain { Format.pp_print_string(ppf, s, vm, sp)? } else { ansi(styles, ppf, s, vm, sp)? }
+}
+
+// code : Format.formatter -> string -> unit
+pub fn Cmdliner_base.Fmt.code(ppf: V, v: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    st(lit(11464, "[737455525]"), ppf, v, vm, sp)?
+}
+
+// code_var : Format.formatter -> string -> unit
+pub fn Cmdliner_base.Fmt.code_var(ppf: V, v: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    st(lit(11470, "[698610924]"), ppf, v, vm, sp)?
+}
+
+// code_or_quote : Format.formatter -> string -> unit
+@overflow(wrap) pub fn Cmdliner_base.Fmt.code_or_quote(ppf: V, v: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ppf)
+    vm.root(sp + 1, v)
+    let x = vm.f(styler_(vm), 0)
+    if x.v == Cmdliner_base.Fmt.Plain {
+        Format.pp_print_char(ppf, '\'', vm, sp + 2)?
+        Format.pp_print_string(ppf, v, vm, sp + 2)?
+        Format.pp_print_char(ppf, '\'', vm, sp + 2)?
+    } else { ansi(lit(11464, "[737455525]"), ppf, v, vm, sp + 2)? }
+}
+
+// ereason : Format.formatter -> string -> unit
+pub fn Cmdliner_base.Fmt.ereason(ppf: V, s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let x = vm.f(styler_(vm), 0)
+    if x.v == Cmdliner_base.Fmt.Plain { Format.pp_print_string(ppf, s, vm, sp)? } else { ansi(lit(11482, "[(15713, 4100401)]"), ppf, s, vm, sp)? }
+}
+
+// wreason : Format.formatter -> string -> unit
+pub fn Cmdliner_base.Fmt.wreason(ppf: V, s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let x = vm.f(styler_(vm), 0)
+    if x.v == Cmdliner_base.Fmt.Plain { Format.pp_print_string(ppf, s, vm, sp)? } else { ansi(lit(11494, "[(15713, 82908052)]"), ppf, s, vm, sp)? }
+}
+
+// missing : Format.formatter -> unit -> unit
+pub fn Cmdliner_base.Fmt.missing(ppf: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    ereason(ppf, lit(11500, "missing"), vm, sp)?
+}
+
+// invalid : Format.formatter -> unit -> unit
+pub fn Cmdliner_base.Fmt.invalid(ppf: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    ereason(ppf, lit(11504, "invalid"), vm, sp)?
+}
+
+// unknown : Format.formatter -> unit -> unit
+pub fn Cmdliner_base.Fmt.unknown(ppf: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    ereason(ppf, lit(11508, "unknown"), vm, sp)?
+}
+
+// deprecated : Format.formatter -> unit -> unit
+pub fn Cmdliner_base.Fmt.deprecated(ppf: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    wreason(ppf, lit(11512, "deprecated"), vm, sp)?
+}
+
+@overflow(wrap) pub fn Cmdliner_base.Fmt.styled_text_loop_(ppf: V, s: V, i: i64, max: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ppf)
+    vm.root(sp + 1, s)
+    loop (i: i64 = i) {
+        if i > max { return } else {
+            let ansi = vm.char_at(s, i)? == 27 && (i63(i + 1) < max && vm.char_at(s, i63(i + 1))? == '[')
+            if !ansi {
+                let c: i64 = vm.char_at(s, i)?
+                if c == ' ' {
+                    if i == max || (vm.char_at(s, i63(i + 1))? == ' ' || vm.char_at(s, i63(i + 1))? == '\n') { continue(i63(i + 1)) }
+                    Format.pp_print_space(ppf, vm, sp + 2)?
+                    continue(i63(i + 1))
+                } else if c == '\n' {
+                    if i == max || vm.char_at(s, i63(i + 1))? == ' ' { continue(i63(i + 1)) }
+                    if vm.char_at(s, i63(i + 1))? == '\n' {
+                        Format.pp_force_newline(ppf, vm, sp + 2)?
+                        if i > 0 && vm.char_at(s, i63(i - 1))? != '\n' { Format.pp_force_newline(ppf, vm, sp + 2)? }
+                        continue(i63(i + 1))
+                    }
+                    Format.pp_print_space(ppf, vm, sp + 2)?
+                    continue(i63(i + 1))
+                }
+                Format.pp_print_char(ppf, vm.char_at(s, i)?, vm, sp + 2)?
+                continue(i63(i + 1))
+            } else {
+                let k: i64 = i63(i + 2)
+                while k <= max && vm.char_at(s, k)? != 'm' {
+                    k = i63(k + 1)
+                }
+                let esc = String.sub(s, i, i63(k - i + 1), vm, sp + 2)?
+                Format.pp_print_as(ppf, 0, esc, vm, sp + 2)?
+                continue(i63(k + 1))
+            }
+        }
+    }
+}
+// styled_text : Format.formatter -> string -> unit
+pub fn Cmdliner_base.Fmt.styled_text(ppf: V, s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    // Detects ANSI escapes and prints them as 0 width. Collapses spaces
+    // and newlines to single space except for blank lines which are
+    // preserved.
+    styled_text_loop_(ppf, s, 0, vm.len(s) - 1, vm, sp)?
+}
+
+// Converter (end-user) error messages
+// err_multi_def : kind:string -> string -> ('a -> string) -> 'a -> 'a -> string
+@overflow(wrap) pub fn Cmdliner_base.err_multi_def(kind: V, name: V, doc: V, v: V, v_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, kind)
+    vm.root(sp + 1, name)
+    vm.root(sp + 2, doc)
+    vm.root(sp + 3, v)
+    // programming error
+    let t = vm.apply1(doc, v_, sp + 4)?.keep(vm, sp + 4)
+    let t1 = vm.apply1(doc, v, sp + 5)?.keep(vm, sp + 5)
+    vm.apply4(Printf.sprintf(lit(11602, "(2(0, 12(32, 2(0, 11(\" defined twice (doc strings are '\",..."), vm, sp + 6)?, kind, name, t1, t, sp + 6)?
+}
+
+// Exposed in the API do not change
+@overflow(wrap) pub fn Cmdliner_base._alts_str_fun(ppf: V, s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    let _ = vm.apply2(Format.fprintf(ppf, vm, sp + 1), lit(11634, "(11(\"$$(b,\", 2(0, 12(41, 0))), \"$$(b,%s)\")"), s, sp + 1)?
+}
+@overflow(wrap) pub fn Cmdliner_base._alts_str_fun2(ppf: V, s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    let _ = vm.apply2(Format.fprintf(ppf, vm, sp + 1), lit(11662, "(12(39, 2(0, 12(39, 0))), \"'%s'\")"), s, sp + 1)?
+}
+// _alts_str : styled:bool -> ?quoted:bool -> Format.formatter -> string list -> unit
+@overflow(wrap) pub fn Cmdliner_base._alts_str(styled: bool, quoted: V, ppf: V, alts: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ppf)
+    let quote_ = if quoted == NONE { fun(11668, "Cmdliner_base._alts_str_fun") } else {
+        let quoted = vm.f(quoted, 0).b()
+        if !quoted { fun(11672, "Format.pp_print_string") } else if styled { fun(11676, "Cmdliner_base.Fmt.code_or_quote") } else { fun(11680, "Cmdliner_base._alts_str_fun2") }
+    }
+    vm.root(sp + 1, quote_)
+    if alts == NIL {
+        let _ = Stdlib.invalid_arg(err_empty_list, vm, sp + 2)?
+        return
+    } else if alts != NIL {
+        let x = vm.f(alts, 1)
+        if x == NIL {
+            let a = vm.f(alts, 0)
+            let _ = vm.apply2(quote_, ppf, a, sp + 2)?
+            return
+        } else {
+            let x1 = vm.f(x, 1)
+            if x1 == NIL {
+                let a = vm.f(alts, 0).keep(vm, sp + 2)
+                let b = vm.f(x, 0).keep(vm, sp + 3)
+                let _ = vm.apply5(Format.fprintf(ppf, vm, sp + 4), lit(11750, "(11(\"either\", 17((\"@ \", 1, 0), 15(17((\"@ \", 1, 0), 11(\"or..."), quote_, a, quote_, b, sp + 4)?
+                return
+            }
+        }
+    }
+    let rev_alts = List.rev(alts, vm, sp + 2).keep(vm, sp + 2)
+    let t = List.hd(rev_alts, vm, sp + 3)?.keep(vm, sp + 3)
+    let t1 = List.rev(List.tl(rev_alts, vm, sp + 4)?, vm, sp + 4).keep(vm, sp + 4)
+    let t2 = vm.partial(fun(11760, "Cmdliner_base.Fmt.list"), [vm.some(fun(11756, "Cmdliner_base.Fmt.comma"), sp + 5), quote_], sp + 5).keep(vm, sp + 5)
+    let _ = vm.apply5(Format.fprintf(ppf, vm, sp + 6), lit(11798, "(11(\"one\", 17((\"@ \", 1, 0), 11(\"of\", 17((\"@ \", 1, 0), 15(..."), t2, t1, quote_, t, sp + 6)?
+}
+
+// alts_str : ?quoted:bool -> string list -> string
+@overflow(wrap) pub fn Cmdliner_base.alts_str(quoted: V, alts: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, alts)
+    // Exposed in the API do not change
+    let t = vm.partial(fun(11804, "Cmdliner_base._alts_str"), [V.int(0), quoted], sp + 1).keep(vm, sp + 1)
+    vm.apply2(Format.asprintf(lit(11838, "(18(1((0, \"\")), 15(17(0, 0))), \"@[%a@]\")"), vm, sp + 2)?, t, alts, sp + 2)?
+}
+
+// pp_alts : Format.formatter -> string list -> unit
+pub fn Cmdliner_base.pp_alts(ppf: V, alts: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    _alts_str(true, lit(11844, "(1)"), ppf, alts, vm, sp)?
+}
+
+// err_ambiguous : kind:string -> string -> ambs:string list -> string
+@overflow(wrap) pub fn Cmdliner_base.err_ambiguous(kind: V, s: V, ambs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, kind)
+    vm.root(sp + 1, s)
+    vm.root(sp + 2, ambs)
+    vm.apply7(Format.asprintf(lit(11946, "(18(1((0, \"\")), 2(0, 12(32, 15(12(32, 15(17((\"@ \", 1, 0),..."), vm, sp + 3)?, kind, fun(11676, "Cmdliner_base.Fmt.code_or_quote"), s, fun(11952, "Cmdliner_base.Fmt.ereason"), lit(11956, "ambiguous"), fun(11962, "Cmdliner_base.pp_alts"), ambs, sp + 3)?
+}
+
+@overflow(wrap) pub fn Cmdliner_base.err_unknown_hints(ppf: V, dom: V, hints: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, dom)
+    vm.root(sp + 1, hints)
+    if hints == NIL {
+        if dom == NIL { return }
+        let _ = vm.apply3(Format.fprintf(ppf, vm, sp + 2), lit(11994, "(11(\". Must\", 17((\"@ \", 1, 0), 11(\"be\", 17((\"@ \", 1, 0), ..."), fun(11962, "Cmdliner_base.pp_alts"), dom, sp + 2)?
+        return
+    }
+    let _ = vm.apply3(Format.fprintf(ppf, vm, sp + 2), lit(12066, "(11(\". Did\", 17((\"@ \", 1, 0), 11(\"you\", 17((\"@ \", 1, 0), ..."), fun(11962, "Cmdliner_base.pp_alts"), hints, sp + 2)?
+}
+// err_unknown : ?dom:string list -> ?hints:string list -> kind:string -> string -> string
+@overflow(wrap) pub fn Cmdliner_base.err_unknown(dom_opt: V, hints_opt: V, kind: V, v: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, kind)
+    vm.root(sp + 1, v)
+    let dom = if dom_opt == NONE { NIL } else { vm.f(dom_opt, 0) }
+    let hints = if hints_opt == NONE { NIL } else { vm.f(hints_opt, 0) }
+    let hints1 = vm.closure(15618, "err_unknown_hints", [dom, hints], sp + 2).keep(vm, sp + 2)
+    vm.apply7(Format.asprintf(lit(12110, "(18(1((0, \"\")), 15(12(32, 2(0, 17((\"@ \", 1, 0), 15(15(17(..."), vm, sp + 3)?, fun(12116, "Cmdliner_base.Fmt.unknown"), V.int(0), kind, fun(11676, "Cmdliner_base.Fmt.code_or_quote"), v, hints1, V.int(0), sp + 3)?
+}
+
+// What runs when the program starts, in order.
+pub fn Cmdliner_base.start(vm: VM, sp: u64) fails { Ex } {
+    Cmdliner_base.uid_init(vm, sp)
+    Cmdliner_base.Fmt.styler__init(vm, sp)?
+}

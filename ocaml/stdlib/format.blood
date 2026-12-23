@@ -1,0 +1,1544 @@
+// Translated from format.ml of the standard library of OCaml 5.5.2, under the LGPL 2.1 with the linking exception (LICENSE in this directory)
+
+// ************************************************************************
+
+// OCaml
+// Pierre Weis, projet Cristal, INRIA Rocquencourt
+// Copyright 1996 Institut National de Recherche en Informatique et
+// en Automatique.
+// All rights reserved.  This file is distributed under the terms of
+// the GNU Lesser General Public License version 2.1, with the
+// special exception on linking described in the file LICENSE.
+// ************************************************************************
+// A pretty-printing facility and definition of formatters for 'parallel'
+// (i.e. unrelated or independent) pretty-printing on multiple out channels.
+// The pretty-printing engine internal data structures.
+// id : 'a -> 'a
+pub fn Format.id(x: V) -> V {
+    x
+}
+
+// A devoted type for sizes to avoid confusion
+// between sizes and mere integers.
+// type t = int
+
+pub const Format.Size.zero: i64 = 0
+
+pub const Format.Size.unknown: i64 = -1
+
+// is_known : int -> bool
+pub fn Format.Size.is_known(n: i64) -> bool {
+    n >= 0
+}
+
+// The pretty-printing boxes definition:
+// a pretty-printing box is either
+// - hbox: horizontal box (no line splitting)
+// - vbox: vertical box (every break hint splits the line)
+// - hvbox: horizontal/vertical box
+//   (the box behaves as an horizontal box if it fits on
+//    the current line, otherwise the box behaves as a vertical box)
+// - hovbox: horizontal or vertical compacting box
+//   (the box is compacting material, printing as much material as possible
+//    on every lines)
+// - box: horizontal or vertical compacting box with enhanced box structure
+//   (the box behaves as an horizontal or vertical box but break hints split
+//    the line if splitting would move to the left)
+// type box_type = CamlinternalFormatBasics.block_type =
+// | Pp_hbox | Pp_vbox | Pp_hvbox | Pp_hovbox | Pp_box | Pp_fits
+pub const Format.Pp_hbox: u64 = 1
+pub const Format.Pp_vbox: u64 = 3
+pub const Format.Pp_hvbox: u64 = 5
+pub const Format.Pp_hovbox: u64 = 7
+pub const Format.Pp_box: u64 = 9
+pub const Format.Pp_fits: u64 = 11
+
+// The pretty-printing tokens definition:
+// are either text to print or pretty printing
+// elements that drive indentation and line splitting.
+// type pp_token =
+//   | Pp_text of string          (* normal text *)
+//   | Pp_substring of { source:string; pos:int; len:int} (* slice of text *)
+//   | Pp_break of {              (* complete break *)
+//       fits: string * int * string;   (* line is not split *)
+//       breaks: string * int * string; (* line is split *)
+//     }
+//   | Pp_tbreak of int * int     (* go to next tabulation *)
+//   | Pp_stab                    (* set a tabulation *)
+//   | Pp_begin of int * box_type (* beginning of a box *)
+//   | Pp_end                     (* end of a box *)
+//   | Pp_tbegin of tbox          (* beginning of a tabulation box *)
+//   | Pp_tend                    (* end of a tabulation box *)
+//   | Pp_newline                 (* to force a newline inside a box *)
+//   | Pp_if_newline              (* to do something only if this very
+//                                   line has been broken *)
+//   | Pp_open_tag of stag         (* opening a tag name *)
+//   | Pp_close_tag               (* closing the most recently open tag *)
+//
+// and stag = ..
+//
+// and tbox = Pp_tbox of int list ref
+pub const Format.Pp_text: u64 = 0
+pub const Format.Pp_substring: u64 = 2
+pub const Format.source: u64 = 0
+pub const Format.pos: u64 = 1
+pub const Format.len: u64 = 2
+pub const Format.Pp_break: u64 = 4
+pub const Format.fits: u64 = 0
+pub const Format.breaks: u64 = 1
+pub const Format.Pp_tbreak: u64 = 6
+pub const Format.Pp_stab: u64 = 1
+pub const Format.Pp_begin: u64 = 8
+pub const Format.Pp_end: u64 = 3
+pub const Format.Pp_tbegin: u64 = 10
+pub const Format.Pp_tend: u64 = 5
+pub const Format.Pp_newline: u64 = 7
+pub const Format.Pp_if_newline: u64 = 9
+pub const Format.Pp_open_tag: u64 = 12
+pub const Format.Pp_close_tag: u64 = 11
+pub const Format.Pp_tbox: u64 = 0
+
+// Tabulation box
+// type tag = string
+
+pub fn Format.String_tag_init(vm: VM) {
+    vm.define(Format.String_tag)
+}
+pub const Format.String_tag: V = V { v: 11170 }
+
+// The pretty-printer queue:
+// pretty-printing material is not written in the output as soon as emitted;
+// instead, the material is simply recorded in the pretty-printer queue,
+// until the enclosing box has a known computed size and proper splitting
+// decisions can be made.
+//
+// The pretty-printer queue contains formatting elements to be printed.
+// Each formatting element is a tuple (size, token, length), where
+// - length is the declared length of the token,
+// - size is effective size of the token when it is printed
+//   (size is set when the size of the box is known, so that size of break
+//    hints are definitive).
+// type pp_queue_elem = {
+//   mutable size : Size.t;
+//   token : pp_token;
+//   length : int;
+// }
+pub const Format.size: u64 = 0
+pub const Format.token: u64 = 1
+pub const Format.length: u64 = 2
+
+// The pretty-printer queue definition.
+// type pp_queue = pp_queue_elem Queue.t
+
+// The pretty-printer scanning stack.
+// The pretty-printer scanning stack: scanning element definition.
+// type pp_scan_elem = {
+//   left_total : int; (* Value of pp_left_total when the element was enqueued. *)
+//   queue_elem : pp_queue_elem
+// }
+pub const Format.left_total: u64 = 0
+pub const Format.queue_elem: u64 = 1
+
+// The pretty-printer formatting stack:
+// the formatting stack contains the description of all the currently active
+// boxes; the pretty-printer formatting stack is used to split the lines
+// while printing tokens.
+// The pretty-printer formatting stack: formatting stack element definition.
+// Each stack element describes a pretty-printing box.
+// type pp_format_elem = { box_type : box_type; width : int }
+pub const Format.box_type: u64 = 0
+pub const Format.width: u64 = 1
+
+// The formatter definition.
+// Each formatter value is a pretty-printer instance with all its
+// machinery.
+// type formatter = {
+//   (* The pretty-printer scanning stack. *)
+//   pp_scan_stack : pp_scan_elem Stack.t;
+//   (* The pretty-printer formatting stack. *)
+//   pp_format_stack : pp_format_elem Stack.t;
+//   pp_tbox_stack : tbox Stack.t;
+//   (* The pretty-printer semantics tag stack. *)
+//   pp_tag_stack : stag Stack.t;
+//   pp_mark_stack : stag Stack.t;
+//   (* Value of right margin. *)
+//   mutable pp_margin : int;
+//   (* Minimal space left before margin, when opening a box. *)
+//   mutable pp_min_space_left : int;
+//   (* Maximum value of indentation:
+//      no box can be opened further. *)
+//   mutable pp_max_indent : int;
+//   (* Space remaining on the current line. *)
+//   mutable pp_space_left : int;
+//   (* Current value of indentation. *)
+//   mutable pp_current_indent : int;
+//   (* True when the line has been broken by the pretty-printer. *)
+//   mutable pp_is_new_line : bool;
+//   (* Total width of tokens already printed. *)
+//   mutable pp_left_total : int;
+//   (* Total width of tokens ever put in queue. *)
+//   mutable pp_right_total : int;
+//   (* Current number of open boxes. *)
+//   mutable pp_curr_depth : int;
+//   (* Maximum number of boxes which can be simultaneously open. *)
+//   mutable pp_max_boxes : int;
+//   (* Ellipsis string. *)
+//   mutable pp_ellipsis : string;
+//   (* Output function. *)
+//   mutable pp_out_string : string -> int -> int -> unit;
+//   mutable pp_out_width : string -> pos:int -> len:int -> int;
+//   (* Flushing function. *)
+//   mutable pp_out_flush : unit -> unit;
+//   (* Output of new lines. *)
+//   mutable pp_out_newline : unit -> unit;
+//   (* Output of break hints spaces. *)
+//   mutable pp_out_spaces : int -> unit;
+//   (* Output of indentation of new lines. *)
+//   mutable pp_out_indent : int -> unit;
+//   (* Are tags printed ? *)
+//   mutable pp_print_tags : bool;
+//   (* Are tags marked ? *)
+//   mutable pp_mark_tags : bool;
+//   (* Find opening and closing markers of tags. *)
+//   mutable pp_mark_open_tag : stag -> string;
+//   mutable pp_mark_close_tag : stag -> string;
+//   mutable pp_print_open_tag : stag -> unit;
+//   mutable pp_print_close_tag : stag -> unit;
+//   (* The pretty-printer queue. *)
+//   pp_queue : pp_queue;
+// }
+pub const Format.pp_scan_stack: u64 = 0
+pub const Format.pp_format_stack: u64 = 1
+pub const Format.pp_tbox_stack: u64 = 2
+pub const Format.pp_tag_stack: u64 = 3
+pub const Format.pp_mark_stack: u64 = 4
+pub const Format.pp_margin: u64 = 5
+pub const Format.pp_min_space_left: u64 = 6
+pub const Format.pp_max_indent: u64 = 7
+pub const Format.pp_space_left: u64 = 8
+pub const Format.pp_current_indent: u64 = 9
+pub const Format.pp_is_new_line: u64 = 10
+pub const Format.pp_left_total: u64 = 11
+pub const Format.pp_right_total: u64 = 12
+pub const Format.pp_curr_depth: u64 = 13
+pub const Format.pp_max_boxes: u64 = 14
+pub const Format.pp_ellipsis: u64 = 15
+pub const Format.pp_out_string: u64 = 16
+pub const Format.pp_out_width: u64 = 17
+pub const Format.pp_out_flush: u64 = 18
+pub const Format.pp_out_newline: u64 = 19
+pub const Format.pp_out_spaces: u64 = 20
+pub const Format.pp_out_indent: u64 = 21
+pub const Format.pp_print_tags: u64 = 22
+pub const Format.pp_mark_tags: u64 = 23
+pub const Format.pp_mark_open_tag: u64 = 24
+pub const Format.pp_mark_close_tag: u64 = 25
+pub const Format.pp_print_open_tag: u64 = 26
+pub const Format.pp_print_close_tag: u64 = 27
+pub const Format.pp_queue: u64 = 28
+
+// The formatter specific tag handling functions.
+// type formatter_stag_functions = {
+//   mark_open_stag : stag -> string;
+//   mark_close_stag : stag -> string;
+//   print_open_stag : stag -> unit;
+//   print_close_stag : stag -> unit;
+// }
+pub const Format.mark_open_stag: u64 = 0
+pub const Format.mark_close_stag: u64 = 1
+pub const Format.print_open_stag: u64 = 2
+pub const Format.print_close_stag: u64 = 3
+
+// The formatter functions to output material.
+// type formatter_out_functions = {
+//   out_string : string -> int -> int -> unit;
+//   out_width: string -> pos:int -> len:int -> int;
+//   out_flush : unit -> unit;
+//   out_newline : unit -> unit;
+//   out_spaces : int -> unit;
+//   out_indent : int -> unit;
+// }
+pub const Format.out_string: u64 = 0
+pub const Format.out_width: u64 = 1
+pub const Format.out_flush: u64 = 2
+pub const Format.out_newline: u64 = 3
+pub const Format.out_spaces: u64 = 4
+pub const Format.out_indent: u64 = 5
+
+// Auxiliaries and basic functions.
+// Enter a token in the pretty-printer queue.
+// pp_enqueue : formatter -> pp_queue_elem -> unit
+@overflow(wrap) pub fn Format.pp_enqueue(state: V, token: V, vm: VM, sp: u64) {
+    vm.seti(state, Format.pp_right_total, V.int(i63(vm.f(state, Format.pp_right_total).i() + vm.f(token, Format.length).i())))
+    Queue.add(token, vm.f(state, Format.pp_queue), vm, sp)
+}
+
+// pp_clear_queue : formatter -> unit
+pub fn Format.pp_clear_queue(state: V, vm: VM) {
+    vm.seti(state, Format.pp_left_total, V.int(1))
+    vm.seti(state, Format.pp_right_total, V.int(1))
+    Queue.clear(vm.f(state, Format.pp_queue), vm)
+}
+
+// Pp_infinity: large value for default tokens size.
+//
+// Pp_infinity is documented as being greater than 1e9; to avoid
+// confusion about the word 'greater', we choose pp_infinity greater
+// than 1e9 + 1; for correct handling of tests in the algorithm,
+// pp_infinity must be even one more than 1e9 + 1; let's stand on the
+// safe side by choosing 1e9 + 10.
+//
+// Pp_infinity could probably be 1073741823 that is 2^30 - 1, that is
+// the minimal upper bound for integers; now that max_int is defined,
+// this limit could also be defined as max_int - 1.
+//
+// However, before setting pp_infinity to something around max_int, we
+// must carefully double-check all the integer arithmetic operations
+// that involve pp_infinity, since any overflow would wreck havoc the
+// pretty-printing algorithm's invariants. Given that this arithmetic
+// correctness check is difficult and error prone and given that 1e9
+// + 1 is in practice large enough, there is no need to attempt to set
+// pp_infinity to the theoretically maximum limit. It is not worth the
+// burden !
+pub const Format.pp_infinity: i64 = 1000000010
+
+// Output functions for the formatter.
+// pp_output_string : formatter -> string -> unit
+pub fn Format.pp_output_string(state: V, s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.apply3(vm.f(state, Format.pp_out_string), s, V.int(0), V.int(vm.len(s)), sp)?
+}
+
+// pp_string_width : formatter -> string -> int
+pub fn Format.pp_string_width(state: V, s: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.apply3(vm.f(state, Format.pp_out_width), s, V.int(0), V.int(vm.len(s)), sp)?.i()
+}
+
+// pp_output_substring : formatter -> pos:int -> len:int -> string -> unit
+pub fn Format.pp_output_substring(state: V, pos: i64, len: i64, s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.apply3(vm.f(state, Format.pp_out_string), s, V.int(pos), V.int(len), sp)?
+}
+
+// pp_output_newline : formatter -> unit
+pub fn Format.pp_output_newline(state: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.apply1(vm.f(state, Format.pp_out_newline), V.int(0), sp)?
+}
+
+// pp_output_spaces : formatter -> int -> unit
+pub fn Format.pp_output_spaces(state: V, n: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.apply1(vm.f(state, Format.pp_out_spaces), V.int(n), sp)?
+}
+
+// pp_output_indent : formatter -> int -> unit
+pub fn Format.pp_output_indent(state: V, n: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.apply1(vm.f(state, Format.pp_out_indent), V.int(n), sp)?
+}
+
+// Format a textual token
+// format_pp_text : formatter -> int -> string -> unit
+@overflow(wrap) pub fn Format.format_pp_text(state: V, size: i64, text: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    vm.seti(state, Format.pp_space_left, V.int(i63(vm.f(state, Format.pp_space_left).i() - size)))
+    pp_output_string(state, text, vm, sp + 1)?
+    vm.seti(state, Format.pp_is_new_line, V.int(0))
+}
+
+// Format a slice
+// format_pp_substring : formatter -> int -> pos:int -> len:int -> string -> unit
+@overflow(wrap) pub fn Format.format_pp_substring(state: V, size: i64, pos: i64, len: i64, source: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    vm.seti(state, Format.pp_space_left, V.int(i63(vm.f(state, Format.pp_space_left).i() - size)))
+    pp_output_substring(state, pos, len, source, vm, sp + 1)?
+    vm.seti(state, Format.pp_is_new_line, V.int(0))
+}
+
+// Format a string by its length, if not empty
+// format_string : formatter -> string -> unit
+@overflow(wrap) pub fn Format.format_string(state: V, s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    vm.root(sp + 1, s)
+    if !vm.is(s, "") { format_pp_text(state, pp_string_width(state, s, vm, sp + 2)?, s, vm, sp + 2)? }
+}
+
+// To format a break, indenting a new line.
+// break_new_line : formatter -> string * int * string -> int -> unit
+@overflow(wrap) pub fn Format.break_new_line(state: V, p: V, width: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    let before = vm.f(p, 0)
+    let offset: i64 = vm.f(p, 1).i()
+    let after = vm.f(p, 2).keep(vm, sp + 1)
+    format_string(state, before, vm, sp + 2)?
+    pp_output_newline(state, vm, sp + 2)?
+    vm.seti(state, Format.pp_is_new_line, V.int(1))
+    let indent: i64 = i63(vm.f(state, Format.pp_margin).i() - width + offset)
+    // Don't indent more than pp_max_indent.
+    let real_indent: i64 = Int.min(vm.f(state, Format.pp_max_indent).i(), indent)
+    vm.seti(state, Format.pp_current_indent, V.int(real_indent))
+    vm.seti(state, Format.pp_space_left, V.int(i63(vm.f(state, Format.pp_margin).i() - vm.f(state, Format.pp_current_indent).i())))
+    pp_output_indent(state, vm.f(state, Format.pp_current_indent).i(), vm, sp + 2)?
+    format_string(state, after, vm, sp + 2)?
+}
+
+// To force a line break inside a box: no offset is added.
+// break_line : formatter -> int -> unit
+pub fn Format.break_line(state: V, width: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    break_new_line(state, lit(11180, "(\"\", 0, \"\")"), width, vm, sp)?
+}
+
+// To format a break that fits on the current line.
+// break_same_line : formatter -> string * int * string -> unit
+@overflow(wrap) pub fn Format.break_same_line(state: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    let before = vm.f(p, 0)
+    let width: i64 = vm.f(p, 1).i()
+    let after = vm.f(p, 2).keep(vm, sp + 1)
+    format_string(state, before, vm, sp + 2)?
+    vm.seti(state, Format.pp_space_left, V.int(i63(vm.f(state, Format.pp_space_left).i() - width)))
+    pp_output_spaces(state, width, vm, sp + 2)?
+    format_string(state, after, vm, sp + 2)?
+}
+
+// To indent no more than pp_max_indent, if one tries to open a box
+// beyond pp_max_indent, then the box is rejected on the left
+// by simulating a break.
+// pp_force_break_line : formatter -> unit
+@overflow(wrap) pub fn Format.pp_force_break_line(state: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    let x = Stack.top_opt(vm.f(state, Format.pp_format_stack), vm, sp + 1)
+    if x == NONE { pp_output_newline(state, vm, sp + 1)? } else {
+        let box_type = vm.f(vm.f(x, 0), Format.box_type)
+        let width: i64 = vm.f(vm.f(x, 0), Format.width).i()
+        if width > vm.f(state, Format.pp_space_left).i() {
+            if box_type.v == Format.Pp_fits || box_type.v == Format.Pp_hbox {} else { break_line(state, width, vm, sp + 1)? }
+        }
+    }
+}
+
+// To skip a token, if the previous line has been broken.
+// pp_skip_token : formatter -> unit
+@overflow(wrap) pub fn Format.pp_skip_token(state: V, vm: VM, sp: u64) {
+    vm.root(sp, state)
+    let x = Queue.take_opt(vm.f(state, Format.pp_queue), vm, sp + 1)
+    if x == NONE {} else {
+        let size = vm.f(vm.f(x, 0), Format.size)
+        let length: i64 = vm.f(vm.f(x, 0), Format.length).i()
+        // print_if_newline must have been the last printing command
+        vm.seti(state, Format.pp_left_total, V.int(i63(vm.f(state, Format.pp_left_total).i() - length)))
+        vm.seti(state, Format.pp_space_left, V.int(i63(vm.f(state, Format.pp_space_left).i() + id(size).i())))
+    }
+}
+
+// The main pretty printing functions.
+// Formatting a token with a given size.
+pub fn Format.format_pp_token_add_tab(n: V, ls: V, vm: VM, sp: u64) -> V fails { Ex } {
+    if ls == NIL { vm.cons(n, V.int(0), sp) } else {
+        let x = vm.f(ls, 0).keep(vm, sp)
+        let l = vm.f(ls, 1)
+        if vm.less(n, x)? { vm.cons(n, ls, sp + 1) } else { vm.cons(x, format_pp_token_add_tab(n, l, vm, sp + 1)?, sp + 1) }
+    }
+}
+pub fn Format.format_pp_token_find(p: V, insertion_point: i64, first: i64, vm: VM) -> i64 {
+    loop (p: V = p) {
+        if p != NIL {
+            let head: i64 = vm.f(p, 0).i()
+            let tail = vm.f(p, 1)
+            if head >= insertion_point { return head } else { continue(tail) }
+        } else { return first }
+    }
+}
+// format_pp_token : formatter -> int -> pp_token -> unit
+pub fn Format.format_pp_token(state: V, size: i64, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    match vm.con(p) {
+        Format.Pp_text => {
+            let s = vm.f(p, 0)
+            format_pp_text(state, size, s, vm, sp + 1)?
+        }
+        Format.Pp_substring => {
+            let source = vm.f(p, Format.source)
+            let pos: i64 = vm.f(p, Format.pos).i()
+            let len: i64 = vm.f(p, Format.len).i()
+            format_pp_substring(state, size, pos, len, source, vm, sp + 1)?
+        }
+        Format.Pp_begin => {
+            let off: i64 = vm.f(p, 0).i()
+            let ty = vm.f(p, 1).keep(vm, sp + 1)
+            let insertion_point: i64 = i63(vm.f(state, Format.pp_margin).i() - vm.f(state, Format.pp_space_left).i())
+            if insertion_point > vm.f(state, Format.pp_max_indent).i() {
+                // can not open a box right there.
+                pp_force_break_line(state, vm, sp + 2)?
+            }
+            let width: i64 = i63(vm.f(state, Format.pp_space_left).i() - off)
+            let box_type = if ty.v == Format.Pp_vbox { V.con(Format.Pp_vbox) } else { if size > vm.f(state, Format.pp_space_left).i() { ty } else { V.con(Format.Pp_fits) } }
+            Stack.push(vm.tuple2(box_type, V.int(width), sp + 2), vm.f(state, Format.pp_format_stack), vm, sp + 2)
+        }
+        Format.Pp_end => { let _ = Stack.pop_opt(vm.f(state, Format.pp_format_stack), vm, sp + 1) }
+        Format.Pp_tbegin => {
+            let tbox = vm.f(p, 0)
+            Stack.push(tbox, vm.f(state, Format.pp_tbox_stack), vm, sp + 1)
+        }
+        Format.Pp_tend => { let _ = Stack.pop_opt(vm.f(state, Format.pp_tbox_stack), vm, sp + 1) }
+        Format.Pp_stab => {
+            let x = Stack.top_opt(vm.f(state, Format.pp_tbox_stack), vm, sp + 1)
+            if x == NONE {} else {
+                let tabs = vm.f(vm.f(x, 0), 0).keep(vm, sp + 1)
+                // No open tabulation box.
+                vm.set(tabs, 0, format_pp_token_add_tab(V.int(i63(vm.f(state, Format.pp_margin).i() - vm.f(state, Format.pp_space_left).i())), vm.f(tabs, 0), vm, sp + 2)?)
+            }
+        }
+        Format.Pp_tbreak => {
+            let n: i64 = vm.f(p, 0).i()
+            let off: i64 = vm.f(p, 1).i()
+            let insertion_point: i64 = i63(vm.f(state, Format.pp_margin).i() - vm.f(state, Format.pp_space_left).i())
+            let x = Stack.top_opt(vm.f(state, Format.pp_tbox_stack), vm, sp + 1)
+            if x == NONE {} else {
+                let tabs = vm.f(vm.f(x, 0), 0)
+                // No open tabulation box.
+                let tab: i64 = {
+                    let x = vm.f(tabs, 0)
+                    if x == NIL { insertion_point } else {
+                        let first: i64 = vm.f(x, 0).i()
+                        format_pp_token_find(vm.f(tabs, 0), insertion_point, first, vm)
+                    }
+                }
+                let offset: i64 = i63(tab - insertion_point)
+                if offset >= 0 {
+                    break_same_line(state, vm.tuple3(lit(11176, ""), V.int(i63(offset + n)), lit(11176, ""), sp + 1), vm, sp + 1)?
+                } else {
+                    let t1: i64 = vm.f(state, Format.pp_margin).i()
+                    break_new_line(state, vm.tuple3(lit(11176, ""), V.int(i63(tab + off)), lit(11176, ""), sp + 1), t1, vm, sp + 1)?
+                }
+            }
+        }
+        Format.Pp_newline => {
+            let x = Stack.top_opt(vm.f(state, Format.pp_format_stack), vm, sp + 1)
+            if x == NONE { pp_output_newline(state, vm, sp + 1)? } else {
+                let width: i64 = vm.f(vm.f(x, 0), Format.width).i()
+                // No open box.
+                break_line(state, width, vm, sp + 1)?
+            }
+        }
+        Format.Pp_if_newline => {
+            if vm.f(state, Format.pp_current_indent).i() != i63(vm.f(state, Format.pp_margin).i() - vm.f(state, Format.pp_space_left).i()) { pp_skip_token(state, vm, sp + 1) }
+        }
+        Format.Pp_break => {
+            let fits = vm.f(p, Format.fits).keep(vm, sp + 1)
+            let breaks = vm.f(p, Format.breaks).keep(vm, sp + 2)
+            let t = breaks
+            let before = vm.f(t, 0).keep(vm, sp + 3)
+            let off: i64 = vm.f(t, 1).i()
+            let x = Stack.top_opt(vm.f(state, Format.pp_format_stack), vm, sp + 4)
+            if x == NONE {} else {
+                let box_type = vm.f(vm.f(x, 0), Format.box_type)
+                let width: i64 = vm.f(vm.f(x, 0), Format.width).i()
+                // No open box.
+                match box_type.v {
+                    Format.Pp_hovbox => {
+                        let t1: i64 = vm.f(state, Format.pp_space_left).i()
+                        if i63(size + pp_string_width(state, before, vm, sp + 4)?) > t1 { break_new_line(state, breaks, width, vm, sp + 4)? } else { break_same_line(state, fits, vm, sp + 4)? }
+                    }
+                    Format.Pp_box => {
+                        // Have the line just been broken here ?
+                        if vm.f(state, Format.pp_is_new_line).b() { break_same_line(state, fits, vm, sp + 4)? } else {
+                            let t1: i64 = vm.f(state, Format.pp_space_left).i()
+                            if i63(size + pp_string_width(state, before, vm, sp + 4)?) > t1 { break_new_line(state, breaks, width, vm, sp + 4)? } else if vm.f(state, Format.pp_current_indent).i() > i63(vm.f(state, Format.pp_margin).i() - width + off) {
+                                // break the line here leads to new indentation ?
+                                break_new_line(state, breaks, width, vm, sp + 4)?
+                            } else { break_same_line(state, fits, vm, sp + 4)? }
+                        }
+                    }
+                    Format.Pp_hvbox => { break_new_line(state, breaks, width, vm, sp + 4)? }
+                    Format.Pp_fits => { break_same_line(state, fits, vm, sp + 4)? }
+                    Format.Pp_vbox => { break_new_line(state, breaks, width, vm, sp + 4)? }
+                    _ => { break_same_line(state, fits, vm, sp + 4)? } // Format.Pp_hbox
+                }
+            }
+        }
+        Format.Pp_open_tag => {
+            let tag_name = vm.f(p, 0).keep(vm, sp + 1)
+            let marker = vm.apply1(vm.f(state, Format.pp_mark_open_tag), tag_name, sp + 2)?
+            pp_output_string(state, marker, vm, sp + 2)?
+            Stack.push(tag_name, vm.f(state, Format.pp_mark_stack), vm, sp + 2)
+        }
+        _ => {
+            let x = Stack.pop_opt(vm.f(state, Format.pp_mark_stack), vm, sp + 1)
+            if x == NONE {} else {
+                let tag_name = vm.f(x, 0)
+                // No more tag to close.
+                let marker = vm.apply1(vm.f(state, Format.pp_mark_close_tag), tag_name, sp + 1)?
+                pp_output_string(state, marker, vm, sp + 1)?
+            }
+        } // Format.Pp_close_tag
+    }
+}
+
+// Print if token size is known else printing is delayed.
+// Printing is delayed when the text waiting in the queue requires
+// more room to format than exists on the current line.
+// advance_left : formatter -> unit
+@overflow(wrap) pub fn Format.advance_left(state: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    loop (state: V = state) {
+        vm.root(sp, state)
+        let x = Queue.peek_opt(vm.f(state, Format.pp_queue), vm, sp + 1)
+        if x == NONE { return } else {
+            let size = vm.f(vm.f(x, 0), Format.size).keep(vm, sp + 1)
+            let token = vm.f(vm.f(x, 0), Format.token).keep(vm, sp + 2)
+            let length: i64 = vm.f(vm.f(x, 0), Format.length).i()
+            // No tokens to print
+            let pending_count: i64 = i63(vm.f(state, Format.pp_right_total).i() - vm.f(state, Format.pp_left_total).i())
+            if Format.Size.is_known(size.i()) || pending_count >= vm.f(state, Format.pp_space_left).i() {
+                let x = Queue.take_opt(vm.f(state, Format.pp_queue), vm, sp + 3)
+                if x == NONE {
+                    let _ = Stdlib.invalid_arg(lit(11188, "Format: Unsynchronized access to formatter"), vm, sp + 3)?
+                    return
+                } else {
+                    // Not empty: we peek into it
+                    let size: i64 = if Format.Size.is_known(size.i()) { id(size).i() } else { pp_infinity }
+                    format_pp_token(state, size, token, vm, sp + 3)?
+                    vm.seti(state, Format.pp_left_total, V.int(i63(length + vm.f(state, Format.pp_left_total).i())))
+                    continue(state)
+                }
+            } else { return }
+        }
+    }
+}
+
+// To enqueue a token : try to advance.
+// enqueue_advance : formatter -> pp_queue_elem -> unit
+@overflow(wrap) pub fn Format.enqueue_advance(state: V, tok: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    pp_enqueue(state, tok, vm, sp + 1)
+    advance_left(state, vm, sp + 1)?
+}
+
+// To enqueue strings.
+// enqueue_string_as : formatter -> Size.t -> string -> unit
+@overflow(wrap) pub fn Format.enqueue_string_as(state: V, size: V, s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    vm.root(sp + 1, size)
+    enqueue_advance(state, vm.tuple3(size, vm.new1(Format.Pp_text, s, sp + 2), id(size), sp + 2), vm, sp + 2)?
+}
+
+// enqueue_string : formatter -> string -> unit
+@overflow(wrap) pub fn Format.enqueue_string(state: V, s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    vm.root(sp + 1, s)
+    let size: i64 = pp_string_width(state, s, vm, sp + 2)?
+    enqueue_string_as(state, id(V.int(size)), s, vm, sp + 2)?
+}
+
+// Routines for scan stack
+// determine size of boxes.
+// The scan_stack is never empty.
+// initialize_scan_stack : pp_scan_elem Stack.t -> unit
+@overflow(wrap) pub fn Format.initialize_scan_stack(stack: V, vm: VM, sp: u64) {
+    vm.root(sp, stack)
+    Stack.clear(stack, vm)
+    let queue_elem = vm.tuple3(V.int(Format.Size.unknown), lit(11202, "(\"\")"), V.int(0), sp + 1)
+    Stack.push(vm.tuple2(V.int(-1), queue_elem, sp + 1), stack, vm, sp + 1)
+}
+
+// Setting the size of boxes on scan stack:
+// if [break_hint = true] then size of break is set else size of box is set;
+// in each case pp_scan_stack is popped.
+//
+// Note:
+// Pattern matching on scan stack is exhaustive, since scan_stack is never
+// empty.
+// Pattern matching on token in scan stack is also exhaustive,
+// since scan_push is used on breaks and opening of boxes.
+// set_size : formatter -> break_hint:bool -> unit
+@overflow(wrap) pub fn Format.set_size(state: V, break_hint: bool, vm: VM, sp: u64) {
+    vm.root(sp, state)
+    let x = Stack.top_opt(vm.f(state, Format.pp_scan_stack), vm, sp + 1)
+    if x == NONE {} else {
+        let left_total: i64 = vm.f(vm.f(x, 0), Format.left_total).i()
+        let queue_elem = vm.f(vm.f(x, 0), Format.queue_elem)
+        // scan_stack is never empty.
+        let size: i64 = id(vm.f(queue_elem, Format.size)).i()
+        // test if scan stack contains any data that is not obsolete.
+        if left_total < vm.f(state, Format.pp_left_total).i() { initialize_scan_stack(vm.f(state, Format.pp_scan_stack), vm, sp + 1) } else {
+            let token = vm.f(queue_elem, Format.token)
+            if vm.con(token) == Format.Pp_break || vm.con(token) == Format.Pp_tbreak {
+                if break_hint {
+                    vm.set(queue_elem, Format.size, id(V.int(i63(vm.f(state, Format.pp_right_total).i() + size))))
+                    let _ = Stack.pop_opt(vm.f(state, Format.pp_scan_stack), vm, sp + 1)
+                }
+            } else if vm.con(token) == Format.Pp_begin {
+                if !break_hint {
+                    vm.set(queue_elem, Format.size, id(V.int(i63(vm.f(state, Format.pp_right_total).i() + size))))
+                    let _ = Stack.pop_opt(vm.f(state, Format.pp_scan_stack), vm, sp + 1)
+                }
+            } else {}
+        }
+    }
+}
+
+// scan_push is only used for breaks and boxes.
+// Enter a break hint in the pretty-printer queue, taking care of increasing the
+// rightward position *after* we update the pending break
+// pp_enqueue_break : formatter -> pp_queue_elem -> unit
+@overflow(wrap) pub fn Format.pp_enqueue_break(state: V, token: V, vm: VM, sp: u64) {
+    vm.root(sp, state)
+    vm.root(sp + 1, token)
+    Queue.add(token, vm.f(state, Format.pp_queue), vm, sp + 2)
+    set_size(state, true, vm, sp + 2)
+    vm.seti(state, Format.pp_right_total, V.int(i63(vm.f(state, Format.pp_right_total).i() + vm.f(token, Format.length).i())))
+}
+
+// Push a token on pretty-printer scanning stack.
+// If b is true set_size is called.
+// scan_push : formatter -> break_hint:bool -> pp_queue_elem -> unit
+@overflow(wrap) pub fn Format.scan_push(state: V, break_hint: bool, token: V, vm: VM, sp: u64) {
+    vm.root(sp, state)
+    vm.root(sp + 1, token)
+    if break_hint { pp_enqueue_break(state, token, vm, sp + 2) } else { pp_enqueue(state, token, vm, sp + 2) }
+    let elem = vm.tuple2(vm.f(state, Format.pp_right_total), token, sp + 2)
+    Stack.push(elem, vm.f(state, Format.pp_scan_stack), vm, sp + 2)
+}
+
+// To open a new box :
+// the user may set the depth bound pp_max_boxes
+// any text nested deeper is printed as the ellipsis string.
+// pp_open_box_gen : formatter -> int -> box_type -> unit
+@overflow(wrap) pub fn Format.pp_open_box_gen(state: V, indent: i64, br_ty: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    vm.seti(state, Format.pp_curr_depth, V.int(i63(vm.f(state, Format.pp_curr_depth).i() + 1)))
+    if vm.f(state, Format.pp_curr_depth).i() < vm.f(state, Format.pp_max_boxes).i() {
+        let size = id(V.int(i63(-vm.f(state, Format.pp_right_total).i()))).keep(vm, sp + 1)
+        let elem = vm.tuple3(size, vm.new2(Format.Pp_begin, V.int(indent), br_ty, sp + 2), V.int(0), sp + 2)
+        scan_push(state, false, elem, vm, sp + 2)
+    } else if vm.f(state, Format.pp_curr_depth) == vm.f(state, Format.pp_max_boxes) { enqueue_string(state, vm.f(state, Format.pp_ellipsis), vm, sp + 1)? }
+}
+
+// The box which is always open.
+// pp_open_sys_box : formatter -> unit
+pub fn Format.pp_open_sys_box(state: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    pp_open_box_gen(state, 0, V.con(Format.Pp_hovbox), vm, sp)?
+}
+
+// Close a box, setting sizes of its sub boxes.
+// pp_close_box : formatter -> unit -> unit
+pub fn Format.pp_close_box(state: V, vm: VM, sp: u64) {
+    vm.root(sp, state)
+    if vm.f(state, Format.pp_curr_depth).i() > 1 {
+        if vm.f(state, Format.pp_curr_depth).i() < vm.f(state, Format.pp_max_boxes).i() {
+            pp_enqueue(state, vm.tuple3(V.int(Format.Size.zero), V.con(Format.Pp_end), V.int(0), sp + 1), vm, sp + 1)
+            set_size(state, true, vm, sp + 1)
+            set_size(state, false, vm, sp + 1)
+        }
+        vm.seti(state, Format.pp_curr_depth, V.int(i63(vm.f(state, Format.pp_curr_depth).i() - 1)))
+    }
+}
+
+// Open a tag, pushing it on the tag stack.
+// pp_open_stag : formatter -> stag -> unit
+@overflow(wrap) pub fn Format.pp_open_stag(state: V, tag_name: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    vm.root(sp + 1, tag_name)
+    if vm.f(state, Format.pp_print_tags).b() {
+        Stack.push(tag_name, vm.f(state, Format.pp_tag_stack), vm, sp + 2)
+        let _ = vm.apply1(vm.f(state, Format.pp_print_open_tag), tag_name, sp + 2)?
+    }
+    if vm.f(state, Format.pp_mark_tags).b() {
+        let token = vm.new1(Format.Pp_open_tag, tag_name, sp + 2)
+        pp_enqueue(state, vm.tuple3(V.int(Format.Size.zero), token, V.int(0), sp + 2), vm, sp + 2)
+    }
+}
+
+// Close a tag, popping it from the tag stack.
+// pp_close_stag : formatter -> unit -> unit
+pub fn Format.pp_close_stag(state: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    if vm.f(state, Format.pp_mark_tags).b() {
+        pp_enqueue(state, vm.tuple3(V.int(Format.Size.zero), V.con(Format.Pp_close_tag), V.int(0), sp + 1), vm, sp + 1)
+    }
+    if vm.f(state, Format.pp_print_tags).b() {
+        let x = Stack.pop_opt(vm.f(state, Format.pp_tag_stack), vm, sp + 1)
+        if x == NONE {} else {
+            let tag_name = vm.f(x, 0)
+            // No more tag to close.
+            let _ = vm.apply1(vm.f(state, Format.pp_print_close_tag), tag_name, sp + 1)?
+        }
+    }
+}
+
+// Initialize pretty-printer.
+// pp_rinit : formatter -> unit
+@overflow(wrap) pub fn Format.pp_rinit(state: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    pp_clear_queue(state, vm)
+    initialize_scan_stack(vm.f(state, Format.pp_scan_stack), vm, sp + 1)
+    Stack.clear(vm.f(state, Format.pp_format_stack), vm)
+    Stack.clear(vm.f(state, Format.pp_tbox_stack), vm)
+    Stack.clear(vm.f(state, Format.pp_tag_stack), vm)
+    Stack.clear(vm.f(state, Format.pp_mark_stack), vm)
+    vm.seti(state, Format.pp_current_indent, V.int(0))
+    vm.seti(state, Format.pp_curr_depth, V.int(0))
+    vm.set(state, Format.pp_space_left, V.int(vm.f(state, Format.pp_margin).i()))
+    pp_open_sys_box(state, vm, sp + 1)?
+}
+
+pub fn Format.clear_tag_stack_fun(p: V, state: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    pp_close_stag(state, vm, sp)?
+}
+// clear_tag_stack : formatter -> unit
+@overflow(wrap) pub fn Format.clear_tag_stack(state: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    Stack.iter(vm.closure(43777, "clear_tag_stack_fun", [state], sp + 1), vm.f(state, Format.pp_tag_stack), vm, sp + 1)?
+}
+
+// Flushing pretty-printer queue.
+// pp_flush_queue : formatter -> end_with_newline:bool -> unit
+@overflow(wrap) pub fn Format.pp_flush_queue(state: V, end_with_newline: bool, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    clear_tag_stack(state, vm, sp + 1)?
+    while vm.f(state, Format.pp_curr_depth).i() > 1 {
+        pp_close_box(state, vm, sp + 1)
+    }
+    vm.seti(state, Format.pp_right_total, V.int(pp_infinity))
+    advance_left(state, vm, sp + 1)?
+    if end_with_newline { pp_output_newline(state, vm, sp + 1)? }
+    pp_rinit(state, vm, sp + 1)?
+}
+
+// Procedures to format values and use boxes.
+// To format a string.
+// pp_print_as_size : formatter -> Size.t -> string -> unit
+pub fn Format.pp_print_as_size(state: V, size: V, s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    if vm.f(state, Format.pp_curr_depth).i() < vm.f(state, Format.pp_max_boxes).i() { enqueue_string_as(state, size, s, vm, sp)? }
+}
+
+// pp_print_as : formatter -> int -> string -> unit
+pub fn Format.pp_print_as(state: V, isize: i64, s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    pp_print_as_size(state, id(V.int(isize)), s, vm, sp)?
+}
+
+// pp_print_string : formatter -> string -> unit
+@overflow(wrap) pub fn Format.pp_print_string(state: V, s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    vm.root(sp + 1, s)
+    pp_print_as(state, pp_string_width(state, s, vm, sp + 2)?, s, vm, sp + 2)?
+}
+
+// To format an integer.
+// pp_print_int : formatter -> int -> unit
+@overflow(wrap) pub fn Format.pp_print_int(state: V, i: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    pp_print_string(state, Int.to_string(i, vm, sp + 1), vm, sp + 1)?
+}
+
+// To format a float.
+// pp_print_float : formatter -> float -> unit
+@overflow(wrap) pub fn Format.pp_print_float(state: V, f: f64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    pp_print_string(state, Stdlib.string_of_float(f, vm, sp + 1)?, vm, sp + 1)?
+}
+
+// To format a boolean.
+// pp_print_bool : formatter -> bool -> unit
+pub fn Format.pp_print_bool(state: V, b: bool, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    pp_print_string(state, Stdlib.string_of_bool(b), vm, sp)?
+}
+
+// To format a char.
+// pp_print_char : formatter -> char -> unit
+@overflow(wrap) pub fn Format.pp_print_char(state: V, c: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    pp_print_as(state, 1, String.make(1, c, vm, sp + 1)?, vm, sp + 1)?
+}
+
+// Printing queued text.
+//
+// [pp_print_flush] prints all pending items in the pretty-printer queue and
+// then flushes the low level output device of the formatter to actually
+// display printing material.
+//
+// [pp_print_newline] behaves as [pp_print_flush] after printing an additional
+// new line.
+// pp_print_newline : formatter -> unit -> unit
+@overflow(wrap) pub fn Format.pp_print_newline(state: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    pp_flush_queue(state, true, vm, sp + 1)?
+    let _ = vm.apply1(vm.f(state, Format.pp_out_flush), V.int(0), sp + 1)?
+}
+
+// pp_print_flush : formatter -> unit -> unit
+@overflow(wrap) pub fn Format.pp_print_flush(state: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    pp_flush_queue(state, false, vm, sp + 1)?
+    let _ = vm.apply1(vm.f(state, Format.pp_out_flush), V.int(0), sp + 1)?
+}
+
+// To get a newline when one does not want to close the current box.
+// pp_force_newline : formatter -> unit -> unit
+pub fn Format.pp_force_newline(state: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    if vm.f(state, Format.pp_curr_depth).i() < vm.f(state, Format.pp_max_boxes).i() {
+        enqueue_advance(state, vm.tuple3(V.int(Format.Size.zero), V.con(Format.Pp_newline), V.int(0), sp + 1), vm, sp + 1)?
+    }
+}
+
+// Generalized break hint that allows printing strings before/after
+// same-line offset (width) or new-line offset
+// pp_print_custom_break : formatter -> fits:string * int * string -> breaks:string * int * string -> unit
+@overflow(wrap) pub fn Format.pp_print_custom_break(state: V, fits: V, breaks: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    let t = fits
+    let before = vm.f(t, 0).keep(vm, sp + 1)
+    let width: i64 = vm.f(t, 1).i()
+    let after = vm.f(t, 2).keep(vm, sp + 2)
+    if vm.f(state, Format.pp_curr_depth).i() < vm.f(state, Format.pp_max_boxes).i() {
+        let size = id(V.int(i63(-vm.f(state, Format.pp_right_total).i()))).keep(vm, sp + 3)
+        let token = vm.new2(4, fits, breaks, sp + 4).keep(vm, sp + 4)
+        let t1: i64 = pp_string_width(state, after, vm, sp + 5)?
+        let length: i64 = i63(pp_string_width(state, before, vm, sp + 5)? + width + t1)
+        let elem = vm.tuple3(size, token, V.int(length), sp + 5)
+        scan_push(state, true, elem, vm, sp + 5)
+    }
+}
+
+// Printing break hints:
+// A break hint indicates where a box may be broken.
+// If line is broken then offset is added to the indentation of the current
+// box else (the value of) width blanks are printed.
+// pp_print_break : formatter -> int -> int -> unit
+@overflow(wrap) pub fn Format.pp_print_break(state: V, width: i64, offset: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    let t1 = vm.tuple3(lit(11176, ""), V.int(offset), lit(11176, ""), sp + 1).keep(vm, sp + 1)
+    pp_print_custom_break(state, vm.tuple3(lit(11176, ""), V.int(width), lit(11176, ""), sp + 2), t1, vm, sp + 2)?
+}
+
+// Print a space :
+// a space is a break hint that prints a single space if the break does not
+// split the line;
+// a cut is a break hint that prints nothing if the break does not split the
+// line.
+// pp_print_space : formatter -> unit -> unit
+pub fn Format.pp_print_space(state: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    pp_print_break(state, 1, 0, vm, sp)?
+}
+
+// pp_print_cut : formatter -> unit -> unit
+pub fn Format.pp_print_cut(state: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    pp_print_break(state, 0, 0, vm, sp)?
+}
+
+// Try to maintain max_indent to its actual value.
+// If possible maintain pp_min_space_left to its actual value,
+// if this leads to a too small max_indent, take half of the
+// new margin, if it is greater than 1.
+// Rebuild invariants.
+// Geometry functions and types
+// type geometry = { max_indent:int; margin: int}
+pub const Format.max_indent: u64 = 0
+pub const Format.margin: u64 = 1
+
+// Setting a formatter basic output functions.
+// pp_set_formatter_out_functions : formatter -> formatter_out_functions -> unit
+pub fn Format.pp_set_formatter_out_functions(state: V, p: V, vm: VM) {
+    let f = vm.f(p, Format.out_string)
+    let f2 = vm.f(p, Format.out_width)
+    let g = vm.f(p, Format.out_flush)
+    let h = vm.f(p, Format.out_newline)
+    let i = vm.f(p, Format.out_spaces)
+    let j = vm.f(p, Format.out_indent)
+    vm.set(state, Format.pp_out_string, f)
+    vm.set(state, Format.pp_out_width, f2)
+    vm.set(state, Format.pp_out_flush, g)
+    vm.set(state, Format.pp_out_newline, h)
+    vm.set(state, Format.pp_out_spaces, i)
+    vm.set(state, Format.pp_out_indent, j)
+}
+
+// pp_get_formatter_out_functions : formatter -> unit -> formatter_out_functions
+pub fn Format.pp_get_formatter_out_functions(state: V, vm: VM, sp: u64) -> V {
+    vm.tuple6(vm.f(state, Format.pp_out_string), vm.f(state, Format.pp_out_width), vm.f(state, Format.pp_out_flush), vm.f(state, Format.pp_out_newline), vm.f(state, Format.pp_out_spaces), vm.f(state, Format.pp_out_indent), sp)
+}
+
+// The default function to output new lines.
+// display_newline : formatter -> unit -> unit
+pub fn Format.display_newline(state: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.apply3(vm.f(state, Format.pp_out_string), lit(11206, "\n"), V.int(0), V.int(1), sp)?
+}
+
+// The default function to output spaces.
+pub fn Format.blank_line_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(59, String.make(80, ' ', vm, sp)?)
+}
+@inline(always) pub fn Format.blank_line(vm: VM) -> V { vm.global(59) }
+
+// display_blanks : formatter -> int -> unit
+pub fn Format.display_blanks(state: V, n: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    loop (n: i64 = n) {
+        if n > 0 {
+            if n <= 80 {
+                let _ = vm.apply3(vm.f(state, Format.pp_out_string), blank_line(vm), V.int(0), V.int(n), sp + 1)?
+                return
+            } else {
+                let _ = vm.apply3(vm.f(state, Format.pp_out_string), blank_line(vm), V.int(0), V.int(80), sp + 1)?
+                continue(i63(n - 80))
+            }
+        } else { return }
+    }
+}
+
+// Defining specific formatters
+// default_pp_mark_open_tag : stag -> string
+pub fn Format.default_pp_mark_open_tag(p: V, vm: VM, sp: u64) -> V {
+    if vm.f(p, 0) == String_tag {
+        let s = vm.f(p, 1)
+        vm.concat(lit(11214, "<"), vm.concat(s, lit(11210, ">"), sp), sp)
+    } else { lit(11176, "") }
+}
+
+// default_pp_mark_close_tag : stag -> string
+pub fn Format.default_pp_mark_close_tag(p: V, vm: VM, sp: u64) -> V {
+    if vm.f(p, 0) == String_tag {
+        let s = vm.f(p, 1)
+        vm.concat(lit(11218, "</"), vm.concat(s, lit(11210, ">"), sp), sp)
+    } else { lit(11176, "") }
+}
+
+pub fn Format.default_pp_print_open_tag_ignore(a1: V) {
+}
+pub fn Format.default_pp_print_open_tag_init(vm: VM) {
+    vm.set_global(60, fun(11222, "Format.default_pp_print_open_tag_ignore"))
+}
+@inline(always) pub fn Format.default_pp_print_open_tag(vm: VM) -> V { vm.global(60) }
+
+pub fn Format.default_pp_print_close_tag_ignore(a1: V) {
+}
+pub fn Format.default_pp_print_close_tag_init(vm: VM) {
+    vm.set_global(61, fun(11226, "Format.default_pp_print_close_tag_ignore"))
+}
+@inline(always) pub fn Format.default_pp_print_close_tag(vm: VM) -> V { vm.global(61) }
+
+pub fn Format.utf_8_scalar_width_width(s: V, count: i64, current: i64, stop: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    loop (count: i64 = count, current: i64 = current) {
+        if current >= stop { return count } else {
+            let decode = String.get_utf_8_uchar(s, current, vm, sp + 1)?
+            let advance: i64 = Uchar.utf_decode_length(decode.i())
+            continue(i63(count + 1), i63(current + advance))
+        }
+    }
+}
+// utf_8_scalar_width : String.t -> pos:int -> len:int -> int
+@overflow(wrap) pub fn Format.utf_8_scalar_width(s: V, pos: i64, len: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    utf_8_scalar_width_width(s, 0, pos, i63(pos + len), vm, sp)?
+}
+
+// Building a formatter given its basic output functions.
+// Other fields get reasonable default values.
+// pp_make_formatter : (string -> int -> int -> unit) -> (unit -> unit) -> (unit -> unit) -> (int -> unit) -> (int -> unit) -> formatter
+@overflow(wrap) pub fn Format.pp_make_formatter(f: V, g: V, h: V, i: V, j: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, f)
+    vm.root(sp + 1, g)
+    vm.root(sp + 2, h)
+    vm.root(sp + 3, i)
+    vm.root(sp + 4, j)
+    // The initial state of the formatter contains a dummy box.
+    let pp_queue = Queue.create(vm, sp + 5).keep(vm, sp + 5)
+    let sys_tok = vm.tuple3(V.int(Format.Size.unknown), lit(11230, "4(0, 3)"), V.int(0), sp + 6).keep(vm, sp + 6)
+    Queue.add(sys_tok, pp_queue, vm, sp + 7)
+    let scan_stack = Stack.create(vm, sp + 7).keep(vm, sp + 7)
+    initialize_scan_stack(scan_stack, vm, sp + 8)
+    Stack.push(vm.tuple2(V.int(1), sys_tok, sp + 8), scan_stack, vm, sp + 8)
+    let pp_margin: i64 = 78
+    let pp_min_space_left: i64 = 10
+    let t1 = Stack.create(vm, sp + 8).keep(vm, sp + 8)
+    let t2 = Stack.create(vm, sp + 9).keep(vm, sp + 9)
+    let t3 = Stack.create(vm, sp + 10).keep(vm, sp + 10)
+    vm.new(0, [scan_stack, Stack.create(vm, sp + 11), t3, t2, t1, V.int(pp_margin), V.int(pp_min_space_left), V.int(pp_margin - pp_min_space_left), V.int(pp_margin), V.int(0), V.int(1), V.int(1), V.int(1), V.int(1), Stdlib.max_int(vm), lit(11236, "."), f, fun(11240, "Format.utf_8_scalar_width"), g, h, i, j, V.int(0), V.int(0), fun(11244, "Format.default_pp_mark_open_tag"), fun(11248, "Format.default_pp_mark_close_tag"), default_pp_print_open_tag(vm), default_pp_print_close_tag(vm), pp_queue], sp + 11)
+}
+
+// Make a formatter with default functions to output spaces,
+// indentation, and new lines.
+pub fn Format.make_formatter_ignore() {
+}
+pub fn Format.make_formatter_ignore2(a1: i64) {
+}
+pub fn Format.make_formatter_ignore3(a1: i64) {
+}
+// make_formatter : (string -> int -> int -> unit) -> (unit -> unit) -> formatter
+@overflow(wrap) pub fn Format.make_formatter(output: V, flush: V, vm: VM, sp: u64) -> V {
+    let ppf = pp_make_formatter(output, flush, fun(11252, "Format.make_formatter_ignore"), fun(11256, "Format.make_formatter_ignore2"), fun(11260, "Format.make_formatter_ignore3"), vm, sp).keep(vm, sp)
+    vm.set(ppf, Format.pp_out_newline, vm.partial(fun(11264, "Format.display_newline"), [ppf], sp + 1))
+    vm.set(ppf, Format.pp_out_spaces, vm.partial(fun(11268, "Format.display_blanks"), [ppf], sp + 1))
+    vm.set(ppf, Format.pp_out_indent, vm.partial(fun(11268, "Format.display_blanks"), [ppf], sp + 1))
+    ppf
+}
+
+// Make a formatter writing to a given [Stdlib.out_channel] value.
+pub fn Format.formatter_of_out_channel_fun_flush(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_flush(a1, vm, sp)?
+}
+pub fn Format.formatter_of_out_channel_fun(oc: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    formatter_of_out_channel_fun_flush(oc, vm, sp)?
+}
+// formatter_of_out_channel : out_channel -> formatter
+@overflow(wrap) pub fn Format.formatter_of_out_channel(oc: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, oc)
+    let t1 = vm.closure(45825, "formatter_of_out_channel_fun", [oc], sp + 1).keep(vm, sp + 1)
+    make_formatter(vm.partial(fun(11272, "Stdlib.output_substring"), [oc], sp + 2), t1, vm, sp + 2)
+}
+
+// Make a formatter writing to a given [Buffer.t] value.
+pub fn Format.formatter_of_buffer_ignore() {
+}
+// formatter_of_buffer : Buffer.t -> formatter
+pub fn Format.formatter_of_buffer(b: V, vm: VM, sp: u64) -> V {
+    make_formatter(vm.partial(fun(11276, "Buffer.add_substring"), [b], sp), fun(11280, "Format.formatter_of_buffer_ignore"), vm, sp)
+}
+
+// Allocating buffer for pretty-printing purposes.
+// Default buffer size is pp_buffer_size or 512.
+pub const Format.pp_buffer_size: i64 = 512
+
+// pp_make_buffer : unit -> Buffer.t
+pub fn Format.pp_make_buffer(vm: VM, sp: u64) -> V fails { Ex } {
+    Buffer.create(pp_buffer_size, vm, sp)?
+}
+
+// The standard (shared) buffer.
+pub fn Format.stdbuf_init(vm: VM, sp: u64) fails { Ex } {
+    vm.set_global(62, pp_make_buffer(vm, sp)?)
+}
+@inline(always) pub fn Format.stdbuf(vm: VM) -> V { vm.global(62) }
+
+// Predefined formatters standard formatter to print
+// to [Stdlib.stdout], [Stdlib.stderr], and {!stdbuf}.
+pub fn Format.std_formatter_init(vm: VM, sp: u64) {
+    vm.set_global(63, formatter_of_out_channel(Stdlib.stdout(vm), vm, sp))
+}
+@inline(always) pub fn Format.std_formatter(vm: VM) -> V { vm.global(63) }
+
+pub fn Format.err_formatter_init(vm: VM, sp: u64) {
+    vm.set_global(64, formatter_of_out_channel(Stdlib.stderr(vm), vm, sp))
+}
+@inline(always) pub fn Format.err_formatter(vm: VM) -> V { vm.global(64) }
+
+pub fn Format.str_formatter_init(vm: VM, sp: u64) {
+    vm.set_global(65, formatter_of_buffer(stdbuf(vm), vm, sp))
+}
+@inline(always) pub fn Format.str_formatter(vm: VM) -> V { vm.global(65) }
+
+// Initialise domain local state
+pub fn Format.stdbuf_key_init(vm: VM, sp: u64) {
+    vm.set_global(66, Domain.DLS.new_key(NONE, fun(11284, "Format.pp_make_buffer"), vm, sp))
+}
+@inline(always) pub fn Format.stdbuf_key(vm: VM) -> V { vm.global(66) }
+
+pub fn Format.do(vm: VM, sp: u64) fails { Ex } {
+    Domain.DLS.set(stdbuf_key(vm), stdbuf(vm), vm, sp)?
+}
+
+pub fn Format.str_formatter_key_fun(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t1 = {
+        let t = stdbuf_key(vm)
+        Domain.DLS.get(vm.f(t, 0).i(), vm.f(t, 1), vm, sp)?
+    }
+    formatter_of_buffer(t1, vm, sp)
+}
+pub fn Format.str_formatter_key_init(vm: VM, sp: u64) {
+    vm.set_global(67, Domain.DLS.new_key(NONE, fun(11288, "Format.str_formatter_key_fun"), vm, sp))
+}
+@inline(always) pub fn Format.str_formatter_key(vm: VM) -> V { vm.global(67) }
+
+pub fn Format.do2(vm: VM, sp: u64) fails { Ex } {
+    Domain.DLS.set(str_formatter_key(vm), str_formatter(vm), vm, sp)?
+}
+
+// buffered_out_string : Buffer.t Domain.DLS.key -> string -> int -> int -> unit
+@overflow(wrap) pub fn Format.buffered_out_string(key: V, str_: V, ofs: i64, len: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    Buffer.add_substring(Domain.DLS.get(vm.f(key, 0).i(), vm.f(key, 1), vm, sp + 1)?, str_, ofs, len, vm, sp + 1)?
+}
+
+pub fn Format.buffered_out_flush_flush(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_flush(a1, vm, sp)?
+}
+// buffered_out_flush : out_channel -> Buffer.t Domain.DLS.key -> unit -> unit
+@overflow(wrap) pub fn Format.buffered_out_flush(oc: V, key: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, oc)
+    let buf_ = Domain.DLS.get(vm.f(key, 0).i(), vm.f(key, 1), vm, sp + 1)?.keep(vm, sp + 1)
+    let len: i64 = Buffer.length(buf_, vm)
+    let str_ = Buffer.contents(buf_, vm, sp + 2)?
+    Stdlib.output_substring(oc, str_, 0, len, vm, sp + 2)?
+    buffered_out_flush_flush(oc, vm, sp + 2)?
+    Buffer.clear(buf_, vm)
+}
+
+pub fn Format.std_buf_key_fun(vm: VM, sp: u64) -> V fails { Ex } {
+    Buffer.create(pp_buffer_size, vm, sp)?
+}
+pub fn Format.std_buf_key_init(vm: VM, sp: u64) {
+    vm.set_global(68, Domain.DLS.new_key(NONE, fun(11292, "Format.std_buf_key_fun"), vm, sp))
+}
+@inline(always) pub fn Format.std_buf_key(vm: VM) -> V { vm.global(68) }
+
+pub fn Format.err_buf_key_fun(vm: VM, sp: u64) -> V fails { Ex } {
+    Buffer.create(pp_buffer_size, vm, sp)?
+}
+pub fn Format.err_buf_key_init(vm: VM, sp: u64) {
+    vm.set_global(69, Domain.DLS.new_key(NONE, fun(11296, "Format.err_buf_key_fun"), vm, sp))
+}
+@inline(always) pub fn Format.err_buf_key(vm: VM) -> V { vm.global(69) }
+
+pub fn Format.std_formatter_key_fun_ignore() {
+}
+pub fn Format.std_formatter_key_fun_ignore2(a1: i64) {
+}
+pub fn Format.std_formatter_key_fun_ignore3(a1: i64) {
+}
+@overflow(wrap) pub fn Format.std_formatter_key_fun(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t1 = vm.partial(fun(11300, "Format.buffered_out_flush"), [Stdlib.stdout(vm), std_buf_key(vm)], sp).keep(vm, sp)
+    let ppf = pp_make_formatter(vm.partial(fun(11304, "Format.buffered_out_string"), [std_buf_key(vm)], sp + 1), t1, fun(11308, "Format.std_formatter_key_fun_ignore"), fun(11312, "Format.std_formatter_key_fun_ignore2"), fun(11316, "Format.std_formatter_key_fun_ignore3"), vm, sp + 1).keep(vm, sp)
+    vm.set(ppf, Format.pp_out_newline, vm.partial(fun(11264, "Format.display_newline"), [ppf], sp + 1))
+    vm.set(ppf, Format.pp_out_spaces, vm.partial(fun(11268, "Format.display_blanks"), [ppf], sp + 1))
+    vm.set(ppf, Format.pp_out_indent, vm.partial(fun(11268, "Format.display_blanks"), [ppf], sp + 1))
+    Domain.at_exit(vm.partial(fun(11320, "Format.pp_print_flush"), [ppf], sp + 1), vm, sp + 1)?
+    ppf
+}
+pub fn Format.std_formatter_key_init(vm: VM, sp: u64) {
+    vm.set_global(70, Domain.DLS.new_key(NONE, fun(11324, "Format.std_formatter_key_fun"), vm, sp))
+}
+@inline(always) pub fn Format.std_formatter_key(vm: VM) -> V { vm.global(70) }
+
+pub fn Format.do3(vm: VM, sp: u64) fails { Ex } {
+    Domain.DLS.set(std_formatter_key(vm), std_formatter(vm), vm, sp)?
+}
+
+pub fn Format.err_formatter_key_fun_ignore() {
+}
+pub fn Format.err_formatter_key_fun_ignore2(a1: i64) {
+}
+pub fn Format.err_formatter_key_fun_ignore3(a1: i64) {
+}
+@overflow(wrap) pub fn Format.err_formatter_key_fun(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t1 = vm.partial(fun(11300, "Format.buffered_out_flush"), [Stdlib.stderr(vm), err_buf_key(vm)], sp).keep(vm, sp)
+    let ppf = pp_make_formatter(vm.partial(fun(11304, "Format.buffered_out_string"), [err_buf_key(vm)], sp + 1), t1, fun(11328, "Format.err_formatter_key_fun_ignore"), fun(11332, "Format.err_formatter_key_fun_ignore2"), fun(11336, "Format.err_formatter_key_fun_ignore3"), vm, sp + 1).keep(vm, sp)
+    vm.set(ppf, Format.pp_out_newline, vm.partial(fun(11264, "Format.display_newline"), [ppf], sp + 1))
+    vm.set(ppf, Format.pp_out_spaces, vm.partial(fun(11268, "Format.display_blanks"), [ppf], sp + 1))
+    vm.set(ppf, Format.pp_out_indent, vm.partial(fun(11268, "Format.display_blanks"), [ppf], sp + 1))
+    Domain.at_exit(vm.partial(fun(11320, "Format.pp_print_flush"), [ppf], sp + 1), vm, sp + 1)?
+    ppf
+}
+pub fn Format.err_formatter_key_init(vm: VM, sp: u64) {
+    vm.set_global(71, Domain.DLS.new_key(NONE, fun(11340, "Format.err_formatter_key_fun"), vm, sp))
+}
+@inline(always) pub fn Format.err_formatter_key(vm: VM) -> V { vm.global(71) }
+
+pub fn Format.do4(vm: VM, sp: u64) fails { Ex } {
+    Domain.DLS.set(err_formatter_key(vm), err_formatter(vm), vm, sp)?
+}
+
+// [flush_buffer_formatter buf ppf] flushes formatter [ppf],
+// then returns the contents of buffer [buf] that is reset.
+// Formatter [ppf] is supposed to print to buffer [buf], otherwise this
+// function is not really useful.
+// flush_buffer_formatter : Buffer.t -> formatter -> string
+@overflow(wrap) pub fn Format.flush_buffer_formatter(buf_: V, ppf: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, buf_)
+    pp_flush_queue(ppf, false, vm, sp + 1)?
+    let s = Buffer.contents(buf_, vm, sp + 1)?.keep(vm, sp + 1)
+    Buffer.reset(buf_, vm, sp + 2)
+    s
+}
+
+// Flush [str_formatter] and get the contents of [stdbuf].
+// flush_str_formatter : unit -> string
+@overflow(wrap) pub fn Format.flush_str_formatter(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let stdbuf = {
+        let t = stdbuf_key(vm)
+        Domain.DLS.get(vm.f(t, 0).i(), vm.f(t, 1), vm, sp)?
+    }
+    vm.root(sp, stdbuf)
+    let str_formatter = {
+        let t = str_formatter_key(vm)
+        Domain.DLS.get(vm.f(t, 0).i(), vm.f(t, 1), vm, sp + 1)?
+    }
+    flush_buffer_formatter(stdbuf, str_formatter, vm, sp + 1)?
+}
+
+// Symbolic pretty-printing
+// Symbolic pretty-printing is pretty-printing with no low level output.
+//
+// When using a symbolic formatter, all regular pretty-printing activities
+// occur but output material is symbolic and stored in a buffer of output
+// items. At the end of pretty-printing, flushing the output buffer allows
+// post-processing of symbolic output before low level output operations.
+// type symbolic_output_item =
+// | Output_flush
+// | Output_newline
+// | Output_string of string
+// | Output_spaces of int
+// | Output_indent of int
+pub const Format.Output_flush: u64 = 1
+pub const Format.Output_newline: u64 = 3
+pub const Format.Output_string: u64 = 0
+pub const Format.Output_spaces: u64 = 2
+pub const Format.Output_indent: u64 = 4
+
+// type symbolic_output_buffer = {
+//   mutable symbolic_output_contents : symbolic_output_item list;
+// }
+pub const Format.symbolic_output_contents: u64 = 0
+
+// Convenience functions
+@overflow(wrap) pub fn Format.pp_print_iter_pp_v(v: V, pp_v: V, ppf: V, pp_sep: V, is_first: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, v)
+    vm.root(sp + 1, pp_v)
+    vm.root(sp + 2, ppf)
+    if vm.f(is_first, 0).b() { vm.seti(is_first, 0, V.int(0)) } else { let _ = vm.apply2(pp_sep, ppf, V.int(0), sp + 3)? }
+    vm.apply2(pp_v, ppf, v, sp + 3)?
+}
+// pp_print_iter : ?pp_sep:(formatter -> unit -> unit) -> (('a -> 'b) -> 'c -> 'd) -> (formatter -> 'a -> 'b) -> formatter -> 'c -> 'd
+@overflow(wrap) pub fn Format.pp_print_iter(pp_sep_opt: V, iter: V, pp_v: V, ppf: V, v: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, iter)
+    vm.root(sp + 1, pp_v)
+    vm.root(sp + 2, ppf)
+    vm.root(sp + 3, v)
+    let pp_sep = (if pp_sep_opt == NONE { fun(11344, "Format.pp_print_cut") } else { vm.f(pp_sep_opt, 0) }).keep(vm, sp + 4)
+    let is_first = vm.new_ref(V.int(1), sp + 5)
+    let pp_v1 = vm.closure(49409, "pp_print_iter_pp_v", [pp_v, ppf, pp_sep, is_first], sp + 5)
+    vm.apply2(iter, pp_v1, v, sp + 5)?
+}
+
+// To format a list
+// pp_print_list : ?pp_sep:(formatter -> unit -> unit) -> (formatter -> 'a -> unit) -> formatter -> 'a list -> unit
+@overflow(wrap) pub fn Format.pp_print_list(pp_sep_opt: V, pp_v: V, ppf: V, v: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, pp_v)
+    vm.root(sp + 1, ppf)
+    vm.root(sp + 2, v)
+    let pp_sep = if pp_sep_opt == NONE { fun(11344, "Format.pp_print_cut") } else { vm.f(pp_sep_opt, 0) }
+    let _ = pp_print_iter(vm.some(pp_sep, sp + 3), fun(11348, "List.iter"), pp_v, ppf, v, vm, sp + 3)?
+}
+
+// ************************************************************
+// compute_tag : (formatter -> 'a -> unit) -> 'a -> string
+@overflow(wrap) pub fn Format.compute_tag(output: V, tag_acc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, output)
+    vm.root(sp + 1, tag_acc)
+    let buf_ = Buffer.create(16, vm, sp + 2)?.keep(vm, sp + 2)
+    let ppf = formatter_of_buffer(buf_, vm, sp + 3).keep(vm, sp + 3)
+    let _ = vm.apply2(output, ppf, tag_acc, sp + 4)?
+    pp_print_flush(ppf, vm, sp + 4)?
+    let len: i64 = Buffer.length(buf_, vm)
+    if len < 2 { Buffer.contents(buf_, vm, sp + 4)? } else { Buffer.sub(buf_, 1, i63(len - 2), vm, sp + 4)? }
+}
+
+// *************************************************************
+//
+// Defining continuations to be passed as arguments of
+// CamlinternalFormat.make_printf.
+//
+// *************************************************************
+// Interpret a formatting entity on a formatter.
+// output_formatting_lit : formatter -> CamlinternalFormatBasics.formatting_lit -> unit
+pub fn Format.output_formatting_lit(ppf: V, fmting_lit: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ppf)
+    match vm.con(fmting_lit) {
+        CamlinternalFormatBasics.Close_box => { pp_close_box(ppf, vm, sp + 1) }
+        CamlinternalFormatBasics.Close_tag => { pp_close_stag(ppf, vm, sp + 1)? }
+        CamlinternalFormatBasics.Break => {
+            let width: i64 = vm.f(fmting_lit, 1).i()
+            let offset: i64 = vm.f(fmting_lit, 2).i()
+            pp_print_break(ppf, width, offset, vm, sp + 1)?
+        }
+        CamlinternalFormatBasics.FFlush => { pp_print_flush(ppf, vm, sp + 1)? }
+        CamlinternalFormatBasics.Force_newline => { pp_force_newline(ppf, vm, sp + 1)? }
+        CamlinternalFormatBasics.Flush_newline => { pp_print_newline(ppf, vm, sp + 1)? }
+        CamlinternalFormatBasics.Magic_size => {}
+        CamlinternalFormatBasics.Escaped_at => { pp_print_char(ppf, '@', vm, sp + 1)? }
+        CamlinternalFormatBasics.Escaped_percent => { pp_print_char(ppf, '%', vm, sp + 1)? }
+        _ => {
+            let c: i64 = vm.f(fmting_lit, 0).i()
+            pp_print_char(ppf, '@', vm, sp + 1)?
+            pp_print_char(ppf, c, vm, sp + 1)?
+        } // CamlinternalFormatBasics.Scan_indic
+    }
+}
+
+// Recursively output an "accumulator" containing a reversed list of
+// printing entities (string, char, flus, ...) in an output_stream.
+// Differ from Printf.output_acc by the interpretation of formatting.
+// Used as a continuation of CamlinternalFormat.make_printf.
+// output_acc : formatter -> (formatter, unit) CamlinternalFormat.acc -> unit
+pub fn Format.output_acc(ppf: V, acc: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ppf)
+    if vm.con(acc) == CamlinternalFormat.Acc_string_literal && vm.con(vm.f(acc, 0)) == CamlinternalFormat.Acc_formatting_lit && vm.con(vm.f(vm.f(acc, 0), 1)) == CamlinternalFormatBasics.Magic_size || vm.con(acc) == CamlinternalFormat.Acc_data_string && vm.con(vm.f(acc, 0)) == CamlinternalFormat.Acc_formatting_lit && vm.con(vm.f(vm.f(acc, 0), 1)) == CamlinternalFormatBasics.Magic_size {
+        let p = vm.f(vm.f(acc, 0), 0)
+        let size: i64 = vm.f(vm.f(vm.f(acc, 0), 1), 1).i()
+        let s = vm.f(acc, 1).keep(vm, sp + 1)
+        output_acc(ppf, p, vm, sp + 2)?
+        pp_print_as_size(ppf, id(V.int(size)), s, vm, sp + 2)?
+        return
+    }
+    if vm.con(acc) == CamlinternalFormat.Acc_char_literal && vm.con(vm.f(acc, 0)) == CamlinternalFormat.Acc_formatting_lit && vm.con(vm.f(vm.f(acc, 0), 1)) == CamlinternalFormatBasics.Magic_size || vm.con(acc) == CamlinternalFormat.Acc_data_char && vm.con(vm.f(acc, 0)) == CamlinternalFormat.Acc_formatting_lit && vm.con(vm.f(vm.f(acc, 0), 1)) == CamlinternalFormatBasics.Magic_size {
+        let p = vm.f(vm.f(acc, 0), 0)
+        let size: i64 = vm.f(vm.f(vm.f(acc, 0), 1), 1).i()
+        let c: i64 = vm.f(acc, 1).i()
+        output_acc(ppf, p, vm, sp + 1)?
+        pp_print_as_size(ppf, id(V.int(size)), String.make(1, c, vm, sp + 1)?, vm, sp + 1)?
+        return
+    }
+    if vm.con(acc) == CamlinternalFormat.Acc_formatting_lit {
+        let p = vm.f(acc, 0)
+        let f = vm.f(acc, 1).keep(vm, sp + 1)
+        output_acc(ppf, p, vm, sp + 2)?
+        output_formatting_lit(ppf, f, vm, sp + 2)?
+        return
+    } else if vm.con(acc) == CamlinternalFormat.Acc_formatting_gen {
+        let x = vm.f(acc, 1)
+        if vm.con(x) == CamlinternalFormat.Acc_open_tag {
+            let p = vm.f(acc, 0)
+            let acc_ = vm.f(x, 0).keep(vm, sp + 1)
+            output_acc(ppf, p, vm, sp + 2)?
+            pp_open_stag(ppf, vm.tuple2(String_tag, compute_tag(fun(11352, "Format.output_acc"), acc_, vm, sp + 2)?, sp + 2), vm, sp + 2)?
+            return
+        } else {
+            let p = vm.f(acc, 0)
+            let acc_ = vm.f(x, 0).keep(vm, sp + 1)
+            output_acc(ppf, p, vm, sp + 2)?
+            let t = CamlinternalFormat.open_box_of_string(compute_tag(fun(11352, "Format.output_acc"), acc_, vm, sp + 2)?, vm, sp + 2)?
+            let indent: i64 = vm.f(t, 0).i()
+            let bty = vm.f(t, 1)
+            pp_open_box_gen(ppf, indent, bty, vm, sp + 2)?
+            return
+        }
+    }
+    if vm.con(acc) == CamlinternalFormat.Acc_string_literal || vm.con(acc) == CamlinternalFormat.Acc_data_string {
+        let p = vm.f(acc, 0)
+        let s = vm.f(acc, 1).keep(vm, sp + 1)
+        output_acc(ppf, p, vm, sp + 2)?
+        pp_print_string(ppf, s, vm, sp + 2)?
+        return
+    }
+    if vm.con(acc) == CamlinternalFormat.Acc_char_literal || vm.con(acc) == CamlinternalFormat.Acc_data_char {
+        let p = vm.f(acc, 0)
+        let c: i64 = vm.f(acc, 1).i()
+        output_acc(ppf, p, vm, sp + 1)?
+        pp_print_char(ppf, c, vm, sp + 1)?
+        return
+    }
+    match vm.con(acc) {
+        CamlinternalFormat.Acc_delay => {
+            let p = vm.f(acc, 0)
+            let f = vm.f(acc, 1).keep(vm, sp + 1)
+            output_acc(ppf, p, vm, sp + 2)?
+            let _ = vm.apply1(f, ppf, sp + 2)?
+        }
+        CamlinternalFormat.Acc_flush => {
+            let p = vm.f(acc, 0)
+            output_acc(ppf, p, vm, sp + 1)?
+            pp_print_flush(ppf, vm, sp + 1)?
+        }
+        CamlinternalFormat.Acc_invalid_arg => {
+            let p = vm.f(acc, 0)
+            let msg = vm.f(acc, 1).keep(vm, sp + 1)
+            output_acc(ppf, p, vm, sp + 2)?
+            let _ = Stdlib.invalid_arg(msg, vm, sp + 2)?
+        }
+        _ => {} // CamlinternalFormat.End_of_acc
+    }
+}
+
+// Defining [fprintf] and various flavors of [fprintf].
+@overflow(wrap) pub fn Format.kfprintf_fun(acc: V, k: V, ppf: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, k)
+    vm.root(sp + 1, ppf)
+    output_acc(ppf, acc, vm, sp + 2)?
+    vm.apply1(k, ppf, sp + 2)?
+}
+// kfprintf : (formatter -> 'a) -> formatter -> ('b, formatter, unit, unit, unit, 'a) CamlinternalFormatBasics.format6 -> 'b
+@overflow(wrap) pub fn Format.kfprintf(k: V, ppf: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let fmt = vm.f(p, 0).keep(vm, sp)
+    CamlinternalFormat.make_printf(vm.closure(49665, "kfprintf_fun", [k, ppf], sp + 1), V.con(CamlinternalFormat.End_of_acc), fmt, vm, sp + 1)?
+}
+
+pub fn Format.fprintf_ignore(a1: V) {
+}
+// fprintf : formatter -> ('a, formatter, unit, unit, unit, unit) CamlinternalFormatBasics.format6 -> 'a
+pub fn Format.fprintf(ppf: V, vm: VM, sp: u64) -> V {
+    vm.partial(fun(11356, "Format.kfprintf"), [fun(11360, "Format.fprintf_ignore"), ppf], sp)
+}
+
+@overflow(wrap) pub fn Format.kasprintf_k(acc: V, k: V, b: V, ppf: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, k)
+    vm.root(sp + 1, b)
+    vm.root(sp + 2, ppf)
+    output_acc(ppf, acc, vm, sp + 3)?
+    vm.apply1(k, flush_buffer_formatter(b, ppf, vm, sp + 3)?, sp + 3)?
+}
+// kasprintf : (string -> 'a) -> ('b, formatter, unit, unit, unit, 'a) CamlinternalFormatBasics.format6 -> 'b
+@overflow(wrap) pub fn Format.kasprintf(k: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, k)
+    let fmt = vm.f(p, 0).keep(vm, sp + 1)
+    let b = pp_make_buffer(vm, sp + 2)?.keep(vm, sp + 2)
+    let ppf = formatter_of_buffer(b, vm, sp + 3)
+    let k1 = vm.closure(50177, "kasprintf_k", [k, b, ppf], sp + 3)
+    CamlinternalFormat.make_printf(k1, V.con(CamlinternalFormat.End_of_acc), fmt, vm, sp + 3)?
+}
+
+// asprintf : ('a, formatter, unit, unit, unit, string) CamlinternalFormatBasics.format6 -> 'a
+pub fn Format.asprintf(fmt: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    kasprintf(fun(11364, "Format.id"), fmt, vm, sp)?
+}
+
+// Flushing standard formatters at end of execution.
+// flush_standard_formatters : unit -> unit
+pub fn Format.flush_standard_formatters(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let t1 = {
+        let t = std_formatter_key(vm)
+        Domain.DLS.get(vm.f(t, 0).i(), vm.f(t, 1), vm, sp)?
+    }
+    pp_print_flush(t1, vm, sp)?
+    let t2 = {
+        let t = err_formatter_key(vm)
+        Domain.DLS.get(vm.f(t, 0).i(), vm.f(t, 1), vm, sp)?
+    }
+    pp_print_flush(t2, vm, sp)?
+}
+
+pub fn Format.do5(vm: VM, sp: u64) {
+    Stdlib.at_exit(fun(11368, "Format.flush_standard_formatters"), vm, sp)
+}
+
+@overflow(wrap) pub fn Format.do6_fun(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    flush_standard_formatters(vm, sp)?
+    let fs = pp_get_formatter_out_functions(std_formatter(vm), vm, sp).keep(vm, sp)
+    let t1 = vm.partial(fun(11300, "Format.buffered_out_flush"), [Stdlib.stdout(vm), std_buf_key(vm)], sp + 1).keep(vm, sp + 1)
+    pp_set_formatter_out_functions(std_formatter(vm), vm.tuple6(vm.partial(fun(11304, "Format.buffered_out_string"), [std_buf_key(vm)], sp + 2), vm.f(fs, Format.out_width), t1, vm.f(fs, Format.out_newline), vm.f(fs, Format.out_spaces), vm.f(fs, Format.out_indent), sp + 2), vm)
+    let fs = pp_get_formatter_out_functions(err_formatter(vm), vm, sp + 1).keep(vm, sp + 1)
+    let t2 = vm.partial(fun(11300, "Format.buffered_out_flush"), [Stdlib.stderr(vm), err_buf_key(vm)], sp + 2).keep(vm, sp + 2)
+    pp_set_formatter_out_functions(err_formatter(vm), vm.tuple6(vm.partial(fun(11304, "Format.buffered_out_string"), [err_buf_key(vm)], sp + 3), vm.f(fs, Format.out_width), t2, vm.f(fs, Format.out_newline), vm.f(fs, Format.out_spaces), vm.f(fs, Format.out_indent), sp + 3), vm)
+}
+pub fn Format.do6(vm: VM, sp: u64) fails { Ex } {
+    Domain.before_first_spawn(fun(11372, "Format.do6_fun"), vm, sp)?
+}
+
+// What runs when the program starts, in order.
+pub fn Format.start(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Format.String_tag_init(vm)
+    Format.blank_line_init(vm, sp)?
+    Format.default_pp_print_open_tag_init(vm)
+    Format.default_pp_print_close_tag_init(vm)
+    Format.stdbuf_init(vm, sp)?
+    Format.std_formatter_init(vm, sp)
+    Format.err_formatter_init(vm, sp)
+    Format.str_formatter_init(vm, sp)
+    Format.stdbuf_key_init(vm, sp)
+    Format.do(vm, sp)?
+    Format.str_formatter_key_init(vm, sp)
+    Format.do2(vm, sp)?
+    Format.std_buf_key_init(vm, sp)
+    Format.err_buf_key_init(vm, sp)
+    Format.std_formatter_key_init(vm, sp)
+    Format.do3(vm, sp)?
+    Format.err_formatter_key_init(vm, sp)
+    Format.do4(vm, sp)?
+    Format.do5(vm, sp)
+    Format.do6(vm, sp)?
+}

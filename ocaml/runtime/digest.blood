@@ -1,0 +1,82 @@
+// MD5 and random numbers. Translated from runtime/md5.c and runtime/prng.c of OCaml 5.5.2 (Copyright 1996 and 2021 Institut
+// National de Recherche en Informatique et en Automatique, LGPL 2.1 with the linking exception, see LICENSE in this
+// directory). The code of md5.c is in the public domain; it was written by Colin Plumb in 1993.
+
+const MD5_K: str = "d76aa478e8c7b756242070dbc1bdceeef57c0faf4787c62aa8304613fd469501698098d88b44f7afffff5bb1895cd7be6b901122fd987193a679438e49b40821f61e2562c040b340265e5a51e9b6c7aad62f105d02441453d8a1e681e7d3fbc821e1cde6c33707d6f4d50d87455a14eda9e3e905fcefa3f8676f02d98d2a4c8afffa39428771f6816d9d6122fde5380ca4beea444bdecfa9f6bb4b60bebfbc70289b7ec6eaa127fad4ef308504881d05d9d4d039e6db99e51fa27cf8c4ac5665f4292244432aff97ab9423a7fc93a039655b59c38f0ccc92ffeff47d85845dd16fa87e4ffe2ce6e0a30143144e0811a1f7537e82bd3af2352ad7d2bbeb86d391"
+
+/// One MD5 computation: the state, the bytes that do not fill a chunk yet, and how many there were in all.
+struct Md5 { buf: [u32; 4], rest: Vec<u8>, count: u64, k: [u32; 64] }
+@overflow(wrap) fn Md5.new() -> Md5 {
+    let m = Md5 { buf: [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476], rest: Vec.new(), count: 0, k: [0; 64] }
+    let t: [u8] = MD5_K
+    let i: u64 = 0
+    while i < 64 { let j: u64 = 0; let v: u32 = 0; while j < 8 { v = (v << 4) | digit(t[i * 8 + j]).to_u32(); j += 1 }; m.k[i] = v; i += 1 }
+    m
+}
+@overflow(wrap) fn Md5.transform(mut m: Md5, b: [u8], from: u64) {
+    let x: [u32; 16] = [0; 16]
+    let i: u64 = 0
+    while i < 16 { let j = from + i * 4; x[i] = b[j].to_u32() | (b[j + 1].to_u32() << 8) | (b[j + 2].to_u32() << 16) | (b[j + 3].to_u32() << 24); i += 1 }
+    let a = m.buf[0]
+    let b_ = m.buf[1]
+    let c = m.buf[2]
+    let d = m.buf[3]
+    let s: [u32; 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21]
+    i = 0
+    while i < 64 {
+        let r = i / 16
+        let f: u32 = if r == 0 { d ^ (b_ & (c ^ d)) } else if r == 1 { c ^ (d & (b_ ^ c)) } else if r == 2 { b_ ^ c ^ d } else { c ^ (b_ | ~d) }
+        let g = if r == 0 { i } else if r == 1 { (5 * i + 1) % 16 } else if r == 2 { (3 * i + 5) % 16 } else { (7 * i) % 16 }
+        let w = a + f + m.k[i] + x[g]
+        let n = s[r * 4 + i % 4]
+        w = ((w << n) | (w >> (32 - n))) + b_
+        a = d
+        d = c
+        c = b_
+        b_ = w
+        i += 1
+    }
+    m.buf[0] += a
+    m.buf[1] += b_
+    m.buf[2] += c
+    m.buf[3] += d
+}
+@overflow(wrap) fn Md5.update(mut m: Md5, b: [u8]) {
+    m.count += b.len()
+    let i: u64 = 0
+    if m.rest.len() > 0 {
+        while i < b.len() && m.rest.len() < 64 { m.rest.push(b[i]); i += 1 }
+        if m.rest.len() < 64 { return }
+        let full = m.rest.clone()
+        m.transform(full, 0)
+        m.rest.truncate(0)
+    }
+    while i + 64 <= b.len() { m.transform(b, i); i += 64 }
+    while i < b.len() { m.rest.push(b[i]); i += 1 }
+}
+@overflow(wrap) fn Md5.finish(mut m: Md5) -> Vec<u8> {
+    let bits = m.count * 8
+    let t: Vec<u8> = [0x80]
+    while (m.count + t.len()) % 64 != 56 { t.push(0) }
+    let i: u64 = 0
+    while i < 8 { t.push((bits >> (i * 8)).to_u8()); i += 1 }
+    m.update(t)
+    let r: Vec<u8> = Vec.new()
+    for w in m.buf { let j: u32 = 0; while j < 32 { r.push((w >> j).to_u8()); j += 8 } }
+    r
+}
+pub fn caml_md5_string(s: V, ofs: i64, len: i64, vm: VM, sp: u64) -> V { let m = Md5.new(); m.update(vm.text(s, ofs.to_u64(), len.to_u64())); vm.string(m.finish(), sp) }
+pub fn caml_md5_bytes(s: V, ofs: i64, len: i64, vm: VM, sp: u64) -> V { caml_md5_string(s, ofs, len, vm, sp) }
+@overflow(wrap) pub fn caml_md5_chan(ch: V, len: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let m = Md5.new()
+    let b = vm.new_string(4096, sp).keep(vm, sp)
+    let left = len
+    while left != 0 {
+        let want: i64 = if left < 0 || left > 4096 { 4096 } else { left }
+        let n = caml_ml_input(ch, b, 0, want, vm, sp + 1)?
+        if n == 0 { if left < 0 { break }; fail raise(End_of_file) }
+        m.update(vm.text(b, 0, n.to_u64()))
+        if left > 0 { left -= n }
+    }
+    vm.string(m.finish(), sp)
+}

@@ -1,0 +1,191 @@
+(* Translates OCaml programs to Blood: main.exe [name=value ...] FILE
+
+   The file says what to translate, one instruction per line; $name stands for a value from the command line.
+     runtime DIR           the hand-written part, for the signatures of the C functions
+     out DIR               where the files go
+     path DIR              directory with .cmi files
+     sources DIR           where source files are, if the compiled units do not say it
+     search DIR OUT TEXT   libraries: compiled units and their sources; they are translated when something needs them;
+                           the text says where they come from
+     program NAME DIR      the units that follow belong to this program and go to this directory
+     unit FILE.cmt [SOURCE]
+     module FILE.cmt NAME  a unit that is replaced: it gets the name *)
+
+open Lower
+
+let vars : (string, string) Hashtbl.t = Hashtbl.create 10
+
+let expand s =
+  let b = Buffer.create 100 in
+  Buffer.add_substitute b (fun v -> try Hashtbl.find vars v with Not_found -> failwith ("no value for $" ^ v)) s;
+  Buffer.contents b
+
+type place = { dir : string; into : string; about : string; files : (string, string) Hashtbl.t }
+
+let out = ref "."
+let searches : place list ref = ref []
+let paths : string list ref = ref []
+let shorts : (string, string) Hashtbl.t = Hashtbl.create 100
+let program = ref ""
+let roots : string list ref = ref []
+let program_dir = ref ""
+let programs : (string * Program.unit_out list ref) list ref = ref []
+let loading : (string, unit) Hashtbl.t = Hashtbl.create 100
+let done_ : (string, Program.unit_out) Hashtbl.t = Hashtbl.create 100
+let verbose = ref false
+
+let find_source cmt_file (c : Cmt_format.cmt_infos) =
+  match c.cmt_sourcefile with
+  | None -> None
+  | Some s ->
+      let s = if Filename.check_suffix s ".pp.ml" then Filename.chop_suffix s ".pp.ml" ^ ".ml" else if Filename.check_suffix s ".pp.mli" then Filename.chop_suffix s ".pp.mli" ^ ".mli" else s in
+      let here = Filename.concat (Filename.dirname cmt_file) (Filename.basename s) in
+      let there = if Filename.is_relative s then Filename.concat c.cmt_builddir s else s in
+      List.find_opt Sys.file_exists (here :: there :: List.map (fun r -> Filename.concat r s) !roots)
+
+let make_source ~library ~space ~dir ?source ?origin ?(about = "") file =
+  let c = Load.read file in
+  let uname = c.cmt_modname in
+  let short = Names.short_unit uname in
+  let key = space ^ "." ^ short in
+  let short = match Hashtbl.find_opt shorts key with Some u when u <> uname -> uname | _ -> Hashtbl.replace shorts key uname; short in
+  let source = match source with Some s -> Some s | None -> find_source file c in
+  let text = match source with Some s -> Load.read_file s | None -> "" in
+  let shown = match c.cmt_sourcefile with Some s -> s | None -> uname in
+  let shown = if Filename.check_suffix shown ".pp.ml" then Filename.chop_suffix shown ".pp.ml" ^ ".ml" else shown in
+  let comments = if text = "" then [||] else Load.comments_of shown text in
+  {
+    Load.uname; space; short; library; cmt = c; text; comments; taken = Array.make (Array.length comments) false;
+    out = Filename.concat dir (String.uncapitalize_ascii short ^ ".blood");
+    origin = (match origin with Some o -> o | None -> shown) ^ (if about = "" then "" else " " ^ about);
+  }
+
+let rec add_unit (src : Load.source) : Program.unit_out =
+  Hashtbl.replace loading src.uname ();
+  (* Units that it refers to come first. *)
+  let rec go n =
+    if n > 200 then failwith (src.uname ^ ": cannot be resolved");
+    match Lower.unit_ src with
+    | entries -> entries
+    | exception Unknown_module m when not (Hashtbl.mem loading m) ->
+        ignore (load m);
+        go (n + 1)
+  in
+  let entries = go 0 in
+  let u = { Program.src; entries; start = []; start_name = ""; program = [] } in
+  Hashtbl.replace done_ src.uname u;
+  Program.all := !Program.all @ [ u ];
+  u
+
+and load name =
+  let file = String.uncapitalize_ascii name in
+  let find ext = List.find_map (fun p -> match Hashtbl.find_opt p.files (file ^ ext) with Some f -> Some (f, p) | None -> Option.map (fun f -> f, p) (Hashtbl.find_opt p.files (name ^ ext))) !searches in
+  match (match find ".cmt" with Some x -> Some x | None -> find ".cmti") with
+  | None -> failwith ("no typed tree for the module " ^ name)
+  | Some (f, p) ->
+      if !verbose then prerr_endline ("  needs " ^ name);
+      add_unit (make_source ~library:true ~space:"" ~dir:p.into ~about:p.about f)
+
+let instruction l =
+  let words = List.filter (( <> ) "") (String.split_on_char ' ' l) in
+  match List.map expand words with
+  | [] -> ()
+  | "runtime" :: d :: _ -> Array.iter (fun f -> if Filename.check_suffix f ".blood" then Prims.read_runtime (Filename.concat d f)) (let a = Sys.readdir d in Array.sort compare a; a)
+  | "out" :: d :: _ -> out := d
+  | "sources" :: ds -> roots := !roots @ ds
+  | "path" :: ds -> paths := !paths @ ds; Load.set_path !paths
+  | "search" :: d :: into :: about ->
+      let files = Hashtbl.create 100 in
+      Array.iter (fun f -> if Filename.check_suffix f ".cmt" || Filename.check_suffix f ".cmti" then Hashtbl.replace files (String.uncapitalize_ascii f) (Filename.concat d f)) (Sys.readdir d);
+      searches := !searches @ [ { dir = d; into; files; about = String.concat " " about } ];
+      paths := !paths @ [ d ];
+      Load.set_path !paths
+  | "program" :: n :: d :: _ ->
+      program := n;
+      program_dir := d;
+      programs := !programs @ [ n, ref [] ]
+  | "unit" :: f :: rest ->
+      let u = add_unit (make_source ~library:false ~space:!program ~dir:!program_dir ?source:(match rest with s :: _ -> Some s | [] -> None) ?origin:(match rest with _ :: o :: _ -> Some o | _ -> None) f) in
+      let l = List.assoc !program !programs in
+      l := !l @ [ u ]
+  | w :: _ -> failwith ("unknown instruction " ^ w)
+
+let () =
+  let file = ref "" in
+  Array.iteri
+    (fun i a ->
+      if i > 0 then
+        if a = "-v" then verbose := true
+        else match String.index_opt a '=' with Some k -> Hashtbl.replace vars (String.sub a 0 k) (String.sub a (k + 1) (String.length a - k - 1)) | None -> file := a)
+    Sys.argv;
+  Clflags.native_code := true;
+  let constants = Data.constants () in
+  let time = Sys.time () in
+  let phase s = if !verbose then Printf.eprintf "%6.2f s  %s\n%!" (Sys.time () -. time) s in
+  In_channel.with_open_bin !file (fun ic ->
+      let n = ref 0 in
+      try
+        while true do
+          incr n;
+          match In_channel.input_line ic with
+          | None -> raise Exit
+          | Some l when String.trim l = "" || (String.trim l).[0] = '#' -> ()
+          | Some l -> instruction l
+        done
+      with Exit -> ());
+  phase "read";
+  let us = !Program.all in
+  List.iter Program.start_functions us;
+  let fns = List.concat_map (fun u -> Program.functions u) us in
+  let starts = List.concat_map (fun u -> List.concat_map (fun (e : entry) -> e.fns) u.Program.entries) us in
+  let every = List.sort_uniq (fun (a : Ir.fn) b -> compare a.fid b.fid) (fns @ starts) in
+  Analyze.clean_all every;
+  phase "cleaned";
+  Program.reach ();
+  let live = List.filter (fun (f : Ir.fn) -> f.live) every in
+  List.iter (fun u -> List.iter (fun (e : entry) -> List.iter (fun (f : Ir.fn) -> Hashtbl.replace Program.space_of f.fid u.Program.src.Load.space) (e.fns @ match e.item with Function f -> [ f ] | _ -> [])) u.Program.entries) us;
+  Analyze.lift live;
+  phase "lifted";
+  Analyze.effects live;
+  phase "effects";
+  List.iter Analyze.roots live;
+  phase "roots";
+  Program.number live;
+  (* Places for toplevel values. *)
+  let slot = ref 0 in
+  let place (g : Ir.glob) = g.gslot <- !slot; incr slot in
+  List.iter (fun u -> List.iter (fun (e : entry) -> match e.item, List.rev e.fns with Global (g, _), f :: _ when f.live -> place g | Slots l, _ -> List.iter place l | _ -> ()) u.Program.entries) us;
+  List.iter
+    (fun u ->
+      let has = List.exists (fun (e : entry) -> match e.item with Function f -> f.live | Global _ | Effect _ | Exn _ -> List.exists (fun (f : Ir.fn) -> f.live) e.fns | Constant _ -> not u.Program.src.Load.library | Slots _ -> true | Lines l -> l <> [] && not u.Program.src.Load.library) u.Program.entries in
+      if has || List.exists (fun (e : entry) -> match e.item with Lines l -> l <> [] | _ -> false) u.Program.entries then Program.unit_file !out u)
+    us;
+  phase "written";
+  Program.write_file (Filename.concat !out "gen/apply.blood") (Program.apply_file ());
+  Program.write_file (Filename.concat !out "gen/data.blood")
+    (Printf.sprintf "// Data that exists before the program starts. Written by the translator; the runtime reads it in [start.blood].\n\n%spub const GLOBALS: u64 = %d\npub const DATA_END: u64 = %d\npub const DATA: str = %s\n" constants !slot !Data.next (Text.quote (Buffer.contents Data.text)));
+  let b = Buffer.create 1000 in
+  Buffer.add_string b "// The programs, and what each of them runs when it starts. Written by the translator.\n\n";
+  Buffer.add_string b "pub fn run_program(name: [u8], vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {\n";
+  List.iter
+    (fun (n, _) ->
+      Buffer.add_string b (Printf.sprintf "    if name == b\"%s\" {\n" n);
+      List.iter
+        (fun u ->
+          let s = u.Program.src in
+          if u.Program.start_name <> "" && (s.Load.library || s.Load.space = n) then begin
+            let l = List.filter (fun (f : Ir.fn) -> f.live) u.Program.start in
+            let fails = List.exists (fun (f : Ir.fn) -> f.feff.fail) l in
+            Buffer.add_string b (Printf.sprintf "        %s%s(vm, sp)%s\n" (if s.Load.space = "" then "" else s.Load.space ^ ".") u.Program.start_name (if fails then "?" else ""))
+          end)
+        us;
+      Buffer.add_string b "        return true\n    }\n")
+    !programs;
+  Buffer.add_string b "    false\n}\n";
+  Buffer.add_string b (Printf.sprintf "pub const PROGRAMS: [str; %d] = [%s]\n" (List.length !programs) (String.concat ", " (List.map (fun (n, _) -> Printf.sprintf "\"%s\"" n) !programs)));
+  Buffer.add_string b "// Numbers of the polymorphic variants.\n";
+  List.iter (fun (n, k) -> Buffer.add_string b (Printf.sprintf "pub const Q.%s: i64 = %d\n" n k)) (List.sort_uniq compare (Hashtbl.fold (fun n k l -> (n, k) :: l) Lower.variants []));
+  Program.write_file (Filename.concat !out "gen/programs.blood") (Buffer.contents b);
+  let missing = List.sort compare (Hashtbl.fold (fun k () l -> k :: l) Emit.missing []) in
+  if missing <> [] then prerr_endline ("not in the runtime: " ^ String.concat " " missing);
+  phase "done"

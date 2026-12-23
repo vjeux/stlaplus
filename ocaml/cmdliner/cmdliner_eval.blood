@@ -1,0 +1,453 @@
+// Translated from cmdliner_eval.ml of cmdliner 2.1.2, under the ISC license (LICENSE.md in this directory)
+
+// ---------------------------------------------------------------------------
+//  Copyright (c) 2022 The cmdliner programmers. All rights reserved.
+//  SPDX-License-Identifier: ISC
+// ---------------------------------------------------------------------------
+
+// type 'a eval_ok = [ `Ok of 'a | `Version | `Help ]
+
+// type eval_error = [ `Parse | `Term | `Exn ]
+
+// type 'a eval_exit = [ `Ok of 'a  | `Exit of Cmdliner_def.Exit.code ]
+
+// type eval_result_error =
+// [ Cmdliner_term.term_escape
+// | `Exn of exn * Printexc.raw_backtrace
+// | `Parse of string
+// | `Std_help of Cmdliner_manpage.format
+// | `Std_version ]
+
+// type 'a eval_result =
+// ('a, [ eval_result_error
+//      | `Complete of Cmdliner_def.Complete.t * Cmdliner_def.Cline.t]) result
+
+// err_help : string -> string
+pub fn Cmdliner_eval.err_help(s: V, vm: VM, sp: u64) -> V {
+    vm.concat(lit(17928, "Term error, help requested for unknown command "), s, sp)
+}
+
+pub const Cmdliner_eval.err_argv: V = V { v: 17942 }
+// lit(17942, "argv array must have at least one element")
+
+// add_stdopts : Cmdliner_def.Eval.t -> Cmdliner_manpage.format option Cmdliner_term.t * bool Cmdliner_term.t option * Cmdliner_def.Eval.t
+@overflow(wrap) pub fn Cmdliner_eval.add_stdopts(eval: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, eval)
+    let docs = Cmdliner_def.Cmd_info.stdopts_docs(Cmdliner_def.Eval.cmd(eval, vm), vm).keep(vm, sp + 1)
+    let t = {
+        let x = Cmdliner_def.Cmd_info.version(Cmdliner_def.Eval.main_(eval, vm, sp + 2), vm)
+        if x == NONE { vm.tuple2(vm.f(Cmdliner_def.Arg_info.Map(vm), 4), NONE, sp + 2) } else {
+            let vers = Cmdliner_arg.stdopt_version(docs, vm, sp + 2)?.keep(vm, sp + 2)
+            vm.tuple2(Cmdliner_term.argset(vm.f(vers, 0), vm.f(vers, 1)), vm.some(vers, sp + 3), sp + 3)
+        }
+    }
+    let vargs = vm.f(t, 0).keep(vm, sp + 2)
+    let vers = vm.f(t, 1).keep(vm, sp + 3)
+    let help = Cmdliner_arg.stdopt_help(docs, vm, sp + 4)?.keep(vm, sp + 4)
+    let args = Cmdliner_def.Arg_info.Set.union(vargs, Cmdliner_term.argset(vm.f(help, 0), vm.f(help, 1)), vm, sp + 5)?
+    let cmd = Cmdliner_def.Cmd_info.add_args(Cmdliner_def.Eval.cmd(eval, vm), args, vm, sp + 5)?
+    vm.tuple3(help, vers, Cmdliner_def.Eval.with_cmd(eval, cmd, vm, sp + 5), sp + 5)
+}
+
+pub fn Cmdliner_eval.run_parser_get_raw_backtrace(vm: VM) -> V {
+    caml_get_exception_raw_backtrace(V.int(0), vm)
+}
+// run_parser : catch:bool -> 'b -> 'c -> ('b -> 'c -> ('a, [< `Error of bool * string | `Exn of exn * Printexc.raw_backtrace | `Help of [< Cmdliner_manpage.format ] * string option | `Parse of string | `Std_help of [< Cmdliner_manpage.format ] | `Std_version ]) result) -> ('a, eval_result_error) result
+pub fn Cmdliner_eval.run_parser(catch_: bool, eval: V, cl: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    try {
+        vm.apply2(f, eval, cl, sp)?
+    } catch {
+        e => {
+            let exn = V.of(e)
+            if catch_ {
+                let bt = run_parser_get_raw_backtrace(vm)
+                vm.new1(Stdlib.Error, vm.tuple2(V.int(Q.Exn), vm.tuple2(exn, bt, sp), sp), sp)
+            } else { fail raise(exn) }
+        }
+    }
+}
+
+// try_eval_stdopts : catch:bool -> Cmdliner_def.Eval.t -> Cmdliner_def.Cline.t -> Cmdliner_manpage.format option Cmdliner_term.t -> bool Cmdliner_term.t option -> 'a eval_result option
+@overflow(wrap) pub fn Cmdliner_eval.try_eval_stdopts(catch_: bool, eval: V, cline: V, help: V, version: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, eval)
+    vm.root(sp + 1, cline)
+    vm.root(sp + 2, version)
+    let err = run_parser(catch_, eval, cline, Cmdliner_term.parser(vm.f(help, 0), vm.f(help, 1)), vm, sp + 3)?
+    if vm.con(err) == Stdlib.Ok {
+        let x = vm.f(err, 0)
+        if x != NONE {
+            let fmt = vm.f(x, 0)
+            return vm.some(vm.new1(Stdlib.Error, vm.tuple2(V.int(Q.Std_help), fmt, sp + 3), sp + 3), sp + 3)
+        }
+    } else if vm.con(err) == Stdlib.Error {
+        let x = vm.f(err, 0)
+        if vm.variant(x) == Q.Parse {
+            // only [FMT] errored, there was a `--help`, show help anyways
+            return lit(17966, "(1((-689884355, 726666127)))")
+        }
+        return vm.some(err, sp + 3)
+    }
+    let x = vm.f(err, 0)
+    if version == NONE { NONE } else {
+        let version = vm.f(version, 0)
+        let err = run_parser(catch_, eval, cline, Cmdliner_term.parser(vm.f(version, 0), vm.f(version, 1)), vm, sp + 3)?
+        if vm.con(err) == Stdlib.Ok {
+            let x = vm.f(err, 0).b()
+            if !x { NONE } else { lit(17974, "(1(114449436))") }
+        } else { vm.some(err, sp + 3) }
+    }
+}
+
+pub fn Cmdliner_eval.do_help_env(p: V, vm: VM, sp: u64) -> V fails { Ex } {
+    fail raise(vm.tuple2(Assert_failure, lit(17986, "(\"cmdliner_eval.ml\", 66, 18)"), sp))
+}
+pub fn Cmdliner_eval.do_help_is_cmd(t: V, cmd: V, vm: VM) -> bool {
+    vm.str_equal(Cmdliner_def.Cmd_info.name(t, vm), cmd)
+}
+// do_help : env:(string -> string option) -> Format.formatter -> Format.formatter -> Cmdliner_def.Eval.t -> Cmdliner_manpage.format -> string option -> unit
+@overflow(wrap) pub fn Cmdliner_eval.do_help(env: V, help_ppf: V, err_ppf: V, eval: V, fmt: V, cmd_name: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, env)
+    vm.root(sp + 1, help_ppf)
+    vm.root(sp + 2, err_ppf)
+    vm.root(sp + 3, eval)
+    vm.root(sp + 4, fmt)
+    let eval = if cmd_name == NONE {
+        // help of main command requested
+        let cmd = Cmdliner_def.Eval.main_(eval, vm, sp + 5)
+        let subcmds = Cmdliner_def.Eval.subcmds(eval, vm)
+        let eval_ = Cmdliner_def.Eval.make(NIL, cmd, subcmds, fun(17994, "Cmdliner_eval.do_help_env"), err_ppf, vm, sp + 5)
+        let x = Cmdliner_def.Eval.ancestors(eval, vm)
+        loop {
+            if x == NIL {
+                // [ei] is an evaluation of main, [cmd] has stdopts
+                break eval_
+            }
+            let t = add_stdopts(eval_, vm, sp + 5)?
+            break vm.f(t, 2)
+        }
+    } else {
+        let cmd = vm.f(cmd_name, 0).keep(vm, sp + 5)
+        try {
+            // For now we simply keep backward compat. [cmd] should be
+            // a name from main's children.
+            let main_ = Cmdliner_def.Eval.main_(eval, vm, sp + 6).keep(vm, sp + 6)
+            let is_cmd = vm.closure(77569, "do_help_is_cmd", [cmd], sp + 7)
+            let children = Cmdliner_def.Cmd_info.children(main_, vm)
+            let cmd = List.find(is_cmd, children, vm, sp + 7)?
+            let t = add_stdopts(Cmdliner_def.Eval.with_cmd(eval, cmd, vm, sp + 7), vm, sp + 7)?
+            vm.f(t, 2)
+        } catch {
+            e => {
+                let exn = V.of(e)
+                if exn == Not_found { Stdlib.invalid_arg(err_help(cmd, vm, sp + 6), vm, sp + 6)? } else { fail raise(exn) }
+            }
+        }
+    }
+    Cmdliner_docgen.pp_man(env, err_ppf, fmt, help_ppf, eval, vm, sp + 5)?
+}
+
+// do_result : env:(string -> string option) -> Format.formatter -> Format.formatter -> Cmdliner_def.Eval.t -> ('a, [< `Complete of Cmdliner_def.Complete.t * Cmdliner_def.Cline.t | `Error of bool * string | `Exn of exn * Printexc.raw_backtrace | `Help of Cmdliner_manpage.format * string option | `Parse of string | `Std_help of Cmdliner_manpage.format | `Std_version ]) result -> ([> `Help | `Ok of 'a | `Version ], [> `Exn | `Parse | `Term ]) result
+pub fn Cmdliner_eval.do_result(env: V, help_ppf: V, err_ppf: V, eval: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if vm.con(p) == Stdlib.Ok {
+        let v = vm.f(p, 0)
+        vm.new1(Stdlib.Ok, vm.tuple2(V.int(Q.Ok), v, sp), sp)
+    } else {
+        let res = vm.f(p, 0)
+        match vm.variant(res) {
+            Q.Std_help => {
+                let fmt = vm.f(res, 1)
+                Cmdliner_docgen.pp_man(env, err_ppf, fmt, help_ppf, eval, vm, sp)?
+                lit(17998, "(803495649)")
+            }
+            Q.Std_version => {
+                Cmdliner_msg.pp_version(help_ppf, eval, vm, sp)?
+                lit(18002, "(-901574920)")
+            }
+            Q.Parse => {
+                let err = vm.f(res, 1)
+                Cmdliner_msg.pp_usage_and_err(err_ppf, eval, err, vm, sp)?
+                lit(18006, "1(-796721133)")
+            }
+            Q.Complete => {
+                let comp = vm.f(vm.f(res, 1), 0)
+                let cline = vm.f(vm.f(res, 1), 1)
+                Cmdliner_completion.output(help_ppf, err_ppf, eval, comp, cline, vm, sp)?
+                lit(17998, "(803495649)")
+            }
+            Q.Help => {
+                let fmt = vm.f(vm.f(res, 1), 0)
+                let cmd_name = vm.f(vm.f(res, 1), 1)
+                do_help(env, help_ppf, err_ppf, eval, fmt, cmd_name, vm, sp)?
+                lit(17998, "(803495649)")
+            }
+            Q.Exn => {
+                let e = vm.f(vm.f(res, 1), 0)
+                let bt = vm.f(vm.f(res, 1), 1)
+                Cmdliner_msg.pp_backtrace(err_ppf, eval, e, bt, vm, sp)?
+                lit(18010, "1(3458171)")
+            }
+            _ => {
+                let usage = vm.f(vm.f(res, 1), 0).b()
+                let err = vm.f(vm.f(res, 1), 1)
+                if usage { Cmdliner_msg.pp_usage_and_err(err_ppf, eval, err, vm, sp)? } else { Cmdliner_msg.pp_err(err_ppf, eval, err, vm, sp)? }
+                lit(18014, "1(936571788)")
+            } // Q.Error
+        }
+    }
+}
+
+pub fn Cmdliner_eval.do_deprecated_msgs_pp_sep(ppf: V, depr_cmd: V, deprs: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    if Option.is_some(depr_cmd, vm) && deprs != NIL { Format.pp_print_cut(ppf, vm, sp)? }
+}
+@overflow(wrap) pub fn Cmdliner_eval.do_deprecated_msgs_pp_cmd_msg(ppf: V, cmd: V, err_ppf: V, subst: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ppf)
+    vm.root(sp + 1, cmd)
+    let msg = Cmdliner_def.Cmd_info.styled_deprecated(err_ppf, subst, cmd, vm, sp + 2)?.keep(vm, sp + 2)
+    if vm.is(msg, "") {} else {
+        let name = Cmdliner_def.Cmd_info.name(cmd, vm).keep(vm, sp + 3)
+        let _ = vm.apply7(Format.fprintf(ppf, vm, sp + 4), lit(18102, "(18(1((0, \"\")), 15(11(\" command \", 15(12(58, 18(1((0, \"\")..."), fun(14400, "Cmdliner_base.Fmt.deprecated"), V.int(0), fun(11676, "Cmdliner_base.Fmt.code_or_quote"), name, fun(14408, "Cmdliner_base.Fmt.styled_text"), msg, sp + 4)?
+    }
+}
+// do_deprecated_msgs : env:(string -> string option) -> Format.formatter -> Cmdliner_def.Cline.t -> Cmdliner_def.Eval.t -> unit
+@overflow(wrap) pub fn Cmdliner_eval.do_deprecated_msgs(env: V, err_ppf: V, cl: V, eval: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, err_ppf)
+    vm.root(sp + 1, eval)
+    let cmd_info = Cmdliner_def.Eval.cmd(eval, vm).keep(vm, sp + 2)
+    let deprecated = Cmdliner_def.Cline.deprecated(env, cl, vm, sp + 3)?
+    let depr_cmd = Cmdliner_def.Cmd_info.deprecated(cmd_info, vm)
+    if depr_cmd == NONE { if deprecated == NIL { return } }
+    let deprs = deprecated.keep(vm, sp + 3)
+    let pp_sep = vm.closure(48642, "do_deprecated_msgs_pp_sep", [depr_cmd, deprs], sp + 4).keep(vm, sp + 4)
+    let subst = vm.partial(fun(15628, "Cmdliner_def.Eval.doclang_subst"), [eval], sp + 5).keep(vm, sp + 5)
+    let pp_cmd_msg = vm.closure(48898, "do_deprecated_msgs_pp_cmd_msg", [err_ppf, subst], sp + 6).keep(vm, sp + 6)
+    let pp_deprs = vm.partial(fun(11760, "Cmdliner_base.Fmt.list"), [NONE, vm.partial(fun(18108, "Cmdliner_def.Cline.pp_deprecated"), [subst], sp + 7)], sp + 7).keep(vm, sp + 7)
+    let _ = vm.apply9(Format.fprintf(err_ppf, vm, sp + 8), lit(18192, "(18(1((0, \"\")), 15(12(32, 18(1((11(\"<v>\", 0), \"<v>\")), 15..."), fun(16424, "Cmdliner_msg.pp_exec_msg"), eval, pp_cmd_msg, cmd_info, pp_sep, V.int(0), pp_deprs, deprs, sp + 8)?
+}
+
+@overflow(wrap) pub fn Cmdliner_eval.find_cmd_and_parser_stop(ancestors: V, cmd: V, args: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ancestors)
+    vm.root(sp + 1, cmd)
+    vm.root(sp + 2, args)
+    if vm.con(cmd) == Cmdliner_cmd.Cmd {
+        let parser = vm.f(cmd, 1)
+        vm.tuple4(ancestors, cmd, args, vm.new1(Stdlib.Ok, parser, sp + 3), sp + 3)
+    } else {
+        let x = vm.f(vm.f(cmd, 1), 0)
+        if x != NONE {
+            let parser = vm.f(x, 0)
+            vm.tuple4(ancestors, cmd, args, vm.new1(Stdlib.Ok, parser, sp + 3), sp + 3)
+        } else {
+            let children = vm.f(vm.f(cmd, 1), 1)
+            let dom = Cmdliner_cmd.list_names(children, vm, sp + 3)?
+            let err = Cmdliner_msg.err_cmd_missing(dom, vm, sp + 3)?
+            let try_stdopts = true
+            vm.tuple4(ancestors, cmd, args, vm.new1(Stdlib.Error, vm.tuple2(V.int(Q.Parse), vm.tuple2(V.bool(try_stdopts), err, sp + 3), sp + 3), sp + 3), sp + 3)
+        }
+    }
+}
+pub fn Cmdliner_eval.find_cmd_and_parser_loop__compare(a1: V, a2: V, vm: VM) -> i64 {
+    vm.str_compare(a1, a2)
+}
+@overflow(wrap) pub fn Cmdliner_eval.find_cmd_and_parser_loop_(ancestors: V, current_cmd: V, args: V, legacy_prefixes: bool, for_completion: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (ancestors: V = ancestors, current_cmd: V = current_cmd, args: V = args) {
+        vm.root(sp, ancestors)
+        vm.root(sp + 1, current_cmd)
+        vm.root(sp + 2, args)
+        if args != NIL && vm.is(vm.f(args, 0), "--") || args == NIL { return find_cmd_and_parser_stop(ancestors, current_cmd, args, vm, sp + 3)? }
+        let arg = vm.f(args, 0)
+        if for_completion && Cmdliner_cline.has_complete_prefix(arg, vm)? {
+            if vm.con(current_cmd) == Cmdliner_cmd.Cmd {
+                // arg completion
+                return find_cmd_and_parser_stop(ancestors, current_cmd, args, vm, sp + 3)?
+            } else {
+                let is_opt = Cmdliner_cline.is_opt(Cmdliner_cline.get_token_to_complete(arg, vm, sp + 3)?, vm)?
+                if !is_opt { return vm.tuple4(ancestors, current_cmd, args, lit(18198, "1(-646333223)"), sp + 3) } else { return find_cmd_and_parser_stop(ancestors, current_cmd, args, vm, sp + 3)? }
+            }
+        }
+        let arg = vm.f(args, 0)
+        if Cmdliner_cline.is_opt(arg, vm)? { return find_cmd_and_parser_stop(ancestors, current_cmd, args, vm, sp + 3)? }
+        let arg = vm.f(args, 0).keep(vm, sp + 3)
+        let rest = vm.f(args, 1).keep(vm, sp + 4)
+        if vm.con(current_cmd) == Cmdliner_cmd.Cmd {
+            let parser = vm.f(current_cmd, 1)
+            return vm.tuple4(ancestors, current_cmd, args, vm.new1(Stdlib.Ok, parser, sp + 5), sp + 5)
+        } else {
+            let i = vm.f(current_cmd, 0).keep(vm, sp + 5)
+            let children = vm.f(vm.f(current_cmd, 1), 1).keep(vm, sp + 6)
+            let cmd_index = Cmdliner_cmd.name_trie(children, vm, sp + 7)?.keep(vm, sp + 7)
+            let x = Cmdliner_trie.find(legacy_prefixes, cmd_index, arg, vm, sp + 8)?
+            if vm.con(x) == Stdlib.Ok {
+                let cmd = vm.f(x, 0).keep(vm, sp + 8)
+                continue(vm.cons(i, ancestors, sp + 9), cmd, rest)
+            } else {
+                let x = vm.f(x, 0)
+                if vm.variant(x) == Q.Not_found {
+                    let all_ = Cmdliner_trie.ambiguities(cmd_index, lit(18018, ""), vm, sp + 8)?
+                    let hints = Cmdliner_base.suggest(arg, all_, vm, sp + 8)?.keep(vm, sp + 8)
+                    let dom = Cmdliner_cmd.list_names(children, vm, sp + 9)?.keep(vm, sp + 9)
+                    let kind = lit(18202, "command").keep(vm, sp + 10)
+                    let t1 = vm.some(hints, sp + 11).keep(vm, sp + 11)
+                    let err = Cmdliner_base.err_unknown(vm.some(dom, sp + 12), t1, kind, arg, vm, sp + 12)?
+                    // When one writes [cmd no_such_cmd --help] it's better
+                    // to show the unknown command error message rather
+                    // than get into the help of the parent command. Otherwise
+                    // one gets confused into thinking the command exists and/or
+                    // annoyed not to be reading the right man page.
+                    let try_stdopts = false
+                    return vm.tuple4(ancestors, current_cmd, args, vm.new1(Stdlib.Error, vm.tuple2(V.int(Q.Parse), vm.tuple2(V.bool(try_stdopts), err, sp + 11), sp + 11), sp + 11), sp + 11)
+                } else {
+                    // Only on legacy prefixes
+                    let ambs = Cmdliner_trie.ambiguities(cmd_index, arg, vm, sp + 8)?
+                    let ambs = List.stable_sort(fun(18206, "Cmdliner_eval.find_cmd_and_parser_loop__compare"), ambs, vm, sp + 8)?
+                    let err = Cmdliner_base.err_ambiguous(lit(18202, "command"), arg, ambs, vm, sp + 8)?
+                    let try_stdopts = false
+                    return vm.tuple4(ancestors, current_cmd, args, vm.new1(Stdlib.Error, vm.tuple2(V.int(Q.Parse), vm.tuple2(V.bool(try_stdopts), err, sp + 8), sp + 8), sp + 8), sp + 8)
+                }
+            }
+        }
+    }
+}
+// find_cmd_and_parser : legacy_prefixes:bool -> for_completion:bool -> string list -> 'a Cmdliner_cmd.t -> Cmdliner_cmd.info list * 'a Cmdliner_cmd.t * string list * ('a Cmdliner_term.parser, [> `Complete | `Parse of bool * string ]) result
+pub fn Cmdliner_eval.find_cmd_and_parser(legacy_prefixes: bool, for_completion: bool, args: V, cmd: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // This finds the command to use if it's a group and [for_completion]
+    // is [true] whether we may need to add the subcommand names to the
+    // completions.
+    find_cmd_and_parser_loop_(NIL, cmd, args, legacy_prefixes, for_completion, vm, sp)?
+}
+
+// cli_args_of_argv : string array -> bool * string list
+pub fn Cmdliner_eval.cli_args_of_argv(argv: V, vm: VM, sp: u64) -> V fails { Ex } {
+    let x = Array.to_list(argv, vm, sp)
+    if x != NIL {
+        let args = vm.f(x, 1)
+        if args != NIL {
+            let x = vm.f(args, 0)
+            if vm.is(x, "--__complete") {
+                let args = vm.f(args, 1)
+                return vm.tuple2(V.int(1), args, sp)
+            }
+        }
+        vm.tuple2(V.int(0), args, sp)
+    } else { Stdlib.invalid_arg(err_argv, vm, sp)? }
+}
+
+pub fn Cmdliner_eval.eval_value_getenv_opt(a1: V, vm: VM, sp: u64) -> V {
+    caml_sys_getenv_opt(a1, vm, sp)
+}
+// eval_value : ?help:Format.formatter -> ?err:Format.formatter -> ?catch:bool -> ?env:(string -> string option) -> ?argv:string array -> 'a Cmdliner_cmd.t -> ([> `Help | `Ok of 'a | `Version ], [> `Exn | `Parse | `Term ]) result
+@overflow(wrap) pub fn Cmdliner_eval.eval_value(help_ppf_opt: V, err_ppf_opt: V, catch_opt: V, env_opt: V, argv_opt: V, cmd: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cmd)
+    let help_ppf = (if help_ppf_opt == NONE { Format.std_formatter(vm) } else { vm.f(help_ppf_opt, 0) }).keep(vm, sp + 1)
+    let err_ppf = (if err_ppf_opt == NONE { Format.err_formatter(vm) } else { vm.f(err_ppf_opt, 0) }).keep(vm, sp + 2)
+    let catch_ = if catch_opt == NONE { true } else { vm.f(catch_opt, 0).b() }
+    let env = (if env_opt == NONE { fun(18210, "Cmdliner_eval.eval_value_getenv_opt") } else { vm.f(env_opt, 0) }).keep(vm, sp + 3)
+    let argv = (if argv_opt == NONE { caml_sys_argv(V.int(0), vm) } else { vm.f(argv_opt, 0) }).keep(vm, sp + 4)
+    let legacy_prefixes = Cmdliner_trie.legacy_prefixes(env, vm, sp + 5)?
+    let t = cli_args_of_argv(argv, vm, sp + 5)?
+    let for_completion = vm.f(t, 0).b()
+    let args = vm.f(t, 1)
+    let t = find_cmd_and_parser(legacy_prefixes, for_completion, args, cmd, vm, sp + 5)?
+    let ancestors = vm.f(t, 0).keep(vm, sp + 5)
+    let cmd = vm.f(t, 1).keep(vm, sp + 6)
+    let args = vm.f(t, 2).keep(vm, sp + 7)
+    let parser = vm.f(t, 3).keep(vm, sp + 8)
+    let t = {
+        let subcmds = Cmdliner_cmd.get_children_infos(cmd, vm, sp + 9)?
+        let cmd = Cmdliner_cmd.get_info(cmd, vm)
+        let eval = Cmdliner_def.Eval.make(ancestors, cmd, subcmds, env, err_ppf, vm, sp + 9)
+        add_stdopts(eval, vm, sp + 9)?
+    }
+    let help = vm.f(t, 0).keep(vm, sp + 9)
+    let version = vm.f(t, 1).keep(vm, sp + 10)
+    let eval = vm.f(t, 2).keep(vm, sp + 11)
+    let cline = {
+        let args_info = Cmdliner_def.Cmd_info.args(Cmdliner_def.Eval.cmd(eval, vm), vm)
+        Cmdliner_cline.create(NONE, legacy_prefixes, for_completion, args_info, args, vm, sp + 12)?
+    }
+    let res = if vm.con(parser) == Stdlib.Error {
+        let x = vm.f(parser, 0)
+        if vm.variant(x) == Q.Parse {
+            let try_stdopts = vm.f(vm.f(x, 1), 0).b()
+            let msg = vm.f(vm.f(x, 1), 1).keep(vm, sp + 12)
+            loop {
+                // Command lookup error, we may still prioritize stdargs
+                if vm.variant(cline) == Q.Complete {
+                    let c = vm.f(cline, 1)
+                    break vm.new1(Stdlib.Error, vm.tuple2(V.int(Q.Complete), c, sp + 13), sp + 13)
+                }
+                let cl = if vm.variant(cline) == Q.Error { vm.f(vm.f(cline, 1), 1) } else { vm.f(cline, 1) }
+                let stdopts = if try_stdopts { try_eval_stdopts(catch_, eval, cl, help, version, vm, sp + 13)? } else { NONE }
+                if stdopts == NONE {
+                    break vm.new1(Stdlib.Error, vm.tuple2(V.int(Q.Error), vm.tuple2(V.int(1), msg, sp + 13), sp + 13), sp + 13)
+                } else {
+                    let e = vm.f(stdopts, 0)
+                    break e
+                }
+            }
+        } else {
+            if vm.variant(cline) == Q.Complete {
+                let comp = vm.f(vm.f(cline, 1), 0)
+                let cline = vm.f(vm.f(cline, 1), 1).keep(vm, sp + 12)
+                let comp = Cmdliner_def.Complete.add_subcmds(comp, vm, sp + 13)
+                vm.new1(Stdlib.Error, vm.tuple2(V.int(Q.Complete), vm.tuple2(comp, cline, sp + 13), sp + 13), sp + 13)
+            } else { fail raise(vm.tuple2(Assert_failure, lit(18214, "(\"cmdliner_eval.ml\", 241, 28)"), sp + 12)) }
+        }
+    } else {
+        let parser = vm.f(parser, 0).keep(vm, sp + 12)
+        match vm.variant(cline) {
+            Q.Complete => {
+                let c = vm.f(cline, 1)
+                vm.new1(Stdlib.Error, vm.tuple2(V.int(Q.Complete), c, sp + 13), sp + 13)
+            }
+            Q.Error => {
+                let e = vm.f(vm.f(cline, 1), 0).keep(vm, sp + 13)
+                let cl = vm.f(vm.f(cline, 1), 1)
+                let x = try_eval_stdopts(catch_, eval, cl, help, version, vm, sp + 14)?
+                if x != NONE {
+                    let e = vm.f(x, 0)
+                    e
+                } else { vm.new1(Stdlib.Error, vm.tuple2(V.int(Q.Error), vm.tuple2(V.int(1), e, sp + 14), sp + 14), sp + 14) }
+            }
+            _ => {
+                let cl = vm.f(cline, 1).keep(vm, sp + 13)
+                let x = try_eval_stdopts(catch_, eval, cl, help, version, vm, sp + 14)?
+                if x != NONE {
+                    let e = vm.f(x, 0)
+                    e
+                } else {
+                    do_deprecated_msgs(env, err_ppf, cl, eval, vm, sp + 14)?
+                    run_parser(catch_, eval, cl, parser, vm, sp + 14)?
+                }
+            } // Q.Ok
+        }
+    }
+    do_result(env, help_ppf, err_ppf, eval, res, vm, sp + 12)?
+}
+
+// exit_status_of_result : ?term_err:Cmdliner_def.Exit.code -> ([< `Help | `Ok of 'a | `Version ], [< `Exn | `Parse | `Term ]) result -> Cmdliner_def.Exit.code
+pub fn Cmdliner_eval.exit_status_of_result(term_err_opt: V, p: V, vm: VM) -> i64 {
+    let term_err: i64 = if term_err_opt == NONE { Cmdliner_def.Exit.cli_error } else { vm.f(term_err_opt, 0).i() }
+    if vm.con(p) == Stdlib.Ok {
+        let x = vm.f(p, 0)
+        Cmdliner_def.Exit.ok
+    } else {
+        let x = vm.f(p, 0)
+        match vm.variant(x) {
+            Q.Term => { term_err }
+            Q.Parse => { Cmdliner_def.Exit.cli_error }
+            _ => { Cmdliner_def.Exit.internal_error } // Q.Exn
+        }
+    }
+}
+
+// eval : ?help:Format.formatter -> ?err:Format.formatter -> ?catch:bool -> ?env:(string -> string option) -> ?argv:string array -> ?term_err:Cmdliner_def.Exit.code -> 'a Cmdliner_cmd.t -> Cmdliner_def.Exit.code
+@overflow(wrap) pub fn Cmdliner_eval.eval(help: V, err: V, catch_: V, env: V, argv: V, term_err: V, cmd: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, help)
+    vm.root(sp + 1, err)
+    vm.root(sp + 2, catch_)
+    vm.root(sp + 3, env)
+    vm.root(sp + 4, argv)
+    vm.root(sp + 5, cmd)
+    let t1 = vm.partial(fun(18222, "Cmdliner_eval.exit_status_of_result"), [term_err], sp + 6).keep(vm, sp + 6)
+    vm.apply1(t1, eval_value(help, err, catch_, env, argv, cmd, vm, sp + 7)?, sp + 7)?.i()
+}

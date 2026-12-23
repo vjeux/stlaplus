@@ -1,0 +1,243 @@
+// Structural comparison and hashing. Translated from runtime/compare.c and runtime/hash.c of OCaml 5.5.2
+// (Copyright 1996 Institut National de Recherche en Informatique et en Automatique, LGPL 2.1 with the linking
+// exception, see LICENSE in this directory).
+
+pub const LESS: i64 = -1
+pub const EQUAL: i64 = 0
+pub const GREATER: i64 = 1
+pub const UNORDERED: i64 = -9223372036854775807i64 - 1i64
+
+// What the operations of a custom block do. Kinds are in `heap.blood`.
+@overflow(wrap) fn VM.custom_compare(vm: VM, a: V, b: V) -> i64 {
+    let x = a.j(vm)
+    let y = b.j(vm)
+    V.cmp(x, y)
+}
+/// The names that OCaml gives to the kinds decide between different ones.
+fn kind_name(k: i64) -> str { match k { 1 => "_i", 2 => "_j", 3 => "_n", 4 => "_chan", _ => "?" } }
+
+/// Structural comparison.
+@overflow(wrap) pub fn VM.compare_val(vm: VM, a: V, b: V, total: bool) -> i64 fails { Ex } {
+    loop (v1: V = a, v2: V = b) {
+        if v1 == v2 && total { return EQUAL }
+        if v1.is_int() {
+            if v1 == v2 { return EQUAL }
+            if v2.is_int() { return v1.i() - v2.i() }
+            if vm.tag(v2) == TAG_FORWARD { continue(v1, vm.f(v2, 0)) }
+            return LESS // v1 long < v2 block
+        }
+        if v2.is_int() {
+            if vm.tag(v1) == TAG_FORWARD { continue(vm.f(v1, 0), v2) }
+            return GREATER // v1 block > v2 long
+        }
+        let t1 = vm.tag(v1)
+        let t2 = vm.tag(v2)
+        if t1 != t2 {
+            // Besides long/block comparisons, the only forms of heterogeneous comparisons we support are Forward_tag
+            // pointers, which may point to values of any type.
+            // Other heterogeneous cases may still happen due to existential types, and we just compare the tags.
+            if t1 == TAG_FORWARD { continue(vm.f(v1, 0), v2) }
+            if t2 == TAG_FORWARD { continue(v1, vm.f(v2, 0)) }
+            return t1.to_i64() - t2.to_i64()
+        }
+        if t1 < TAG_FORCING {
+            let sz1 = vm.words(v1)
+            let sz2 = vm.words(v2)
+            // Compare sizes first for speed
+            if sz1 != sz2 { return sz1.to_i64() - sz2.to_i64() }
+            if sz1 == 0 { return EQUAL }
+            let i: u64 = 0
+            while i + 1 < sz1 {
+                let x = vm.f(v1, i)
+                let y = vm.f(v2, i)
+                // Numbers do not need a call.
+                if x.is_int() && y.is_int() { if x != y { return x.i() - y.i() } } else { let r = vm.compare_val(x, y, total)?; if r != 0 { return r } }
+                i += 1
+            }
+            continue(vm.f(v1, i), vm.f(v2, i))
+        }
+        match t1 {
+            TAG_STRING => { return vm.str_compare(v1, v2) }
+            TAG_FORWARD => { continue(vm.f(v1, 0), vm.f(v2, 0)) }
+            TAG_DOUBLE => { return compare_floats(v1.fl(vm), v2.fl(vm), total) }
+            TAG_DOUBLE_ARRAY => {
+                let sz1 = vm.size(v1)
+                let sz2 = vm.size(v2)
+                if sz1 != sz2 { return sz1 - sz2 }
+                let i: i64 = 0
+                while i < sz1 { let r = compare_floats(vm.fget(v1, i), vm.fget(v2, i), total); if r != 0 { return r }; i += 1 }
+                return EQUAL
+            }
+            TAG_ABSTRACT => { fail raise(COMPARE_ABSTRACT) }
+            TAG_CLOSURE => { fail raise(COMPARE_FUNCTIONAL) }
+            TAG_OBJECT => { return vm.f(v1, 1).i() - vm.f(v2, 1).i() }
+            TAG_CUSTOM => {
+                let k1 = vm.f(v1, 0).i()
+                let k2 = vm.f(v2, 0).i()
+                if k1 != k2 { return if kind_name(k1) < kind_name(k2) { LESS } else { GREATER } }
+                return vm.custom_compare(v1, v2)
+            }
+            _ => { let _ = V.trap("comparison") }
+        }
+        return EQUAL
+    }
+}
+fn compare_floats(d1: f64, d2: f64, total: bool) -> i64 {
+    if d1 < d2 { return LESS }
+    if d1 > d2 { return GREATER }
+    if d1 != d2 {
+        if !total { return UNORDERED }
+        // One or both of d1 and d2 is NaN.  Order according to the convention NaN = NaN and NaN < f for all other floats f.
+        if d1 == d1 { return GREATER }
+        if d2 == d2 { return LESS }
+    }
+    EQUAL
+}
+pub fn VM.compare(vm: VM, a: V, b: V) -> i64 fails { Ex } { let r = vm.compare_val(a, b, true)?; if r < 0 { LESS } else if r > 0 { GREATER } else { EQUAL } }
+pub fn VM.equal(vm: VM, a: V, b: V) -> bool fails { Ex } { vm.compare_val(a, b, false)? == 0 }
+pub fn VM.less(vm: VM, a: V, b: V) -> bool fails { Ex } { let r = vm.compare_val(a, b, false)?; r < 0 && r != UNORDERED }
+pub fn VM.less_equal(vm: VM, a: V, b: V) -> bool fails { Ex } { let r = vm.compare_val(a, b, false)?; r <= 0 && r != UNORDERED }
+pub fn VM.greater(vm: VM, a: V, b: V) -> bool fails { Ex } { vm.compare_val(a, b, false)? > 0 }
+pub fn VM.greater_equal(vm: VM, a: V, b: V) -> bool fails { Ex } { vm.compare_val(a, b, false)? >= 0 }
+
+// reads
+pub fn caml_compare(v1: V, v2: V, vm: VM) -> i64 fails { Ex } { vm.compare(v1, v2)? }
+// reads
+pub fn caml_equal(v1: V, v2: V, vm: VM) -> bool fails { Ex } { vm.equal(v1, v2)? }
+// reads
+pub fn caml_notequal(v1: V, v2: V, vm: VM) -> bool fails { Ex } { !vm.equal(v1, v2)? }
+// reads
+pub fn caml_lessthan(v1: V, v2: V, vm: VM) -> bool fails { Ex } { vm.less(v1, v2)? }
+// reads
+pub fn caml_lessequal(v1: V, v2: V, vm: VM) -> bool fails { Ex } { vm.less_equal(v1, v2)? }
+// reads
+pub fn caml_greaterthan(v1: V, v2: V, vm: VM) -> bool fails { Ex } { vm.greater(v1, v2)? }
+// reads
+pub fn caml_greaterequal(v1: V, v2: V, vm: VM) -> bool fails { Ex } { vm.greater_equal(v1, v2)? }
+// pure
+pub fn caml_int_compare(a: i64, b: i64) -> i64 { V.cmp(a, b) }
+// reads
+pub fn caml_int32_compare(a: V, b: V, vm: VM) -> i64 { V.cmp(a.j(vm), b.j(vm)) }
+// reads
+pub fn caml_int64_compare(a: V, b: V, vm: VM) -> i64 { V.cmp(a.j(vm), b.j(vm)) }
+// reads
+pub fn caml_nativeint_compare(a: V, b: V, vm: VM) -> i64 { V.cmp(a.j(vm), b.j(vm)) }
+// pure
+pub fn caml_float_compare(a: f64, b: f64) -> i64 { V.cmp_float(a, b) }
+
+// ---------------------------------------------------------------- hashing
+
+// The implementation based on MurmurHash 3, https://github.com/aappleby/smhasher/
+@overflow(wrap) fn mix(h: u32, d: u32) -> u32 {
+    let k = d * 0xcc9e2d51
+    k = (k << 15) | (k >> 17)
+    k = k * 0x1b873593
+    let r = h ^ k
+    r = (r << 13) | (r >> 19)
+    r * 5 + 0xe6546b64
+}
+@overflow(wrap) fn final_mix(a: u32) -> u32 {
+    let h = a
+    h = h ^ (h >> 16)
+    h = h * 0x85ebca6b
+    h = h ^ (h >> 13)
+    h = h * 0xc2b2ae35
+    h ^ (h >> 16)
+}
+/// Mix a platform-native integer.
+@overflow(wrap) fn mix_intnat(h: u32, d: i64) -> u32 {
+    // Mix the low 32 bits and the high 32 bits, in a way that preserves 32/64 compatibility: we want n = (uint32_t) d
+    // if d is in the range [-2^31, 2^31-1].
+    mix(h, ((d >> 32) ^ (d >> 63) ^ d).to_u32())
+}
+/// Mix a double-precision float. Treats +0.0 and -0.0 identically. Treats all NaNs identically.
+@overflow(wrap) fn mix_double(hash: u32, d: f64) -> u32 {
+    let u = d.to_bits()
+    let h = (u >> 32).to_u32()
+    let l = u.to_u32()
+    // Normalize NaNs
+    if (h & 0x7FF00000) == 0x7FF00000 && (l | (h & 0xFFFFF)) != 0 {
+        h = 0x7FF00000
+        l = 0x00000001
+    } else if h == 0x80000000 && l == 0 { h = 0 } // Normalize -0 into +0
+    mix(mix(hash, l), h)
+}
+/// Mix an OCaml string
+@overflow(wrap) fn VM.mix_string(vm: VM, a: u32, s: V) -> u32 {
+    let h = a
+    let len = vm.bytes(s)
+    // Mix by 32-bit blocks (little-endian)
+    let i: u64 = 0
+    while i + 4 <= len { h = mix(h, (vm.ld(s.at() + (i >> 3)) >> ((i & 4) << 3)).to_u32()); i += 4 }
+    // Finish with up to 3 bytes
+    if (len & 3) != 0 {
+        let w: u32 = 0
+        if (len & 3) == 3 { w = vm.u8(s, i + 2).to_u32() << 16 }
+        if (len & 3) >= 2 { w = w | (vm.u8(s, i + 1).to_u32() << 8) }
+        w = w | vm.u8(s, i).to_u32()
+        h = mix(h, w)
+    }
+    // Finally, mix in the length.  Ignore the upper 32 bits, generally 0.
+    h ^ len.to_u32()
+}
+/// The generic hash function
+// reads
+@overflow(wrap) pub fn caml_hash(count: i64, limit: i64, seed: i64, obj: V, vm: VM) -> i64 {
+    // Numbers and strings are what most tables have.
+    if obj.is_int() { return if count > 0 { (final_mix(mix_intnat(seed.to_u32(), obj.v.to_i64())) & 0x3FFFFFFF).to_i64() } else { (final_mix(seed.to_u32()) & 0x3FFFFFFF).to_i64() } }
+    if count > 0 && vm.tag(obj) == TAG_STRING { return (final_mix(vm.mix_string(seed.to_u32(), obj)) & 0x3FFFFFFF).to_i64() }
+    vm.hash(count, limit, seed, obj)
+}
+@overflow(wrap) fn VM.hash(vm: VM, count: i64, limit: i64, seed: i64, obj: V) -> i64 {
+    let queue: [u64; 256] = [0; 256] // Queue of values to examine
+    let sz: u64 = if limit < 0 || limit > 256 { 256 } else { limit.to_u64() }
+    let num = count
+    let h = seed.to_u32()
+    queue[0] = obj.v
+    let rd: u64 = 0
+    let wr: u64 = 1
+    while rd < wr && num > 0 {
+        let v = V { v: queue[rd] }
+        rd += 1
+        let hops: u32 = 0
+        loop {
+            if v.is_int() { h = mix_intnat(h, v.v.to_i64()); num -= 1; break }
+            let t = vm.tag(v)
+            if t < TAG_FORCING || t == TAG_LAZY || t == TAG_FORCING {
+                // Mix in the tag and size, but do not count this towards [num]
+                let n = vm.words(v)
+                h = mix(h, ((n << 10) | t).to_u32())
+                // Copy fields into queue, not exceeding the total size [sz]
+                let i: u64 = 0
+                while i < n && wr < sz { queue[wr] = vm.f(v, i).v; wr += 1; i += 1 }
+                break
+            }
+            match t {
+                TAG_STRING => { h = vm.mix_string(h, v); num -= 1 }
+                TAG_DOUBLE => { h = mix_double(h, v.fl(vm)); num -= 1 }
+                TAG_DOUBLE_ARRAY => { let i: i64 = 0; while i < vm.size(v) { h = mix_double(h, vm.fget(v, i)); num -= 1; if num <= 0 { break }; i += 1 } }
+                TAG_ABSTRACT => {} // Block contents unknown.  Do nothing.
+                TAG_FORWARD => {
+                    // PR#6361: we can have a loop here, so limit the number of Forward_tag links being followed
+                    hops += 1
+                    if hops <= 1000 { v = vm.f(v, 0); continue }
+                }
+                TAG_OBJECT => { h = mix_intnat(h, vm.f(v, 1).i()); num -= 1 }
+                TAG_CUSTOM => {
+                    let k = vm.f(v, 0).i()
+                    let n = v.j(vm)
+                    // Only use low 32 bits of custom hash, for 32/64 compatibility
+                    let c: u32 = if k == KIND_INT32 { n.to_u32() } else if k == KIND_INT64 { n.to_u32() ^ (n >> 32).to_u32() } else if k == KIND_NATIVEINT { ((n >> 32) ^ (n >> 63) ^ n).to_u32() } else { n.to_u32() }
+                    h = mix(h, c)
+                    num -= 1
+                }
+                _ => { let _ = V.trap("hash of a function") }
+            }
+            break
+        }
+    }
+    // Fold result to the range [0, 2^30-1] so that it is a nonnegative OCaml integer both on 32 and 64-bit platforms.
+    (final_mix(h) & 0x3FFFFFFF).to_i64()
+}
+// reads
+@overflow(wrap) pub fn caml_string_hash(seed: i64, s: V, vm: VM) -> i64 { (final_mix(vm.mix_string(seed.to_u32(), s)) & 0x3FFFFFFF).to_i64() }

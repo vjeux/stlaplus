@@ -1,0 +1,391 @@
+// Numbers as text. Translated from runtime/ints.c and runtime/floats.c of OCaml 5.5.2 (Copyright 1996 Institut National
+// de Recherche en Informatique et en Automatique, LGPL 2.1 with the linking exception, see LICENSE in this directory).
+// What the original leaves to printf is written out here for integers; for floating point the C library does it.
+
+fn parse_digit(c: u8) -> i64 {
+    if c >= '0' && c <= '9' { (c - '0').to_i64() } else if c >= 'A' && c <= 'F' { (c - 'A').to_i64() + 10 } else if c >= 'a' && c <= 'f' { (c - 'a').to_i64() + 10 } else { -1 }
+}
+/// The number that a string stands for. False if it is none.
+@overflow(wrap) fn parse_intnat(b: [u8], nbits: u64, mut out: i64) -> bool {
+    // `b` ends with a zero.
+    let p: u64 = 0
+    let negative = false
+    if b[p] == '-' { negative = true; p += 1 } else if b[p] == '+' { p += 1 }
+    let base: u64 = 10
+    let signed = true
+    if b[p] == '0' {
+        let c = b[p + 1]
+        if c == 'x' || c == 'X' { base = 16; signed = false; p += 2 } else if c == 'o' || c == 'O' { base = 8; signed = false; p += 2 } else if c == 'b' || c == 'B' { base = 2; signed = false; p += 2 } else if c == 'u' || c == 'U' { signed = false; p += 2 }
+    }
+    let threshold = 0xffffffffffffffffu64 / base
+    let d = parse_digit(b[p])
+    if d < 0 || d >= base.to_i64() { return false }
+    p += 1
+    let res = d.to_u64()
+    loop {
+        let c = b[p]
+        if c == '_' { p += 1; continue }
+        d = parse_digit(c)
+        if d < 0 || d >= base.to_i64() { break }
+        // Detect overflow in multiplication base * res
+        if res > threshold { return false }
+        res = base * res + d.to_u64()
+        // Detect overflow in addition (base * res) + d
+        if res < d.to_u64() { return false }
+        p += 1
+    }
+    if p != b.len() - 1 { return false }
+    if signed {
+        // Signed representation expected, allow -2^(nbits-1) to 2^(nbits-1) - 1
+        let limit = 1u64 << (nbits - 1)
+        if !negative { if res >= limit { return false } } else { if res > limit { return false } }
+    } else {
+        // Unsigned representation expected, allow 0 to 2^nbits - 1 and tolerate -(2^nbits - 1) to 0
+        if nbits < 64 && res >= 1u64 << nbits { return false }
+    }
+    out = if negative { -res.to_i64() } else { res.to_i64() }
+    true
+}
+@overflow(wrap) pub fn caml_int_of_string(s: V, vm: VM, sp: u64) -> i64 fails { Ex } { let n: i64 = 0; if !parse_intnat(vm.c_string(s), 63, mut n) { fail vm.failwith("int_of_string", sp) }; i63(n) }
+pub fn caml_int32_of_string(s: V, vm: VM, sp: u64) -> V fails { Ex } { let n: i64 = 0; if !parse_intnat(vm.c_string(s), 32, mut n) { fail vm.failwith("Int32.of_string", sp) }; vm.int32(n, sp) }
+pub fn caml_int64_of_string(s: V, vm: VM, sp: u64) -> V fails { Ex } { let n: i64 = 0; if !parse_intnat(vm.c_string(s), 64, mut n) { fail vm.failwith("Int64.of_string", sp) }; vm.int64(n, sp) }
+pub fn caml_nativeint_of_string(s: V, vm: VM, sp: u64) -> V fails { Ex } { let n: i64 = 0; if !parse_intnat(vm.c_string(s), 64, mut n) { fail vm.failwith("Nativeint.of_string", sp) }; vm.nativeint(n, sp) }
+
+/// The parts of a format for one number.
+@derive(Copy) struct Spec { minus: bool, zero: bool, plus: bool, space: bool, alt: bool, width: u64, prec: i64, conv: u8 }
+@overflow(wrap) fn read_spec(b: [u8]) -> Spec {
+    let s = Spec { minus: false, zero: false, plus: false, space: false, alt: false, width: 0, prec: -1, conv: 0 }
+    let i: u64 = 1
+    while i < b.len() {
+        let c = b[i]
+        if c == '-' { s.minus = true } else if c == '0' { s.zero = true } else if c == '+' { s.plus = true } else if c == ' ' { s.space = true } else if c == '#' { s.alt = true } else { break }
+        i += 1
+    }
+    while i < b.len() && b[i] >= '0' && b[i] <= '9' { s.width = s.width * 10 + (b[i] - '0').to_u64(); i += 1 }
+    if i < b.len() && b[i] == '.' {
+        i += 1
+        s.prec = 0
+        while i < b.len() && b[i] >= '0' && b[i] <= '9' { s.prec = s.prec * 10 + (b[i] - '0').to_i64(); i += 1 }
+    }
+    if b.len() > 0 { s.conv = b[b.len() - 1] }
+    s
+}
+/// Puts sign, zeros and spaces around digits as printf does.
+fn pad(s: Spec, sign: str, digits: [u8], zeros: bool) -> Vec<u8> {
+    let r: Vec<u8> = Vec.new()
+    let g: [u8] = sign
+    let n = g.len() + digits.len()
+    let fill = if s.width > n { s.width - n } else { 0 }
+    if !s.minus && !zeros { while fill > 0 { r.push(' '); fill -= 1 } }
+    for c in g { r.push(c) }
+    if !s.minus { while fill > 0 { r.push('0'); fill -= 1 } }
+    for c in digits { r.push(c) }
+    while fill > 0 { r.push(' '); fill -= 1 }
+    r
+}
+/// `printf` for one integer. `bits` is the size of the type, for the unsigned conversions.
+@overflow(wrap) fn VM.format_integer(vm: VM, fmt: V, n: i64, bits: u64, sp: u64) -> V {
+    let b = vm.text(fmt, 0, vm.bytes(fmt))
+    let s = read_spec(b)
+    let sign = ""
+    let base: u64 = 10
+    let m = n.to_u64()
+    if s.conv == 'd' || s.conv == 'i' {
+        if n < 0 { sign = "-"; m = 0 - m } else if s.plus { sign = "+" } else if s.space { sign = " " }
+    } else {
+        if bits < 64 { m = m & ((1u64 << bits) - 1) }
+        if s.conv == 'x' || s.conv == 'X' { base = 16; if s.alt && m != 0 { sign = if s.conv == 'x' { "0x" } else { "0X" } } } else if s.conv == 'o' { base = 8 }
+    }
+    let t: Vec<u8> = Vec.new()
+    let letter: u8 = if s.conv == 'X' { 'A' } else { 'a' }
+    while m > 0 { let d = (m % base).to_u8(); t.push(if d < 10 { '0' + d } else { letter + (d - 10) }); m = m / base }
+    let least: u64 = if s.prec < 0 { 1 } else { s.prec.to_u64() }
+    while t.len() < least { t.push('0') }
+    if s.conv == 'o' && s.alt && (t.len() == 0 || t[t.len() - 1] != '0') { t.push('0') }
+    t.reverse()
+    vm.string(pad(s, sign, t, s.zero && s.prec < 0), sp)
+}
+pub fn caml_format_int(fmt: V, n: i64, vm: VM, sp: u64) -> V {
+    if vm.is(fmt, "%d") { return vm.decimal(n, sp) }
+    // Without a sign, an OCaml integer has 63 bits.
+    vm.format_integer(fmt, n, 63, sp)
+}
+pub fn caml_int32_format(fmt: V, n: V, vm: VM, sp: u64) -> V { vm.format_integer(fmt, n.j(vm), 32, sp) }
+pub fn caml_int64_format(fmt: V, n: V, vm: VM, sp: u64) -> V { vm.format_integer(fmt, n.j(vm), 64, sp) }
+pub fn caml_nativeint_format(fmt: V, n: V, vm: VM, sp: u64) -> V { vm.format_integer(fmt, n.j(vm), 64, sp) }
+@overflow(wrap) fn VM.decimal(vm: VM, n: i64, sp: u64) -> V {
+    let m: u64 = if n < 0 { 0 - n.to_u64() } else { n.to_u64() }
+    let k: u64 = if n < 0 { 2 } else { 1 }
+    let q = m / 10
+    while q > 0 { k += 1; q = q / 10 }
+    let r = vm.new_string(k, sp)
+    let i = k
+    loop { i -= 1; vm.set_u8(r, i, 48 + m % 10); m = m / 10; if m == 0 { break } }
+    if n < 0 { vm.set_u8(r, 0, 45) }
+    r
+}
+
+// ---------------------------------------------------------------- floating point
+
+/// What printf makes of a precision and a conversion.
+@overflow(wrap) fn from_double(prec: i64, conv: u8, x: f64) -> Vec<u8> needs { Os } {
+    let f: Vec<u8> = ['%']
+    if prec >= 0 {
+        f.push('.')
+        let t: [u8] = "$prec"
+        for c in t { f.push(c) }
+    }
+    f.push(conv)
+    f.push(0)
+    let size: u64 = 64
+    loop {
+        let b: Vec<u8> = std.Vec.zeroed_u8(size)
+        let n = Os.strfromd(mut b, size, f, x)
+        if n.to_u64() < size { b.truncate(n.to_u64()); return b }
+        size = n.to_u64() + 1
+    }
+}
+@overflow(wrap) pub fn caml_format_float(fmt: V, x: f64, vm: VM, sp: u64) -> V needs { Os } {
+    let b = vm.text(fmt, 0, vm.bytes(fmt))
+    let s = read_spec(b)
+    let t = from_double(s.prec, s.conv, x)
+    let sign = ""
+    let from: u64 = 0
+    if t[0] == '-' { sign = "-"; from = 1 } else if s.plus { sign = "+" } else if s.space { sign = " " }
+    let digits: Vec<u8> = Vec.new()
+    while from < t.len() { digits.push(t[from]); from += 1 }
+    let finite = digits[0] >= '0' && digits[0] <= '9'
+    if s.alt && finite { alternative(s, mut digits) }
+    vm.string(pad(s, sign, digits, s.zero && finite), sp)
+}
+/// The flag `#`: always a point, and with `g` the zeros at the end stay.
+fn alternative(s: Spec, mut d: Vec<u8>) {
+    let e: u64 = 0
+    while e < d.len() && d[e] != 'e' && d[e] != 'E' { e += 1 }
+    let tail: Vec<u8> = Vec.new()
+    let i = e
+    while i < d.len() { tail.push(d[i]); i += 1 }
+    d.truncate(e)
+    let point = false
+    let digits: i64 = 0
+    let leading = true
+    for c in d { if c == '.' { point = true } else { if c != '0' { leading = false }; if !leading { digits += 1 } } }
+    if !point { d.push('.') }
+    if s.conv == 'g' || s.conv == 'G' {
+        let want: i64 = if s.prec < 0 { 6 } else if s.prec == 0 { 1 } else { s.prec }
+        if leading { digits = 1 }
+        while digits < want { d.push('0'); digits += 1 }
+    }
+    for c in tail { d.push(c) }
+}
+@overflow(wrap) pub fn caml_hexstring_of_float(x: f64, vprec: i64, style: i64, vm: VM, sp: u64) -> V {
+    let u = x.to_bits()
+    let exp = ((u >> 52) & 0x7FF).to_i64()
+    let m = u & ((1u64 << 52) - 1)
+    let p: Vec<u8> = Vec.new()
+    // Put sign
+    if (u >> 63) != 0 { p.push('-') } else if style == 43 { p.push('+') } else if style == 32 { p.push(' ') }
+    // Treat special cases
+    if exp == 0x7FF {
+        let txt: [u8] = if m == 0 { "infinity" } else { "nan" }
+        for c in txt { p.push(c) }
+        return vm.string(p, sp)
+    }
+    // Output "0x" prefix
+    p.push('0')
+    p.push('x')
+    // Normalize exponent and mantissa
+    if exp == 0 { if m != 0 { exp = -1022 } } else { exp = exp - 1023; m = m | (1u64 << 52) }
+    // If a precision is given, and is small, round mantissa accordingly
+    let prec = vprec
+    if prec >= 0 && prec < 13 {
+        let i = (52 - prec * 4).to_u64()
+        let unit = 1u64 << i
+        let half = unit >> 1
+        let mask = unit - 1
+        let frac = m & mask
+        m = m & ~mask
+        // Round to nearest, ties to even
+        if frac > half || (frac == half && (m & unit) != 0) { m += unit }
+    }
+    // Leading digit
+    let d = (m >> 52).to_u8()
+    p.push(if d < 10 { d + '0' } else { d - 10 + 'a' })
+    m = (m << 4) & ((1u64 << 56) - 1)
+    // Fractional digits.  If a precision is given, print that number of digits.  Otherwise, print as many digits as
+    // needed to represent the mantissa exactly.
+    if (if prec >= 0 { prec > 0 } else { m != 0 }) {
+        p.push('.')
+        while (if prec >= 0 { prec > 0 } else { m != 0 }) {
+            d = (m >> 52).to_u8()
+            p.push(if d < 10 { d + '0' } else { d - 10 + 'a' })
+            m = (m << 4) & ((1u64 << 56) - 1)
+            prec -= 1
+        }
+    }
+    // Add exponent
+    let e: [u8] = "p${if exp >= 0 { "+" } else { "" }}$exp"
+    for c in e { p.push(c) }
+    vm.string(p, sp)
+}
+/// Multiplies with a power of two, rounding once.
+@overflow(wrap) fn ldexp(f: f64, exp: i64) -> f64 {
+    let x = f
+    let e = exp
+    if e > 3000 { e = 3000 }
+    if e < -3000 { e = -3000 }
+    while e > 1023 { x = x * 8.98846567431158e307; e -= 1023 }
+    if e >= -1022 { return x * std.f64.from_bits((e + 1023).to_u64() << 52) }
+    // Below that, one factor of 2^-53 at a time stays exact until the last step.
+    while e < -1022 { let k = if e < -1022 - 969 { 969 } else { -1022 - e }; x = x * std.f64.from_bits((1023 - k).to_u64() << 52); e += k; if k == 0 { break } }
+    x * std.f64.from_bits((e + 1023).to_u64() << 52)
+}
+/// What is behind "0x". False if it is no number.
+@overflow(wrap) fn float_of_hex(b: [u8], from: u64, end: u64, mut res: f64) -> bool {
+    let m: i64 = 0 // the mantissa - top 60 bits at most
+    let n_bits: i64 = 0 // total number of bits read
+    let m_bits: i64 = 0 // number of bits in mantissa
+    let x_bits: i64 = 0 // number of bits after mantissa
+    let dec_point: i64 = -1 // bit count corresponding to decimal point, -1 if no decimal point seen
+    let exp: i64 = 0
+    let s = from
+    while s < end {
+        let c = b[s]
+        s += 1
+        if c == '.' {
+            if dec_point >= 0 { return false } // multiple decimal points
+            dec_point = n_bits
+            continue
+        }
+        if c == 'p' || c == 'P' {
+            let negative = false
+            if s < end && (b[s] == '-' || b[s] == '+') { negative = b[s] == '-'; s += 1 }
+            if s >= end { return false } // nothing after exponent mark
+            let e: i64 = 0
+            while s < end { if b[s] < '0' || b[s] > '9' { return false }; if e < 100000000000 { e = e * 10 + (b[s] - '0').to_i64() }; s += 1 }
+            if negative { e = -e }
+            if e <= -2147483648 { res = 0.0; return true }
+            if e >= 2147483647 { res = if m == 0 { 0.0 } else { std.f64.INFINITY }; return true }
+            exp = e
+            continue
+        }
+        let d = parse_digit(c)
+        if d < 0 { return false } // bad digit
+        n_bits += 4
+        if d == 0 && m == 0 { continue } // leading zeros are skipped
+        if m_bits < 60 {
+            // There is still room in m.  Add this digit to the mantissa.
+            m = (m << 4) + d
+            m_bits += 4
+        } else {
+            // We've already collected 60 significant bits in m. Now all we care about is whether there is a nonzero bit
+            // after. In this case, round m to odd so that the later rounding of m to FP produces the correct result.
+            if d != 0 { m = m | 1 }
+            x_bits += 4
+        }
+    }
+    if n_bits == 0 { return false }
+    // Adjust exponent to take decimal point and extra digits into account
+    let adj = x_bits
+    if dec_point >= 0 { adj = adj + (dec_point - n_bits) }
+    exp = exp + adj
+    let f = m.to_f64()
+    if exp != 0 { f = ldexp(f, exp) }
+    res = f
+    true
+}
+/// Whether `strtod` would read all of it.
+fn is_decimal(b: [u8], n: u64) -> bool {
+    let i: u64 = 0
+    while i < n && (b[i] == ' ' || (b[i] >= '\t' && b[i] <= '\r')) { i += 1 }
+    if i < n && (b[i] == '-' || b[i] == '+') { i += 1 }
+    let rest: Vec<u8> = Vec.new()
+    let j = i
+    while j < n { let c = b[j]; rest.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c }); j += 1 }
+    let r: [u8] = rest
+    if r == b"inf" || r == b"infinity" || r == b"nan" { return true }
+    if n >= i + 5 && r[0] == 'n' && r[1] == 'a' && r[2] == 'n' && r[3] == '(' && r[r.len() - 1] == ')' {
+        let k: u64 = 4
+        while k + 1 < r.len() { let c = r[k]; if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') { return false }; k += 1 }
+        return true
+    }
+    let digits: u64 = 0
+    while i < n && b[i] >= '0' && b[i] <= '9' { i += 1; digits += 1 }
+    if i < n && b[i] == '.' { i += 1; while i < n && b[i] >= '0' && b[i] <= '9' { i += 1; digits += 1 } }
+    if digits == 0 { return false }
+    if i < n && (b[i] == 'e' || b[i] == 'E') {
+        i += 1
+        if i < n && (b[i] == '-' || b[i] == '+') { i += 1 }
+        let k = i
+        while i < n && b[i] >= '0' && b[i] <= '9' { i += 1 }
+        if i == k { return false }
+    }
+    i == n
+}
+@overflow(wrap) pub fn caml_float_of_string(vs: V, vm: VM, sp: u64) -> f64 needs { Os } fails { Ex } {
+    // Remove '_' characters before conversion
+    let buf: Vec<u8> = Vec.new()
+    let n = vm.bytes(vs)
+    let i: u64 = 0
+    while i < n { let c = vm.u8(vs, i).to_u8(); if c != '_' { buf.push(c) }; i += 1 }
+    let len = buf.len()
+    buf.push(0)
+    buf.push(0)
+    if len == 0 { fail vm.failwith("float_of_string", sp) }
+    // Check for hexadecimal FP constant
+    let src: u64 = 0
+    let negative = false
+    if buf[0] == '-' { negative = true; src = 1 } else if buf[0] == '+' { src = 1 }
+    if buf[src] == '0' && (buf[src + 1] == 'x' || buf[src + 1] == 'X') {
+        // Convert using our hexadecimal FP parser
+        let d: f64 = 0.0
+        if !float_of_hex(buf, src + 2, len, mut d) { fail vm.failwith("float_of_string", sp) }
+        return if negative { -d } else { d }
+    }
+    // Convert using strtod
+    if !is_decimal(buf, len) { fail vm.failwith("float_of_string", sp) }
+    Os.strtod(buf, 0)
+}
+// pure
+pub fn caml_float_of_int(n: i64) -> f64 { n.to_f64() }
+// pure
+pub fn caml_int_of_float(x: f64) -> i64 { V.trunc(x) }
+// pure
+pub fn caml_floor_float(x: f64) -> f64 { x.floor() }
+// pure
+pub fn caml_ceil_float(x: f64) -> f64 { x.ceil() }
+// pure
+pub fn caml_trunc_float(x: f64) -> f64 { x.trunc() }
+// pure
+pub fn caml_sqrt_float(x: f64) -> f64 { x.sqrt() }
+/// The kinds in the order of `Stdlib.fpclass`.
+// pure
+pub fn caml_classify_float(x: f64) -> i64 {
+    let u = x.to_bits()
+    let e = (u >> 52) & 0x7ff
+    let m = u & ((1u64 << 52) - 1)
+    if e == 0 { if m == 0 { 2 } else { 1 } } else if e == 0x7ff { if m == 0 { 3 } else { 4 } } else { 0 }
+}
+// pure
+pub fn caml_signbit_float(x: f64) -> bool { (x.to_bits() >> 63) != 0 }
+pub fn caml_int64_bits_of_float(x: f64, vm: VM, sp: u64) -> V { vm.int64(x.to_bits().to_i64(), sp) }
+// pure
+pub fn caml_int64_float_of_bits(x: V, vm: VM) -> f64 { std.f64.from_bits(x.j(vm).to_u64()) }
+pub fn caml_int64_of_float(x: f64, vm: VM, sp: u64) -> V { vm.int64(if x >= -9223372036854775808.0 && x < 9223372036854775808.0 { x.to_i64() } else { UNORDERED }, sp) }
+// pure
+pub fn caml_int64_to_float(x: V, vm: VM) -> f64 { x.j(vm).to_f64() }
+pub fn caml_nativeint_of_float(x: f64, vm: VM, sp: u64) -> V { vm.nativeint(if x >= -9223372036854775808.0 && x < 9223372036854775808.0 { x.to_i64() } else { UNORDERED }, sp) }
+// pure
+pub fn caml_nativeint_to_float(x: V, vm: VM) -> f64 { x.j(vm).to_f64() }
+/// Mantissa and exponent.
+@overflow(wrap) pub fn caml_frexp_float(x: f64, vm: VM, sp: u64) -> V {
+    let u = x.to_bits()
+    let e = ((u >> 52) & 0x7ff).to_i64()
+    if e == 0x7ff || x == 0.0 { let f = vm.flt(x, sp); return vm.tuple2(f, V.int(0), sp) }
+    if e == 0 { let y = x * 18014398509481984.0; u = y.to_bits(); e = ((u >> 52) & 0x7ff).to_i64() - 54 }
+    let m = std.f64.from_bits((u & 0x800fffffffffffffu64) | (1022u64 << 52))
+    let f = vm.flt(m, sp)
+    vm.tuple2(f, V.int(e - 1022), sp)
+}
+// pure
+pub fn caml_ldexp_float_unboxed(x: f64, e: i64) -> f64 { ldexp(x, e) }

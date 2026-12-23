@@ -1,0 +1,132 @@
+// Translated from random.ml of the standard library of OCaml 5.5.2, under the LGPL 2.1 with the linking exception (LICENSE in this directory)
+
+// ************************************************************************
+
+// OCaml
+// Damien Doligez, projet Para, INRIA Rocquencourt
+// Xavier Leroy, projet Cambium, College de France and Inria
+// Copyright 1996 Institut National de Recherche en Informatique et
+// en Automatique.
+// All rights reserved.  This file is distributed under the terms of
+// the GNU Lesser General Public License version 2.1, with the
+// special exception on linking described in the file LICENSE.
+// ************************************************************************
+// Pseudo-random number generator
+// type t = (int64, int64_elt, c_layout) Array1.t
+
+// create : unit -> t
+pub fn Random.State.create(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Bigarray.Array1.create(V.con(Bigarray.Int64), V.con(Bigarray.C_layout), 4, vm, sp)?
+}
+
+// set : (int64, 'a, 'b) Bigarray.Array1.t -> int64 -> int64 -> int64 -> int64 -> unit
+@overflow(wrap) pub fn Random.State.set(s: V, i1: V, i2: V, i3: V, i4: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    vm.root(sp + 1, i2)
+    vm.root(sp + 2, i3)
+    vm.root(sp + 3, i4)
+    let _ = vm.absent("%caml_ba_unsafe_set_1", [s, V.int(0), vm.int64_or(i1, lit(10826, "1L"), sp + 4)])?
+    // must be odd
+    let _ = vm.absent("%caml_ba_unsafe_set_1", [s, V.int(1), i2])?
+    let _ = vm.absent("%caml_ba_unsafe_set_1", [s, V.int(2), if i3.j(vm) != lit(10832, "0L").j(vm) { i3 } else { lit(10826, "1L") }])?
+    // must not be 0
+    let _ = vm.absent("%caml_ba_unsafe_set_1", [s, V.int(3), if i4.j(vm) != lit(10832, "0L").j(vm) { i4 } else { lit(10838, "2L") }])?
+}
+
+// must not be 0
+// mk : int64 -> int64 -> int64 -> int64 -> t
+@overflow(wrap) pub fn Random.State.mk(i1: V, i2: V, i3: V, i4: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, i1)
+    vm.root(sp + 1, i2)
+    vm.root(sp + 2, i3)
+    vm.root(sp + 3, i4)
+    let s = create(vm, sp + 4)?.keep(vm, sp + 4)
+    set(s, i1, i2, i3, i4, vm, sp + 5)?
+    s
+}
+
+pub const Random.State.serialization_prefix: V = V { v: 10844 }
+// lit(10844, "lxm1:")
+
+// The seed is an array of integers.  It can be just one integer,
+// but it can also be 12 or more bytes.  To hide the difference,
+// we serialize the array as a sequence of bytes, then hash the
+// sequence with MD5 (Digest.MD5.bytes).  MD5 gives only 128 bits while
+// we need 256 bits, so we hash twice with different suffixes.
+// reinit : (int64, 'a, 'b) Bigarray.Array1.t -> int array -> unit
+@overflow(wrap) pub fn Random.State.reinit(s: V, seed: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    vm.root(sp + 1, seed)
+    let n: i64 = vm.size(seed)
+    let b = caml_create_bytes(i63(n * 8 + 1), vm, sp + 2)?.keep(vm, sp + 2)
+    for i in 0..=n - 1 {
+        Bytes.set_int64_le(b, i63(i * 8), vm.int64(vm.at(seed, i)?.i(), sp + 3), vm, sp + 3)?
+    }
+    vm.set_char(b, n * 8, 1)?
+    let d1 = Digest.MD5.bytes(b, vm, sp + 3).keep(vm, sp + 3)
+    vm.set_char(b, n * 8, 2)?
+    let d2 = Digest.MD5.bytes(b, vm, sp + 4).keep(vm, sp + 4)
+    let t1 = String.get_int64_le(d2, 8, vm, sp + 5)?.keep(vm, sp + 5)
+    let t2 = String.get_int64_le(d2, 0, vm, sp + 6)?.keep(vm, sp + 6)
+    let t3 = String.get_int64_le(d1, 8, vm, sp + 7)?.keep(vm, sp + 7)
+    set(s, String.get_int64_le(d1, 0, vm, sp + 8)?, t3, t2, t1, vm, sp + 8)?
+}
+
+// make : int array -> t
+@overflow(wrap) pub fn Random.State.make(seed: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, seed)
+    let s = create(vm, sp + 1)?.keep(vm, sp + 1)
+    reinit(s, seed, vm, sp + 2)?
+    s
+}
+
+// make_self_init : unit -> t
+pub fn Random.State.make_self_init(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    make(caml_sys_random_seed(V.int(0), vm, sp), vm, sp)?
+}
+
+pub const Random.State.min_int31: i64 = -1073741824
+
+// = -2{^30}, which is [min_int] for 31-bit integers
+pub const Random.State.max_int31: i64 = 1073741823
+
+// =  0x7FFF_FFFF on platforms where [Sys.int_size >= 32]
+// Return 30 random bits as an integer 0 <= x < 2^30
+// bits : t -> int
+pub fn Random.State.bits(s: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    V.wrap(vm.absent("caml_lxm_next", [s])?.j(vm)) & max_int31
+}
+
+// Explanation of this test: see comment in [int_in_range_aux].
+// Return 64 random bits as an [int64]
+// bits64 : t -> int64
+pub fn Random.State.bits64(s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.absent("caml_lxm_next", [s])?
+}
+
+// Split a new PRNG off the given PRNG
+// split : t -> t
+@overflow(wrap) pub fn Random.State.split(s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    let i1 = bits64(s, vm, sp + 1)?.keep(vm, sp + 1)
+    let i2 = bits64(s, vm, sp + 2)?.keep(vm, sp + 2)
+    let i3 = bits64(s, vm, sp + 3)?.keep(vm, sp + 3)
+    let i4 = bits64(s, vm, sp + 4)?
+    mk(i1, i2, i3, i4, vm, sp + 4)?
+}
+
+// mk_default : unit -> State.t
+pub fn Random.mk_default(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // This is the state obtained with [State.make [| 314159265 |]].
+    Random.State.mk(lit(10848, "-6196874289567705097L"), lit(10854, "586573249833713189L"), lit(10860, "-8591268803865043407L"), lit(10866, "6388613595849772044L"), vm, sp)?
+}
+
+pub fn Random.random_key_init(vm: VM, sp: u64) {
+    vm.set_global(43, Domain.DLS.new_key(vm.some(fun(10872, "Random.State.split"), sp), fun(10876, "Random.mk_default"), vm, sp))
+}
+@inline(always) pub fn Random.random_key(vm: VM) -> V { vm.global(43) }
+
+// What runs when the program starts, in order.
+pub fn Random.start(vm: VM, sp: u64) {
+    Random.random_key_init(vm, sp)
+}

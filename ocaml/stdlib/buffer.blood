@@ -1,0 +1,144 @@
+// Translated from buffer.ml of the standard library of OCaml 5.5.2, under the LGPL 2.1 with the linking exception (LICENSE in this directory)
+
+// ************************************************************************
+
+// OCaml
+// Pierre Weis and Xavier Leroy, projet Cristal, INRIA Rocquencourt
+// Copyright 1999 Institut National de Recherche en Informatique et
+// en Automatique.
+// All rights reserved.  This file is distributed under the terms of
+// the GNU Lesser General Public License version 2.1, with the
+// special exception on linking described in the file LICENSE.
+// ************************************************************************
+// Extensible buffers
+// The [inner_buffer] type ensures that the [length] and [buffer] fields are
+// always synchronized, [length = Bytes.length buffer], even in presence
+// of data races.
+// type inner_buffer = {
+//   buffer: bytes;
+//   length: int;
+// }
+pub const Buffer.buffer: u64 = 0
+pub const Buffer.inner_buffer.length: u64 = 1
+
+// type t =
+// {mutable inner : inner_buffer;
+//  mutable position : int;
+//  initial_buffer : bytes}
+pub const Buffer.inner: u64 = 0
+pub const Buffer.position: u64 = 1
+pub const Buffer.initial_buffer: u64 = 2
+
+// Invariants: all parts of the code preserve the invariants that:
+// - [inner.length = Bytes.length inner.buffer]
+// In absence of data races, we also have
+// - [0 <= b.position <= b.inner.length]
+//
+// Note in particular that [b.position = b.inner.length] is legal,
+// it means that the buffer is full and will have to be extended
+// before any further addition.
+// create : int -> t
+@overflow(wrap) pub fn Buffer.create(n: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    let n: i64 = if n < 1 { 1 } else { n }
+    let n: i64 = if n > Sys.max_string_length(vm).i() { Sys.max_string_length(vm).i() } else { n }
+    let s = caml_create_bytes(n, vm, sp)?.keep(vm, sp)
+    vm.tuple3(vm.tuple2(s, V.int(n), sp + 1), V.int(0), s, sp + 1)
+}
+
+// contents : t -> string
+pub fn Buffer.contents(b: V, vm: VM, sp: u64) -> V fails { Ex } {
+    Bytes.sub_string(vm.f(vm.f(b, Buffer.inner), Buffer.buffer), 0, vm.f(b, Buffer.position).i(), vm, sp)?
+}
+
+// sub : t -> int -> int -> string
+@overflow(wrap) pub fn Buffer.sub(b: V, ofs: i64, len: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    if ofs < 0 || (len < 0 || ofs > i63(vm.f(b, Buffer.position).i() - len)) { Stdlib.invalid_arg(lit(9202, "Buffer.sub"), vm, sp)? } else { Bytes.sub_string(vm.f(vm.f(b, Buffer.inner), Buffer.buffer), ofs, len, vm, sp)? }
+}
+
+// length : t -> int
+pub fn Buffer.length(b: V, vm: VM) -> i64 {
+    vm.f(b, Buffer.position).i()
+}
+
+// clear : t -> unit
+pub fn Buffer.clear(b: V, vm: VM) {
+    vm.seti(b, Buffer.position, V.int(0))
+}
+
+// reset : t -> unit
+@overflow(wrap) pub fn Buffer.reset(b: V, vm: VM, sp: u64) {
+    vm.root(sp, b)
+    vm.seti(b, Buffer.position, V.int(0))
+    let inner = vm.tuple2(vm.f(b, Buffer.initial_buffer), V.int(vm.len(vm.f(b, Buffer.initial_buffer))), sp + 1)
+    vm.set(b, Buffer.inner, inner)
+}
+
+// [resize b more] ensures that [b.position + more <= b.inner.length] holds
+// by dynamically extending [b.inner] if necessary -- and thus
+// increasing [b.inner.length].
+// resize : t -> int -> unit
+@overflow(wrap) pub fn Buffer.resize(b: V, more: i64, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, b)
+    let old_pos: i64 = vm.f(b, Buffer.position).i()
+    let old_len: i64 = vm.f(vm.f(b, Buffer.inner), Buffer.inner_buffer.length).i()
+    let new_len: i64 = old_len
+    while i63(old_pos + more) > new_len {
+        new_len = i63(2 * new_len)
+    }
+    if new_len > Sys.max_string_length(vm).i() {
+        if i63(old_pos + more) <= Sys.max_string_length(vm).i() { new_len = Sys.max_string_length(vm).i() } else { let _ = Stdlib.failwith(lit(9208, "Buffer.add: cannot grow buffer"), vm, sp + 1)? }
+    }
+    let new_buffer = caml_create_bytes(new_len, vm, sp + 1)?.keep(vm, sp + 1)
+    // PR#6148: let's keep using [blit] rather than [unsafe_blit] in
+    // this tricky function that is slow anyway.
+    Bytes.blit(vm.f(vm.f(b, Buffer.inner), Buffer.buffer), 0, new_buffer, 0, vm.f(b, Buffer.position).i(), vm, sp + 2)?
+    vm.set(b, Buffer.inner, vm.tuple2(new_buffer, V.int(new_len), sp + 2))
+}
+
+// Note:
+//   Some of the functions below have a fast path when the inner
+// buffer doesn't need to be extended.
+//   In this case, it is possible to use unsafe accesses on the
+// contents of the [inner] field since its fields are immutable.
+// In presence of data races, we may access the wrong inner buffer, but we
+// will use this buffer safely.
+// As soon as we need to resize the buffer, we fall back to safe accesses.
+// add_char : t -> char -> unit
+@overflow(wrap) pub fn Buffer.add_char(b: V, c: i64, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, b)
+    let pos: i64 = vm.f(b, Buffer.position).i()
+    let t = vm.f(b, Buffer.inner)
+    let buffer = vm.f(t, Buffer.buffer)
+    let length: i64 = vm.f(t, Buffer.inner_buffer.length).i()
+    if pos >= length {
+        resize(b, 1, vm, sp + 1)?
+        vm.set_char(vm.f(vm.f(b, Buffer.inner), Buffer.buffer), vm.f(b, Buffer.position).i(), c)?
+    } else { vm.set_byte(buffer, pos, c) }
+    vm.seti(b, Buffer.position, V.int(i63(pos + 1)))
+}
+
+pub const Buffer.uchar_utf_8_byte_length_max: i64 = 4
+
+pub const Buffer.uchar_utf_16_byte_length_max: i64 = 4
+
+// add_substring : t -> string -> int -> int -> unit
+@overflow(wrap) pub fn Buffer.add_substring(b: V, s: V, offset: i64, len: i64, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, b)
+    vm.root(sp + 1, s)
+    if offset < 0 || (len < 0 || offset > i63(vm.len(s) - len)) { let _ = Stdlib.invalid_arg(lit(9218, "Buffer.add_substring"), vm, sp + 2)? }
+    let position: i64 = vm.f(b, Buffer.position).i()
+    let t = vm.f(b, Buffer.inner)
+    let buffer = vm.f(t, Buffer.buffer)
+    let length: i64 = vm.f(t, Buffer.inner_buffer.length).i()
+    let new_position: i64 = i63(position + len)
+    if new_position > length {
+        resize(b, len, vm, sp + 2)?
+        Bytes.blit_string(s, offset, vm.f(vm.f(b, Buffer.inner), Buffer.buffer), vm.f(b, Buffer.position).i(), len, vm, sp + 2)?
+    } else { caml_blit_string(s, offset, buffer, position, len, vm) }
+    vm.seti(b, Buffer.position, V.int(new_position))
+}
+
+// add_string : t -> string -> unit
+pub fn Buffer.add_string(b: V, s: V, vm: VM, sp: u64) fails { Ex } {
+    add_substring(b, s, 0, vm.len(s), vm, sp)?
+}

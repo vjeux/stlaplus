@@ -1,0 +1,516 @@
+// Translated from cmdliner_cline.ml of cmdliner 2.1.2, under the ISC license (LICENSE.md in this directory)
+
+// ---------------------------------------------------------------------------
+//  Copyright (c) 2011 The cmdliner programmers. All rights reserved.
+//  SPDX-License-Identifier: ISC
+// ---------------------------------------------------------------------------
+
+// A command line stores pre-parsed information about the command
+// line's arguments in a more structured way. Given the
+// Cmdliner_def.Arg_info.t values mentioned in a term and Sys.argv
+// (without exec name) we parse the command line into
+// [Cmdliner_def.Cline.t] which is map of [Cmdliner_def.Arg_info.t]
+// values to [Cmdliner_def.Cline.arg] values. This map is used by the
+// term's closures to retrieve and convert command line arguments (see
+// the [Cmdliner_arg] module).
+// Completion
+pub const Cmdliner_cline.complete_prefix: V = V { v: 17830 }
+// lit(17830, "--__complete=")
+
+// has_complete_prefix : string -> bool
+pub fn Cmdliner_cline.has_complete_prefix(s: V, vm: VM) -> bool fails { Ex } {
+    Cmdliner_base.string_starts_with(complete_prefix, s, vm)?
+}
+
+// get_token_to_complete : string -> string
+pub fn Cmdliner_cline.get_token_to_complete(s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Cmdliner_base.string_drop_first(vm.len(complete_prefix), s, vm, sp)?
+}
+
+// is_opt_to_complete : string -> bool
+pub fn Cmdliner_cline.is_opt_to_complete(s: V, vm: VM) -> bool fails { Ex } {
+    // assert (has_complete_prefix s)
+    vm.len(s) > vm.len(complete_prefix) && vm.char_at(s, vm.len(complete_prefix))? == '-'
+}
+
+// maybe_token_to_complete : for_completion:bool -> string -> string option
+pub fn Cmdliner_cline.maybe_token_to_complete(for_completion: bool, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if !for_completion || !has_complete_prefix(s, vm)? { NONE } else { vm.some(get_token_to_complete(s, vm, sp)?, sp) }
+}
+
+// Command lines
+// err_multi_opt_name_def : string -> Cmdliner_def.Arg_info.t -> Cmdliner_def.Arg_info.t -> string
+pub fn Cmdliner_cline.err_multi_opt_name_def(name: V, arg_info: V, arg_info_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Cmdliner_base.err_multi_def(lit(17836, "option name"), name, fun(17842, "Cmdliner_def.Arg_info.doc"), arg_info, arg_info_, vm, sp)?
+}
+
+@overflow(wrap) pub fn Cmdliner_cline.arg_info_indexes_loop__add(t: V, name: V, arg_info: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, name)
+    vm.root(sp + 1, arg_info)
+    let x = Cmdliner_trie.add(t, name, arg_info, vm, sp + 2)?
+    if vm.variant(x) == Q.New {
+        let t = vm.f(x, 1)
+        t
+    } else {
+        let a_ = vm.f(vm.f(x, 1), 0)
+        Stdlib.invalid_arg(err_multi_opt_name_def(name, arg_info, a_, vm, sp + 2)?, vm, sp + 2)?
+    }
+}
+@overflow(wrap) pub fn Cmdliner_cline.arg_info_indexes_loop_(optidx: V, posidx: V, cline: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (optidx: V = optidx, posidx: V = posidx, cline: V = cline, p: V = p) {
+        vm.root(sp, optidx)
+        vm.root(sp + 1, posidx)
+        vm.root(sp + 2, cline)
+        if p == NIL { return vm.tuple3(optidx, posidx, cline, sp + 3) } else {
+            let arg_info = vm.f(p, 0).keep(vm, sp + 3)
+            let l = vm.f(p, 1).keep(vm, sp + 4)
+            let x = Cmdliner_def.Arg_info.is_pos(arg_info, vm)
+            if x {
+                let cline = vm.apply3(Cmdliner_def.Cline.add(vm), arg_info, lit(17846, "1(0)"), cline, sp + 5)?.keep(vm, sp + 5)
+                continue(optidx, vm.cons(arg_info, posidx, sp + 6), cline, l)
+            } else {
+                let add = vm.closure(48130, "arg_info_indexes_loop__add", [arg_info], sp + 5)
+                let names = Cmdliner_def.Arg_info.opt_names(arg_info, vm)
+                let optidx = List.fold_left(add, optidx, names, vm, sp + 5)?.keep(vm, sp + 5)
+                let cline = vm.apply3(Cmdliner_def.Cline.add(vm), arg_info, lit(17850, "(0)"), cline, sp + 6)?
+                continue(optidx, posidx, cline, l)
+            }
+        }
+    }
+}
+// arg_info_indexes : Cmdliner_def.Arg_info.Set.t -> Cmdliner_def.Arg_info.t Cmdliner_trie.t * Cmdliner_def.Arg_info.t list * Cmdliner_def.Cline.t
+@overflow(wrap) pub fn Cmdliner_cline.arg_info_indexes(arg_infos: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // from [args] returns a trie mapping the names of optional arguments to
+    // their arg_info, a list with all arg_info for positional arguments and
+    // a Cmdliner_def.Cline.t mapping each arg_info to an empty [arg].
+    let cline = Cmdliner_def.Cline.empty(vm).keep(vm, sp)
+    let arg_infos = Cmdliner_def.Arg_info.Set.elements(arg_infos, vm, sp + 1)?
+    arg_info_indexes_loop_(Cmdliner_trie.empty(vm), NIL, cline, arg_infos, vm, sp + 1)?
+}
+
+// Optional argument parsing
+// Note on option completion. Technically when trying to complete an
+// option we could try to avoid mentioning names that have already be
+// mentioned and that are not repeatable. Sometimes not being able to
+// complete what we know exists ends up being more confusing than
+// enlightening so we don't do that for now.
+//
+// Also the code is quite messy, perhaps we should cleanly separate
+// parsing for completion and parsing for evaluation.
+// is_opt : string -> bool
+pub fn Cmdliner_cline.is_opt(s: V, vm: VM) -> bool fails { Ex } {
+    vm.len(s) > 1 && vm.char_at(s, 0)? == '-'
+}
+
+// is_short_opt : string -> bool
+pub fn Cmdliner_cline.is_short_opt(s: V, vm: VM) -> bool fails { Ex } {
+    vm.len(s) == 2 && vm.char_at(s, 0)? == '-'
+}
+
+// parse_opt_arg : string -> string * string option * bool
+pub fn Cmdliner_cline.parse_opt_arg(s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // (name, value) of opt arg, assert len > 1. except if complete
+    let is_completion = has_complete_prefix(s, vm)?
+    let s = (if is_completion { get_token_to_complete(s, vm, sp)? } else { s }).keep(vm, sp)
+    let l: i64 = vm.len(s)
+    if l <= 1 { vm.tuple3(lit(17854, "-"), NONE, V.bool(is_completion), sp + 1) } else if vm.char_at(s, 1)? != '-' {
+        // short opt
+        if l == 2 { vm.tuple3(s, NONE, V.bool(is_completion), sp + 1) } else {
+            let t1 = vm.some(String.sub(s, 2, l - 2, vm, sp + 1)?, sp + 1).keep(vm, sp + 1)
+            vm.tuple3(String.sub(s, 0, 2, vm, sp + 2)?, t1, V.bool(is_completion), sp + 2)
+        }
+    } else {
+        try {
+            // with glued opt arg
+            // long opt
+            let i: i64 = String.index(s, '=', vm)?
+            let t1 = vm.some(String.sub(s, i63(i + 1), i63(l - i - 1), vm, sp + 1)?, sp + 1).keep(vm, sp + 1)
+            vm.tuple3(String.sub(s, 0, i, vm, sp + 2)?, t1, V.bool(is_completion), sp + 2)
+        } catch {
+            e => {
+                let exn = V.of(e)
+                if exn == Not_found { vm.tuple3(s, NONE, V.bool(is_completion), sp + 1) } else { fail raise(exn) }
+            }
+        }
+    }
+}
+
+// hint_matching_opt : 'a Cmdliner_trie.t -> string -> string list
+@overflow(wrap) pub fn Cmdliner_cline.hint_matching_opt(optidx: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, optidx)
+    vm.root(sp + 1, s)
+    // hint option names that could match [s] in [optidx].
+    if vm.len(s) <= 2 { NIL } else {
+        let t = if vm.char_at(s, 1)? != '-' { vm.tuple2(s, vm.apply1(Printf.sprintf(lit(17874, "(12(45, 2(0, 0)), \"-%s\")"), vm, sp + 2)?, s, sp + 2)?, sp + 2) } else { vm.tuple2(String.sub(s, 1, vm.len(s) - 1, vm, sp + 2)?, s, sp + 2) }
+        let short_opt = vm.f(t, 0)
+        let long_opt = vm.f(t, 1).keep(vm, sp + 2)
+        let t = parse_opt_arg(short_opt, vm, sp + 3)?
+        let short_opt = vm.f(t, 0).keep(vm, sp + 3)
+        let t = parse_opt_arg(long_opt, vm, sp + 4)?
+        let long_opt = vm.f(t, 0).keep(vm, sp + 4)
+        let all_ = Cmdliner_trie.ambiguities(optidx, lit(17854, "-"), vm, sp + 5)?.keep(vm, sp + 5)
+        let l = Cmdliner_base.suggest(long_opt, all_, vm, sp + 6)?
+        let t = List.mem(short_opt, all_, vm)?
+        if !t {
+            if l == NIL { return NIL }
+            l
+        } else {
+            if l == NIL { return vm.cons(short_opt, V.int(0), sp + 6) }
+            if List.mem(short_opt, l, vm)? { l } else { vm.cons(short_opt, l, sp + 6) }
+        }
+    }
+}
+
+// parse_opt_value : for_completion:bool -> 'a -> Cmdliner_def.Arg_info.t -> string -> string option -> string list -> Cmdliner_def.Complete.t option * string option * string list
+@overflow(wrap) pub fn Cmdliner_cline.parse_opt_value(for_completion: bool, cline: V, arg_info: V, name: V, value: V, args: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, arg_info)
+    vm.root(sp + 1, args)
+    // Either we got a value glued in [value] or we need to get one in [args]
+    // in this case we need to take care of a possible completion token
+    let x = Cmdliner_def.Arg_info.opt_kind(arg_info, vm)
+    if x.v == Cmdliner_def.Arg_info.Flag {
+        // Flags have no values but we may get dash sharing in [value]
+        if value == NONE { return vm.tuple3(NONE, NONE, args, sp + 2) } else {
+            let v = vm.f(value, 0)
+            if is_short_opt(name, vm)? {
+                // short flag dash sharing
+                return vm.tuple3(NONE, NONE, vm.cons(vm.concat(lit(17854, "-"), v, sp + 2), args, sp + 2), sp + 2)
+            }
+            // an error but this is reported during typed parsing
+            return vm.tuple3(NONE, value, args, sp + 2)
+        }
+    }
+    if value != NONE { vm.tuple3(NONE, value, args, sp + 2) } else {
+        // Get it from the next argument.
+        if args == NIL { vm.tuple3(NONE, NONE, args, sp + 2) } else {
+            let v = vm.f(args, 0)
+            let rest = vm.f(args, 1).keep(vm, sp + 2)
+            if for_completion && has_complete_prefix(v, vm)? {
+                let v = get_token_to_complete(v, vm, sp + 3)?.keep(vm, sp + 3)
+                if is_opt(v, vm)? {
+                    // not an option value
+                    return vm.tuple3(NONE, NONE, args, sp + 4)
+                } else {
+                    let comp = Cmdliner_def.Complete.make(NONE, NONE, v, vm.new1(Cmdliner_def.Complete.Opt_value, arg_info, sp + 4), vm, sp + 4)
+                    return vm.tuple3(vm.some(comp, sp + 4), NONE, rest, sp + 4)
+                }
+            }
+            let v = vm.f(args, 0)
+            let rest = vm.f(args, 1).keep(vm, sp + 3)
+            if is_opt(v, vm)? { vm.tuple3(NONE, NONE, args, sp + 4) } else { vm.tuple3(NONE, vm.some(v, sp + 4), rest, sp + 4) }
+        }
+    }
+}
+
+// try_complete_opt_value : 'a -> Cmdliner_def.Arg_info.t -> string -> string option -> string list -> Cmdliner_def.Complete.t option * 'b option * string list
+pub fn Cmdliner_cline.try_complete_opt_value(cline: V, arg_info: V, name: V, value: V, args: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, args)
+    // At that point we found a matching option name so this should be mostly
+    // about completing a glued option value, but there are twists.
+    let x = Cmdliner_def.Arg_info.opt_kind(arg_info, vm)
+    if x.v == Cmdliner_def.Arg_info.Flag {
+        if value != NONE {
+            let v = vm.f(value, 0)
+            if is_short_opt(name, vm)? {
+                // short flag dash sharing, push the completion
+                let args = vm.cons(vm.concat(complete_prefix, vm.concat(lit(17854, "-"), v, sp + 1), sp + 1), args, sp + 1)
+                return vm.tuple3(NONE, NONE, args, sp + 1)
+            }
+            let v = vm.f(value, 0)
+            // This is actually a parse error, flags have no value.  We
+            // make it an option completion but the completions will
+            // eventually be empty (the prefix won't match)
+            return vm.tuple3(vm.some(Cmdliner_def.Complete.make(NONE, NONE, vm.concat(name, v, sp + 1), V.con(Cmdliner_def.Complete.Opt_name), vm, sp + 1), sp + 1), NONE, args, sp + 1)
+        } else {
+            // We have in fact a fully completed flag turn it into an
+            // option completion.
+            return vm.tuple3(vm.some(Cmdliner_def.Complete.make(NONE, NONE, name, V.con(Cmdliner_def.Complete.Opt_name), vm, sp + 1), sp + 1), NONE, args, sp + 1)
+        }
+    }
+    if value != NONE {
+        let token = vm.f(value, 0).keep(vm, sp + 1)
+        vm.tuple3(vm.some(Cmdliner_def.Complete.make(NONE, NONE, token, vm.new1(Cmdliner_def.Complete.Opt_value, arg_info, sp + 2), vm, sp + 2), sp + 2), NONE, args, sp + 2)
+    } else {
+        // We have a fully completed option name, we don't try to
+        // lookup what happens in the next argument which should
+        // hold the value if any, we just turn it into an option
+        // completion.
+        vm.tuple3(vm.some(Cmdliner_def.Complete.make(NONE, NONE, name, V.con(Cmdliner_def.Complete.Opt_name), vm, sp + 1), sp + 1), NONE, args, sp + 1)
+    }
+}
+
+pub fn Cmdliner_cline.parse_opt_args_loop__compare(a1: V, a2: V, vm: VM) -> i64 {
+    vm.str_compare(a1, a2)
+}
+@overflow(wrap) pub fn Cmdliner_cline.parse_opt_args_loop_(errs: V, k: i64, comp: V, cline: V, pargs: V, p: V, peek_opts: bool, legacy_prefixes: bool, for_completion: bool, optidx: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, optidx)
+    loop (errs: V = errs, k: i64 = k, comp: V = comp, cline: V = cline, pargs: V = pargs, p: V = p) {
+        vm.root(sp + 1, errs)
+        vm.root(sp + 2, comp)
+        vm.root(sp + 3, cline)
+        vm.root(sp + 4, pargs)
+        if p == NIL {
+            let t1 = List.rev(pargs, vm, sp + 5).keep(vm, sp + 5)
+            return vm.tuple5(List.rev(errs, vm, sp + 6), comp, cline, V.int(0), t1, sp + 6)
+        } else {
+            let s = vm.f(p, 0).keep(vm, sp + 5)
+            if vm.is(s, "--") {
+                let args = vm.f(p, 1)
+                let t1 = List.rev_append(pargs, args, vm, sp + 6).keep(vm, sp + 6)
+                return vm.tuple5(List.rev(errs, vm, sp + 7), comp, cline, V.int(1), t1, sp + 7)
+            }
+            let args = vm.f(p, 1).keep(vm, sp + 6)
+            let do_parse = is_opt(s, vm)? && (if !for_completion { true } else { if !has_complete_prefix(s, vm)? { true } else { is_opt_to_complete(s, vm)? } })
+            if !do_parse { continue(errs, i63(k + 1), comp, cline, vm.cons(s, pargs, sp + 7), args) } else {
+                let t = parse_opt_arg(s, vm, sp + 7)?
+                let name = vm.f(t, 0).keep(vm, sp + 7)
+                let value = vm.f(t, 1).keep(vm, sp + 8)
+                let is_completion = vm.f(t, 2).b()
+                let x = Cmdliner_trie.find(legacy_prefixes, optidx, name, vm, sp + 9)?
+                if vm.con(x) == Stdlib.Ok {
+                    let arg_info = vm.f(x, 0).keep(vm, sp + 9)
+                    let t = if is_completion { try_complete_opt_value(cline, arg_info, name, value, args, vm, sp + 10)? } else { parse_opt_value(for_completion, cline, arg_info, name, value, args, vm, sp + 10)? }
+                    let acomp = vm.f(t, 0)
+                    let value = vm.f(t, 1).keep(vm, sp + 10)
+                    let args = vm.f(t, 2).keep(vm, sp + 11)
+                    let comp = if acomp != NONE { acomp } else { comp }
+                    vm.root(sp + 12, comp)
+                    let t1 = Cmdliner_def.Cline.get_opt_arg(cline, arg_info, vm, sp + 13)?.keep(vm, sp + 13)
+                    let arg = vm.new1(Cmdliner_def.Cline.O, vm.cons(vm.tuple3(V.int(k), name, value, sp + 14), t1, sp + 14), sp + 14)
+                    let cline = vm.apply3(Cmdliner_def.Cline.add(vm), arg_info, arg, cline, sp + 13)?
+                    continue(errs, i63(k + 1), comp, cline, pargs, args)
+                } else {
+                    let x = vm.f(x, 0)
+                    if vm.variant(x) == Q.Not_found || vm.variant(x) == Q.Ambiguous {
+                        if for_completion {
+                            if !is_completion {
+                                // Drop the data, if the user thought this was an opt with
+                                // an argument this may confuse positional args but there's
+                                // not much we can do.
+                                continue(errs, i63(k + 1), comp, cline, pargs, args)
+                            } else {
+                                let token = vm.concat(name, Option.value(value, lit(17880, ""), vm), sp + 9)
+                                let comp = vm.some(Cmdliner_def.Complete.make(NONE, NONE, token, V.con(Cmdliner_def.Complete.Opt_name), vm, sp + 9), sp + 9)
+                                continue(errs, i63(k + 1), comp, cline, pargs, args)
+                            }
+                        }
+                    }
+                    if vm.variant(x) == Q.Not_found {
+                        if peek_opts { continue(errs, i63(k + 1), comp, cline, pargs, args) }
+                        let hints = hint_matching_opt(optidx, s, vm, sp + 9)?
+                        let err = Cmdliner_base.err_unknown(NONE, vm.some(hints, sp + 9), lit(17884, "option"), name, vm, sp + 9)?
+                        continue(vm.cons(err, errs, sp + 9), i63(k + 1), comp, cline, pargs, args)
+                    } else {
+                        // Only on legacy prefixes
+                        let ambs = Cmdliner_trie.ambiguities(optidx, name, vm, sp + 9)?
+                        let ambs = List.stable_sort(fun(17888, "Cmdliner_cline.parse_opt_args_loop__compare"), ambs, vm, sp + 9)?
+                        let err = Cmdliner_base.err_ambiguous(lit(17884, "option"), name, ambs, vm, sp + 9)?
+                        continue(vm.cons(err, errs, sp + 9), i63(k + 1), comp, cline, pargs, args)
+                    }
+                }
+            }
+        }
+    }
+}
+// parse_opt_args : peek_opts:bool -> legacy_prefixes:bool -> for_completion:bool -> Cmdliner_def.Arg_info.t Cmdliner_trie.t -> Cmdliner_def.Cline.t -> string list -> (Cmdliner_def.Complete.t option * Cmdliner_def.Cline.t * bool * string list, string * Cmdliner_def.Cline.t * bool * string list) result
+@overflow(wrap) pub fn Cmdliner_cline.parse_opt_args(peek_opts: bool, legacy_prefixes: bool, for_completion: bool, optidx: V, cline: V, args: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // returns an updated [cline] cmdline according to the options found in [args]
+    // with the trie index [optidx]. Positional arguments are returned in order
+    // in a list.
+    let t = parse_opt_args_loop_(NIL, 0, NONE, cline, NIL, args, peek_opts, legacy_prefixes, for_completion, optidx, vm, sp)?
+    let errs = vm.f(t, 0)
+    let comp = vm.f(t, 1)
+    let cline = vm.f(t, 2).keep(vm, sp)
+    let has_dashdash = vm.f(t, 3).b()
+    let pargs = vm.f(t, 4).keep(vm, sp + 1)
+    if errs == NIL { vm.new1(Stdlib.Ok, vm.tuple4(comp, cline, V.bool(has_dashdash), pargs, sp + 2), sp + 2) } else {
+        if comp != NONE { vm.new1(Stdlib.Ok, vm.tuple4(comp, cline, V.bool(has_dashdash), pargs, sp + 2), sp + 2) } else {
+            let err = String.concat(lit(17892, "\n"), errs, vm, sp + 2)?
+            vm.new1(Stdlib.Error, vm.tuple4(err, cline, V.bool(has_dashdash), pargs, sp + 2), sp + 2)
+        }
+    }
+}
+
+// Positional argument parsing
+@overflow(wrap) pub fn Cmdliner_cline.take_range_loop_(i: i64, comp: V, acc: V, p: V, for_completion: bool, start: i64, stop: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (i: i64 = i, comp: V = comp, acc: V = acc, p: V = p) {
+        vm.root(sp, comp)
+        vm.root(sp + 1, acc)
+        if p == NIL { return vm.tuple2(comp, List.rev(acc, vm, sp + 2), sp + 2) } else {
+            let v = vm.f(p, 0).keep(vm, sp + 2)
+            let vs = vm.f(p, 1).keep(vm, sp + 3)
+            if i < start { continue(i63(i + 1), comp, acc, vs) } else if i <= stop {
+                let comp1 = maybe_token_to_complete(for_completion, v, vm, sp + 4)?.keep(vm, sp + 4)
+                if comp1 != NONE { continue(i63(i + 1), comp1, vm.cons(v, acc, sp + 5), vs) } else { continue(i63(i + 1), comp, vm.cons(v, acc, sp + 5), vs) }
+            } else { return vm.tuple2(comp, List.rev(acc, vm, sp + 4), sp + 4) }
+        }
+    }
+}
+// take_range : for_completion:bool -> int -> int -> string list -> string option * string list
+pub fn Cmdliner_cline.take_range(for_completion: bool, start: i64, stop: i64, l: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    take_range_loop_(0, NONE, NIL, l, for_completion, start, stop, vm, sp)?
+}
+
+pub fn Cmdliner_cline.parse_pos_args_pos(rev: bool, k: i64, last: i64) -> i64 {
+    if rev { i63(last - k) } else { k }
+}
+@overflow(wrap) pub fn Cmdliner_cline.parse_pos_args_loop_(misses: V, comp: V, cline: V, max_spec: i64, p: V, for_completion: bool, has_dashdash: bool, pargs: V, last: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pargs)
+    loop (misses: V = misses, comp: V = comp, cline: V = cline, max_spec: i64 = max_spec, p: V = p) {
+        vm.root(sp + 1, misses)
+        vm.root(sp + 2, comp)
+        vm.root(sp + 3, cline)
+        if p == NIL { return vm.tuple4(misses, comp, cline, V.int(max_spec), sp + 4) } else {
+            let arg_info = vm.f(p, 0).keep(vm, sp + 4)
+            let al = vm.f(p, 1).keep(vm, sp + 5)
+            let apos = Cmdliner_def.Arg_info.pos_kind(arg_info, vm)
+            let rev = Cmdliner_def.Arg_info.pos_rev(apos, vm)
+            let start: i64 = parse_pos_args_pos(rev, Cmdliner_def.Arg_info.pos_start(apos, vm), last)
+            let stop: i64 = {
+                let x = Cmdliner_def.Arg_info.pos_len(apos, vm)
+                if x == NONE { parse_pos_args_pos(rev, last, last) } else {
+                    let n: i64 = vm.f(x, 0).i()
+                    parse_pos_args_pos(rev, i63(Cmdliner_def.Arg_info.pos_start(apos, vm) + n - 1), last)
+                }
+            }
+            let t = if rev { vm.tuple2(V.int(stop), V.int(start), sp + 6) } else { vm.tuple2(V.int(start), V.int(stop), sp + 6) }
+            let start: i64 = vm.f(t, 0).i()
+            let stop: i64 = vm.f(t, 1).i()
+            let t = {
+                let x = take_range(for_completion, start, stop, pargs, vm, sp + 6)?
+                let x1 = vm.f(x, 0)
+                if x1 == NONE {
+                    let args = vm.f(x, 1)
+                    vm.tuple2(comp, args, sp + 6)
+                } else {
+                    let args = vm.f(x, 1).keep(vm, sp + 6)
+                    let token = vm.f(x1, 0).keep(vm, sp + 7)
+                    let t1 = vm.new1(Cmdliner_def.Complete.Opt_name_or_pos_value, arg_info, sp + 8).keep(vm, sp + 8)
+                    let comp = Cmdliner_def.Complete.make(vm.some(V.bool(has_dashdash), sp + 9), NONE, token, t1, vm, sp + 9)
+                    vm.tuple2(vm.some(comp, sp + 8), args, sp + 8)
+                }
+            }
+            let comp = vm.f(t, 0).keep(vm, sp + 6)
+            let args = vm.f(t, 1).keep(vm, sp + 7)
+            let max_spec: i64 = Stdlib.max(V.int(stop), V.int(max_spec), vm)?.i()
+            let cline = vm.apply3(Cmdliner_def.Cline.add(vm), arg_info, vm.new1(Cmdliner_def.Cline.P, args, sp + 8), cline, sp + 8)?.keep(vm, sp + 8)
+            let misses = {
+                let x = Cmdliner_def.Arg_info.is_req(arg_info, vm) && args == NIL
+                if x { vm.cons(arg_info, misses, sp + 9) } else { misses }
+            }
+            continue(misses, comp, cline, max_spec, al)
+        }
+    }
+}
+// parse_pos_args : for_completion:bool -> Cmdliner_def.Arg_info.t list -> Cmdliner_def.Complete.t option -> Cmdliner_def.Cline.t -> has_dashdash:bool -> string list -> (Cmdliner_def.Complete.t option * Cmdliner_def.Cline.t, string * Cmdliner_def.Cline.t) result
+@overflow(wrap) pub fn Cmdliner_cline.parse_pos_args(for_completion: bool, posidx: V, comp: V, cline: V, has_dashdash: bool, pargs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, comp)
+    vm.root(sp + 1, cline)
+    vm.root(sp + 2, pargs)
+    // returns an updated [cline] cmdline in which each positional arg mentioned
+    // in the list index [posidx], is given a value according the list
+    // of positional arguments values [pargs].
+    if pargs == NIL {
+        let misses = List.find_all(fun(17896, "Cmdliner_def.Arg_info.is_req"), posidx, vm, sp + 3)?
+        if misses == NIL { vm.new1(Stdlib.Ok, vm.tuple2(comp, cline, sp + 3), sp + 3) } else {
+            if comp != NONE { vm.new1(Stdlib.Ok, vm.tuple2(comp, cline, sp + 3), sp + 3) } else {
+                vm.new1(Stdlib.Error, vm.tuple2(Cmdliner_msg.err_pos_misses(misses, vm, sp + 3)?, cline, sp + 3), sp + 3)
+            }
+        }
+    } else {
+        let last: i64 = i63(List.length(pargs, vm) - 1)
+        let t = parse_pos_args_loop_(NIL, comp, cline, -1, posidx, for_completion, has_dashdash, pargs, last, vm, sp + 3)?
+        let misses = vm.f(t, 0)
+        let comp = vm.f(t, 1)
+        let cline = vm.f(t, 2).keep(vm, sp + 3)
+        let max_spec: i64 = vm.f(t, 3).i()
+        if misses != NIL {
+            if Option.is_some(comp, vm) { vm.new1(Stdlib.Ok, vm.tuple2(comp, cline, sp + 4), sp + 4) } else {
+                vm.new1(Stdlib.Error, vm.tuple2(Cmdliner_msg.err_pos_misses(misses, vm, sp + 4)?, cline, sp + 4), sp + 4)
+            }
+        } else if last <= max_spec { vm.new1(Stdlib.Ok, vm.tuple2(comp, cline, sp + 4), sp + 4) } else if Option.is_some(comp, vm) { vm.new1(Stdlib.Ok, vm.tuple2(comp, cline, sp + 4), sp + 4) } else {
+            let t = take_range(for_completion, i63(max_spec + 1), last, pargs, vm, sp + 4)?
+            let comp = vm.f(t, 0)
+            let excess = vm.f(t, 1)
+            if comp == NONE {
+                vm.new1(Stdlib.Error, vm.tuple2(Cmdliner_msg.err_pos_excess(excess, vm, sp + 4)?, cline, sp + 4), sp + 4)
+            } else {
+                let token = vm.f(comp, 0).keep(vm, sp + 4)
+                let comp = Cmdliner_def.Complete.make(vm.some(V.bool(has_dashdash), sp + 5), NONE, token, V.con(Cmdliner_def.Complete.Opt_name), vm, sp + 5)
+                vm.new1(Stdlib.Ok, vm.tuple2(vm.some(comp, sp + 5), cline, sp + 5), sp + 5)
+            }
+        }
+    }
+}
+
+// create : ?peek_opts:bool -> legacy_prefixes:bool -> for_completion:bool -> Cmdliner_def.Arg_info.Set.t -> string list -> [> `Complete of Cmdliner_def.Complete.t * Cmdliner_def.Cline.t | `Error of string * Cmdliner_def.Cline.t | `Ok of Cmdliner_def.Cline.t ]
+@overflow(wrap) pub fn Cmdliner_cline.create(peek_opts_opt: V, legacy_prefixes: bool, for_completion: bool, al: V, args: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, args)
+    let peek_opts = if peek_opts_opt == NONE { false } else { vm.f(peek_opts_opt, 0).b() }
+    let t = arg_info_indexes(al, vm, sp + 1)?
+    let optidx = vm.f(t, 0)
+    let posidx = vm.f(t, 1).keep(vm, sp + 1)
+    let cline = vm.f(t, 2)
+    let x = parse_opt_args(peek_opts, legacy_prefixes, for_completion, optidx, cline, args, vm, sp + 2)?
+    if vm.con(x) == Stdlib.Ok {
+        let comp = vm.f(vm.f(x, 0), 0)
+        let cline = vm.f(vm.f(x, 0), 1)
+        if peek_opts {
+            if comp == NONE { return vm.tuple2(V.int(Q.Ok), cline, sp + 2) } else {
+                let comp = vm.f(comp, 0)
+                return vm.tuple2(V.int(Q.Complete), vm.tuple2(comp, cline, sp + 2), sp + 2)
+            }
+        }
+        let comp = vm.f(vm.f(x, 0), 0)
+        let cline = vm.f(vm.f(x, 0), 1).keep(vm, sp + 2)
+        let has_dashdash = vm.f(vm.f(x, 0), 2).b()
+        let pargs = vm.f(vm.f(x, 0), 3).keep(vm, sp + 3)
+        let x = parse_pos_args(for_completion, posidx, comp, cline, has_dashdash, pargs, vm, sp + 4)?
+        if vm.con(x) == Stdlib.Ok && vm.f(vm.f(x, 0), 0) == NONE || vm.con(x) == Stdlib.Error {
+            if for_completion {
+                // Normally we should have found a completion token This
+                // may fail to happen if pos args are ill defined: we may miss the
+                // completion token. Just make sure we do a completion.
+                let x = List.find_opt(fun(17900, "Cmdliner_cline.has_complete_prefix"), pargs, vm, sp + 4)?
+                if x == NONE { fail raise(vm.tuple2(Assert_failure, lit(17912, "(\"cmdliner_cline.ml\", 325, 20)"), sp + 4)) } else {
+                    let arg = vm.f(x, 0)
+                    let x = maybe_token_to_complete(true, arg, vm, sp + 4)?
+                    if x == NONE { fail raise(vm.tuple2(Assert_failure, lit(17920, "(\"cmdliner_cline.ml\", 328, 24)"), sp + 4)) } else {
+                        let token = vm.f(x, 0).keep(vm, sp + 4)
+                        let comp = Cmdliner_def.Complete.make(vm.some(V.bool(has_dashdash), sp + 5), NONE, token, V.con(Cmdliner_def.Complete.Opt_name), vm, sp + 5)
+                        return vm.tuple2(V.int(Q.Complete), vm.tuple2(comp, cline, sp + 5), sp + 5)
+                    }
+                }
+            }
+        }
+        if vm.con(x) == Stdlib.Ok {
+            let x1 = vm.f(vm.f(x, 0), 0)
+            if x1 == NONE {
+                let cline = vm.f(vm.f(x, 0), 1)
+                vm.tuple2(V.int(Q.Ok), cline, sp + 4)
+            } else {
+                let cline = vm.f(vm.f(x, 0), 1)
+                let comp = vm.f(x1, 0)
+                vm.tuple2(V.int(Q.Complete), vm.tuple2(comp, cline, sp + 4), sp + 4)
+            }
+        } else {
+            let v = vm.f(x, 0)
+            vm.tuple2(V.int(Q.Error), v, sp + 4)
+        }
+    } else {
+        let errs = vm.f(vm.f(x, 0), 0).keep(vm, sp + 2)
+        let cline = vm.f(vm.f(x, 0), 1).keep(vm, sp + 3)
+        let has_dashdash = vm.f(vm.f(x, 0), 2).b()
+        let pargs = vm.f(vm.f(x, 0), 3)
+        let x = parse_pos_args(for_completion, posidx, NONE, cline, has_dashdash, pargs, vm, sp + 4)?
+        if vm.con(x) == Stdlib.Ok {
+            let x1 = vm.f(vm.f(x, 0), 0)
+            if x1 != NONE {
+                let cline = vm.f(vm.f(x, 0), 1)
+                let comp = vm.f(x1, 0)
+                return vm.tuple2(V.int(Q.Complete), vm.tuple2(comp, cline, sp + 4), sp + 4)
+            }
+        }
+        vm.tuple2(V.int(Q.Error), vm.tuple2(errs, cline, sp + 4), sp + 4)
+    }
+}

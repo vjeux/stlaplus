@@ -1,0 +1,330 @@
+// The automata behind ocamllex and ocamlyacc. Translated from runtime/lexing.c and runtime/parsing.c of OCaml 5.5.2
+// (Copyright 1996 Institut National de Recherche en Informatique et en Automatique, LGPL 2.1 with the linking exception,
+// see LICENSE in this directory).
+
+/// A signed 16-bit number of a table that lies in a string.
+@inline(always) @overflow(wrap) fn VM.short(vm: VM, tbl: V, n: i64) -> i64 { let i = n.to_u64(); (vm.ld(tbl.at() + (i >> 2)) >> ((i & 3) << 4)).to_i16().to_i64() }
+@inline(always) @overflow(wrap) fn VM.ushort(vm: VM, tbl: V, n: i64) -> i64 { let i = n.to_u64(); ((vm.ld(tbl.at() + (i >> 2)) >> ((i & 3) << 4)) & 0xffff).to_i64() }
+
+// Fields of a lexer buffer.
+const lex_buffer: u64 = 1
+const lex_buffer_len: u64 = 2
+const lex_start_pos: u64 = 4
+const lex_curr_pos: u64 = 5
+const lex_last_pos: u64 = 6
+const lex_last_action: u64 = 7
+const lex_eof_reached: u64 = 8
+const lex_mem: u64 = 9
+// Fields of a lexer table.
+const lex_base: u64 = 0
+const lex_backtrk: u64 = 1
+const lex_default: u64 = 2
+const lex_trans: u64 = 3
+const lex_check: u64 = 4
+const lex_base_code: u64 = 5
+const lex_backtrk_code: u64 = 6
+const lex_default_code: u64 = 7
+const lex_trans_code: u64 = 8
+const lex_check_code: u64 = 9
+const lex_code: u64 = 10
+
+@overflow(wrap) pub fn caml_lex_engine(tbl: V, start_state: i64, lexbuf: V, vm: VM, sp: u64) -> i64 fails { Ex } {
+    let state = start_state
+    if state >= 0 {
+        // First entry
+        let c = vm.f(lexbuf, lex_curr_pos)
+        vm.seti(lexbuf, lex_last_pos, c)
+        vm.seti(lexbuf, lex_start_pos, c)
+        vm.seti(lexbuf, lex_last_action, V.int(-1))
+    } else { state = -state - 1 } // Reentry after refill
+    let base_t = vm.f(tbl, lex_base)
+    let backtrk_t = vm.f(tbl, lex_backtrk)
+    let check_t = vm.f(tbl, lex_check)
+    let trans_t = vm.f(tbl, lex_trans)
+    loop {
+        // Lookup base address or action number for current state
+        let base = vm.short(base_t, state)
+        if base < 0 { return -base - 1 }
+        // See if it's a backtrack point
+        let backtrk = vm.short(backtrk_t, state)
+        if backtrk >= 0 {
+            vm.seti(lexbuf, lex_last_pos, vm.f(lexbuf, lex_curr_pos))
+            vm.seti(lexbuf, lex_last_action, V.int(backtrk))
+        }
+        // See if we need a refill
+        let c: i64 = 256
+        let pos = vm.f(lexbuf, lex_curr_pos).i()
+        if pos >= vm.f(lexbuf, lex_buffer_len).i() {
+            if vm.f(lexbuf, lex_eof_reached) == FALSE { return -state - 1 }
+        } else {
+            // Read next input char
+            c = vm.byte(vm.f(lexbuf, lex_buffer), pos)
+            vm.seti(lexbuf, lex_curr_pos, V.int(pos + 1))
+        }
+        // Determine next state
+        state = if vm.short(check_t, base + c) == state { vm.short(trans_t, base + c) } else { vm.short(vm.f(tbl, lex_default), state) }
+        // If no transition on this char, return to last backtrack point
+        if state < 0 {
+            vm.seti(lexbuf, lex_curr_pos, vm.f(lexbuf, lex_last_pos))
+            let a = vm.f(lexbuf, lex_last_action).i()
+            if a == -1 { fail vm.failwith("lexing: empty token", sp) }
+            return a
+        }
+        // Erase the EOF condition only if the EOF pseudo-character was consumed by the automaton (i.e. there was no
+        // backtrack above)
+        if c == 256 { vm.seti(lexbuf, lex_eof_reached, FALSE) }
+    }
+}
+
+// New lexer engine, with memory of positions
+@overflow(wrap) fn VM.run_mem(vm: VM, code: V, at: i64, mem: V, curr_pos: V) {
+    let pc = at.to_u64()
+    loop {
+        let dst = vm.u8(code, pc)
+        if dst == 0xff { return }
+        let src = vm.u8(code, pc + 1)
+        pc += 2
+        vm.seti(mem, dst, if src == 0xff { curr_pos } else { vm.f(mem, src) })
+    }
+}
+@overflow(wrap) fn VM.run_tag(vm: VM, code: V, at: i64, mem: V) { vm.run_mem(code, at, mem, V.int(-1)) }
+
+@overflow(wrap) pub fn caml_new_lex_engine(tbl: V, start_state: i64, lexbuf: V, vm: VM, sp: u64) -> i64 fails { Ex } {
+    let state = start_state
+    if state >= 0 {
+        // First entry
+        let c = vm.f(lexbuf, lex_curr_pos)
+        vm.seti(lexbuf, lex_last_pos, c)
+        vm.seti(lexbuf, lex_start_pos, c)
+        vm.seti(lexbuf, lex_last_action, V.int(-1))
+    } else { state = -state - 1 } // Reentry after refill
+    let code = vm.f(tbl, lex_code)
+    let mem = vm.f(lexbuf, lex_mem)
+    loop {
+        // Lookup base address or action number for current state
+        let base = vm.short(vm.f(tbl, lex_base), state)
+        if base < 0 {
+            vm.run_tag(code, vm.ushort(vm.f(tbl, lex_base_code), state), mem)
+            return -base - 1
+        }
+        // See if it's a backtrack point
+        let backtrk = vm.short(vm.f(tbl, lex_backtrk), state)
+        if backtrk >= 0 {
+            vm.run_tag(code, vm.ushort(vm.f(tbl, lex_backtrk_code), state), mem)
+            vm.seti(lexbuf, lex_last_pos, vm.f(lexbuf, lex_curr_pos))
+            vm.seti(lexbuf, lex_last_action, V.int(backtrk))
+        }
+        // See if we need a refill
+        let c: i64 = 256
+        let pos = vm.f(lexbuf, lex_curr_pos).i()
+        if pos >= vm.f(lexbuf, lex_buffer_len).i() {
+            if vm.f(lexbuf, lex_eof_reached) == FALSE { return -state - 1 }
+        } else {
+            // Read next input char
+            c = vm.byte(vm.f(lexbuf, lex_buffer), pos)
+            vm.seti(lexbuf, lex_curr_pos, V.int(pos + 1))
+        }
+        // Determine next state
+        let pstate = state
+        state = if vm.short(vm.f(tbl, lex_check), base + c) == state { vm.short(vm.f(tbl, lex_trans), base + c) } else { vm.short(vm.f(tbl, lex_default), state) }
+        // If no transition on this char, return to last backtrack point
+        if state < 0 {
+            vm.seti(lexbuf, lex_curr_pos, vm.f(lexbuf, lex_last_pos))
+            let a = vm.f(lexbuf, lex_last_action).i()
+            if a == -1 { fail vm.failwith("lexing: empty token", sp) }
+            return a
+        }
+        // If some transition, get and perform memory moves
+        let base_code = vm.ushort(vm.f(tbl, lex_base_code), pstate)
+        let pc_off = if vm.short(vm.f(tbl, lex_check_code), base_code + c) == pstate { vm.ushort(vm.f(tbl, lex_trans_code), base_code + c) } else { vm.ushort(vm.f(tbl, lex_default_code), pstate) }
+        if pc_off > 0 { vm.run_mem(code, pc_off, mem, vm.f(lexbuf, lex_curr_pos)) }
+        // Erase the EOF condition only if the EOF pseudo-character was consumed by the automaton (i.e. there was no
+        // backtrack above)
+        if c == 256 { vm.seti(lexbuf, lex_eof_reached, FALSE) }
+    }
+}
+
+// ---------------------------------------------------------------- ocamlyacc
+
+const ERRCODE: i64 = 256
+// Fields of the tables. Mirrors parse_tables in ../stdlib/parsing.mli
+const p_transl_const: u64 = 1
+const p_transl_block: u64 = 2
+const p_lhs: u64 = 3
+const p_len: u64 = 4
+const p_defred: u64 = 5
+const p_dgoto: u64 = 6
+const p_sindex: u64 = 7
+const p_rindex: u64 = 8
+const p_gindex: u64 = 9
+const p_tablesize: u64 = 10
+const p_table: u64 = 11
+const p_check: u64 = 12
+// Fields of the environment. Mirrors parser_env in ../stdlib/parsing.ml
+const e_s_stack: u64 = 0
+const e_v_stack: u64 = 1
+const e_symb_start_stack: u64 = 2
+const e_symb_end_stack: u64 = 3
+const e_stacksize: u64 = 4
+const e_stackbase: u64 = 5
+const e_curr_char: u64 = 6
+const e_lval: u64 = 7
+const e_symb_start: u64 = 8
+const e_symb_end: u64 = 9
+const e_asp: u64 = 10
+const e_rule_len: u64 = 11
+const e_rule_number: u64 = 12
+const e_sp: u64 = 13
+const e_state: u64 = 14
+const e_errflag: u64 = 15
+
+// Input codes. Mirrors parser_input in ../stdlib/parsing.ml
+const START: i64 = 0
+const TOKEN_READ: i64 = 1
+const STACKS_GROWN_1: i64 = 2
+const STACKS_GROWN_2: i64 = 3
+const SEMANTIC_ACTION_COMPUTED: i64 = 4
+const ERROR_DETECTED: i64 = 5
+// Output codes. Mirrors parser_output in ../stdlib/parsing.ml
+const READ_TOKEN: i64 = 0
+const RAISE_PARSE_ERROR: i64 = 1
+const GROW_STACKS_1: i64 = 2
+const GROW_STACKS_2: i64 = 3
+const COMPUTE_SEMANTIC_ACTION: i64 = 4
+const CALL_ERROR_FUNCTION: i64 = 5
+
+// The labels of the original. Blood has no goto, so a loop looks at the number of the next one.
+const L_LOOP: i64 = 10
+const L_TESTSHIFT: i64 = 11
+const L_RECOVER: i64 = 12
+const L_SHIFT: i64 = 13
+const L_SHIFT_RECOVER: i64 = 14
+const L_PUSH: i64 = 15
+const L_REDUCE: i64 = 16
+const L_SEMANTIC_ACTION: i64 = 17
+
+fn VM.save(vm: VM, env: V, s: i64, state: i64, errflag: i64) { vm.seti(env, e_sp, V.int(s)); vm.seti(env, e_state, V.int(state)); vm.seti(env, e_errflag, V.int(errflag)) }
+/// Whether the packed tables have an entry for `key` at `n2`.
+@inline(always) @overflow(wrap) fn VM.entry(vm: VM, tables: V, n1: i64, n2: i64, key: i64) -> bool { n1 != 0 && n2 >= 0 && n2 <= vm.f(tables, p_tablesize).i() && vm.short(vm.f(tables, p_check), n2) == key }
+
+/// The pushdown automata
+@overflow(wrap) pub fn caml_parse_engine(tables: V, env: V, cmd: V, arg: V, vm: VM) -> V {
+    let state: i64 = 0
+    let s: i64 = 0
+    let errflag: i64 = 0
+    let n: i64 = 0
+    let n2: i64 = 0
+    let next: i64 = 0
+    let c = cmd.i()
+    if c != START {
+        s = vm.f(env, e_sp).i()
+        state = vm.f(env, e_state).i()
+        errflag = vm.f(env, e_errflag).i()
+    }
+    match c {
+        START => { s = vm.f(env, e_sp).i(); next = L_LOOP }
+        TOKEN_READ => {
+            if !arg.is_int() {
+                vm.set(env, e_curr_char, vm.f(vm.f(tables, p_transl_block), vm.tag(arg)))
+                vm.set(env, e_lval, vm.f(arg, 0))
+            } else {
+                vm.set(env, e_curr_char, vm.f(vm.f(tables, p_transl_const), arg.i().to_u64()))
+                vm.set(env, e_lval, V.int(0))
+            }
+            next = L_TESTSHIFT
+        }
+        ERROR_DETECTED => { next = L_RECOVER }
+        STACKS_GROWN_1 => { next = L_PUSH }
+        STACKS_GROWN_2 => { next = L_SEMANTIC_ACTION }
+        SEMANTIC_ACTION_COMPUTED => {
+            vm.seti(vm.f(env, e_s_stack), s.to_u64(), V.int(state))
+            vm.set(vm.f(env, e_v_stack), s.to_u64(), arg)
+            let asp = vm.f(env, e_asp).i()
+            let ends = vm.f(env, e_symb_end_stack)
+            vm.set(ends, s.to_u64(), vm.f(ends, asp.to_u64()))
+            // This is an epsilon production. Take symb_start equal to symb_end.
+            if s > asp { vm.set(vm.f(env, e_symb_start_stack), s.to_u64(), vm.f(ends, asp.to_u64())) }
+            next = L_LOOP
+        }
+        _ => { let _ = V.trap("parser") }
+    }
+    loop {
+        if next == L_LOOP {
+            n = vm.short(vm.f(tables, p_defred), state)
+            if n != 0 { next = L_REDUCE; continue }
+            if vm.f(env, e_curr_char).i() >= 0 { next = L_TESTSHIFT; continue }
+            vm.save(env, s, state, errflag)
+            return V.int(READ_TOKEN)
+            // The ML code calls the lexer and updates symb_start and symb_end
+        } else if next == L_TESTSHIFT {
+            let ch = vm.f(env, e_curr_char).i()
+            let n1 = vm.short(vm.f(tables, p_sindex), state)
+            n2 = n1 + ch
+            if vm.entry(tables, n1, n2, ch) { next = L_SHIFT; continue }
+            n1 = vm.short(vm.f(tables, p_rindex), state)
+            n2 = n1 + ch
+            if vm.entry(tables, n1, n2, ch) { n = vm.short(vm.f(tables, p_table), n2); next = L_REDUCE; continue }
+            if errflag > 0 { next = L_RECOVER; continue }
+            vm.save(env, s, state, errflag)
+            return V.int(CALL_ERROR_FUNCTION)
+            // The ML code calls the error function
+        } else if next == L_RECOVER {
+            if errflag < 3 {
+                errflag = 3
+                let found = false
+                loop {
+                    let state1 = vm.f(vm.f(env, e_s_stack), s.to_u64()).i()
+                    let n1 = vm.short(vm.f(tables, p_sindex), state1)
+                    n2 = n1 + ERRCODE
+                    if vm.entry(tables, n1, n2, ERRCODE) { found = true; break }
+                    if s <= vm.f(env, e_stackbase).i() { break }
+                    s -= 1
+                }
+                if !found { return V.int(RAISE_PARSE_ERROR) } // The ML code raises Parse_error
+                next = L_SHIFT_RECOVER
+            } else {
+                if vm.f(env, e_curr_char).i() == 0 { return V.int(RAISE_PARSE_ERROR) } // The ML code raises Parse_error
+                vm.seti(env, e_curr_char, V.int(-1))
+                next = L_LOOP
+            }
+        } else if next == L_SHIFT {
+            vm.seti(env, e_curr_char, V.int(-1))
+            if errflag > 0 { errflag -= 1 }
+            next = L_SHIFT_RECOVER
+        } else if next == L_SHIFT_RECOVER {
+            state = vm.short(vm.f(tables, p_table), n2)
+            s += 1
+            if s < vm.f(env, e_stacksize).i() { next = L_PUSH; continue }
+            vm.save(env, s, state, errflag)
+            return V.int(GROW_STACKS_1)
+            // The ML code resizes the stacks
+        } else if next == L_PUSH {
+            vm.seti(vm.f(env, e_s_stack), s.to_u64(), V.int(state))
+            vm.set(vm.f(env, e_v_stack), s.to_u64(), vm.f(env, e_lval))
+            vm.set(vm.f(env, e_symb_start_stack), s.to_u64(), vm.f(env, e_symb_start))
+            vm.set(vm.f(env, e_symb_end_stack), s.to_u64(), vm.f(env, e_symb_end))
+            next = L_LOOP
+        } else if next == L_REDUCE {
+            let m = vm.short(vm.f(tables, p_len), n)
+            vm.seti(env, e_asp, V.int(s))
+            vm.seti(env, e_rule_number, V.int(n))
+            vm.seti(env, e_rule_len, V.int(m))
+            s = s - m + 1
+            m = vm.short(vm.f(tables, p_lhs), n)
+            let state1 = vm.f(vm.f(env, e_s_stack), (s - 1).to_u64()).i()
+            let n1 = vm.short(vm.f(tables, p_gindex), m)
+            n2 = n1 + state1
+            state = if vm.entry(tables, n1, n2, state1) { vm.short(vm.f(tables, p_table), n2) } else { vm.short(vm.f(tables, p_dgoto), m) }
+            if s < vm.f(env, e_stacksize).i() { next = L_SEMANTIC_ACTION; continue }
+            vm.save(env, s, state, errflag)
+            return V.int(GROW_STACKS_2)
+            // The ML code resizes the stacks
+        } else {
+            vm.save(env, s, state, errflag)
+            return V.int(COMPUTE_SEMANTIC_ACTION)
+            // The ML code calls the semantic action
+        }
+    }
+}
+/// Printing of what the parser does is left out: asking for it stops the program.
+pub fn caml_set_parser_trace(flag: bool, vm: VM) -> bool { if flag { let _ = V.trap("trace of the parser") }; false }

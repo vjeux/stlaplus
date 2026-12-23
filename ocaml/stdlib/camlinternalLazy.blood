@@ -1,0 +1,96 @@
+// Translated from camlinternalLazy.ml of the standard library of OCaml 5.5.2, under the LGPL 2.1 with the linking exception (LICENSE in this directory)
+
+// ************************************************************************
+
+// OCaml
+// Damien Doligez, projet Para, INRIA Rocquencourt
+// Copyright 1997 Institut National de Recherche en Informatique et
+// en Automatique.
+// All rights reserved.  This file is distributed under the terms of
+// the GNU Lesser General Public License version 2.1, with the
+// special exception on linking described in the file LICENSE.
+// ************************************************************************
+// Internals of forcing lazy values.
+// type 'a t = 'a lazy_t
+
+pub fn CamlinternalLazy.Undefined_init(vm: VM) {
+    vm.define(CamlinternalLazy.Undefined)
+}
+pub const CamlinternalLazy.Undefined: V = V { v: 3144 }
+
+// [update_to_forcing blk] tries to update a [blk] with [lazy_tag] to
+// [forcing_tag] using compare-and-swap (CAS), taking care to handle concurrent
+// marking of the header word by a concurrent GC thread. Returns [0] if the
+// CAS is successful. If the CAS fails, then the tag was observed to be
+// something other than [lazy_tag] due to a concurrent mutator. In this case,
+// the function returns [1].
+// [reset_to_lazy blk] expects [blk] to be a lazy object with [Obj.forcing_tag]
+// and updates the tag to [Obj.lazy_tag], taking care to handle concurrent
+// marking of this object's header by a concurrent GC thread.
+// [update_to_forward blk] expects [blk] to be a lazy object with
+// [Obj.forcing_tag] and updates the tag to [Obj.forward_tag], taking care to
+// handle concurrent marking of this object's header by a concurrent GC thread.
+// Assumes [blk] is a block with tag forcing
+pub fn CamlinternalLazy.do_force_block_fun(e: V) -> V fails { Ex } {
+    fail raise(e)
+}
+// do_force_block : 'a -> 'arg
+@overflow(wrap) pub fn CamlinternalLazy.do_force_block(blk: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let b = blk.keep(vm, sp)
+    let closure = vm.aget_u(b, 0, sp + 1)
+    vm.aset_u(b, 0, V.int(0))
+    try {
+        // Release the closure
+        let result = vm.apply1(closure, V.int(0), sp + 1)?
+        vm.aset_u(b, 0, result)
+        caml_lazy_update_to_forward(b, vm)
+        result
+    } catch {
+        e => {
+            let exn = V.of(e)
+            let e = exn.keep(vm, sp + 1)
+            vm.aset_u(b, 0, vm.closure(2817, "do_force_block_fun", [e], sp + 2))
+            caml_lazy_reset_to_lazy(b, vm)
+            fail raise(e)
+        }
+    }
+}
+
+// Assumes [blk] is a block with tag forcing
+// do_force_val_block : 'a -> 'arg
+@overflow(wrap) pub fn CamlinternalLazy.do_force_val_block(blk: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let b = blk.keep(vm, sp)
+    let closure = vm.aget_u(b, 0, sp + 1)
+    vm.aset_u(b, 0, V.int(0))
+    // Release the closure
+    let result = vm.apply1(closure, V.int(0), sp + 1)?
+    vm.aset_u(b, 0, result)
+    caml_lazy_update_to_forward(b, vm)
+    result
+}
+
+// Called by [force_gen]
+// force_gen_lazy_block : only_val:bool -> 'arg lazy_t -> 'a
+pub fn CamlinternalLazy.force_gen_lazy_block(only_val: bool, blk: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // We expect the tag to be [lazy_tag], but may be other tags due to
+    // concurrent forcing of lazy values.
+    let x: i64 = caml_lazy_update_to_forcing(blk, vm)
+    if x == 0 {
+        if only_val { return do_force_val_block(blk, vm, sp)? }
+        return do_force_block(blk, vm, sp)?
+    }
+    fail raise(Undefined)
+}
+
+// used in the %lazy_force primitive
+// force_lazy_block : 'a lazy_t -> 'b
+pub fn CamlinternalLazy.force_lazy_block(blk: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    force_gen_lazy_block(false, blk, vm, sp)?
+}
+
+// Sys.opaque_identity: see [force_gen] comment above.
+
+// What runs when the program starts, in order.
+pub fn CamlinternalLazy.start(vm: VM, sp: u64) {
+    CamlinternalLazy.Undefined_init(vm)
+}

@@ -1,0 +1,554 @@
+// The heap of a translated OCaml program, laid out as OCaml's native runtime has it (runtime/caml/mlvalues.h in OCaml 5.5.2):
+// a block is a header word and its fields, and a value is a number with its lowest bit set or a block. The one difference:
+// all memory is a single array of 64-bit words, and the value for a block is twice the index of its first field.
+
+/// An OCaml value.
+@derive(Copy, Eq) pub struct V { pub v: u64 }
+/// An OCaml exception on its way up: the value that was raised.
+@derive(Copy) pub struct Ex { pub v: u64 }
+
+/// What does not change while the program runs, so that the compiler can keep the address of the memory in a register.
+/// Everything that changes lies in the memory, the counters below too.
+pub struct VM {
+    pub mem: Vec<std.sync.Atomic<u64>>
+    pub gc: Gc
+    /// The command line.
+    pub args: Vec<Vec<u8>>
+    /// The environment, as `name=value`.
+    pub env: Vec<Vec<u8>>
+}
+
+// The first words of the memory.
+/// The gap that is filled at the moment.
+pub const G_CUR: u64 = 1
+pub const G_END: u64 = 2
+/// Color bits of new and of live blocks.
+pub const G_COLOR: u64 = 3
+/// Lines of the current memory block that were not looked at yet.
+pub const G_LINE: u64 = 4
+pub const G_LINE_END: u64 = 5
+/// A free memory block for things that are longer than a line.
+pub const G_BIG: u64 = 6
+pub const G_BIG_END: u64 = 7
+/// The first memory block that was never used.
+pub const G_TOP: u64 = 8
+/// Which entries of `part` and `free` are not taken yet.
+pub const G_PART_AT: u64 = 9
+pub const G_PART_END: u64 = 10
+pub const G_FREE_AT: u64 = 11
+pub const G_FREE_END: u64 = 12
+/// Lines handed out since the last collection, and how many may be before the next one.
+pub const G_SPENT: u64 = 13
+pub const G_BUDGET: u64 = 14
+/// Number of collections.
+pub const G_ROUNDS: u64 = 15
+/// Where to look for free memory blocks for the next large object.
+pub const G_LARGE_AT: u64 = 16
+/// Lines with live objects at the last collection.
+pub const G_ALIVE: u64 = 17
+/// Collect at every so many allocations, to find references that the collector does not see. 0: only when it is time.
+pub const G_STRESS: u64 = 18
+pub const G_COUNT: u64 = 19
+/// The next number for an object or an exception (`caml_fresh_oo_id`).
+pub const G_OO_ID: u64 = 20
+pub const G_TRACE: u64 = 21
+pub const G_CHANNEL_ID: u64 = 22
+/// How often a collection starts at the earliest, in lines.
+pub const G_MINIMUM: u64 = 23
+pub const G_EXITING: u64 = 24
+/// Values of the runtime itself that the collector looks at.
+pub const G_ROOTS: u64 = 64
+pub const G_CHANNELS: u64 = 64
+pub const G_NAMED: u64 = 65
+pub const G_ARGV: u64 = 66
+pub const G_DLS: u64 = 67
+pub const G_ROOTS_END: u64 = 80
+/// Data of the program starts here, see `gen/data.blood`.
+pub const DATA_START: u64 = 1024
+pub const GLOBALS_START: u64 = DATA_END
+pub const GLOBALS_END: u64 = GLOBALS_START + GLOBALS
+
+// Tags (runtime/caml/mlvalues.h).
+pub const TAG_FORCING: u64 = 244
+pub const TAG_CONT: u64 = 245
+pub const TAG_LAZY: u64 = 246
+pub const TAG_CLOSURE: u64 = 247
+pub const TAG_OBJECT: u64 = 248
+pub const TAG_INFIX: u64 = 249
+pub const TAG_FORWARD: u64 = 250
+/// From here on the collector does not look at the fields.
+pub const NO_SCAN: u64 = 251
+pub const TAG_ABSTRACT: u64 = 251
+pub const TAG_STRING: u64 = 252
+pub const TAG_DOUBLE: u64 = 253
+pub const TAG_DOUBLE_ARRAY: u64 = 254
+pub const TAG_CUSTOM: u64 = 255
+
+pub const UNIT: V = V { v: 1 }
+pub const NIL: V = V { v: 1 }
+pub const NONE: V = V { v: 1 }
+pub const TRUE: V = V { v: 3 }
+pub const FALSE: V = V { v: 1 }
+
+// ---------------------------------------------------------------- memory
+
+@inline(always) pub fn VM.ld(vm: VM, a: u64) -> u64 { let m: [std.sync.Atomic<u64>] = vm.mem.view_of(); m[a].load(std.sync.Ordering.Relaxed) }
+@inline(always) pub fn VM.st(vm: VM, a: u64, x: u64) { let m: [std.sync.Atomic<u64>] = vm.mem.view_of(); m[a].store(x, std.sync.Ordering.Relaxed) }
+
+// ---------------------------------------------------------------- numbers
+
+/// Brings the result of arithmetic back into 63 bits.
+@inline(always) @overflow(wrap) pub fn i63(n: i64) -> i64 { (n << 1) >> 1 }
+@inline(always) @overflow(wrap) pub fn V.int(n: i64) -> V { V { v: (n.to_u64() << 1) | 1 } }
+@inline(always) pub fn V.i(x: V) -> i64 { x.v.to_i64() >> 1 }
+@inline(always) pub fn V.bool(b: bool) -> V { if b { TRUE } else { FALSE } }
+@inline(always) pub fn V.b(x: V) -> bool { x.v != 1 }
+/// A constant constructor, from its number.
+@inline(always) pub fn V.con(n: u64) -> V { V { v: n } }
+@inline(always) pub fn V.is_int(x: V) -> bool { (x.v & 1) != 0 }
+@inline(always) @overflow(wrap) pub fn V.div(a: i64, b: i64) -> i64 fails { Ex } { if b == 0 { fail raise(Division_by_zero) }; if b == -1 { return i63(-a) }; a / b }
+@inline(always) @overflow(wrap) pub fn V.rem(a: i64, b: i64) -> i64 fails { Ex } { if b == 0 { fail raise(Division_by_zero) }; if b == -1 { return 0 }; a % b }
+// The native compiler shifts the word with the tag, so a count of 64 and more acts like one modulo 64.
+@inline(always) @overflow(wrap) pub fn V.lsl(a: i64, n: i64) -> i64 { ((a << 1) << (n & 63)) >> 1 }
+@inline(always) @overflow(wrap) pub fn V.lsr(a: i64, n: i64) -> i64 { ((((a.to_u64() << 1) | 1) >> (n.to_u64() & 63)) | 1).to_i64() >> 1 }
+@inline(always) @overflow(wrap) pub fn V.asr(a: i64, n: i64) -> i64 { (((a << 1) | 1) >> (n & 63)) >> 1 }
+/// `cvttsd2si`, then the number is cut to 63 bits. What does not fit gives the least 64-bit number, so 0.
+@inline(always) @overflow(wrap) pub fn V.trunc(f: f64) -> i64 { if f >= -9223372036854775808.0 && f < 9223372036854775808.0 { i63(f.to_i64()) } else { 0 } }
+@inline(always) pub fn V.wrap(n: i64) -> i64 { i63(n) }
+@inline(always) pub fn V.bswap16(n: i64) -> i64 { ((n & 0xff) << 8) | ((n >> 8) & 0xff) }
+@inline(always) pub fn V.cmp(a: i64, b: i64) -> i64 { if a < b { -1 } else if a > b { 1 } else { 0 } }
+/// `Float.compare`: a NaN equals itself and is less than anything else.
+@inline(always) pub fn V.cmp_float(a: f64, b: f64) -> i64 { if a < b { return -1 }; if a > b { return 1 }; if a == b { return 0 }; let x: i64 = if a == a { 1 } else { 0 }; let y: i64 = if b == b { 1 } else { 0 }; x - y }
+
+// ---------------------------------------------------------------- failures
+
+@inline(always) pub fn raise(x: V) -> Ex { Ex { v: x.v } }
+/// The exception that a `catch` got.
+@inline(always) pub fn V.of(e: Ex) -> V { V { v: e.v } }
+/// Stands behind something that does not come back.
+@inline(always) pub fn V.never() -> V { UNIT }
+/// Blood wants to see a way out of every loop.
+@inline(always) pub fn endless() -> bool { false }
+/// Something that cannot happen in a program that OCaml's type checker accepted.
+@cold pub fn V.trap(what: str) -> V { assert what == "ok"; UNIT }
+/// A constant that lies at a fixed place. The text is for the reader.
+@inline(always) pub fn lit(v: u64, text: str) -> V { V { v: v } }
+/// A function that is a value and needs no variables from around it.
+@inline(always) pub fn fun(v: u64, name: str) -> V { V { v: v } }
+
+// ---------------------------------------------------------------- blocks
+
+/// Index of the first field.
+@inline(always) pub fn V.at(x: V) -> u64 { x.v >> 1 }
+@inline(always) pub fn V.block(p: u64) -> V { V { v: p << 1 } }
+@inline(always) @overflow(wrap) pub fn VM.header(vm: VM, x: V) -> u64 { vm.ld((x.v >> 1) - 1) }
+@inline(always) pub fn VM.tag(vm: VM, x: V) -> u64 { vm.header(x) & 255 }
+@inline(always) pub fn VM.words(vm: VM, x: V) -> u64 { vm.header(x) >> 10 }
+@inline(always) @overflow(wrap) pub fn VM.f(vm: VM, x: V, i: u64) -> V { V { v: vm.ld((x.v >> 1) + i) } }
+@inline(always) @overflow(wrap) pub fn VM.set(vm: VM, x: V, i: u64, v: V) { vm.st((x.v >> 1) + i, v.v) }
+/// The same for numbers.
+@inline(always) @overflow(wrap) pub fn VM.seti(vm: VM, x: V, i: u64, v: V) { vm.st((x.v >> 1) + i, v.v) }
+@inline(always) @overflow(wrap) pub fn VM.incr(vm: VM, x: V, d: i64) { let p = x.v >> 1; vm.st(p, vm.ld(p) + (d * 2).to_u64()) }
+@inline(always) @overflow(wrap) pub fn VM.exchange(vm: VM, x: V, i: i64, v: V) -> V { let p = (x.v >> 1) + i.to_u64(); let old = vm.ld(p); vm.st(p, v.v); V { v: old } }
+@inline(always) @overflow(wrap) pub fn VM.cas(vm: VM, x: V, i: i64, old: V, new: V) -> bool { let p = (x.v >> 1) + i.to_u64(); if vm.ld(p) == old.v { vm.st(p, new.v); true } else { false } }
+@inline(always) @overflow(wrap) pub fn VM.fetch_add(vm: VM, x: V, i: i64, d: i64) -> i64 { let p = (x.v >> 1) + i.to_u64(); let old = vm.ld(p); vm.st(p, old + (d * 2).to_u64()); V { v: old }.i() }
+/// Number of a constructor: for a constant one the word itself, otherwise twice the tag.
+@inline(always) pub fn VM.con(vm: VM, x: V) -> u64 { if (x.v & 1) != 0 { x.v } else { (vm.header(x) & 255) * 2 } }
+/// The number of a polymorphic variant.
+@inline(always) pub fn VM.variant(vm: VM, x: V) -> i64 { if (x.v & 1) != 0 { x.i() } else { vm.f(x, 0).i() } }
+/// Number of fields.
+@inline(always) pub fn VM.size(vm: VM, x: V) -> i64 { vm.words(x).to_i64() }
+/// Code and arity of a closure.
+@inline(always) pub fn VM.info(vm: VM, x: V) -> u64 { vm.ld(x.v >> 1) >> 1 }
+
+// ---------------------------------------------------------------- the stack of roots
+
+// It grows from the end of the heap to the end of the memory. `sp` is its first free word. A function that is called
+// gets the place behind what its caller needs, so nothing has to be taken off.
+
+/// Lets the collector see a value.
+@inline(always) pub fn V.keep(x: V, vm: VM, at: u64) -> V { vm.st(at, x.v); x }
+@inline(always) pub fn VM.root(vm: VM, at: u64, x: V) { vm.st(at, x.v) }
+
+// ---------------------------------------------------------------- toplevel values
+
+@inline(always) @overflow(wrap) pub fn VM.global(vm: VM, i: u64) -> V { V { v: vm.ld(GLOBALS_START + i) } }
+@inline(always) @overflow(wrap) pub fn VM.set_global(vm: VM, i: u64, x: V) { vm.st(GLOBALS_START + i, x.v) }
+
+// ---------------------------------------------------------------- allocation
+
+/// Room for `n` fields. They have to be filled before the next allocation. Gives the index of the first one.
+@inline(always) @overflow(wrap) pub fn VM.alloc(vm: VM, n: u64, tag: u64, sp: u64) -> u64 {
+    let p = vm.ld(G_CUR)
+    let e = p + n + 1
+    if e > vm.ld(G_END) { return vm.alloc_slow(n, tag, sp) }
+    vm.st(G_CUR, e)
+    vm.st(p, (n << 10) | vm.ld(G_COLOR) | tag)
+    p + 1
+}
+// Blocks with given fields. `con` is twice the tag. If there is no room, the fields have to be seen by the collector.
+@inline(always) @overflow(wrap) pub fn VM.new1(vm: VM, con: u64, a: V, sp: u64) -> V {
+    let p = vm.ld(G_CUR)
+    if p + 2 > vm.ld(G_END) { return vm.slow1(con, a, sp) }
+    vm.st(G_CUR, p + 2)
+    vm.st(p, (1 << 10) | vm.ld(G_COLOR) | (con >> 1))
+    vm.st(p + 1, a.v)
+    V.block(p + 1)
+}
+@cold @overflow(wrap) fn VM.slow1(vm: VM, con: u64, a: V, sp: u64) -> V { vm.root(sp, a); let p = vm.alloc_slow(1, con >> 1, sp + 1); vm.st(p, a.v); V.block(p) }
+@inline(always) @overflow(wrap) pub fn VM.new2(vm: VM, con: u64, a: V, b: V, sp: u64) -> V {
+    let p = vm.ld(G_CUR)
+    if p + 3 > vm.ld(G_END) { return vm.slow2(con, a, b, sp) }
+    vm.st(G_CUR, p + 3)
+    vm.st(p, (2 << 10) | vm.ld(G_COLOR) | (con >> 1))
+    vm.st(p + 1, a.v)
+    vm.st(p + 2, b.v)
+    V.block(p + 1)
+}
+@cold @overflow(wrap) fn VM.slow2(vm: VM, con: u64, a: V, b: V, sp: u64) -> V { vm.root(sp, a); vm.root(sp + 1, b); let p = vm.alloc_slow(2, con >> 1, sp + 2); vm.st(p, a.v); vm.st(p + 1, b.v); V.block(p) }
+@inline(always) @overflow(wrap) pub fn VM.new3(vm: VM, con: u64, a: V, b: V, c: V, sp: u64) -> V {
+    let p = vm.ld(G_CUR)
+    if p + 4 > vm.ld(G_END) { return vm.new(con, [a, b, c], sp) }
+    vm.st(G_CUR, p + 4)
+    vm.st(p, (3 << 10) | vm.ld(G_COLOR) | (con >> 1))
+    vm.st(p + 1, a.v)
+    vm.st(p + 2, b.v)
+    vm.st(p + 3, c.v)
+    V.block(p + 1)
+}
+@inline(always) @overflow(wrap) pub fn VM.new4(vm: VM, con: u64, a: V, b: V, c: V, d: V, sp: u64) -> V {
+    let p = vm.ld(G_CUR)
+    if p + 5 > vm.ld(G_END) { return vm.new(con, [a, b, c, d], sp) }
+    vm.st(G_CUR, p + 5)
+    vm.st(p, (4 << 10) | vm.ld(G_COLOR) | (con >> 1))
+    vm.st(p + 1, a.v)
+    vm.st(p + 2, b.v)
+    vm.st(p + 3, c.v)
+    vm.st(p + 4, d.v)
+    V.block(p + 1)
+}
+@inline(always) pub fn VM.new5(vm: VM, con: u64, a: V, b: V, c: V, d: V, e: V, sp: u64) -> V { vm.new(con, [a, b, c, d, e], sp) }
+@inline(always) pub fn VM.new6(vm: VM, con: u64, a: V, b: V, c: V, d: V, e: V, f: V, sp: u64) -> V { vm.new(con, [a, b, c, d, e, f], sp) }
+@inline(always) pub fn VM.new7(vm: VM, con: u64, a: V, b: V, c: V, d: V, e: V, f: V, g: V, sp: u64) -> V { vm.new(con, [a, b, c, d, e, f, g], sp) }
+@inline(always) pub fn VM.new8(vm: VM, con: u64, a: V, b: V, c: V, d: V, e: V, f: V, g: V, h: V, sp: u64) -> V { vm.new(con, [a, b, c, d, e, f, g, h], sp) }
+@overflow(wrap) pub fn VM.new(vm: VM, con: u64, l: [V], sp: u64) -> V {
+    let n = l.len()
+    let p = vm.ld(G_CUR)
+    if p + n + 1 > vm.ld(G_END) {
+        let i: u64 = 0
+        while i < n { vm.root(sp + i, l[i]); i += 1 }
+        p = vm.alloc_slow(n, con >> 1, sp + n)
+    } else {
+        vm.st(G_CUR, p + n + 1)
+        vm.st(p, (n << 10) | vm.ld(G_COLOR) | (con >> 1))
+        p += 1
+    }
+    let i: u64 = 0
+    while i < n { vm.st(p + i, l[i].v); i += 1 }
+    V.block(p)
+}
+@inline(always) pub fn VM.tuple1(vm: VM, a: V, sp: u64) -> V { vm.new1(0, a, sp) }
+@inline(always) pub fn VM.tuple2(vm: VM, a: V, b: V, sp: u64) -> V { vm.new2(0, a, b, sp) }
+@inline(always) pub fn VM.tuple3(vm: VM, a: V, b: V, c: V, sp: u64) -> V { vm.new3(0, a, b, c, sp) }
+@inline(always) pub fn VM.tuple4(vm: VM, a: V, b: V, c: V, d: V, sp: u64) -> V { vm.new4(0, a, b, c, d, sp) }
+@inline(always) pub fn VM.tuple5(vm: VM, a: V, b: V, c: V, d: V, e: V, sp: u64) -> V { vm.new(0, [a, b, c, d, e], sp) }
+@inline(always) pub fn VM.tuple6(vm: VM, a: V, b: V, c: V, d: V, e: V, f: V, sp: u64) -> V { vm.new(0, [a, b, c, d, e, f], sp) }
+@inline(always) pub fn VM.tuple7(vm: VM, a: V, b: V, c: V, d: V, e: V, f: V, g: V, sp: u64) -> V { vm.new(0, [a, b, c, d, e, f, g], sp) }
+@inline(always) pub fn VM.tuple8(vm: VM, a: V, b: V, c: V, d: V, e: V, f: V, g: V, h: V, sp: u64) -> V { vm.new(0, [a, b, c, d, e, f, g, h], sp) }
+@inline(always) pub fn VM.some(vm: VM, a: V, sp: u64) -> V { vm.new1(0, a, sp) }
+@inline(always) pub fn VM.new_ref(vm: VM, a: V, sp: u64) -> V { vm.new1(0, a, sp) }
+@inline(always) pub fn VM.cons(vm: VM, a: V, b: V, sp: u64) -> V { vm.new2(0, a, b, sp) }
+/// `a :: b :: rest`
+@overflow(wrap) pub fn VM.list(vm: VM, l: [V], rest: V, sp: u64) -> V {
+    let n = l.len()
+    let i: u64 = 0
+    while i < n { vm.root(sp + 1 + i, l[i]); i += 1 }
+    let r = rest
+    while i > 0 { i -= 1; vm.root(sp, r); r = vm.cons(l[i], r, sp + 1 + n) }
+    r
+}
+/// A closure with its variables. The first word has the number of the code and the number of arguments.
+@overflow(wrap) pub fn VM.closure(vm: VM, code: u64, name: str, l: [V], sp: u64) -> V {
+    let n = l.len()
+    let p = vm.ld(G_CUR)
+    if p + n + 2 > vm.ld(G_END) {
+        let i: u64 = 0
+        while i < n { vm.root(sp + i, l[i]); i += 1 }
+        p = vm.alloc_slow(n + 1, TAG_CLOSURE, sp + n)
+    } else {
+        vm.st(G_CUR, p + n + 2)
+        vm.st(p, ((n + 1) << 10) | vm.ld(G_COLOR) | TAG_CLOSURE)
+        p += 1
+    }
+    vm.st(p, (code << 1) | 1)
+    let i: u64 = 0
+    while i < n { vm.st(p + 1 + i, l[i].v); i += 1 }
+    V.block(p)
+}
+/// Fills in a variable of a closure that was not known when the closure was made.
+@inline(always) pub fn VM.patch(vm: VM, f: V, i: u64, x: V) { vm.set(f, i, x) }
+/// A function that got fewer arguments than it takes: number 0, how many are missing, the function and what it got.
+@overflow(wrap) pub fn VM.partial(vm: VM, f: V, l: [V], sp: u64) -> V {
+    let n = l.len()
+    let i: u64 = 0
+    while i < n { vm.root(sp + 1 + i, l[i]); i += 1 }
+    vm.root(sp, f)
+    let p = vm.alloc(n + 2, TAG_CLOSURE, sp + 1 + n)
+    vm.st(p, (((vm.info(f) & 255) - n) << 1) | 1)
+    vm.st(p + 1, f.v)
+    i = 0
+    while i < n { vm.st(p + 2 + i, l[i].v); i += 1 }
+    V.block(p)
+}
+@overflow(wrap) pub fn VM.flt(vm: VM, f: f64, sp: u64) -> V { let p = vm.alloc(1, TAG_DOUBLE, sp); vm.st(p, f.to_bits()); V.block(p) }
+@inline(always) pub fn V.fl(x: V, vm: VM) -> f64 { std.f64.from_bits(vm.ld(x.v >> 1)) }
+pub fn VM.floats(vm: VM, l: [f64], sp: u64) -> V { let p = vm.alloc(l.len(), TAG_DOUBLE_ARRAY, sp); let i: u64 = 0; while i < l.len() { vm.st(p + i, l[i].to_bits()); i += 1 }; V.block(p) }
+/// An array whose type does not say whether it holds floats (`caml_make_array`).
+@overflow(wrap) pub fn VM.array(vm: VM, l: [V], sp: u64) -> V {
+    if !l[0].is_int() && vm.tag(l[0]) == TAG_DOUBLE {
+        let i: u64 = 0
+        while i < l.len() { vm.root(sp + i, l[i]); i += 1 }
+        let p = vm.alloc(l.len(), TAG_DOUBLE_ARRAY, sp + l.len())
+        i = 0
+        while i < l.len() { vm.st(p + i, vm.ld(l[i].v >> 1)); i += 1 }
+        return V.block(p)
+    }
+    vm.new(0, l, sp)
+}
+@inline(always) pub fn VM.forward(vm: VM, x: V, sp: u64) -> V { vm.new1(TAG_FORWARD * 2, x, sp) }
+@inline(always) pub fn VM.lazy_(vm: VM, f: V, sp: u64) -> V { vm.new1(TAG_LAZY * 2, f, sp) }
+/// Whether a lazy value has been computed.
+@inline(always) pub fn VM.forced(vm: VM, x: V) -> bool { if x.is_int() { return true }; let t = vm.tag(x); t != TAG_LAZY && t != TAG_FORCING }
+/// What a computed lazy value is.
+@inline(always) pub fn VM.forced_value(vm: VM, x: V) -> V { if !x.is_int() && vm.tag(x) == TAG_FORWARD { vm.f(x, 0) } else { x } }
+/// Stands for a value that is not complete yet (`caml_alloc_dummy`).
+@overflow(wrap) pub fn VM.dummy(vm: VM, n: u64, sp: u64) -> V { if n == 0 { return V.ATOM }; let p = vm.alloc(n, 0, sp); let i: u64 = 0; while i < n { vm.st(p + i, 1); i += 1 }; V.block(p) }
+@overflow(wrap) pub fn VM.update(vm: VM, x: V, new: V) {
+    let h = vm.header(new)
+    vm.st(x.at() - 1, (vm.header(x) & ~255u64) | (h & 255))
+    let i: u64 = 0
+    while i < (h >> 10) { vm.set(x, i, vm.f(new, i)); i += 1 }
+}
+@overflow(wrap) pub fn VM.fresh_id(vm: VM) -> i64 { let n = vm.ld(G_OO_ID); vm.st(G_OO_ID, n + 1); n.to_i64() }
+/// An exception or another extension constructor that is defined where code runs.
+@overflow(wrap) pub fn VM.extension(vm: VM, name: V, sp: u64) -> V { vm.root(sp, name); let p = vm.alloc(2, TAG_OBJECT, sp + 1); vm.st(p, name.v); vm.st(p + 1, V.int(vm.fresh_id()).v); V.block(p) }
+/// Gives an exception at the toplevel its number.
+pub fn VM.define(vm: VM, x: V) { vm.seti(x, 1, V.int(vm.fresh_id())) }
+@cold pub fn VM.absent(vm: VM, name: str, l: [V]) -> V needs { Os } fails { Ex } { vm.fatal("this port has no $name") }
+
+// ---------------------------------------------------------------- arrays
+
+@cold pub fn out_of_bounds() -> Ex { raise(INDEX_OUT_OF_BOUNDS) }
+@inline(always) @overflow(wrap) pub fn VM.at(vm: VM, x: V, i: i64) -> V fails { Ex } { if i.to_u64() >= vm.words(x) { fail out_of_bounds() }; vm.f(x, i.to_u64()) }
+@inline(always) @overflow(wrap) pub fn VM.get(vm: VM, x: V, i: i64) -> V { vm.f(x, i.to_u64()) }
+@inline(always) @overflow(wrap) pub fn VM.set_at(vm: VM, x: V, i: i64, v: V) fails { Ex } { if i.to_u64() >= vm.words(x) { fail out_of_bounds() }; vm.set(x, i.to_u64(), v) }
+@inline(always) @overflow(wrap) pub fn VM.put_at(vm: VM, x: V, i: i64, v: V) { vm.set(x, i.to_u64(), v) }
+@inline(always) @overflow(wrap) pub fn VM.float_at(vm: VM, x: V, i: i64) -> f64 fails { Ex } { if i.to_u64() >= vm.words(x) { fail out_of_bounds() }; vm.fget(x, i) }
+@inline(always) @overflow(wrap) pub fn VM.fget(vm: VM, x: V, i: i64) -> f64 { std.f64.from_bits(vm.ld((x.v >> 1) + i.to_u64())) }
+@inline(always) @overflow(wrap) pub fn VM.set_float(vm: VM, x: V, i: i64, f: f64) fails { Ex } { if i.to_u64() >= vm.words(x) { fail out_of_bounds() }; vm.fset(x, i, f) }
+@inline(always) @overflow(wrap) pub fn VM.fset(vm: VM, x: V, i: i64, f: f64) { vm.st((x.v >> 1) + i.to_u64(), f.to_bits()) }
+// The same if the type does not say whether it is an array of floats.
+@overflow(wrap) pub fn VM.aget(vm: VM, x: V, i: i64, sp: u64) -> V fails { Ex } { if i.to_u64() >= vm.words(x) { fail out_of_bounds() }; vm.aget_u(x, i, sp) }
+@inline(always) @overflow(wrap) pub fn VM.aget_u(vm: VM, x: V, i: i64, sp: u64) -> V { if vm.tag(x) == TAG_DOUBLE_ARRAY { return vm.flt(vm.fget(x, i), sp) }; vm.get(x, i) }
+@overflow(wrap) pub fn VM.aset(vm: VM, x: V, i: i64, v: V) fails { Ex } { if i.to_u64() >= vm.words(x) { fail out_of_bounds() }; vm.aset_u(x, i, v) }
+@inline(always) pub fn VM.aset_u(vm: VM, x: V, i: i64, v: V) { if vm.tag(x) == TAG_DOUBLE_ARRAY { vm.fset(x, i, v.fl(vm)) } else { vm.put_at(x, i, v) } }
+
+// ---------------------------------------------------------------- boxed integers
+
+// A custom block: the number of its kind, then the bits. 32-bit numbers are kept with their sign in all 64 bits.
+pub const KIND_INT32: i64 = 1
+pub const KIND_INT64: i64 = 2
+pub const KIND_NATIVEINT: i64 = 3
+pub const KIND_CHANNEL: i64 = 4
+@inline(always) @overflow(wrap) pub fn V.j(x: V, vm: VM) -> i64 { vm.ld((x.v >> 1) + 1).to_i64() }
+@overflow(wrap) fn VM.boxed(vm: VM, kind: i64, n: i64, sp: u64) -> V { let p = vm.alloc(2, TAG_CUSTOM, sp); vm.st(p, V.int(kind).v); vm.st(p + 1, n.to_u64()); V.block(p) }
+@overflow(wrap) pub fn VM.int32(vm: VM, n: i64, sp: u64) -> V { vm.boxed(KIND_INT32, n.to_i32().to_i64(), sp) }
+pub fn VM.int64(vm: VM, n: i64, sp: u64) -> V { vm.boxed(KIND_INT64, n, sp) }
+pub fn VM.nativeint(vm: VM, n: i64, sp: u64) -> V { vm.boxed(KIND_NATIVEINT, n, sp) }
+@overflow(wrap) fn quotient(a: i64, b: i64) -> i64 fails { Ex } { if b == 0 { fail raise(Division_by_zero) }; if b == -1 { return -a }; a / b }
+@overflow(wrap) fn remainder(a: i64, b: i64) -> i64 fails { Ex } { if b == 0 { fail raise(Division_by_zero) }; if b == -1 { return 0 }; a % b }
+@overflow(wrap) pub fn VM.int32_add(vm: VM, a: V, b: V, sp: u64) -> V { vm.int32(a.j(vm) + b.j(vm), sp) }
+@overflow(wrap) pub fn VM.int32_sub(vm: VM, a: V, b: V, sp: u64) -> V { vm.int32(a.j(vm) - b.j(vm), sp) }
+@overflow(wrap) pub fn VM.int32_mul(vm: VM, a: V, b: V, sp: u64) -> V { vm.int32(a.j(vm) * b.j(vm), sp) }
+pub fn VM.int32_div(vm: VM, a: V, b: V, sp: u64) -> V fails { Ex } { vm.int32(quotient(a.j(vm), b.j(vm))?, sp) }
+pub fn VM.int32_mod(vm: VM, a: V, b: V, sp: u64) -> V fails { Ex } { vm.int32(remainder(a.j(vm), b.j(vm))?, sp) }
+pub fn VM.int32_and(vm: VM, a: V, b: V, sp: u64) -> V { vm.int32(a.j(vm) & b.j(vm), sp) }
+pub fn VM.int32_or(vm: VM, a: V, b: V, sp: u64) -> V { vm.int32(a.j(vm) | b.j(vm), sp) }
+pub fn VM.int32_xor(vm: VM, a: V, b: V, sp: u64) -> V { vm.int32(a.j(vm) ^ b.j(vm), sp) }
+@overflow(wrap) pub fn VM.int32_lsl(vm: VM, a: V, n: i64, sp: u64) -> V { vm.int32(a.j(vm) << (n & 63), sp) }
+@overflow(wrap) pub fn VM.int32_lsr(vm: VM, a: V, n: i64, sp: u64) -> V { vm.int32(((a.j(vm) & 0xffffffff).to_u64() >> (n.to_u64() & 63)).to_i64(), sp) }
+@overflow(wrap) pub fn VM.int32_asr(vm: VM, a: V, n: i64, sp: u64) -> V { vm.int32(a.j(vm) >> (n & 63), sp) }
+@overflow(wrap) pub fn VM.int32_neg(vm: VM, a: V, sp: u64) -> V { vm.int32(-a.j(vm), sp) }
+@overflow(wrap) pub fn VM.int64_add(vm: VM, a: V, b: V, sp: u64) -> V { vm.int64(a.j(vm) + b.j(vm), sp) }
+@overflow(wrap) pub fn VM.int64_sub(vm: VM, a: V, b: V, sp: u64) -> V { vm.int64(a.j(vm) - b.j(vm), sp) }
+@overflow(wrap) pub fn VM.int64_mul(vm: VM, a: V, b: V, sp: u64) -> V { vm.int64(a.j(vm) * b.j(vm), sp) }
+pub fn VM.int64_div(vm: VM, a: V, b: V, sp: u64) -> V fails { Ex } { vm.int64(quotient(a.j(vm), b.j(vm))?, sp) }
+pub fn VM.int64_mod(vm: VM, a: V, b: V, sp: u64) -> V fails { Ex } { vm.int64(remainder(a.j(vm), b.j(vm))?, sp) }
+pub fn VM.int64_and(vm: VM, a: V, b: V, sp: u64) -> V { vm.int64(a.j(vm) & b.j(vm), sp) }
+pub fn VM.int64_or(vm: VM, a: V, b: V, sp: u64) -> V { vm.int64(a.j(vm) | b.j(vm), sp) }
+pub fn VM.int64_xor(vm: VM, a: V, b: V, sp: u64) -> V { vm.int64(a.j(vm) ^ b.j(vm), sp) }
+@overflow(wrap) pub fn VM.int64_lsl(vm: VM, a: V, n: i64, sp: u64) -> V { vm.int64(a.j(vm) << (n & 63), sp) }
+@overflow(wrap) pub fn VM.int64_lsr(vm: VM, a: V, n: i64, sp: u64) -> V { vm.int64((a.j(vm).to_u64() >> (n.to_u64() & 63)).to_i64(), sp) }
+@overflow(wrap) pub fn VM.int64_asr(vm: VM, a: V, n: i64, sp: u64) -> V { vm.int64(a.j(vm) >> (n & 63), sp) }
+@overflow(wrap) pub fn VM.int64_neg(vm: VM, a: V, sp: u64) -> V { vm.int64(-a.j(vm), sp) }
+@overflow(wrap) pub fn VM.nativeint_add(vm: VM, a: V, b: V, sp: u64) -> V { vm.nativeint(a.j(vm) + b.j(vm), sp) }
+@overflow(wrap) pub fn VM.nativeint_sub(vm: VM, a: V, b: V, sp: u64) -> V { vm.nativeint(a.j(vm) - b.j(vm), sp) }
+@overflow(wrap) pub fn VM.nativeint_mul(vm: VM, a: V, b: V, sp: u64) -> V { vm.nativeint(a.j(vm) * b.j(vm), sp) }
+pub fn VM.nativeint_div(vm: VM, a: V, b: V, sp: u64) -> V fails { Ex } { vm.nativeint(quotient(a.j(vm), b.j(vm))?, sp) }
+pub fn VM.nativeint_mod(vm: VM, a: V, b: V, sp: u64) -> V fails { Ex } { vm.nativeint(remainder(a.j(vm), b.j(vm))?, sp) }
+pub fn VM.nativeint_and(vm: VM, a: V, b: V, sp: u64) -> V { vm.nativeint(a.j(vm) & b.j(vm), sp) }
+pub fn VM.nativeint_or(vm: VM, a: V, b: V, sp: u64) -> V { vm.nativeint(a.j(vm) | b.j(vm), sp) }
+pub fn VM.nativeint_xor(vm: VM, a: V, b: V, sp: u64) -> V { vm.nativeint(a.j(vm) ^ b.j(vm), sp) }
+@overflow(wrap) pub fn VM.nativeint_lsl(vm: VM, a: V, n: i64, sp: u64) -> V { vm.nativeint(a.j(vm) << (n & 63), sp) }
+@overflow(wrap) pub fn VM.nativeint_lsr(vm: VM, a: V, n: i64, sp: u64) -> V { vm.nativeint((a.j(vm).to_u64() >> (n.to_u64() & 63)).to_i64(), sp) }
+@overflow(wrap) pub fn VM.nativeint_asr(vm: VM, a: V, n: i64, sp: u64) -> V { vm.nativeint(a.j(vm) >> (n & 63), sp) }
+@overflow(wrap) pub fn VM.nativeint_neg(vm: VM, a: V, sp: u64) -> V { vm.nativeint(-a.j(vm), sp) }
+@overflow(wrap) pub fn VM.bswap32(vm: VM, a: V, sp: u64) -> V { vm.int32(std.u32.swap_bytes(a.j(vm).to_u32()).to_i64(), sp) }
+@overflow(wrap) pub fn VM.bswap64(vm: VM, a: V, sp: u64) -> V { vm.int64(std.u64.swap_bytes(a.j(vm).to_u64()).to_i64(), sp) }
+
+// ---------------------------------------------------------------- strings
+
+// As in OCaml: the bytes, then as many zeros as fill the last word, and in the last byte how many zeros come before it.
+@inline(always) @overflow(wrap) pub fn VM.bytes(vm: VM, x: V) -> u64 { let p = x.v >> 1; let w = vm.ld(p - 1) >> 10; w * 8 - 1 - (vm.ld(p + w - 1) >> 56) }
+@inline(always) pub fn VM.len(vm: VM, x: V) -> i64 { vm.bytes(x).to_i64() }
+@inline(always) @overflow(wrap) pub fn VM.u8(vm: VM, x: V, i: u64) -> u64 { (vm.ld((x.v >> 1) + (i >> 3)) >> ((i & 7) << 3)) & 255 }
+@inline(always) @overflow(wrap) pub fn VM.set_u8(vm: VM, x: V, i: u64, b: u64) { let a = (x.v >> 1) + (i >> 3); let s = (i & 7) << 3; vm.st(a, (vm.ld(a) & ~(255u64 << s)) | ((b & 255) << s)) }
+@inline(always) pub fn VM.byte(vm: VM, x: V, i: i64) -> i64 { vm.u8(x, i.to_u64()).to_i64() }
+@inline(always) pub fn VM.char_at(vm: VM, x: V, i: i64) -> i64 fails { Ex } { if i.to_u64() >= vm.bytes(x) { fail out_of_bounds() }; vm.byte(x, i) }
+@inline(always) pub fn VM.set_byte(vm: VM, x: V, i: i64, b: i64) { vm.set_u8(x, i.to_u64(), b.to_u64()) }
+@inline(always) pub fn VM.set_char(vm: VM, x: V, i: i64, b: i64) fails { Ex } { if i.to_u64() >= vm.bytes(x) { fail out_of_bounds() }; vm.set_byte(x, i, b) }
+/// Room for a string of `n` bytes, with its last word set.
+@overflow(wrap) pub fn VM.new_string(vm: VM, n: u64, sp: u64) -> V {
+    let w = n / 8 + 1
+    let p = vm.alloc(w, TAG_STRING, sp)
+    vm.st(p + w - 1, (7 - (n & 7)) << 56)
+    V.block(p)
+}
+@overflow(wrap) pub fn VM.string(vm: VM, b: [u8], sp: u64) -> V {
+    let n = b.len()
+    let r = vm.new_string(n, sp)
+    vm.fill_bytes(r, 0, b)
+    r
+}
+/// Writes bytes into a string.
+@overflow(wrap) pub fn VM.fill_bytes(vm: VM, r: V, at: u64, b: [u8]) {
+    let n = b.len()
+    let i: u64 = 0
+    if (at & 7) == 0 {
+        while i + 8 <= n {
+            let w = b[i].to_u64() | (b[i + 1].to_u64() << 8) | (b[i + 2].to_u64() << 16) | (b[i + 3].to_u64() << 24) | (b[i + 4].to_u64() << 32) | (b[i + 5].to_u64() << 40) | (b[i + 6].to_u64() << 48) | (b[i + 7].to_u64() << 56)
+            vm.st(r.at() + ((at + i) >> 3), w)
+            i += 8
+        }
+    }
+    while i < n { vm.set_u8(r, at + i, b[i].to_u64()); i += 1 }
+}
+/// The bytes of a string from `from` on.
+@overflow(wrap) pub fn VM.text(vm: VM, x: V, from: u64, n: u64) -> Vec<u8> {
+    let r: Vec<u8> = std.Vec.zeroed_u8(n)
+    let i: u64 = 0
+    if (from & 7) == 0 {
+        while i + 8 <= n {
+            let w = vm.ld(x.at() + ((from + i) >> 3))
+            r[i] = w.to_u8()
+            r[i + 1] = (w >> 8).to_u8()
+            r[i + 2] = (w >> 16).to_u8()
+            r[i + 3] = (w >> 24).to_u8()
+            r[i + 4] = (w >> 32).to_u8()
+            r[i + 5] = (w >> 40).to_u8()
+            r[i + 6] = (w >> 48).to_u8()
+            r[i + 7] = (w >> 56).to_u8()
+            i += 8
+        }
+    }
+    while i < n { r[i] = vm.u8(x, from + i).to_u8(); i += 1 }
+    r
+}
+/// The string with a zero behind it, for the system.
+pub fn VM.c_string(vm: VM, x: V) -> Vec<u8> { vm.text(x, 0, vm.bytes(x) + 1) }
+/// Moves bytes in memory. Addresses count bytes.
+@overflow(wrap) pub fn VM.move_bytes(vm: VM, from: u64, to: u64, n: u64) {
+    let a = from
+    let b = to
+    let k = n
+    if a < b && b < a + k {
+        // The parts overlap: start at the end.
+        while k > 0 && ((b + k) & 7) != 0 { k -= 1; vm.put_byte(b + k, vm.get_byte(a + k)) }
+        let s = ((a + k) & 7) << 3
+        if s == 0 { while k >= 8 { k -= 8; vm.st((b + k) >> 3, vm.ld((a + k) >> 3)) } } else { while k >= 8 { k -= 8; let w = (a + k) >> 3; vm.st((b + k) >> 3, (vm.ld(w) >> s) | (vm.ld(w + 1) << (64 - s))) } }
+        while k > 0 { k -= 1; vm.put_byte(b + k, vm.get_byte(a + k)) }
+        return
+    }
+    while k > 0 && (b & 7) != 0 { vm.put_byte(b, vm.get_byte(a)); a += 1; b += 1; k -= 1 }
+    let s = (a & 7) << 3
+    if s == 0 { while k >= 8 { vm.st(b >> 3, vm.ld(a >> 3)); a += 8; b += 8; k -= 8 } } else { while k >= 8 { let w = a >> 3; vm.st(b >> 3, (vm.ld(w) >> s) | (vm.ld(w + 1) << (64 - s))); a += 8; b += 8; k -= 8 } }
+    while k > 0 { vm.put_byte(b, vm.get_byte(a)); a += 1; b += 1; k -= 1 }
+}
+@inline(always) @overflow(wrap) pub fn VM.get_byte(vm: VM, a: u64) -> u64 { (vm.ld(a >> 3) >> ((a & 7) << 3)) & 255 }
+@inline(always) @overflow(wrap) pub fn VM.put_byte(vm: VM, a: u64, b: u64) { let w = a >> 3; let s = (a & 7) << 3; vm.st(w, (vm.ld(w) & ~(255u64 << s)) | (b << s)) }
+@inline(always) @overflow(wrap) pub fn VM.blit(vm: VM, a: V, from: u64, b: V, to: u64, n: u64) { vm.move_bytes(a.at() * 8 + from, b.at() * 8 + to, n) }
+/// A part of a string as a new string.
+@overflow(wrap) pub fn VM.part(vm: VM, x: V, from: u64, n: u64, sp: u64) -> V { vm.root(sp, x); let r = vm.new_string(n, sp + 1); vm.blit(x, from, r, 0, n); r }
+@overflow(wrap) fn VM.raw(vm: VM, x: V, i: i64, n: u64) -> u64 fails { Ex } {
+    let k = i.to_u64()
+    if i < 0 || k + n > vm.bytes(x) { fail out_of_bounds() }
+    let r: u64 = 0
+    let j = n
+    while j > 0 { j -= 1; r = (r << 8) | vm.u8(x, k + j) }
+    r
+}
+@overflow(wrap) fn VM.set_raw(vm: VM, x: V, i: i64, n: u64, v: u64) fails { Ex } {
+    let k = i.to_u64()
+    if i < 0 || k + n > vm.bytes(x) { fail out_of_bounds() }
+    let j: u64 = 0
+    while j < n { vm.set_u8(x, k + j, v >> (j * 8)); j += 1 }
+}
+pub fn VM.get16(vm: VM, x: V, i: i64) -> i64 fails { Ex } { vm.raw(x, i, 2)?.to_i64() }
+@overflow(wrap) pub fn VM.get32(vm: VM, x: V, i: i64, sp: u64) -> V fails { Ex } { vm.int32(vm.raw(x, i, 4)?.to_u32().to_i32().to_i64(), sp) }
+pub fn VM.get64(vm: VM, x: V, i: i64, sp: u64) -> V fails { Ex } { vm.int64(vm.raw(x, i, 8)?.to_i64(), sp) }
+pub fn VM.put16(vm: VM, x: V, i: i64, n: i64) fails { Ex } { vm.set_raw(x, i, 2, n.to_u64())? }
+pub fn VM.put32(vm: VM, x: V, i: i64, n: V) fails { Ex } { vm.set_raw(x, i, 4, n.j(vm).to_u64())? }
+pub fn VM.put64(vm: VM, x: V, i: i64, n: V) fails { Ex } { vm.set_raw(x, i, 8, n.j(vm).to_u64())? }
+@overflow(wrap) pub fn VM.str_equal(vm: VM, a: V, b: V) -> bool {
+    if a == b { return true }
+    let p = a.at()
+    let q = b.at()
+    let n = vm.ld(p - 1) >> 10
+    if n != vm.ld(q - 1) >> 10 { return false }
+    let i: u64 = 0
+    while i < n { if vm.ld(p + i) != vm.ld(q + i) { return false }; i += 1 }
+    true
+}
+/// Whether a string is this text.
+@overflow(wrap) pub fn VM.is(vm: VM, a: V, s: str) -> bool {
+    let b: [u8] = s
+    let n = b.len()
+    if vm.bytes(a) != n { return false }
+    let i: u64 = 0
+    while i < n { if vm.u8(a, i) != b[i].to_u64() { return false }; i += 1 }
+    true
+}
+@overflow(wrap) pub fn VM.str_compare(vm: VM, a: V, b: V) -> i64 {
+    if a == b { return 0 }
+    let n = vm.bytes(a)
+    let m = vm.bytes(b)
+    let least = if n < m { n } else { m }
+    let p = a.at()
+    let q = b.at()
+    let i: u64 = 0
+    while i + 8 <= least {
+        let x = vm.ld(p + (i >> 3))
+        let y = vm.ld(q + (i >> 3))
+        if x != y { return if std.u64.swap_bytes(x) < std.u64.swap_bytes(y) { -1 } else { 1 } }
+        i += 8
+    }
+    while i < least {
+        let x = vm.u8(a, i)
+        let y = vm.u8(b, i)
+        if x != y { return if x < y { -1 } else { 1 } }
+        i += 1
+    }
+    if n < m { -1 } else if n > m { 1 } else { 0 }
+}
+@overflow(wrap) pub fn VM.failwith(vm: VM, text: str, sp: u64) -> Ex { let s = vm.string(text, sp); raise(vm.new2(0, Failure, s, sp)) }
+@overflow(wrap) pub fn VM.invalid_arg(vm: VM, text: str, sp: u64) -> Ex { let s = vm.string(text, sp); raise(vm.new2(0, Invalid_argument, s, sp)) }

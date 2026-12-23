@@ -1,0 +1,234 @@
+// The system. Translated from runtime/sys.c, runtime/unix.c and runtime/callback.c of OCaml 5.5.2 (Copyright 1996 Institut
+// National de Recherche en Informatique et en Automatique, LGPL 2.1 with the linking exception, see LICENSE in this
+// directory).
+
+@repr(C) @derive(Copy) pub struct TimeSpec { pub s: i64, pub n: i64 }
+@repr(C) @derive(Copy) pub struct StatBuf {
+    pub dev: u64
+    pub ino: u64
+    pub nlink: u64
+    pub mode: u32
+    pub uid: u32
+    pub gid: u32
+    pub pad: u32
+    pub rdev: u64
+    pub size: i64
+    pub blksize: i64
+    pub blocks: i64
+    pub atime: TimeSpec
+    pub mtime: TimeSpec
+    pub ctime: TimeSpec
+    pub rest: [i64; 3]
+}
+@repr(C) @derive(Copy) pub struct Usage { pub user_s: i64, pub user_us: i64, pub sys_s: i64, pub sys_us: i64, pub rest: [i64; 14] }
+@repr(C) @derive(Copy) pub struct Limit { pub soft: u64, pub hard: u64 }
+
+pub shareable extern service Os {
+    fn open(@ptr path: [u8], flags: i32, mode: u32) -> i32 fails { std.os.Errno } = "open";
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
+    fn read(fd: i32, mut b: [u8]) -> i64 fails { std.os.Errno } = "read";
+    fn write(fd: i32, b: [u8]) -> i64 fails { std.os.Errno } = "write";
+    fn lseek(fd: i32, at: i64, whence: i32) -> i64 fails { std.os.Errno } = "lseek";
+    fn stat(@ptr path: [u8], mut s: StatBuf) -> i32 fails { std.os.Errno } = "stat";
+    fn lstat(@ptr path: [u8], mut s: StatBuf) -> i32 fails { std.os.Errno } = "lstat";
+    fn fstat(fd: i32, mut s: StatBuf) -> i32 fails { std.os.Errno } = "fstat";
+    fn unlink(@ptr path: [u8]) -> i32 fails { std.os.Errno } = "unlink";
+    fn rmdir(@ptr path: [u8]) -> i32 fails { std.os.Errno } = "rmdir";
+    fn mkdir(@ptr path: [u8], mode: u32) -> i32 fails { std.os.Errno } = "mkdir";
+    fn rename(@ptr a: [u8], @ptr b: [u8]) -> i32 fails { std.os.Errno } = "rename";
+    fn chdir(@ptr path: [u8]) -> i32 fails { std.os.Errno } = "chdir";
+    fn getdents(fd: i32, mut b: [u8]) -> i64 fails { std.os.Errno } = "getdents64";
+    fn readlink(@ptr path: [u8], mut b: [u8]) -> i64 fails { std.os.Errno } = "readlink";
+    fn isatty(fd: i32) -> i32 = "isatty";
+    fn exit(code: i32) = "_exit";
+    fn getrandom(mut b: [u8], flags: u32) -> i64 fails { std.os.Errno } = "getrandom";
+    fn system(@ptr command: [u8]) -> i32 = "system";
+    fn strerror(code: i32, @ptr mut b: [u8], n: u64) -> i32 = "__xpg_strerror_r";
+    fn getrusage(who: i32, mut u: Usage) -> i32 = "getrusage";
+    fn clock(id: i32, mut ts: TimeSpec) -> i32 = "clock_gettime";
+    fn sysconf(name: i32) -> i64 = "sysconf";
+    fn getrlimit(what: i32, mut l: Limit) -> i32 = "getrlimit";
+    fn setrlimit(what: i32, l: Limit) -> i32 = "setrlimit";
+    fn find(@ptr b: [u8], c: i32, n: u64) -> u64 = "memchr";
+    fn strfromd(@ptr mut to: [u8], size: u64, @ptr format: [u8], x: f64) -> i32 = "strfromd";
+    fn strtod(@ptr s: [u8], end: u64) -> f64 = "strtod";
+    fn execve(@ptr path: [u8], @ptr args: [u64], @ptr env: [u64]) -> i32 = "execve";
+}
+
+/// A path for the system, or `None` if there is a zero in it.
+fn VM.path(vm: VM, name: V, sp: u64) -> Vec<u8> needs { Os } fails { Ex } {
+    let b = vm.c_string(name)
+    let i: u64 = 0
+    while i + 1 < b.len() { if b[i] == 0 { fail vm.sys_error(2, name, sp) }; i += 1 }
+    b
+}
+@cold pub fn VM.fatal(vm: VM, text: str) -> V needs { Os } {
+    let _ = try { Os.write(2, "Fatal error: $text\n")? } catch { std.os.Errno { .. } => 0 }
+    Os.exit(2)
+    UNIT
+}
+
+pub fn caml_sys_exit(code: i64, vm: VM) -> V needs { Os } { Os.exit(code.to_i32()); UNIT }
+pub fn caml_sys_open(path: V, vflags: V, perm: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let p = vm.path(path, sp)?
+    let flags: i32 = 0x80000 // O_CLOEXEC
+    let l = vflags
+    while !l.is_int() {
+        flags = flags | (match vm.f(l, 0).i() { 1 => 1, 2 => 0x401, 3 => 0x40, 4 => 0x200, 5 => 0x80, 8 => 0x800, _ => 0 })
+        l = vm.f(l, 1)
+    }
+    let fd = try { Os.open(p, flags, perm.to_u32())? } catch { std.os.Errno { code } => { fail vm.sys_error(code, path, sp) } }
+    fd.to_i64()
+}
+pub fn caml_sys_close(fd: i64, vm: VM, sp: u64) needs { Os } fails { Ex } { let _ = try { Os.close(fd.to_i32())? } catch { std.os.Errno { code } => { fail vm.sys_error(code, NIL, sp) } } }
+pub fn empty_stat() -> StatBuf { let z = TimeSpec { s: 0, n: 0 }; StatBuf { dev: 0, ino: 0, nlink: 0, mode: 0, uid: 0, gid: 0, pad: 0, rdev: 0, size: 0, blksize: 0, blocks: 0, atime: z, mtime: z, ctime: z, rest: [0; 3] } }
+/// The mode of a file, or the error as a negative number.
+fn VM.file_mode(vm: VM, name: V) -> i32 needs { Os } {
+    let b = vm.c_string(name)
+    let i: u64 = 0
+    while i + 1 < b.len() { if b[i] == 0 { return -2 }; i += 1 }
+    let s = empty_stat()
+    let r = try { Os.stat(b, mut s)? } catch { std.os.Errno { code } => { return -code } }
+    s.mode.to_i32()
+}
+pub fn caml_sys_file_exists(name: V, vm: VM) -> bool needs { Os } { vm.file_mode(name) >= 0 }
+pub fn caml_sys_is_directory(name: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } { let m = vm.file_mode(name); if m < 0 { fail vm.sys_error(-m, name, sp) }; (m & 0xf000) == 0x4000 }
+pub fn caml_sys_is_regular_file(name: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } { let m = vm.file_mode(name); if m < 0 { fail vm.sys_error(-m, name, sp) }; (m & 0xf000) == 0x8000 }
+pub fn caml_sys_remove(name: V, vm: VM, sp: u64) needs { Os } fails { Ex } { let p = vm.path(name, sp)?; let _ = try { Os.unlink(p)? } catch { std.os.Errno { code } => { fail vm.sys_error(code, name, sp) } } }
+pub fn caml_sys_rename(old: V, new: V, vm: VM, sp: u64) needs { Os } fails { Ex } { let a = vm.path(old, sp)?; let b = vm.path(new, sp)?; let _ = try { Os.rename(a, b)? } catch { std.os.Errno { code } => { fail vm.sys_error(code, NIL, sp) } } }
+pub fn caml_sys_chdir(name: V, vm: VM, sp: u64) needs { Os } fails { Ex } { let p = vm.path(name, sp)?; let _ = try { Os.chdir(p)? } catch { std.os.Errno { code } => { fail vm.sys_error(code, name, sp) } } }
+pub fn caml_sys_mkdir(name: V, perm: i64, vm: VM, sp: u64) needs { Os } fails { Ex } { let p = vm.path(name, sp)?; let _ = try { Os.mkdir(p, perm.to_u32())? } catch { std.os.Errno { code } => { fail vm.sys_error(code, name, sp) } } }
+pub fn caml_sys_rmdir(name: V, vm: VM, sp: u64) needs { Os } fails { Ex } { let p = vm.path(name, sp)?; let _ = try { Os.rmdir(p)? } catch { std.os.Errno { code } => { fail vm.sys_error(code, name, sp) } } }
+/// What a link points to.
+pub fn read_link(path: [u8]) -> Vec<u8> needs { Os } {
+    let t: Vec<u8> = std.Vec.zeroed_u8(65536)
+    let k = try { Os.readlink(path, mut t)? } catch { std.os.Errno { .. } => 0 }
+    t.truncate(k.to_u64())
+    t
+}
+pub fn caml_sys_getcwd(u: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t = read_link("/proc/self/cwd\0")
+    if t.len() == 0 { fail vm.sys_error(2, NIL, sp) }
+    vm.string(t, sp)
+}
+/// The value of a variable of the environment.
+fn VM.variable(vm: VM, name: V, sp: u64) -> V {
+    let b = vm.text(name, 0, vm.bytes(name))
+    for e in vm.env {
+        if e.len() > b.len() && e[b.len()] == '=' && e.view_of()[0..b.len()] == b.view_of() { return vm.string(e.view_of()[b.len() + 1..e.len()], sp) }
+    }
+    UNIT
+}
+pub fn caml_sys_getenv(name: V, vm: VM, sp: u64) -> V fails { Ex } { let r = vm.variable(name, sp); if r.is_int() { fail raise(Not_found) }; r }
+pub fn caml_sys_unsafe_getenv(name: V, vm: VM, sp: u64) -> V fails { Ex } { caml_sys_getenv(name, vm, sp)? }
+pub fn caml_sys_getenv_opt(name: V, vm: VM, sp: u64) -> V { let r = vm.variable(name, sp); if r.is_int() { NONE } else { vm.some(r, sp) } }
+// reads
+pub fn caml_sys_argv(u: V, vm: VM) -> V { V { v: vm.ld(G_ARGV) } }
+pub fn caml_sys_modify_argv(a: V, vm: VM) { vm.st(G_ARGV, a.v) }
+pub fn caml_sys_executable_name(u: V, vm: VM, sp: u64) -> V needs { Os } {
+    let t = read_link("/proc/self/exe\0")
+    vm.string(t, sp)
+}
+pub fn caml_sys_proc_self_exe(u: V, vm: VM, sp: u64) -> V needs { Os } { let s = caml_sys_executable_name(u, vm, sp); vm.some(s, sp) }
+pub fn caml_sys_system_command(command: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let c = vm.path(command, sp)?
+    let status = Os.system(c)
+    if status == -1 { fail vm.sys_error(10, command, sp) }
+    if (status & 0x7f) == 0 { ((status >> 8) & 0xff).to_i64() } else { 255 }
+}
+pub fn processor_time(who: i32) -> f64 needs { Os } {
+    let u = Usage { user_s: 0, user_us: 0, sys_s: 0, sys_us: 0, rest: [0; 14] }
+    let _ = Os.getrusage(who, mut u)
+    u.user_s.to_f64() + u.user_us.to_f64() / 1e6 + u.sys_s.to_f64() + u.sys_us.to_f64() / 1e6
+}
+pub fn caml_sys_time(u: V) -> f64 needs { Os } { processor_time(0) }
+pub fn caml_sys_time_include_children(all: bool) -> f64 needs { Os } { let t = processor_time(0); if all { t + processor_time(-1) } else { t } }
+@overflow(wrap) pub fn caml_sys_random_seed(u: V, vm: VM, sp: u64) -> V needs { Os } {
+    let b: Vec<u8> = std.Vec.zeroed_u8(12)
+    let _ = try { Os.getrandom(mut b, 0)? } catch { std.os.Errno { .. } => 0 }
+    let l: Vec<V> = Vec.new()
+    for x in b { l.push(V.int(x.to_i64())) }
+    vm.new(0, l, sp)
+}
+@overflow(wrap) pub fn caml_sys_read_directory(name: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let p = vm.path(name, sp)?
+    let fd = try { Os.open(p, 0x90000, 0)? } catch { std.os.Errno { code } => { fail vm.sys_error(code, name, sp) } }
+    let names: Vec<Vec<u8>> = Vec.new()
+    let b: Vec<u8> = std.Vec.zeroed_u8(65536)
+    loop {
+        let n = try { Os.getdents(fd, mut b)? } catch { std.os.Errno { code } => { let _ = try { Os.close(fd)? } catch { std.os.Errno { .. } => 0 }; fail vm.sys_error(code, name, sp) } }
+        if n == 0 { break }
+        let i: u64 = 0
+        while i < n.to_u64() {
+            let size = b[i + 16].to_u64() | (b[i + 17].to_u64() << 8)
+            let end = i + 19
+            while b[end] != 0 { end += 1 }
+            let t: Vec<u8> = Vec.new()
+            let k = i + 19
+            while k < end { t.push(b[k]); k += 1 }
+            let v = t.view_of()
+            if v != b"." && v != b".." { names.push(t.clone()) }
+            i += size
+        }
+    }
+    let _ = try { Os.close(fd)? } catch { std.os.Errno { .. } => 0 }
+    if names.len() == 0 { return V.ATOM }
+    let r = V.block(vm.alloc(names.len(), 0, sp)).keep(vm, sp)
+    let i: u64 = 0
+    while i < names.len() { vm.set(r, i, UNIT); i += 1 }
+    i = 0
+    while i < names.len() { let s = vm.string(names[i], sp + 1); vm.set(r, i, s); i += 1 }
+    r
+}
+pub fn caml_sys_isatty(ch: V, vm: VM) -> bool needs { Os } { Os.isatty(vm.ld(ch.at() + C_FD).to_i32()) == 1 }
+pub fn caml_sys_get_config(u: V, vm: VM, sp: u64) -> V { let s = vm.string("Unix", sp); vm.tuple3(s, V.int(64), FALSE, sp) }
+// pure
+pub fn caml_sys_const_big_endian(u: V) -> bool { false }
+// pure
+pub fn caml_sys_io_buffer_size(u: V) -> i64 { 65536 }
+
+// ---------------------------------------------------------------- values with names
+
+/// Keeps a value that the runtime uses.
+pub fn caml_register_named_value(name: V, x: V, vm: VM, sp: u64) { vm.root(sp, name); vm.root(sp + 1, x); let e = vm.tuple3(name, x, V { v: vm.ld(G_NAMED) }, sp + 2); vm.st(G_NAMED, e.v) }
+pub fn VM.named(vm: VM, name: str) -> V { let l = V { v: vm.ld(G_NAMED) }; while !l.is_int() { if vm.is(vm.f(l, 0), name) { return vm.f(l, 1) }; l = vm.f(l, 2) }; UNIT }
+
+// ---------------------------------------------------------------- what the program can ask about the runtime
+
+/// Traces of the stack do not exist here: an empty one.
+pub fn caml_get_exception_raw_backtrace(u: V, vm: VM) -> V { V.ATOM }
+pub fn caml_get_current_callstack(n: i64, vm: VM) -> V { V.ATOM }
+pub fn caml_restore_raw_backtrace(e: V, b: V, vm: VM) {}
+pub fn caml_convert_raw_backtrace(b: V, vm: VM) -> V { V.ATOM }
+pub fn caml_record_backtrace(on: bool, vm: VM) { vm.st(G_TRACE, if on { 1 } else { 0 }) }
+// reads
+pub fn caml_backtrace_status(u: V, vm: VM) -> bool { vm.ld(G_TRACE) != 0 }
+pub fn caml_ml_debug_info_status(u: V) -> i64 { 0 }
+pub fn caml_gc_minor(u: V, vm: VM) {}
+pub fn caml_gc_major(u: V, vm: VM, sp: u64) { vm.collect(sp) }
+pub fn caml_gc_full_major(u: V, vm: VM, sp: u64) { vm.collect(sp) }
+pub fn caml_gc_compaction(u: V, vm: VM, sp: u64) { vm.collect(sp) }
+pub fn caml_gc_major_slice(n: i64, vm: VM) -> i64 { 0 }
+/// Where a program for Windows keeps temporary files.
+pub fn caml_sys_temp_dir_name(u: V, vm: VM, sp: u64) -> V { vm.string("", sp) }
+
+// ---------------------------------------------------------------- threads: there is one
+
+pub fn caml_domain_dls_get(u: V, vm: VM) -> V { V { v: vm.ld(G_DLS) } }
+pub fn caml_domain_dls_set(x: V, vm: VM) { vm.st(G_DLS, x.v) }
+pub fn caml_domain_dls_compare_and_set(old: V, new: V, vm: VM) -> bool { if vm.ld(G_DLS) == old.v { vm.st(G_DLS, new.v); true } else { false } }
+// pure
+pub fn caml_ml_domain_id(u: V) -> i64 { 0 }
+// pure
+pub fn caml_recommended_domain_count(u: V) -> i64 { 1 }
+// pure
+pub fn caml_domain_count(u: V) -> i64 { 1 }
+pub fn caml_ml_domain_cpu_relax(u: V, vm: VM) {}
+/// A lock is a cell that says whether it is taken.
+pub fn caml_ml_mutex_new(u: V, vm: VM, sp: u64) -> V { vm.new_ref(FALSE, sp) }
+pub fn caml_ml_mutex_lock(m: V, vm: VM, sp: u64) fails { Ex } { if vm.f(m, 0) == TRUE { let s = vm.string("Mutex.lock: Resource deadlock avoided", sp); fail raise(vm.new2(0, Sys_error, s, sp)) }; vm.set(m, 0, TRUE) }
+pub fn caml_ml_mutex_unlock(m: V, vm: VM, sp: u64) fails { Ex } { if vm.f(m, 0) == FALSE { let s = vm.string("Mutex.unlock: Operation not permitted", sp); fail raise(vm.new2(0, Sys_error, s, sp)) }; vm.set(m, 0, FALSE) }
+pub fn caml_ml_mutex_try_lock(m: V, vm: VM) -> bool { if vm.f(m, 0) == TRUE { return false }; vm.set(m, 0, TRUE); true }
+pub fn caml_ml_condition_new(u: V, vm: VM, sp: u64) -> V { vm.new_ref(UNIT, sp) }
+pub fn caml_ml_condition_signal(c: V, vm: VM) {}
+pub fn caml_ml_condition_broadcast(c: V, vm: VM) {}

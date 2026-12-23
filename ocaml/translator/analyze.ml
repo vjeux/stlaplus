@@ -1,0 +1,421 @@
+(* What functions do and need: which variables of outer functions, whether they allocate or raise, and which
+   variables the collector must see. *)
+
+open Ir
+
+(* ---------------------------------------------------------------- walking *)
+
+let rec iter_exp f e = f e; iter_sub f e
+
+and iter_sub f e =
+  let g = iter_exp f in
+  match e.d with
+  | Var _ | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Glob _ | FnVal _ | Trap _ -> ()
+  | Named (_, a) -> g a
+  | Call (_, l) | Op (_, l) | Block (_, _, l) -> List.iter g l
+  | Apply (a, l) | Send (a, _, l) | List (l, a) -> g a; List.iter g l
+  | Let (_, a, b) | Seq (a, b) | And (a, b) | Or (a, b) | While (a, b) | Try (a, _, b) -> g a; g b
+  | LetFun (_, a) | Assign (_, a) | Raise a | Conv a | SetGlob (_, a) | Test (a, _) -> g a
+  | LetRec (l, b) -> List.iter (fun (_, _, a) -> g a) l; g b
+  | If (a, b, c) | For (_, a, b, _, c) -> g a; g b; g c
+  | Cases l -> List.iter (iter_step f) l
+
+and iter_step f = function
+  | When (c, l) -> iter_exp f c; List.iter (iter_step f) l
+  | Switch (e, arms, _) -> iter_exp f e; List.iter (fun (_, l) -> List.iter (iter_step f) l) arms
+  | Attempt (_, e, _, l) -> iter_exp f e; List.iter (iter_step f) l
+  | Bind (_, e) | Done e -> iter_exp f e
+
+(* ---------------------------------------------------------------- variables that nobody uses *)
+
+let uses : (int, int) Hashtbl.t = Hashtbl.create 1000
+let count v = try Hashtbl.find uses v.vid with Not_found -> 0
+
+let count_uses e =
+  iter_exp
+    (fun e -> match e.d with Var v -> Hashtbl.replace uses v.vid (1 + count v) | _ -> ())
+    e
+
+(** Whether an expression can be left out if its value is not needed. *)
+let rec droppable e =
+  match e.d with
+  | Var _ | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Named _ | Glob _ | FnVal _ -> true
+  | Op (o, l) -> (not (o.oeff.fail || o.oeff.wr || o.oeff.os)) && List.for_all droppable l
+  | Block (_, _, l) -> List.for_all droppable l
+  | List (l, a) -> List.for_all droppable (a :: l)
+  | Conv a | Test (a, _) -> droppable a
+  | And (a, b) | Or (a, b) -> droppable a && droppable b
+  | If (a, b, c) -> droppable a && droppable b && droppable c
+  | _ -> false
+
+let rec clean e =
+  let c = clean in
+  let d =
+    match e.d with
+    | Let (v, a, { d = Var w; _ }) when v == w && not v.vmut -> (coerce v.vrepr (c a)).d
+    | Let (v, a, b) when count v = 0 && droppable a -> (c b).d
+    | Let (v, a, b) when count v = 0 && not v.vmut && v.vrepr <> U -> Seq (coerce U (c a), c b)
+    | Let (v, a, b) -> Let (v, c a, c b)
+    | Seq (a, b) when droppable a -> (c b).d
+    | Seq (a, b) -> Seq (c a, c b)
+    | Call (f, l) -> Call (f, List.map c l)
+    | Op (o, l) -> Op (o, List.map c l)
+    | Block (t, n, l) -> Block (t, n, List.map c l)
+    | Apply (a, l) -> Apply (c a, List.map c l)
+    | Send (a, n, l) -> Send (c a, n, List.map c l)
+    | List (l, a) -> List (List.map c l, c a)
+    | And (a, b) -> And (c a, c b)
+    | Or (a, b) -> Or (c a, c b)
+    | While (a, b) -> While (c a, c b)
+    | Try (a, v, b) -> Try (c a, v, c b)
+    | LetFun (l, a) -> LetFun (l, c a)
+    | Assign (v, a) -> Assign (v, c a)
+    | Raise a -> Raise (c a)
+    | Conv a -> Conv (c a)
+    | SetGlob (g, a) -> SetGlob (g, c a)
+    | Test (a, l) -> Test (c a, l)
+    | LetRec (l, b) -> LetRec (List.map (fun (v, n, a) -> v, n, c a) l, c b)
+    | If (a, b, d) -> If (c a, c b, c d)
+    | For (v, a, b, u, d) -> For (v, c a, c b, u, c d)
+    | Cases l -> Cases (clean_steps l)
+    | d -> d
+  in
+  match e.d, d with
+  | _, Cases [ Done x ] -> coerce e.r x
+  | _, Cases (Bind (v, a) :: l) -> mk ~loc:a.loc e.r (Let (v, a, clean { e with d = Cases l; ef = None }))
+  | _, Cases [ When (x, [ Done a ]); Done b ] -> mk ~loc:e.loc e.r (If (x, a, b))
+  | (Let _ | Seq _), _ when d != e.d -> (
+      (* The representation is the one of what is left. *)
+      match d with
+      | Let (_, _, b) | Seq (_, b) -> { e with d; r = b.r; ef = None }
+      | _ when (match e.d with Let (v, _, { d = Var w; _ }) -> v == w | _ -> false) -> { e with d; ef = None }
+      | _ -> (
+          match e.d with
+          | Let (_, _, b) | Seq (_, b) -> let b = c b in { b with loc = b.loc }
+          | _ -> { e with d; ef = None }))
+  | _ -> { e with d; ef = None }
+
+and clean_steps = function
+  | [] -> []
+  | Bind (v, a) :: l when count v = 0 && droppable a -> clean_steps l
+  | Bind (v, a) :: l -> Bind (v, clean a) :: clean_steps l
+  | When (c, s) :: l -> When (clean c, clean_steps s) :: clean_steps l
+  | Switch (e, arms, k) :: l -> Switch (clean e, List.map (fun (ls, s) -> ls, clean_steps s) arms, k) :: clean_steps l
+  | Attempt (v, e, x, s) :: l -> Attempt (v, clean e, x, clean_steps s) :: clean_steps l
+  | Done e :: _ -> [ Done (clean e) ]
+
+let clean_all (fs : fn list) =
+  (* Dropping one variable can make another one useless. Functions inside of others use their variables too. *)
+  let size () = Hashtbl.reset uses; List.iter (fun f -> count_uses f.body) fs; Hashtbl.fold (fun _ n s -> n + s) uses 0 in
+  let rec go n before =
+    List.iter (fun f -> f.body <- clean f.body) fs;
+    let after = size () in
+    if after < before && n < 10 then go (n + 1) after
+  in
+  go 0 (size ())
+
+(* ---------------------------------------------------------------- free variables *)
+
+module S = Set.Make (Int)
+module M = Map.Make (Int)
+
+type info = { mutable refs : var M.t; mutable bound : S.t; mutable calls : fn list; mutable values : fn list; mutable locals : fn list }
+
+let info_of (f : fn) =
+  let i = { refs = M.empty; bound = S.empty; calls = []; values = []; locals = [] } in
+  let bind v = i.bound <- S.add v.vid i.bound in
+  let use v = if not (M.mem v.vid i.refs) then i.refs <- M.add v.vid v i.refs in
+  List.iter bind f.params;
+  let rec step = function
+    | Bind (v, _) -> bind v
+    | Attempt (v, _, x, l) -> bind v; bind x; List.iter step l
+    | When (_, l) -> List.iter step l
+    | Switch (_, arms, _) -> List.iter (fun (_, l) -> List.iter step l) arms
+    | Done _ -> ()
+  in
+  iter_exp
+    (fun e ->
+      match e.d with
+      | Var v -> use v
+      | Assign (v, _) -> use v
+      | Let (v, _, _) | For (v, _, _, _, _) | Try (_, v, _) -> bind v
+      | LetFun (l, _) -> List.iter (fun g -> g.named <- true; bind g.cvar) l; i.locals <- l @ i.locals
+      | LetRec (l, _) -> List.iter (fun (v, _, _) -> bind v) l
+      | Call (g, _) -> i.calls <- g :: i.calls
+      | FnVal g -> i.values <- g :: i.values
+      | Cases l -> List.iter step l
+      | _ -> ())
+    f.body;
+  i
+
+(** Finds the variables of outer functions that each function needs. The functions are those of one unit. *)
+let lift (fs : fn list) =
+  let infos = List.map (fun f -> f, info_of f) fs in
+  let changed = ref true in
+  let free : (int, var M.t) Hashtbl.t = Hashtbl.create 100 in
+  let get g = try Hashtbl.find free g.fid with Not_found -> M.empty in
+  let outside i m = M.filter (fun k _ -> not (S.mem k i.bound)) m in
+  while !changed do
+    changed := false;
+    List.iter
+      (fun (f, i) ->
+        let m = ref (outside i i.refs) in
+        let add x = m := M.union (fun _ a _ -> Some a) !m (outside i x) in
+        List.iter (fun g -> add (get g)) i.calls;
+        (* The closures of local functions are made here. *)
+        List.iter (fun g -> if g.valued then add (get g)) i.locals;
+        List.iter (fun g -> let fr = get g in if not (M.is_empty fr) then if g.named then add (M.singleton g.cvar.vid g.cvar) else add fr) i.values;
+        if M.cardinal !m > M.cardinal (get f) then begin
+          Hashtbl.replace free f.fid !m;
+          changed := true
+        end)
+      infos
+  done;
+  List.iter (fun f -> f.free <- List.map snd (M.bindings (get f))) fs;
+  List.iter
+    (fun f ->
+      List.iter (fun v -> if v.vmut then failwith (Printf.sprintf "%s captures the variable %s" f.fname v.vname)) f.free)
+    fs
+
+(* ---------------------------------------------------------------- effects *)
+
+let changes = ref false
+
+let rec eff e =
+  match e.ef with
+  | Some x -> x
+  | None ->
+      let x = eff0 e in
+      e.ef <- Some x;
+      x
+
+and effs l = List.fold_left (fun a e -> join a (eff e)) pure l
+
+and eff0 e =
+  match e.d with
+  | Var v -> if v.vmut then { pure with rd = true } else pure
+  | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Named _ | Trap _ -> pure
+  | Glob _ -> { pure with vm = true }
+  | FnVal f -> if f.free <> [] && not f.named then { pure with vm = true; gc = true } else pure
+  | Call (f, l) -> join f.feff (effs l)
+  | Apply (a, l) | Send (a, _, l) -> ignore (effs (a :: l)); any
+  | Op (o, l) -> join o.oeff (effs l)
+  | Block (_, _, l) -> join { pure with vm = true; gc = true } (effs l)
+  | List (l, a) -> join { pure with vm = true; gc = true } (effs (a :: l))
+  | Let (_, a, b) | Seq (a, b) | And (a, b) | Or (a, b) | While (a, b) -> join (eff a) (eff b)
+  | LetFun (l, b) -> join (if List.exists (fun f -> f.valued && f.free <> []) l then { pure with vm = true; gc = true } else pure) (eff b)
+  | LetRec (l, b) -> join { pure with vm = true; gc = true; wr = true } (join (effs (List.map (fun (_, _, a) -> a) l)) (eff b))
+  | Assign (_, a) -> join { pure with wr = true } (eff a)
+  | If (a, b, c) | For (_, a, b, _, c) -> join (eff a) (join (eff b) (eff c))
+  | Cases l -> eff_steps l
+  | Try (a, _, b) -> let x = eff a in join { x with fail = false } (eff b)
+  | Raise a -> join { pure with fail = true } (eff a)
+  | Conv a -> (
+      match a.r, e.r with
+      | F, V -> join { pure with vm = true; gc = true } (eff a)
+      | V, F -> join { pure with vm = true } (eff a)
+      | _ -> eff a)
+  | SetGlob (_, a) -> join { pure with vm = true; wr = true } (eff a)
+  | Test (a, ls) -> join (if List.exists (function Lcon (_, k) -> k land 1 = 0 | Lvariant _ -> true | _ -> false) ls then { pure with vm = true } else pure) (eff a)
+
+and eff_steps l = List.fold_left (fun x s -> join x (eff_step s)) pure l
+
+and eff_step = function
+  | When (c, l) -> join (eff c) (eff_steps l)
+  | Switch (e, arms, _) -> List.fold_left (fun x (ls, l) -> join (join x (eff (mk B (Test (e, ls))))) (eff_steps l)) (eff e) arms
+  | Attempt (_, e, _, l) -> let x = eff e in join { x with fail = false } (eff_steps l)
+  | Bind (_, e) | Done e -> eff e
+
+let forget f = iter_exp (fun e -> e.ef <- None) f.body
+
+(** What each function can do, for the whole program. *)
+let effects (fs : fn list) =
+  let again = ref true in
+  while !again do
+    again := false;
+    List.iter
+      (fun f ->
+        forget f;
+        let x = eff f.body in
+        let x = join x f.feff in
+        if x <> f.feff then (f.feff <- x; again := true))
+      fs
+  done;
+  List.iter (fun f -> forget f) fs
+
+(* ---------------------------------------------------------------- the order of operands *)
+
+type plan = { first : (int * exp) list;  (** need variables of their own, in the order in which they are evaluated *) main : int  (** evaluated last, where it stands; -1 if there is none *) }
+
+(** Written where it stands without doing anything. A closure with variables of its own has to be allocated. *)
+let still e = simple e && match e.d with FnVal f -> f.free = [] || f.named | _ -> true
+
+(** Decides how to evaluate operands from right to left, although Blood goes from left to right. *)
+let plan ?(front = false) (args : exp list) =
+  let l = List.mapi (fun i a -> i, a) args in
+  let active = List.filter (fun (_, a) -> (not (still a)) && let e = eff a in e.gc || e.fail || e.wr || e.rd || e.os) l in
+  match active with
+  | [] -> { first = []; main = -1 }
+  | [ (i, _) ] -> { first = []; main = i }
+  | _ ->
+      let es = List.map (fun (_, a) -> eff a) active in
+      let quiet = List.for_all (fun e -> not (e.gc || e.wr || e.os)) es in
+      if quiet && List.length (List.filter (fun e -> e.fail) es) <= 1 then { first = []; main = -1 }
+      else if front then
+        (* The first operand comes first, then the others from right to left. *)
+        match active with
+        | ((0, _) as a) :: rest -> ( match List.rev rest with [] -> { first = []; main = 0 } | rest -> let r = List.rev rest in { first = a :: List.rev (List.tl r); main = fst (List.hd r) })
+        | _ -> { first = List.rev (List.tl active); main = fst (List.hd active) }
+      else { first = List.rev (List.tl active); main = fst (List.hd active) }
+
+(* ---------------------------------------------------------------- what the collector must see *)
+
+(* Variables are given by number; [table] knows them. *)
+let table : (int, var) Hashtbl.t = Hashtbl.create 1000
+let handlers = ref S.empty
+
+let marked : (int, unit) Hashtbl.t ref = ref (Hashtbl.create 1)
+let mark after = S.iter (fun k -> Hashtbl.replace !marked k ()) (S.union after !handlers)
+let one v = if v.vrepr = V then (Hashtbl.replace table v.vid v; S.singleton v.vid) else S.empty
+let ones l = List.fold_left (fun s v -> S.union s (one v)) S.empty l
+let without v s = S.remove v.vid s
+
+let rec vars e =
+  (* All variables that an expression reads. *)
+  let s = ref S.empty in
+  iter_exp
+    (fun e ->
+      match e.d with
+      | Var v -> s := S.union !s (one v)
+      | Call (f, _) -> s := S.union !s (ones f.free)
+      | FnVal f -> s := S.union !s (captured f)
+      | LetFun (l, _) -> List.iter (fun f -> if f.valued then s := S.union !s (ones f.free)) l
+      | _ -> ())
+    e;
+  !s
+
+and captured f = if f.free = [] then S.empty else if f.named then one f.cvar else ones f.free
+
+let rec live self ~tail e after =
+  let live_ = live self ~tail:false in
+  let gc e = (eff e).gc in
+  match e.d with
+  | Var v -> S.union (one v) after
+  | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Named _ | Glob _ -> after
+  | Trap _ -> S.empty
+  | FnVal f ->
+      if f.free <> [] && not f.named then mark after;
+      S.union (captured f) after
+  | Call (f, l) when tail && f == self ->
+      (* Back to the start of the function: only what does not change is needed after the arguments. *)
+      let same = List.concat (List.map2 (fun p a -> match a.d with Var v when v == p -> [ p ] | _ -> []) f.params l) in
+      operands self l (S.union (ones f.free) (ones same))
+  | Call (f, l) ->
+      if f.feff.gc then mark after;
+      operands self l (S.union (ones f.free) after)
+  | Op (o, l) ->
+      if o.oeff.gc then mark after;
+      operands self l after
+  | Block (_, _, l) -> mark after; operands self l after
+  | List (l, a) -> mark after; operands self (l @ [ a ]) after
+  | Apply (a, l) -> mark after; operands self (l @ [ a ]) after
+  | Send (a, _, l) -> mark after; operands self ~front:true (a :: l) after
+  | Let (v, a, b) ->
+      let s = live self ~tail b after in
+      if v.vmut && v.vrepr = V && gc b then Hashtbl.replace !marked v.vid ();
+      live_ a (without v s)
+  | Seq (a, b) -> live_ a (live self ~tail b after)
+  | And (a, b) | Or (a, b) -> live_ a (S.union after (live_ b after))
+  | If (c, a, b) -> live_ c (S.union (live self ~tail a after) (live self ~tail b after))
+  | LetFun (l, b) ->
+      let s = live self ~tail b after in
+      List.fold_left
+        (fun s f ->
+          let s = without f.cvar s in
+          if f.valued && f.free <> [] then (mark s; S.union s (List.fold_left (fun s f -> without f.cvar s) (ones f.free) l)) else s)
+        s (List.rev l)
+  | LetRec (l, b) ->
+      let s = live self ~tail b after in
+      let all = List.fold_left (fun s (v, _, a) -> S.union (one v) (S.union s (vars a))) s l in
+      mark all;
+      List.iter (fun (_, _, a) -> ignore (live_ a all)) l;
+      List.fold_left (fun s (v, _, _) -> without v s) all l
+  | Assign (v, a) -> live_ a (S.union (one v) after)
+  | While (c, b) ->
+      let s = S.union after (S.union (vars c) (vars b)) in
+      if gc c || gc b then mark (S.inter s s);
+      ignore (live_ b s);
+      ignore (live_ c s);
+      s
+  | For (v, lo, hi, _, b) ->
+      let s = without v (S.union after (vars b)) in
+      if gc b then mark s;
+      ignore (live_ b s);
+      live_ lo (live_ hi s)
+  | Try (a, x, h) ->
+      let s = without x (live self ~tail h after) in
+      let old = !handlers in
+      handlers := S.union s old;
+      let r = live_ a after in
+      handlers := old;
+      S.union r s
+  | Raise a -> live_ a S.empty
+  | Conv a ->
+      if a.r = F && e.r = V then mark after;
+      live_ a after
+  | SetGlob (_, a) | Test (a, _) -> live_ a after
+  | Cases l -> steps self ~tail l after S.empty
+
+and steps self ~tail l after fall =
+  match l with
+  | [] -> fall
+  | s :: rest -> (
+      let r = match s with Done _ -> S.empty | _ -> steps self ~tail rest after fall in
+      match s with
+      | Done e -> live self ~tail e after
+      | When (c, l) -> live self ~tail:false c (S.union (steps self ~tail l after r) r)
+      | Switch (e, arms, _) -> live self ~tail:false e (List.fold_left (fun s (_, l) -> S.union s (steps self ~tail l after r)) r arms)
+      | Bind (v, a) -> live self ~tail:false a (without v r)
+      | Attempt (v, e, x, l) ->
+          let h = without x (steps self ~tail l after S.empty) in
+          let old = !handlers in
+          handlers := S.union h old;
+          let r = live self ~tail:false e (without v r) in
+          handlers := old;
+          S.union r h)
+
+and operands self ?(front = false) args after =
+  let p = plan ~front args in
+  let done_ = List.map fst p.first in
+  (* What is not evaluated beforehand is read when everything else is done. *)
+  let s = ref after in
+  List.iteri (fun i a -> if i <> p.main && not (List.mem i done_) then s := S.union !s (live self ~tail:false a S.empty)) args;
+  if p.main >= 0 then s := live self ~tail:false (List.nth args p.main) !s;
+  List.iter (fun (_, a) -> s := live self ~tail:false a !s) (List.rev p.first);
+  !s
+
+(** Whether a function calls itself in a tail position. *)
+let rec tail_calls self e =
+  match e.d with
+  | Call (f, _) -> f == self
+  | Let (_, _, b) | Seq (_, b) | LetFun (_, b) | LetRec (_, b) | Try (_, _, b) -> tail_calls self b
+  | If (_, a, b) -> tail_calls self a || tail_calls self b
+  | Cases l -> List.exists (tail_step self) l
+  | _ -> false
+
+and tail_step self = function
+  | Done e -> tail_calls self e
+  | When (_, l) | Attempt (_, _, _, l) -> List.exists (tail_step self) l
+  | Switch (_, arms, _) -> List.exists (fun (_, l) -> List.exists (tail_step self) l) arms
+  | Bind _ -> false
+
+let roots f =
+  f.loops <- tail_calls f f.body;
+  Hashtbl.reset table;
+  handlers := S.empty;
+  marked := Hashtbl.create 5;
+  let s = live f ~tail:true f.body S.empty in
+  (* In a loop, what is needed at its start is needed all the way. *)
+  if f.loops && f.feff.gc then
+    S.iter (fun k -> let v = Hashtbl.find table k in if List.memq v f.free then Hashtbl.replace !marked k ()) s;
+  f.rooted <- !marked
