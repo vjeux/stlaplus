@@ -45,11 +45,10 @@ fun build_session directories loaded_theories name theories =
 fun build pure_dir tla_dir =
   let
     val directories = [(pure_dir, "Pure"), (tla_dir, "TLA+")];
-    fun set names options = fold (fn name => Options.put_bool name true) names options;
-    val loaded =
-      build_session directories [] "Pure"
-       [(set ["export_proofs", "export_standard_proofs"], ["Pure"]),
-        (set ["export_proofs", "export_standard_proofs"], ["ML_Bootstrap", "Sessions"])];
+    val options =
+      Options.put_int "threads" 1 #> Options.put_bool "export_proofs" true #> Options.put_bool "export_standard_proofs" true #>
+      Options.put_bool "prune_proofs" false;
+    val loaded = build_session directories [] "Pure" [(options, ["Pure"]), (options, ["ML_Bootstrap", "Sessions"])];
     val loaded = build_session directories loaded "TLA+" [(I, ["Constant", "Zenon"])];
   in
     (*what a new process does before it runs a theory*)
