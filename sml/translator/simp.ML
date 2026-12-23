@@ -23,19 +23,21 @@ val simple = Elab.simple;
 
 (* occurrences *)
 
-(*How often a variable occurs. Below a function it counts twice, since it may be needed often. Every variable that is
-  bound has an entry.*)
+(*How often a variable occurs. In a function inside of the one that binds it an occurrence counts twice, since it may be
+  needed often. Every variable that is bound has an entry.*)
 fun count_occs e =
   let
-    fun bind (v: var) = Inttab.default (#id v, 0);
-    fun count lam e tab =
+    fun count level e (tab, levels) =
       (case e of
-        XVar v => Inttab.map_default (#id v, 0) (fn n => n + (if lam then 2 else 1)) tab
-      | XLam {body, ...} => count true body tab
-      | XFix (fs, b, _) => fold (fn (_, {body, ...}) => count true body) fs tab |> count lam b
-      | XLet (v, a, b, _) => tab |> bind v |> count lam a |> count lam b
-      | _ => fold_cx (count lam) e tab);
-  in count false e Inttab.empty end;
+        XVar v =>
+          let val inside = (case Inttab.lookup levels (#id v) of SOME l => level > l | NONE => level > 0)
+          in (Inttab.map_default (#id v, 0) (fn n => n + (if inside then 2 else 1)) tab, levels) end
+      | XLam {body, ...} => count (level + 1) body (tab, levels)
+      | XFix (fs, b, _) => (tab, levels) |> fold (fn (_, {body, ...}) => count (level + 1) body) fs |> count level b
+      | XLet (v, a, b, _) =>
+          (Inttab.default (#id v, 0) tab, Inttab.update (#id v, level) levels) |> count level a |> count level b
+      | _ => fold_cx (count level) e (tab, levels));
+  in #1 (count 0 e (Inttab.empty, Inttab.empty)) end;
 
 fun occurs v e =
   let
@@ -108,7 +110,26 @@ fun may_inline (lam as {body, ...}: lam) =
     n <= 24 andalso applies_param lam andalso not (has_loop true body)
   end;
 
-fun note_inline top lam = if may_inline lam then Unsynchronized.change inlines (Inttab.update (top_id top, lam)) else ();
+(*Functions with a handler around the call of a parameter are expanded if that is a known function (Same.commit).*)
+val handlers = Unsynchronized.ref (Inttab.empty: lam Inttab.table);
+
+fun may_handle (lam as {body, ...}: lam) =
+  let
+    exception No;
+    fun go e () =
+      (case e of
+        XFix _ => raise No | XWhile _ => raise No | XRaise _ => raise No | XExnId _ => raise No | XLam _ => raise No
+      | XTop (t, _) => (case top_def t of Undefined => raise No | _ => ())
+      | _ => fold_cx go e ());
+  in (case body of XHandle _ => size_cx body <= 16 andalso applies_param lam andalso (go body (); true) | _ => false) handle No => false end;
+
+fun note_inline top lam =
+  if may_inline lam then Unsynchronized.change inlines (Inttab.update (top_id top, lam))
+  else if may_handle lam then Unsynchronized.change handlers (Inttab.update (top_id top, lam))
+  else ();
+
+(*Local functions, with the number of their arguments.*)
+val local_funs = Unsynchronized.ref (Inttab.empty: int Inttab.table);
 
 fun temp_lam ({pars, body, ret, name, loc}: lam) : lam =
   let
@@ -279,7 +300,28 @@ fun partial_app e =
       (case top_def t of
         Function {pars, ...} => length args < length pars andalso forall simple args
       | _ => false)
+  | XApp (XVar v, args) =>
+      (case Inttab.lookup (! local_funs) (#id v) of
+        SOME n => length args < n andalso forall simple args
+      | NONE => false)
   | _ => false);
+
+fun known_fun e =
+  (case e of
+    XLam _ => true
+  | XVar v => Inttab.defined (! local_funs) (#id v)
+  | XTop (t, _) => (case top_def t of Function _ => true | _ => false)
+  | _ => partial_app e);
+
+(*Whether the parameters that lam applies get known functions.*)
+fun has_known ({pars, body, ...}: lam) args =
+  let
+    fun applied v e = (case e of XApp (XVar w, _) => eq_var (v, w) orelse fold_cx (fn e => fn b => b orelse applied v e) e false
+      | _ => fold_cx (fn e => fn b => b orelse applied v e) e false);
+  in
+    length args >= length pars andalso
+    forall (fn (P1 v, a) => not (applied v body) orelse known_fun a | (PN vs, _) => not (exists (fn v => applied v body) vs)) (pars ~~ take (length pars) args)
+  end;
 
 fun round e =
   let
@@ -320,7 +362,12 @@ fun round e =
             (case f' of
               XVar _ => XApp (f', args')
             | XParam _ => XApp (f', args')
-            | XTop (t, _) => if Inttab.defined (! inlines) (top_id t) then change (apply f' args') else XApp (f', args')
+            | XTop (t, _) =>
+                if Inttab.defined (! inlines) (top_id t) then change (apply f' args')
+                else
+                  (case Inttab.lookup (! handlers) (top_id t) of
+                    SOME lam => if has_known lam args' then change (beta (temp_lam lam) args') else XApp (f', args')
+                  | NONE => XApp (f', args'))
             | XIf _ => XApp (f', args')
             | XMatch _ => XApp (f', args')
             | XSel _ => XApp (f', args')
@@ -362,7 +409,9 @@ fun round e =
                 else XLet (v, a', cx env b, l))
           end
       | XFix (fs, b, l) =>
-          let val b' = cx env b
+          let
+            val _ = List.app (fn (v: var, {pars, ...}: lam) => Unsynchronized.change local_funs (Inttab.update (#id v, length pars))) fs;
+            val b' = cx env b;
           in XFix (map (apsnd (lam env)) fs, b', l) end
       | XIf (a, b, c, l) =>
           (case cx env a of

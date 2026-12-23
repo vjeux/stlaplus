@@ -333,6 +333,7 @@ fun functor_head f =
      "    fn base() -> u32;",
      "    fn code(i: u32) -> u32;",
      "    fn fun_(i: u32) -> V;"] @
+    (if Analysis.fctor_collects f then ["    /// Whether one of these functions may collect garbage.", "    fn collects() -> bool;"] else []) @
     map (fn p => "    " ^ call_sig p ^ ";") calls @
     map (fn p => "    " ^ direct_sig p ^ ";") (filter is_mixed calls) @
     map (fn p => "    " ^ value_sig p ^ ";") values @
@@ -391,6 +392,19 @@ fun marker_lines m =
         val c = Code {id = new_id (), name = "value", owner = owner, env = [], pars = [], ret = RV, body = Unsynchronized.ref e, ty = Dump.TBad, loc = no_loc};
       in value_sig p ^ " {" :: (if is_used p then tl (Gen.function c) else ["    unit", "}"]) end;
     val impls = map impl calls;
+    val collects =
+      let
+        val texts = calls |> filter is_used |> map (fn p =>
+          let val c = #1 (the (Symtab.lookup (! Whole.impl_codes) (Whole.impl_key m p))) in
+            if not (#gc (Analysis.code_props c)) then "false"
+            else if is_some owner andalso Analysis.fctor_collects (the owner) andalso
+              not (the_default false (Inttab.lookup (! Analysis.quiet_gc) (code_id c))) then "K.collects()"
+            else "true"
+          end);
+      in
+        if not (Analysis.fctor_collects f) then []
+        else ["fn collects() -> bool { " ^ (if member (op =) texts "true" then "true" else if member (op =) texts "K.collects()" then "K.collects()" else "false") ^ " }"]
+      end;
     val head =
       (case owner of
         NONE => ["pub struct " ^ name ^ " {}", "impl " ^ fctor_name f ^ ".ARG for " ^ name ^ " {"]
@@ -413,7 +427,7 @@ fun marker_lines m =
              "fn code(i: u32) -> u32 { " ^ table ws ^ " }",
              "fn fun_(i: u32) -> V { V { r: " ^ table fs ^ " } }"]
           end);
-  in maps #1 impls @ head @ indent_lines 4 (numbers @ maps #2 impls @ maps value values) @ ["}", ""] end;
+  in maps #1 impls @ head @ indent_lines 4 (numbers @ collects @ maps #2 impls @ maps value values) @ ["}", ""] end;
 
 fun first_line cs dflt = fold (fn c => fn m => let val l = #l1 (code_loc c) in if l > 0 andalso l < m then l else m end) cs dflt;
 

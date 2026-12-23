@@ -65,13 +65,22 @@ fun can_os e =
   | XPrim (n, ty, es) => #os (prim_info (n, ty)) orelse exists can_os es
   | _ => fold_cx (fn e => fn b => b orelse can_os e) e false);
 
+(*Some arguments of a functor collect garbage and others do not. This asks for the case that they do not.*)
+val quiet = Unsynchronized.ref false;
+val quiet_gc = Unsynchronized.ref (Inttab.empty: bool Inttab.table);   (*functions of functors*)
+
+fun call_gc c i =
+  if ! quiet andalso (case i of SOME IK => true | _ => false) then the_default false (Inttab.lookup (! quiet_gc) (code_id c))
+  else #gc (code_props c);
+fun arg_gc p = not (! quiet) andalso #gc (param_props p);
+
 fun can_gc e =
   (case e of
     XApp _ => true
   | XWhile _ => true
   | XPrim (n, _, es) => Prim.may_collect n orelse exists can_gc es
-  | XCall (c, _, es) => #gc (code_props c) orelse exists can_gc es
-  | XArg (p, es) => #gc (param_props p) orelse exists can_gc es
+  | XCall (c, i, es) => call_gc c i orelse exists can_gc es
+  | XArg (p, es) => arg_gc p orelse exists can_gc es
   | _ => fold_cx (fn e => fn b => b orelse can_gc e) e false);
 
 (*Expressions that are only there as identities of exceptions count too.*)
@@ -131,6 +140,23 @@ fun analyze codes =
         val e = code_body c;
         val cyc = (case Inttab.lookup (! groups) (code_id c) of SOME (_, b) => b | NONE => false);
       in {fails = fails, os = os, alloc = alloc, gc = gc orelse alloc andalso cyc orelse can_gc e} end);
+    (*the same for functions of functors in the quiet case*)
+    val inner = filter (is_some o code_owner) codes;
+    fun again () =
+      let
+        val changed = inner |> map_filter (fn c =>
+          if the_default false (Inttab.lookup (! quiet_gc) (code_id c)) then NONE
+          else
+            let val cyc = (case Inttab.lookup (! groups) (code_id c) of SOME (_, b) => b | NONE => false)
+            in if #alloc (code_props c) andalso cyc orelse can_gc (code_body c) then SOME (code_id c) else NONE end);
+        val _ = List.app (fn i => Unsynchronized.change quiet_gc (Inttab.update (i, true))) changed;
+      in if null changed then () else again () end;
+    val _ = quiet := true;
+    val _ = again ();
+    val _ = quiet := false;
   in () end;
+
+(*Whether some instance of a functor gets functions that collect garbage.*)
+fun fctor_collects f = exists (fn p => #gc (param_props p)) (fctor_params f);
 
 end;

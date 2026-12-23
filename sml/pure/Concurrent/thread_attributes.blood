@@ -118,12 +118,15 @@ pub const Thread_Attributes.interrupt_asynch_once: u32 = 717
 pub const Thread_Attributes.thread_flags: u32 = 718
 
 /// unit -> attributes
-pub fn Thread_Attributes.get_attributes(mut vm: VM) -> V {
-    let t = Word.andb(
-        load_word(vm.thread(), vm.g(Thread_Attributes.thread_flags), vm),
-        vm.g(Thread_Attributes.thread_attributes)
+@inline(always) pub fn Thread_Attributes.get_attributes(mut vm: VM) -> V {
+    con1(
+        Thread_Attributes.Attributes,
+        Word.andb(
+            load_word(vm.thread(), vm.g(Thread_Attributes.thread_flags), vm),
+            vm.g(Thread_Attributes.thread_attributes)
+        ),
+        mut vm
     )
-    con1(Thread_Attributes.Attributes, t, mut vm)
 }
 
 /// attributes -> unit
@@ -145,10 +148,13 @@ pub fn Thread_Attributes.set_attributes(x1: V, mut vm: VM) {
 /// attributes -> Thread.threadAttribute list
 pub fn Thread_Attributes.convert_attributes(x1: V, mut vm: VM) -> V {
     let w = x1.a(0, vm)
-    let t = vbool(Word.andb(w, vm.g(Thread_Attributes.broadcast)) == vm.g(Thread_Attributes.broadcast))
-    let t3 = con1(Thread.Thread.EnableBroadcastInterrupt, t, mut vm)
+    let t2 = con1(
+        Thread.Thread.EnableBroadcastInterrupt,
+        vbool(Word.andb(w, vm.g(Thread_Attributes.broadcast)) == vm.g(Thread_Attributes.broadcast)),
+        mut vm
+    )
     let w_ = Word.andb(w, vm.g(Thread_Attributes.interrupt_state))
-    let t2 = if w_ == vm.g(Thread_Attributes.interrupt_defer) {
+    let t = if w_ == vm.g(Thread_Attributes.interrupt_defer) {
         Thread.Thread.InterruptDefer
     } else if w_ == vm.g(Thread_Attributes.interrupt_synch) {
         Thread.Thread.InterruptSynch
@@ -157,7 +163,7 @@ pub fn Thread_Attributes.convert_attributes(x1: V, mut vm: VM) -> V {
     } else {
         Thread.Thread.InterruptAsynchOnce
     }
-    list([t3, con1(Thread.Thread.InterruptState, t2, mut vm)], mut vm)
+    list([t2, con1(Thread.Thread.InterruptState, t, mut vm)], mut vm)
 }
 
 pub const Thread_Attributes.no_interrupts: u32 = 719
@@ -194,12 +200,6 @@ pub fn Thread_Attributes.safe_interrupts(x1: V, mut vm: VM) -> V {
     con1(Thread_Attributes.Attributes, t, mut vm)
 }
 
-pub const Thread_Attributes.with_attributes_fn_c: u32 = 0x800001c3
-pub fn Thread_Attributes.with_attributes_fn(atts2: V, e: V, atts1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    Thread_Attributes.set_attributes(atts2, mut vm)
-    ap_1(e, atts1, mut vm)?
-}
-
 /// attributes -> (attributes -> 'a) -> 'a
 pub fn Thread_Attributes.with_attributes(new_atts: V, e: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let atts1 = Thread_Attributes.safe_interrupts(Thread_Attributes.get_attributes(mut vm), mut vm)
@@ -208,11 +208,15 @@ pub fn Thread_Attributes.with_attributes(new_atts: V, e: V, mut vm: VM) -> V nee
         ap_1(e, atts1, mut vm)?
     } else {
         let sf = enter3(atts1, atts2, e, mut vm)
-        let result = Exn.capture0(
-            closure3(Thread_Attributes.with_attributes_fn_c, atts2, e, atts1, mut vm),
-            unit,
-            mut vm
-        )
+        let h1 = vm.sp
+        let result = try {
+            Thread_Attributes.set_attributes(atts2, mut vm)
+            con1(Exn.Res, ap_1(e, atts1, mut vm)?, mut vm)
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            con1(Exn.Exn, exn2, mut vm)
+        } }
         Thread_Attributes.set_attributes(atts1, mut vm)
         vm.sp = sf
         Exn.release(result, mut vm)?

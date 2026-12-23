@@ -144,8 +144,8 @@ fun crosses (v: var) =
       else if not after andalso not (has e) then false
       else
         (case e of
-          XCall (c, _, es) => args es after orelse after andalso #gc (Analysis.code_props c)
-        | XArg (p, es) => args es after orelse after andalso #gc (Analysis.param_props p)
+          XCall (c, i, es) => args es after orelse after andalso Analysis.call_gc c i
+        | XArg (p, es) => args es after orelse after andalso Analysis.arg_gc p
         | XApp (f, es) => args (f :: es) after orelse after
         | XLet (_, a, b, _) => go1 a (after orelse has b) orelse go1 b after
         | XSeq (a, b, _) => go1 a (after orelse has b) orelse go1 b after
@@ -229,9 +229,16 @@ fun is_block e = (case e of If _ => true | Try _ => true | Raise _ => true | _ =
 
 fun slot_at d = "sf + " ^ string_of_int d;
 
+(*Frames of a function that only needs them if the functions given to its functor collect garbage.*)
+val conditional = Unsynchronized.ref false;
+val opened = Unsynchronized.ref false;
+
 fun keep (st: st) x =
-  let val d = ! (#depth st)
-  in #depth st := d + 1; Call ("keep", [x, T (slot_at d), mvm], false) end;
+  let val d = ! (#depth st) in
+    #depth st := d + 1;
+    if ! conditional then Call ("keep_if", [T "K.collects()", x, T (slot_at d), mvm], false)
+    else Call ("keep", [x, T (slot_at d), mvm], false)
+  end;
 
 (*Opens a frame with everything that is needed from here on.*)
 fun open_frame (st: st) (live: vset) =
@@ -244,7 +251,10 @@ fun open_frame (st: st) (live: vset) =
     in
       #frame st := true;
       #depth st := n;
-      [Let ("sf", Call (arity "enter" n, map T names @ [mvm], false), 0)]
+      opened := true;
+      [Let ("sf",
+        if ! conditional then Call (arity "enter_if" n, T "K.collects()" :: map T names @ [mvm], false)
+        else Call (arity "enter" n, map T names @ [mvm], false), 0)]
     end;
 
 fun scoped (st: st) f =
@@ -364,20 +374,20 @@ fun value (st: st) (live: vset) e want : bs list * bx =
       in result s (Call ("exn_value", [hd xs, T (Static.string n), List.last xs, mvm], false)) RV want end
   | XCall (c, i, es) =>
       let
-        val {gc, fails, ...} = Analysis.code_props c;
-        val s0 = if gc andalso not (is_empty live) then open_frame st (union live (fv e)) else [];
+        val {fails, ...} = Analysis.code_props c;
+        val s0 = if Analysis.call_gc c i andalso not (is_empty live) then open_frame st (union live (fv e)) else [];
         val _ = note_call st c;
         val reps = map (fn v: var => #rep v) (code_params c);
         val (s, xs) = args st live (es ~~ reps);
       in result (s0 @ s) (Call (code_text c i, xs @ [mvm], fails)) (code_ret c) want end
   | XArg (p as Param {name, ...}, es) =>
       let
-        val {gc, fails, os, ...} = Analysis.param_props p;
+        val {fails, os, ...} = Analysis.param_props p;
         val f =
           (case code_owner (#code st) of
             SOME g => if os then q (fctor_name g) ^ ".arg_" ^ name ^ "<K>" else "K." ^ name
           | NONE => raise Error ("argument of a functor", no_loc));
-        val s0 = if gc andalso not (is_empty live) then open_frame st (union live (fv e)) else [];
+        val s0 = if Analysis.arg_gc p andalso not (is_empty live) then open_frame st (union live (fv e)) else [];
         val (s, xs) = args st live (map (rpair RV) es);
       in result (s0 @ s) (Call (f, xs @ [mvm], fails orelse os)) (param_ret p) want end
   | XApp (f, es) =>
@@ -430,8 +440,12 @@ fun value (st: st) (live: vset) e want : bs list * bx =
   | XRaise (e, l) =>
       (case e of
         XExn (i, n, a) =>
-          let val (s, xs) = args st live [(i, RV), (a, RV)]
-          in (s, Raise (Call ("exn", [hd xs, T (Static.string n), List.last xs, T (Static.location l), mvm], false))) end
+          (case (i, a, case i of XTop (t, _) => is_none (top_owner t) | _ => false) of
+            (XTop (t, inst), XUnit, true) =>
+              ([], Raise (Call ("exn0", [T (slot_text t inst), T (Static.string n), T (Static.location l), vm], false)))
+          | _ =>
+              let val (s, xs) = args st live [(i, RV), (a, RV)]
+              in (s, Raise (Call ("exn", [hd xs, T (Static.string n), List.last xs, T (Static.location l), mvm], false))) end)
       | _ =>
           let val (s, x) = value st live e RV
           in (s, Raise (Call ("raise_", [x, T (Static.location l), mvm], false))) end)
@@ -716,6 +730,18 @@ fun new_state c looping : st =
   depth = Unsynchronized.ref 0, polls = Unsynchronized.ref false, looping = looping,
   group = (case Inttab.lookup (! Analysis.groups) (code_id c) of SOME (g, _) => g | NONE => ~1), handlers = Unsynchronized.ref 0};
 
+(*Small functions that call no others.*)
+fun is_tiny c =
+  let
+    exception No;
+    fun go e () =
+      (case e of
+        XCall (d, _, es) => if code_id c <> code_id d andalso size_cx (code_body d) <= 8 then (go (code_body d) (); fold go es ()) else raise No
+      | XApp _ => raise No | XArg _ => raise No | XHandle _ => raise No | XWhile _ => raise No | XRaise _ => raise No
+      | XMatch _ => raise No
+      | _ => fold_cx go e ());
+  in is_none (code_owner c) andalso size_cx (code_body c) <= 12 andalso (go (code_body c) (); true) handle No => false end;
+
 (*The lines of a function.*)
 fun function c =
   let
@@ -723,11 +749,27 @@ fun function c =
     val body = code_body c;
     val probe = new_state c false;
     val looping = is_self probe body;
-    val st = new_state c looping;
     val params = code_params c;
-    val names = map (name_var st) (filter (fn v => #rep v <> RU) params);
     val params' = filter (fn v => #rep v <> RU) params;
-    val stmts = tail st body;
+    fun make () =
+      let
+        val st = new_state c looping;
+        val names = map (name_var st) params';
+        val _ = opened := false;
+        val stmts = tail st body;
+      in (st, names, stmts) end;
+    val may_be_quiet = (case code_owner c of SOME f => Analysis.fctor_collects f andalso Analysis.can_gc body | NONE => false);
+    val quiet_opens =
+      if may_be_quiet then
+        let
+          val _ = Analysis.quiet := true;
+          val _ = make ();
+          val _ = Analysis.quiet := false;
+        in ! opened end
+      else true;
+    val _ = conditional := not quiet_opens;
+    val (st, names, stmts) = make ();
+    val _ = conditional := false;
     val props = Analysis.code_props c;
     val roots = filter is_root params';
     val poll =
@@ -735,7 +777,7 @@ fun function c =
       else [];
     val changed = if looping then changed_params c else [];
     val head =
-      "pub fn " ^ code_name c ^ generics c ^ "(" ^
+      (if is_tiny c then "@inline(always) " else "") ^ "pub fn " ^ code_name c ^ generics c ^ "(" ^
       commas (map2 (fn n => fn v => n ^ ": " ^ rep_text (#rep v)) names params' @ ["mut vm: VM"]) ^ ")" ^
       (case code_ret c of RU => "" | r => " -> " ^ rep_text r) ^ effects props ^ " {";
     val copies = map (fn v => Let (name_var st v, T (name_var st v), 0)) (filter (fn v => #rep v <> RU) changed);

@@ -146,6 +146,7 @@ pub const MARGIN: u32 = 1024
 
 @inline(always) pub fn VM.put(vm: VM, a: u32, v: V) { let m: [std.cell.Cell<u32>] = vm.stack.view_of(); m[a].set(v.r) }
 @inline(always) @overflow(wrap) pub fn keep(v: V, at: u32, mut vm: VM) -> V { vm.put(at, v); vm.sp = at + 1; v }
+@inline(always) pub fn keep_if(on: bool, x: V, at: u32, mut vm: VM) -> V { if on { keep(x, at, mut vm) } else { x } }
 /// The answer of a function that gives its frame back.
 @inline(always) pub fn leave<T: std.Copy>(v: T, sf: u32, mut vm: VM) -> T { vm.sp = sf; v }
 @inline(always) pub fn VM.look(mut vm: VM) { if vm.sp >= vm.limit { vm.pause() } }
@@ -197,6 +198,20 @@ pub fn exn_value(id: V, name: V, arg: V, mut vm: VM) -> V { packet(id, name, arg
 @cold pub fn exn(id: V, name: V, arg: V, place: V, mut vm: VM) -> Ex {
     if CHECKS && vm.gc.trap != 0 && id == num(vm.gc.trap.to_i32()) { let _ = panic("this exception") }
     Ex { v: packet(id, name, arg, place, mut vm).r.to_u64() }
+}
+/// An exception without a value that is declared at the top level (its identity lies in slot id). There is one packet for each
+/// place, made the first time.
+@inline(always) @overflow(wrap) pub fn exn0(id: u32, name: V, place: V, vm: VM) -> Ex {
+    let p = PACKETS_AT + (place.r - PLACES_AT) / 6 * 5
+    if vm.ld(p) == 0 { vm.make_packet(p, id, name, place) }
+    Ex { v: p.to_u64() }
+}
+@cold @overflow(wrap) fn VM.make_packet(vm: VM, p: u32, id: u32, name: V, place: V) {
+    vm.st(p, header(0, 4))
+    vm.st(p + 1, vm.ld(id))
+    vm.st(p + 2, name.r)
+    vm.st(p + 3, unit.r)
+    vm.st(p + 4, place.r)
 }
 /// `raise` with a packet: a copy that knows this place.
 @cold pub fn raise_(e: V, place: V, mut vm: VM) -> Ex { exn(e.a(0, vm), e.a(1, vm), e.a(2, vm), place, mut vm) }

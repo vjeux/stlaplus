@@ -29,42 +29,61 @@ namespace isabelle
 
 // type context_tactic = context_state -> context_state Seq.result Seq.seq;
 
-pub const Context_Tactic.TACTIC_CONTEXT_o_c: u32 = 0x80100494
-pub fn Context_Tactic.TACTIC_CONTEXT_o(ctxt: V, t: V, mut vm: VM) -> V {
-    let t2 = tup2(ctxt, t, mut vm)
-    con1(Seq.Result, t2, mut vm)
+pub const Context_Tactic.TACTIC_CONTEXT_o_c: u32 = 0x8010047a
+@inline(always) pub fn Context_Tactic.TACTIC_CONTEXT_o(ctxt: V, t: V, mut vm: VM) -> V {
+    con1(Seq.Result, tup2(ctxt, t, mut vm), mut vm)
 }
 
-pub const Context_Tactic.TACTIC_CONTEXT_c1: u32 = 0x80100493
 /// Proof.context -> Basic_Thm.thm Seq.seq -> (Proof.context * Basic_Thm.thm) Seq.result Seq.seq
-pub fn Context_Tactic.TACTIC_CONTEXT(ctxt: V, xq: V, mut vm: VM) -> V {
+@inline(always) pub fn Context_Tactic.TACTIC_CONTEXT(ctxt: V, xq: V, mut vm: VM) -> V {
     Seq.map(closure1(Context_Tactic.TACTIC_CONTEXT_o_c, ctxt, mut vm), xq, mut vm)
 }
 
-pub const Context_Tactic.CONTEXT_THEN_ALL_NEW_fn_c: u32 = 0x80200121
+/// (Basic_Term.term * int -> Proof.context * Thm.thm -> (Proof.context * Basic_Thm.thm) Seq.result Seq.seq) -> int -> Proof.context * Basic_Thm.thm -> (Proof.context * Basic_Thm.thm) Seq.result Seq.seq
+pub fn Context_Tactic.CONTEXT_SUBGOAL(tac: V, i: V, ctxt: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(ctxt, i, st, tac, mut vm)
+    let h1 = vm.sp
+    let t = try {
+        some(Logic.nth_prem(i, st.a(1, vm).a(2, vm), mut vm)?, mut vm)
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if Exn.is_interrupt(exn2, mut vm) { PolyML.Exception.reraise_(exn2, mut vm)? } else { NONE }
+    } }
+    if t.ptr() {
+        let goal = t.a(0, vm)
+        vm.sp = sf
+        ap_2_2(tac, goal, i, ctxt, st, mut vm)?
+    } else {
+        leave(vm.g(Seq.empty), sf, mut vm)
+    }
+}
+
+pub const Context_Tactic.CONTEXT_THEN_ALL_NEW_fn_c: u32 = 0x80200127
 pub fn Context_Tactic.CONTEXT_THEN_ALL_NEW_fn(tac2: V, i: V, st: V, ctxt_: V, st_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter5(ctxt_, i, st, st_, tac2, mut vm)
-    let t = Thm.nprems_of(st_, mut vm)
-    let t2 = keep(Int.add(i, t, mut vm), sf + 5, mut vm)
-    let t3 = Thm.nprems_of(st, mut vm)
-    let t4 = Seq.INTERVAL(tac2, i, Int.sub(t2, t3, mut vm), st_, mut vm)?
+    let t = Seq.INTERVAL(
+        tac2,
+        i,
+        Int.sub(
+            keep(Int.add(i, Logic.count_prems(st_.a(1, vm).a(2, vm), mut vm), mut vm), sf + 5, mut vm),
+            Logic.count_prems(st.a(1, vm).a(2, vm), mut vm),
+            mut vm
+        ),
+        st_,
+        mut vm
+    )?
     vm.sp = sf
-    Context_Tactic.TACTIC_CONTEXT(ctxt_, t4, mut vm)
+    Context_Tactic.TACTIC_CONTEXT(ctxt_, t, mut vm)
 }
 
 /// (int -> Proof.context * Thm.thm -> (Proof.context * Thm.thm) Seq.result Seq.seq) * (int -> Thm.thm -> Thm.thm Seq.seq) -> int -> Proof.context * Basic_Thm.thm -> (Proof.context * Basic_Thm.thm) Seq.result Seq.seq
 pub fn Context_Tactic.CONTEXT_THEN_ALL_NEW(tac1: V, tac2: V, i: V, ctxt: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let t = tup2(ctxt, st, mut vm)
-    let sf = enter5(i, st, t, tac1, tac2, mut vm)
-    let t2 = ap_1(tac1, i, mut vm)?
-    let t3 = ap_1(t2, t, mut vm)?
-    let t4 = closure1(
-        Seq.maps_results_c1,
-        closure3(Context_Tactic.CONTEXT_THEN_ALL_NEW_fn_c, tac2, i, st, mut vm),
-        mut vm
-    )
+    let sf = enter5(ctxt, i, st, tac1, tac2, mut vm)
+    let t = keep(closure3(Context_Tactic.CONTEXT_THEN_ALL_NEW_fn_c, tac2, i, st, mut vm), sf + 5, mut vm)
+    let t2 = ap_1_2(tac1, i, ctxt, st, mut vm)?
     vm.sp = sf
-    ap_1(t4, t3, mut vm)?
+    Seq.maps_results(t, t2, mut vm)
 }
 
 // subproofs with closed derivation
@@ -82,16 +101,13 @@ pub fn Context_Tactic.SUBPROOFS_apply_(tac: V, x1: V, x: V, mut vm: VM) -> V nee
             if t.ptr() && (t.a(0, vm).a(0, vm).tag(vm) == Seq.Result) {
                 let ctxt_ = t.a(0, vm).a(0, vm).a(0, vm).a(0, vm)
                 let st_ = t.a(0, vm).a(0, vm).a(0, vm).a(1, vm)
-                let t2 = tup2(cons(st_, results, mut vm), ctxt_, mut vm)
-                let t3 = con1(Seq.Result, t2, mut vm)
                 x1 = gs
-                x = some(t3, mut vm)
+                x = some(con1(Seq.Result, tup2(cons(st_, results, mut vm), ctxt_, mut vm), mut vm), mut vm)
                 vm.sp = sf
                 continue
             } else if t.ptr() && (t.a(0, vm).a(0, vm).tag(vm) == Seq.Error) {
                 let msg = t.a(0, vm).a(0, vm).a(0, vm)
-                let t4 = con1(Seq.Error, msg, mut vm)
-                return leave(some(t4, mut vm), sf, mut vm)
+                return leave(some(con1(Seq.Error, msg, mut vm), mut vm), sf, mut vm)
             } else {
                 return leave(NONE, sf, mut vm)
             }
@@ -101,46 +117,48 @@ pub fn Context_Tactic.SUBPROOFS_apply_(tac: V, x1: V, x: V, mut vm: VM) -> V nee
     }
 }
 
-pub const Context_Tactic.SUBPROOFS_fn_c: u32 = 0x80200122
+pub const Context_Tactic.SUBPROOFS_fn_c: u32 = 0x80200128
 pub fn Context_Tactic.SUBPROOFS_fn(tac: V, ctxt: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter3(ctxt, st, tac, mut vm)
     let t = Par_Tactical.strip_goals(st, mut vm)?
     if t.ptr() {
         let goals = t.a(0, vm)
-        let t2 = tup2(nil, ctxt, mut vm)
-        let t3 = con1(Seq.Result, t2, mut vm)
-        let t4 = Context_Tactic.SUBPROOFS_apply_(tac, goals, some(t3, mut vm), mut vm)?
-        if t4.ptr() && (t4.a(0, vm).tag(vm) == Seq.Result) {
-            let results = t4.a(0, vm).a(0, vm).a(0, vm)
-            let ctxt_ = keep(t4.a(0, vm).a(0, vm).a(1, vm), sf + 3, mut vm)
-            let t5 = ap_1_1(Par_Tactical.retrofit_tac(vtrue, mut vm), results, st, mut vm)?
+        let t2 = Context_Tactic.SUBPROOFS_apply_(
+            tac,
+            goals,
+            some(con1(Seq.Result, tup2(nil, ctxt, mut vm), mut vm), mut vm),
+            mut vm
+        )?
+        if t2.ptr() && (t2.a(0, vm).tag(vm) == Seq.Result) {
+            let results = t2.a(0, vm).a(0, vm).a(0, vm)
+            let ctxt_ = keep(t2.a(0, vm).a(0, vm).a(1, vm), sf + 3, mut vm)
+            let t3 = ap_1_1(Par_Tactical.retrofit_tac(vtrue, mut vm), results, st, mut vm)?
             vm.sp = sf
-            Context_Tactic.TACTIC_CONTEXT(ctxt_, t5, mut vm)
-        } else if t4.ptr() && (t4.a(0, vm).tag(vm) == Seq.Error) {
-            let msg = t4.a(0, vm).a(0, vm)
-            let t6 = con1(Seq.Error, msg, mut vm)
-            let t7 = vm.g(Seq.empty)
+            Context_Tactic.TACTIC_CONTEXT(ctxt_, t3, mut vm)
+        } else if t2.ptr() && (t2.a(0, vm).tag(vm) == Seq.Error) {
+            let msg = t2.a(0, vm).a(0, vm)
+            let t4 = con1(Seq.Error, msg, mut vm)
+            let t5 = vm.g(Seq.empty)
             vm.sp = sf
-            Seq.cons_(t6, t7, mut vm)
+            Seq.cons_(t4, t5, mut vm)
         } else {
             leave(vm.g(Seq.empty), sf, mut vm)
         }
     } else {
-        let t8 = tup2(ctxt, st, mut vm)
-        let t9 = Seq.pull(ap_1(tac, t8, mut vm)?, mut vm)?
-        if t9 == NONE {
+        let t6 = Seq.pull(ap_2(tac, ctxt, st, mut vm)?, mut vm)?
+        if t6 == NONE {
             leave(vm.g(Seq.empty), sf, mut vm)
         } else {
-            let t10 = t9.a(0, vm).a(0, vm)
-            let t11 = vm.g(Seq.empty)
+            let t7 = t6.a(0, vm).a(0, vm)
+            let t8 = vm.g(Seq.empty)
             vm.sp = sf
-            Seq.cons_(t10, t11, mut vm)
+            Seq.cons_(t7, t8, mut vm)
         }
     }
 }
 
 /// (Proof.context * Basic_Thm.thm -> (Proof.context * Basic_Thm.thm) Seq.result Seq.seq) -> Proof.context * Basic_Thm.thm -> (Proof.context * Basic_Thm.thm) Seq.result Seq.seq
-pub fn Context_Tactic.SUBPROOFS(tac: V, mut vm: VM) -> V {
+@inline(always) pub fn Context_Tactic.SUBPROOFS(tac: V, mut vm: VM) -> V {
     closure1(Context_Tactic.SUBPROOFS_fn_c, tac, mut vm)
 }
 

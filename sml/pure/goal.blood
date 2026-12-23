@@ -64,7 +64,6 @@ pub fn Goal.init(C: V, mut vm: VM) -> V needs { Os } fails { Ex } {
 // A1 \<Longrightarrow> ... \<Longrightarrow> An \<Longrightarrow> C
 // ------------------------ (protect n)
 // A1 \<Longrightarrow> ... \<Longrightarrow> An \<Longrightarrow> #C
-pub const Goal.protect_c1: u32 = 0x8010080a
 /// int -> Basic_Thm.thm -> Basic_Thm.thm
 pub fn Goal.protect(n: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     Drule.comp_no_flatten(th, n, num(1), vm.g(Drule.protectI), mut vm)?
@@ -73,12 +72,10 @@ pub fn Goal.protect(n: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
 // A \<Longrightarrow> ... \<Longrightarrow> #C
 // ---------------- (conclude)
 // A \<Longrightarrow> ... \<Longrightarrow> C
-pub const Goal.conclude_c: u32 = 0x801007f8
-pub const Goal.conclude_f: V = V { r: 7492 }
 /// Thm.thm -> Basic_Thm.thm
 pub fn Goal.conclude(th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter1(th, mut vm)
-    let t = Thm.nprems_of(th, mut vm)
+    let t = Logic.count_prems(th.a(1, vm).a(2, vm), mut vm)
     let t2 = vm.g(Drule.protectD)
     vm.sp = sf
     Drule.comp_no_flatten(th, t, num(1), t2, mut vm)?
@@ -87,52 +84,55 @@ pub fn Goal.conclude(th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
 // #C
 // --- (finish)
 //  C
-pub const Goal.check_finished_c1: u32 = 0x801007f7
+pub const Goal.check_finished_c1: u32 = 0x801007a0
 /// Proof.context -> Thm.thm -> Thm.thm
 pub fn Goal.check_finished(ctxt: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    if Thm.no_prems(th, mut vm).b() {
+    if Logic.no_prems(th.a(1, vm).a(2, vm), mut vm) {
         th
     } else {
+        let t = vm.g(Thm.THM)
         let sf = enter2(ctxt, th, mut vm)
-        let t = tup3(
-            hat(S_Proof_failed, Goal_Display.string_of_goal(ctxt, th, mut vm)?, mut vm)?,
-            num(0),
-            cons(th, nil, mut vm),
+        fail exn(
+            t,
+            S_THM,
+            tup3(
+                hat(S_Proof_failed, Goal_Display.string_of_goal(ctxt, th, mut vm)?, mut vm)?,
+                num(0),
+                cons(th, nil, mut vm),
+                mut vm
+            ),
+            L_goal_83,
             mut vm
         )
-        fail raise_(exn_value(vm.g(Thm.THM), S_THM, t, mut vm), L_goal_83, mut vm)
     }
 }
 
-pub const Goal.finish_hash_gt_c: u32 = 0x801007fb
+pub const Goal.finish_hash_gt_c: u32 = 0x801007a3
 pub fn Goal.finish_hash_gt(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let t3 = ap_1(t, t2, mut vm)?
-    Goal.conclude(t3, mut vm)?
+    Goal.conclude(ap_1(t, t2, mut vm)?, mut vm)?
 }
 
 /// Proof.context -> Thm.thm -> Basic_Thm.thm
-pub fn Goal.finish(ctxt: V, mut vm: VM) -> V {
+@inline(always) pub fn Goal.finish(ctxt: V, mut vm: VM) -> V {
     let t = closure1(Goal.check_finished_c1, ctxt, mut vm)
     closure1(Goal.finish_hash_gt_c, t, mut vm)
 }
 
 // * results *
 // normal form
-pub const Goal.norm_result_hash_gt_c: u32 = 0x80100806
+pub const Goal.norm_result_hash_gt_c: u32 = 0x801007ae
 pub fn Goal.norm_result_hash_gt(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter3(t, t2, t3, mut vm)
-    let t4 = ap_1(t, t3, mut vm)?
-    let t5 = ap_1(t2, t4, mut vm)?
-    let t6 = Thm.strip_shyps(t5, mut vm)?
+    let t4 = Thm.strip_shyps(ap_1(t, ap_1(t2, t3, mut vm)?, mut vm)?, mut vm)?
     vm.sp = sf
-    Drule.zero_var_indexes(t6, mut vm)?
+    Drule.zero_var_indexes(t4, mut vm)?
 }
 
 /// Proof.context -> Basic_Thm.thm -> Basic_Thm.thm
-pub fn Goal.norm_result(ctxt: V, mut vm: VM) -> V {
+@inline(always) pub fn Goal.norm_result(ctxt: V, mut vm: VM) -> V {
     let t = closure1(Drule.flexflex_unique_c1, some(ctxt, mut vm), mut vm)
     let t2 = closure1(Raw_Simplifier.norm_hhf_protect_c1, ctxt, mut vm)
-    closure2(Goal.norm_result_hash_gt_c, t, t2, mut vm)
+    closure2(Goal.norm_result_hash_gt_c, t2, t, mut vm)
 }
 
 // scheduling parameters
@@ -140,7 +140,11 @@ pub fn Goal.norm_result(ctxt: V, mut vm: VM) -> V {
 pub fn Goal.skip_proofs_enabled(mut vm: VM) -> bool needs { Os } fails { Ex } {
     let skip = Options.default_bool(S_skip_proofs, mut vm)?
     if Proofterm.any_proofs_enabled(mut vm)? && skip {
-        Private_Output.warning(S_Proof_terms_enabled_cannot_skip_, mut vm)?
+        let _ = ap_1(
+            get(vm.g(Private_Output.warning_fn), vm),
+            cons(S_Proof_terms_enabled_cannot_skip_, nil, mut vm),
+            mut vm
+        )?
         false
     } else {
         skip
@@ -148,29 +152,26 @@ pub fn Goal.skip_proofs_enabled(mut vm: VM) -> bool needs { Os } fails { Ex } {
 }
 
 // future_result
-pub const Goal.future_result_o_c: u32 = 0x801007ff
+pub const Goal.future_result_o_c: u32 = 0x801007a7
 pub fn Goal.future_result_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let t3 = t2.a(0, vm)
-    let t4 = t3.a(0, vm)
-    let t5 = t3.a(1, vm)
-    let t6 = con2(Term.Free, t4, t5, mut vm)
-    let t7 = ap_1(t, t6, mut vm)?
-    closure1(Goal.future_result_cons__c, t7, mut vm)
+    let t4 = ap_1(t, con2(Term.Free, t3.a(0, vm), t3.a(1, vm), mut vm), mut vm)?
+    closure1(Goal.future_result_cons__c, t4, mut vm)
 }
 
-pub const Goal.future_result_cons__c: u32 = 0x801007fc
-pub fn Goal.future_result_cons_(t: V, t2: V, mut vm: VM) -> V {
+pub const Goal.future_result_cons__c: u32 = 0x801007a4
+@inline(always) pub fn Goal.future_result_cons_(t: V, t2: V, mut vm: VM) -> V {
     cons(t, t2, mut vm)
 }
 
-pub const Goal.future_result_o_2_c: u32 = 0x80100800
-pub const Goal.future_result_o_2_f: V = V { r: 7498 }
-pub fn Goal.future_result_o_2(t: V, mut vm: VM) -> V {
-    let t2 = t.a(0, vm)
-    closure1(Term_Items.code<Names.Term_Items>(3), t2.a(0, vm), mut vm)
+pub const Goal.future_result_o_2_c: u32 = 0x801007a8
+pub const Goal.future_result_o_2_f: V = V { r: 7472 }
+@inline(always) pub fn Goal.future_result_o_2(t: V, mut vm: VM) -> V {
+    let r = t.a(0, vm)
+    closure1(Term_Items.code<Names.Term_Items>(4), r.a(0, vm), mut vm)
 }
 
-pub const Goal.future_result_fn_c: u32 = 0x80200210
+pub const Goal.future_result_fn_c: u32 = 0x80200217
 pub fn Goal.future_result_fn(ctxt: V, x1: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let a = x1.a(0, vm)
     let S = x1.a(1, vm)
@@ -196,7 +197,7 @@ pub fn Goal.future_result_fn(ctxt: V, x1: V, x2: V, mut vm: VM) -> V needs { Os 
     }
     leave(
         closure2(
-            Term_Items.code<TVars.Term_Items>(1),
+            Term_Items.code<TVars.Term_Items>(6),
             t3,
             Thm.global_ctyp_of(t2, con2(Term.TFree, a, S, mut vm), mut vm)?,
             mut vm
@@ -206,36 +207,45 @@ pub fn Goal.future_result_fn(ctxt: V, x1: V, x2: V, mut vm: VM) -> V needs { Os 
     )
 }
 
-pub const Goal.future_result_o_3_c: u32 = 0x80100801
-pub const Goal.future_result_o_3_f: V = V { r: 7500 }
-pub fn Goal.future_result_o_3(t: V, mut vm: VM) -> V {
+pub const Goal.future_result_o_3_c: u32 = 0x801007a9
+pub const Goal.future_result_o_3_f: V = V { r: 7474 }
+@inline(always) pub fn Goal.future_result_o_3(t: V, mut vm: VM) -> V {
     let t2 = t.a(0, vm)
-    let t3 = t2.a(0, vm)
-    let t4 = t2.a(1, vm)
-    closure1(Logic.all__c1, con2(Term.Free, t3, t4, mut vm), mut vm)
+    closure1(Logic.all__c1, con2(Term.Free, t2.a(0, vm), t2.a(1, vm), mut vm), mut vm)
 }
 
-pub const Goal.future_result_hash_gt_c: u32 = 0x801007fe
-pub fn Goal.future_result_hash_gt(t: V, assms: V, xs: V, t2: V, t3: V, t4: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+pub const Goal.future_result_hash_gt_c: u32 = 0x801007a6
+pub fn Goal.future_result_hash_gt(t: V, t2: V, xs: V, assms: V, t3: V, t4: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter6(assms, t, t2, t3, t4, xs, mut vm)
-    let t5 = ap_1(t, t4, mut vm)?
-    let t6 = Basics.fold_rev(Thm.implies_intr_f, assms, t5, mut vm)?
-    let t7 = Basics.fold_rev(Thm.forall_intr_f, xs, t6, mut vm)?
-    let t8 = ap_1(t2, t7, mut vm)?
-    let t9 = ap_1(t3, t8, mut vm)?
-    let t10 = Thm.strip_shyps(t9, mut vm)?
+    let t5 = Thm.strip_shyps(
+        ap_1(
+            t,
+            ap_1(
+                t2,
+                Basics.fold_rev(
+                    Thm.forall_intr_f,
+                    xs,
+                    Basics.fold_rev(Thm.implies_intr_f, assms, ap_1(t3, t4, mut vm)?, mut vm)?,
+                    mut vm
+                )?,
+                mut vm
+            )?,
+            mut vm
+        )?,
+        mut vm
+    )?
     vm.sp = sf
-    Thm.solve_constraints(t10, mut vm)?
+    Thm.solve_constraints(t5, mut vm)?
 }
 
-pub const Goal.future_result_o_4_c: u32 = 0x80100802
-pub const Goal.future_result_o_4_f: V = V { r: 7502 }
+pub const Goal.future_result_o_4_c: u32 = 0x801007aa
+pub const Goal.future_result_o_4_f: V = V { r: 7476 }
 pub fn Goal.future_result_o_4(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let t2 = Thm.assume(t, mut vm)?
     closure1(Goal.future_result_elim_implies_c, t2, mut vm)
 }
 
-pub const Goal.future_result_elim_implies_c: u32 = 0x801007fd
+pub const Goal.future_result_elim_implies_c: u32 = 0x801007a5
 pub fn Goal.future_result_elim_implies(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     Thm.implies_elim(t2, t, mut vm)?
 }
@@ -245,63 +255,108 @@ pub fn Goal.future_result(ctxt: V, result: V, prop_: V, mut vm: VM) -> V needs {
     let sf = enter3(ctxt, prop_, result, mut vm)
     let assms = keep(ap_1(vm.g(Assumption.all_assms_of), ctxt, mut vm)?, sf + 3, mut vm)
     let As = keep(List.map(Thm.term_of_f, assms, mut vm)?, sf + 4, mut vm)
-    let t = closure2(Basics.fold_c2, Frees.add_frees_f, cons(prop_, As, mut vm), mut vm)
-    let frees = keep(ap_1(t, vm.g(Term_Items.at<Frees.Term_Items>(Term_Items.empty)), mut vm)?, sf + 5, mut vm)
-    let t3 = if ctxt.ptr() {
-        let t2 = ctxt.a(2, vm)
-        t2
+    let frees = keep(
+        Basics.fold(
+            Frees.add_frees_f,
+            cons(prop_, As, mut vm),
+            vm.g(Term_Items.at<Frees.Term_Items>(Term_Items.empty)),
+            mut vm
+        )?,
+        sf + 5,
+        mut vm
+    )
+    let t2 = if ctxt.ptr() {
+        let t = ctxt.a(2, vm)
+        t
     } else {
         fail match_failure(L_context_606, mut vm)
     }
-    let t4 = closure1(Thm.global_cterm_of_c1, t3, mut vm)
+    let t3 = closure1(Thm.global_cterm_of_c1, t2, mut vm)
     let xs = keep(
         ap_1(
-            Term_Items.fold_rev<Frees.Term_Items>(closure1(Goal.future_result_o_c, t4, mut vm), frees, mut vm),
+            Term_Items.fold_rev<Frees.Term_Items>(closure1(Goal.future_result_o_c, t3, mut vm), frees, mut vm),
             nil,
             mut vm
         )?,
         sf + 6,
         mut vm
     )
-    let t5 = closure2(Basics.fold_c2, TFrees.add_tfrees_f, cons(prop_, As, mut vm), mut vm)
-    let tfrees = keep(ap_1(t5, vm.g(Term_Items.at<TFrees.Items>(Term_Items.empty)), mut vm)?, sf + 7, mut vm)
-    let t6 = Term_Items.fold<TFrees.Items>(Goal.future_result_o_2_f, tfrees, mut vm)
-    let Ts = keep(ap_1(t6, vm.g(Term_Items.at<Names.Term_Items>(Term_Items.empty)), mut vm)?, sf + 8, mut vm)
-    let t7 = closure1(Term_Items.code<TFrees.Items>(10), closure1(Goal.future_result_fn_c, ctxt, mut vm), mut vm)
-    let t8 = ap_1(t7, tfrees, mut vm)?
-    let instT = keep(ap_1(t8, vm.g(Term_Items.at<TVars.Term_Items>(Term_Items.empty)), mut vm)?, sf + 9, mut vm)
-    let t9 = Logic.list_implies(As, prop_, mut vm)
-    let t10 = Term_Items.fold_rev<Frees.Term_Items>(Goal.future_result_o_3_f, frees, mut vm)
-    let t11 = ap_1(t10, t9, mut vm)?
-    let t12 = Logic.varify_types_global(t11, mut vm)?
-    let t14 = if ctxt.ptr() {
-        let t13 = ctxt.a(2, vm)
-        t13
+    let tfrees = keep(
+        Basics.fold(
+            TFrees.add_tfrees_f,
+            cons(prop_, As, mut vm),
+            vm.g(Term_Items.at<TFrees.Items>(Term_Items.empty)),
+            mut vm
+        )?,
+        sf + 7,
+        mut vm
+    )
+    let Ts = keep(
+        ap_1(
+            Term_Items.fold<TFrees.Items>(Goal.future_result_o_2_f, tfrees, mut vm),
+            vm.g(Term_Items.at<Names.Term_Items>(Term_Items.empty)),
+            mut vm
+        )?,
+        sf + 8,
+        mut vm
+    )
+    let instT = keep(
+        ap_1(
+            Term_Items.fold<TFrees.Items>(closure1(Goal.future_result_fn_c, ctxt, mut vm), tfrees, mut vm),
+            vm.g(Term_Items.at<TVars.Term_Items>(Term_Items.empty)),
+            mut vm
+        )?,
+        sf + 9,
+        mut vm
+    )
+    let t4 = keep(
+        Logic.varify_types_global(
+            ap_1(
+                keep(Term_Items.fold_rev<Frees.Term_Items>(Goal.future_result_o_3_f, frees, mut vm), sf + 10, mut vm),
+                Logic.list_implies(As, prop_, mut vm),
+                mut vm
+            )?,
+            mut vm
+        )?,
+        sf + 10,
+        mut vm
+    )
+    let t7 = keep(Thm.weaken_sorts_(ctxt, mut vm)?, sf + 11, mut vm)
+    let t6 = if ctxt.ptr() {
+        let t5 = ctxt.a(2, vm)
+        t5
     } else {
         fail match_failure(L_context_606, mut vm)
     }
-    let t15 = closure1(Thm.global_cterm_of_c1, t14, mut vm)
-    let t16 = keep(ap_1(t15, t12, mut vm)?, sf + 10, mut vm)
-    let t17 = Thm.weaken_sorts_(ctxt, mut vm)?
-    let global_prop = keep(ap_1(t17, t16, mut vm)?, sf + 11, mut vm)
-    let t18 = closure1(Drule.flexflex_unique_c1, some(ctxt, mut vm), mut vm)
-    let t19 = closure1(Thm.adjust_maxidx_thm_c1, num(-1), mut vm)
-    let t20 = closure3(Thm.generalize_c2, Ts, vm.g(Term_Items.at<Names.Term_Items>(Term_Items.empty)), num(0), mut vm)
-    let t21 = closure1(
-        Future.map_future_c1,
-        closure5(Goal.future_result_hash_gt_c, t18, assms, xs, t19, t20, mut vm),
+    let global_prop = keep(ap_1(t7, Thm.global_cterm_of(t6, t4, mut vm)?, mut vm)?, sf + 11, mut vm)
+    let t8 = closure1(Drule.flexflex_unique_c1, some(ctxt, mut vm), mut vm)
+    let t9 = closure1(Thm.adjust_maxidx_thm_c1, num(-1), mut vm)
+    let t10 = closure3(Thm.generalize_c2, Ts, vm.g(Term_Items.at<Names.Term_Items>(Term_Items.empty)), num(0), mut vm)
+    let global_result = Future.map_future(
+        closure5(Goal.future_result_hash_gt_c, t10, t9, xs, assms, t8, mut vm),
+        result,
         mut vm
-    )
-    let global_result = ap_1(t21, result, mut vm)?
-    let t22 = Thm.future(global_result, global_prop, mut vm)?
-    let t23 = closure1(Thm.close_derivation_c1, Position.line_file_only(num(142), S_goal_ML, mut vm), mut vm)
-    let t24 = ap_1(t23, t22, mut vm)?
-    let t25 = closure2(Thm.instantiate_c1, instT, vm.g(Term_Items.at<Vars.Term_Items>(Term_Items.empty)), mut vm)
-    let t26 = ap_1(t25, t24, mut vm)?
-    let t27 = Basics.fold(Thm.forall_elim_f, xs, t26, mut vm)?
-    let t28 = closure2(Basics.fold_c2, Goal.future_result_o_4_f, assms, mut vm)
-    let t29 = ap_1(t28, t27, mut vm)?
-    let local_result = Thm.solve_constraints(t29, mut vm)?
+    )?
+    let t11 = Thm.future(global_result, global_prop, mut vm)?
+    let local_result = Thm.solve_constraints(
+        Basics.fold(
+            Goal.future_result_o_4_f,
+            assms,
+            Basics.fold(
+                Thm.forall_elim_f,
+                xs,
+                Thm.instantiate(
+                    instT,
+                    vm.g(Term_Items.at<Vars.Term_Items>(Term_Items.empty)),
+                    Thm.close_derivation(Position.line_file_only(num(142), S_goal_ML, mut vm), t11, mut vm)?,
+                    mut vm
+                )?,
+                mut vm
+            )?,
+            mut vm
+        )?,
+        mut vm
+    )?
     leave(local_result, sf, mut vm)
 }
 
@@ -324,7 +379,7 @@ pub fn Goal.prove_common_err(pos: V, ctxt: V, asms: V, props: V, msg: V, mut vm:
     Exn.cat_error(msg, t, mut vm)?
 }
 
-pub const Goal.prove_common_cert_safe_c: u32 = 0x8010080d
+pub const Goal.prove_common_cert_safe_c: u32 = 0x801007b3
 pub fn Goal.prove_common_cert_safe(ctxt: V, pos: V, asms: V, props: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter5(asms, ctxt, pos, props, t, mut vm)
     let h1 = vm.sp
@@ -359,13 +414,12 @@ pub fn Goal.prove_common_cert_safe(ctxt: V, pos: V, asms: V, props: V, t: V, mut
     )
 }
 
-pub const Goal.prove_common_K__c: u32 = 0x8010080c
-pub const Goal.prove_common_K__f: V = V { r: 7506 }
-pub fn Goal.prove_common_K_(t: V, mut vm: VM) -> V {
+pub const Goal.prove_common_K__c: u32 = 0x801007b2
+pub const Goal.prove_common_K__f: V = V { r: 7480 }
+@inline(always) pub fn Goal.prove_common_K_(t: V, mut vm: VM) -> V {
     vtrue
 }
 
-pub const Goal.prove_common_tac__c1: u32 = 0x8010080e
 pub fn Goal.prove_common_tac_(skip: bool, ctxt: V, tac: V, args2: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     if skip {
         let sf = enter2(ctxt, st, mut vm)
@@ -377,29 +431,45 @@ pub fn Goal.prove_common_tac_(skip: bool, ctxt: V, tac: V, args2: V, st: V, mut 
     }
 }
 
-pub const Goal.prove_common_result_c: u32 = 0x8000008f
+pub const Goal.prove_common_result_c: u32 = 0x80000084
 pub fn Goal.prove_common_result(skip: bool, ctxt: V, tac: V, t: V, t2: V, stmt: V, pos: V, asms: V, props: V, thy: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let t3 = closure4(Goal.prove_common_tac__c1, vbool(skip), ctxt, tac, tup2(t, t2, mut vm), mut vm)
-    let t4 = closure1(Option.map_c1, Library.fst_f, mut vm)
-    let sf = enter9(asms, ctxt, pos, props, stmt, t2, t3, t4, thy, mut vm)
-    let t5 = Goal.init(stmt, mut vm)?
-    let t6 = ap_1(t3, t5, mut vm)?
-    let t7 = ap_1(t4, Seq.pull(t6, mut vm)?, mut vm)?
-    if t7 == NONE {
+    let sf = enter9(asms, ctxt, pos, props, stmt, t, t2, tac, thy, mut vm)
+    let t3 = Option.map(
+        Library.fst_f,
+        Seq.pull(
+            Goal.prove_common_tac_(
+                skip,
+                ctxt,
+                tac,
+                keep(tup2(t, t2, mut vm), sf + 9, mut vm),
+                Goal.init(stmt, mut vm)?,
+                mut vm
+            )?,
+            mut vm
+        )?,
+        mut vm
+    )?
+    if t3 == NONE {
         vm.sp = sf
         Goal.prove_common_err(pos, ctxt, asms, props, S_Tactic_failed, mut vm)?
     } else {
-        let st = keep(t7.a(0, vm), sf + 9, mut vm)
+        let st = keep(t3.a(0, vm), sf + 9, mut vm)
         let h1 = vm.sp
         let res = keep(
             try {
-                let t8 = ap_1(Goal.finish(t2, mut vm), st, mut vm)?
-                let t9 = closure1(Drule.flexflex_unique_c1, some(t2, mut vm), mut vm)
-                let t10 = ap_1(t9, t8, mut vm)?
-                let t11 = closure1(Thm.check_shyps_c1, t2, mut vm)
-                let t12 = ap_1(t11, t10, mut vm)?
-                let t13 = closure1(Thm.check_hyps_c1, con1(Context.Proof, t2, mut vm), mut vm)
-                ap_1(t13, t12, mut vm)?
+                Thm.check_hyps(
+                    keep(con1(Context.Proof, t2, mut vm), sf + 10, mut vm),
+                    Thm.check_shyps(
+                        t2,
+                        Drule.flexflex_unique(
+                            keep(some(t2, mut vm), sf + 11, mut vm),
+                            ap_1(Goal.finish(t2, mut vm), st, mut vm)?,
+                            mut vm
+                        )?,
+                        mut vm
+                    )?,
+                    mut vm
+                )?
             } catch { Ex { v } => {
                 vm.sp = h1
                 let exn2 = closed(v)
@@ -416,15 +486,22 @@ pub fn Goal.prove_common_result(skip: bool, ctxt: V, tac: V, t: V, t2: V, stmt: 
             sf + 10,
             mut vm
         )
-        let t15 = con1(Context.Proof, t2, mut vm)
-        let t14 = stmt.a(1, vm)
-        let t17 = cons(t14, nil, mut vm)
-        let t16 = res.a(1, vm)
-        if Basics.is_none(Unify.matcher(t15, t17, cons(t16.a(2, vm), nil, mut vm), mut vm)?, mut vm) {
-            let t18 = res.a(1, vm)
-            let t19 = hat(S_Proved_a_different_theorem, Syntax.string_of_term(t2, t18.a(2, vm), mut vm)?, mut vm)?
+        if Basics.is_none(
+            Unify.matcher(
+                con1(Context.Proof, t2, mut vm),
+                cons(stmt.a(1, vm), nil, mut vm),
+                cons(res.a(1, vm).a(2, vm), nil, mut vm),
+                mut vm
+            )?,
+            mut vm
+        ) {
+            let t4 = hat(
+                S_Proved_a_different_theorem,
+                Syntax.string_of_term(t2, res.a(1, vm).a(2, vm), mut vm)?,
+                mut vm
+            )?
             vm.sp = sf
-            Goal.prove_common_err(pos, ctxt, asms, props, t19, mut vm)?
+            Goal.prove_common_err(pos, ctxt, asms, props, t4, mut vm)?
         } else {
             leave(res, sf, mut vm)
         }
@@ -444,7 +521,7 @@ pub fn Goal.prove_common(ctxt: V, fork_pri: V, xs: V, asms: V, props: V, tac: V,
     let immediate = Basics.is_none(fork_pri, mut vm)
     let future = Future.proofs_enabled(num(1), mut vm)? && !Proofterm.any_proofs_enabled(mut vm)?
     let skip = !immediate && !schematic && future && Goal.skip_proofs_enabled(mut vm)?
-    let pos = keep(Position.thread_data(unit, mut vm)?, sf + 7, mut vm)
+    let pos = keep(con1(Position.Pos, Thread_Position.get_(mut vm)?, mut vm), sf + 7, mut vm)
     let casms = keep(
         List.map(closure4(Goal.prove_common_cert_safe_c, ctxt, pos, asms, props, mut vm), asms, mut vm)?,
         sf + 8,
@@ -455,18 +532,22 @@ pub fn Goal.prove_common(ctxt: V, fork_pri: V, xs: V, asms: V, props: V, tac: V,
         sf + 9,
         mut vm
     )
-    let t2 = closure1(Variable.add_fixes_direct_c1, xs, mut vm)
-    let t3 = keep(ap_1(t2, ctxt, mut vm)?, sf + 10, mut vm)
-    let t4 = closure2(Basics.fold_c2, Variable.declare_term_f, List.at(asms, props, mut vm), mut vm)
-    let t5 = ap_1(t4, t3, mut vm)?
-    let t6 = Assumption.add_assms(Assumption.assume_export_f, casms, t5, mut vm)?
-    let t7 = Config.map_ctxt(vm.g(Variable.inner_body), Goal.prove_common_K__f, mut vm)
-    let t8 = keep(t6.a(0, vm), sf + 11, mut vm)
-    let t9 = t6.a(1, vm)
-    let t10 = keep(ap_1(t7, t9, mut vm)?, sf + 12, mut vm)
+    let t2 = keep(Variable.add_fixes_direct(xs, ctxt, mut vm)?, sf + 10, mut vm)
+    let t3 = Assumption.add_assms(
+        Assumption.assume_export_f,
+        casms,
+        Basics.fold(Variable.declare_term_f, List.at(asms, props, mut vm), t2, mut vm)?,
+        mut vm
+    )?
+    let t4 = keep(t3.a(0, vm), sf + 11, mut vm)
+    let t5 = keep(
+        ap_1(Config.map_ctxt(vm.g(Variable.inner_body), Goal.prove_common_K__f, mut vm), t3.a(1, vm), mut vm)?,
+        sf + 12,
+        mut vm
+    )
     let stmt = keep(
         ap_1(
-            keep(Thm.weaken_sorts_(t10, mut vm)?, sf + 13, mut vm),
+            keep(Thm.weaken_sorts_(t5, mut vm)?, sf + 13, mut vm),
             Conjunction.mk_conjunction_balanced(cprops, mut vm)?,
             mut vm
         )?,
@@ -474,38 +555,56 @@ pub fn Goal.prove_common(ctxt: V, fork_pri: V, xs: V, asms: V, props: V, tac: V,
         mut vm
     )
     let res = if immediate || schematic || !future || skip {
-        Goal.prove_common_result(skip, ctxt, tac, t8, t10, stmt, pos, asms, props, thy, mut vm)?
+        Goal.prove_common_result(skip, ctxt, tac, t4, t5, stmt, pos, asms, props, thy, mut vm)?
     } else {
-        let pos2 = Position.thread_data(unit, mut vm)?
+        let pos2 = con1(Position.Pos, Thread_Position.get_(mut vm)?, mut vm)
         let pri = Basics.the(fork_pri, mut vm)?
-        let t11 = tup3(pos2, pri, S_Goal_prove, mut vm)
-        let t13 = Execution.fork_(
-            t11.a(0, vm),
-            t11.a(1, vm),
-            t11.a(2, vm),
-            closure10(Goal.prove_common_result_c, vbool(skip), ctxt, tac, t8, t10, stmt, pos, asms, props, thy, mut vm),
+        let t6 = tup3(pos2, pri, S_Goal_prove, mut vm)
+        Goal.future_result(
+            t5,
+            Execution.fork_(
+                t6.a(0, vm),
+                t6.a(1, vm),
+                t6.a(2, vm),
+                closure10(
+                    Goal.prove_common_result_c,
+                    vbool(skip),
+                    ctxt,
+                    tac,
+                    t4,
+                    t5,
+                    stmt,
+                    pos,
+                    asms,
+                    props,
+                    thy,
+                    mut vm
+                ),
+                mut vm
+            )?,
+            stmt.a(1, vm),
             mut vm
         )?
-        let t12 = stmt.a(1, vm)
-        Goal.future_result(t10, t13, t12, mut vm)?
     }
-    let t14 = closure1(Thm.close_derivation_c1, Position.line_file_only(num(222), S_goal_ML, mut vm), mut vm)
-    let t15 = keep(ap_1(t14, res, mut vm)?, sf + 14, mut vm)
-    let t16 = closure1(Conjunction.elim_balanced_c1, length(props, mut vm), mut vm)
-    let t17 = keep(ap_1(t16, t15, mut vm)?, sf + 15, mut vm)
-    let t18 = closure1(List.map_c1, Assumption.export_(vfalse, t10, ctxt, mut vm)?, mut vm)
-    let t19 = keep(ap_1(t18, t17, mut vm)?, sf + 16, mut vm)
-    let t20 = Variable.export(t10, ctxt, mut vm)?
-    let t21 = ap_1(t20, t19, mut vm)?
-    let t22 = closure1(List.map_c1, Drule.zero_var_indexes_f, mut vm)
+    let t7 = keep(
+        Thm.close_derivation(Position.line_file_only(num(222), S_goal_ML, mut vm), res, mut vm)?,
+        sf + 14,
+        mut vm
+    )
+    let t8 = keep(Conjunction.elim_balanced(length(props, mut vm), t7, mut vm)?, sf + 15, mut vm)
+    let t9 = ap_1(
+        keep(Variable.export(t5, ctxt, mut vm)?, sf + 16, mut vm),
+        List.map(Assumption.export_(vfalse, t5, ctxt, mut vm)?, t8, mut vm)?,
+        mut vm
+    )?
     vm.sp = sf
-    ap_1(t22, t21, mut vm)?
+    List.map(Drule.zero_var_indexes_f, t9, mut vm)?
 }
 
 pub const Goal.prove_future_pri_c2: u32 = 0x8210000b
 pub const Goal.prove_future_pri_c3: u32 = 0x8190002e
-pub const Goal.prove_future_pri_c4: u32 = 0x80a000e1
-pub const Goal.prove_future_pri_c5: u32 = 0x8010080f
+pub const Goal.prove_future_pri_c4: u32 = 0x80a000e5
+pub const Goal.prove_future_pri_c5: u32 = 0x801007b4
 /// Proof_Context.Proof.context -> int -> string list -> Basic_Term.term list -> Term.term -> ({prems: Basic_Thm.thm list, context: Proof.context} -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq) -> Basic_Thm.thm
 pub fn Goal.prove_future_pri(ctxt: V, pri: V, xs: V, asms: V, prop_: V, tac: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     List.hd(Goal.prove_common(ctxt, some(pri, mut vm), xs, asms, cons(prop_, nil, mut vm), tac, mut vm)?, mut vm)?
@@ -513,8 +612,8 @@ pub fn Goal.prove_future_pri(ctxt: V, pri: V, xs: V, asms: V, prop_: V, tac: V, 
 
 pub const Goal.prove_c1: u32 = 0x8210000a
 pub const Goal.prove_c2: u32 = 0x8190002d
-pub const Goal.prove_c3: u32 = 0x80a000e0
-pub const Goal.prove_c4: u32 = 0x8010080b
+pub const Goal.prove_c3: u32 = 0x80a000e4
+pub const Goal.prove_c4: u32 = 0x801007b1
 /// Proof_Context.Proof.context -> string list -> Basic_Term.term list -> Term.term -> ({prems: Basic_Thm.thm list, context: Proof.context} -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq) -> Basic_Thm.thm
 pub fn Goal.prove(ctxt: V, xs: V, asms: V, prop_: V, tac: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     List.hd(Goal.prove_common(ctxt, NONE, xs, asms, cons(prop_, nil, mut vm), tac, mut vm)?, mut vm)?
@@ -531,15 +630,15 @@ pub fn Goal.prove_global(thy: V, xs: V, asms: V, prop_: V, tac: V, mut vm: VM) -
 
 pub const Goal.quick_and_dirty: u32 = 1945
 
-pub const Goal.prove_sorry_fn_c: u32 = 0x80100810
-pub fn Goal.prove_sorry_fn(ctxt: V, x1: V, mut vm: VM) -> V {
+pub const Goal.prove_sorry_fn_c: u32 = 0x801007b5
+@inline(always) pub fn Goal.prove_sorry_fn(ctxt: V, x1: V, mut vm: VM) -> V {
     closure1(Tactical.ALLGOALS_c1, closure1(Skip_Proof.cheat_tac_c1, ctxt, mut vm), mut vm)
 }
 
 /// Proof.context -> string list -> Basic_Term.term list -> Term.term -> ({prems: Basic_Thm.thm list, context: Proof.context} -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq) -> Basic_Thm.thm
 pub fn Goal.prove_sorry(ctxt: V, xs: V, asms: V, prop_: V, tac: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter5(asms, ctxt, prop_, tac, xs, mut vm)
-    if Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Goal.quick_and_dirty), mut vm)?.b() {
+    if ap_1(Config.get_ctxt(ctxt, mut vm), vm.g(Goal.quick_and_dirty), mut vm)?.b() {
         let t = closure1(Goal.prove_sorry_fn_c, ctxt, mut vm)
         vm.sp = sf
         Goal.prove(ctxt, xs, asms, prop_, t, mut vm)?
@@ -563,7 +662,7 @@ pub fn Goal.prove_sorry_global(thy: V, xs: V, asms: V, prop_: V, tac: V, mut vm:
     ap_1(t, t2, mut vm)?
 }
 
-pub const Goal.restrict_c2: u32 = 0x80100813
+pub const Goal.restrict_c2: u32 = 0x801007b7
 /// int -> int -> Thm.thm -> Basic_Thm.thm
 pub fn Goal.restrict(i: V, n: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     if if Int.lt(i, num(1), vm) {
@@ -571,24 +670,27 @@ pub fn Goal.restrict(i: V, n: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex
     } else if Int.lt(n, num(1), vm) {
         true
     } else {
-        let t = Int.add(i, n, mut vm)
-        let t2 = Int.sub(t, num(1), mut vm)
-        let sf = enter4(i, n, st, t2, mut vm)
-        let t3 = Thm.nprems_of(st, mut vm)
-        leave(Int.gt(t2, t3, vm), sf, mut vm)
+        let sf = enter3(i, n, st, mut vm)
+        leave(
+            Int.gt(
+                keep(Int.sub(Int.add(i, n, mut vm), num(1), mut vm), sf + 3, mut vm),
+                Logic.count_prems(st.a(1, vm).a(2, vm), mut vm),
+                vm
+            ),
+            sf,
+            mut vm
+        )
     } {
-        let t4 = tup3(S_Goal_restrict, i, cons(st, nil, mut vm), mut vm)
-        fail raise_(exn_value(vm.g(Thm.THM), S_THM, t4, mut vm), L_goal_264, mut vm)
+        fail exn(vm.g(Thm.THM), S_THM, tup3(S_Goal_restrict, i, cons(st, nil, mut vm), mut vm), L_goal_264, mut vm)
     } else {
         let sf = enter3(i, n, st, mut vm)
-        let t5 = ap_1(Drule.rotate_prems(Int.sub(i, num(1), mut vm), mut vm), st, mut vm)?
-        let t6 = closure1(Goal.protect_c1, n, mut vm)
+        let t = ap_1(Drule.rotate_prems(Int.sub(i, num(1), mut vm), mut vm), st, mut vm)?
         vm.sp = sf
-        ap_1(t6, t5, mut vm)?
+        Goal.protect(n, t, mut vm)?
     }
 }
 
-pub const Goal.unrestrict_hash_gt_c: u32 = 0x80100814
+pub const Goal.unrestrict_hash_gt_c: u32 = 0x801007b8
 pub fn Goal.unrestrict_hash_gt(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter2(t, t2, mut vm)
     let t3 = Goal.conclude(t2, mut vm)?
@@ -602,154 +704,128 @@ pub fn Goal.unrestrict(i: V, mut vm: VM) -> V {
     closure1(Goal.unrestrict_hash_gt_c, t, mut vm)
 }
 
-pub const Goal.SELECT_GOAL_PRIMITIVE_c: u32 = 0x801007eb
-pub fn Goal.SELECT_GOAL_PRIMITIVE(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    Tactical.PRIMSEQ(closure1(Goal.SELECT_GOAL_o_c, t, mut vm), t2, mut vm)?
-}
-
-pub const Goal.SELECT_GOAL_o_c: u32 = 0x801007ec
-pub fn Goal.SELECT_GOAL_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let t3 = ap_1(t, t2, mut vm)?
-    Seq.cons_(t3, vm.g(Seq.empty), mut vm)
-}
-
-pub const Goal.SELECT_GOAL_o_2_c: u32 = 0x801007ed
-pub fn Goal.SELECT_GOAL_o_2(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let t3 = ap_1(t, t2, mut vm)?
-    Seq.cons_(t3, vm.g(Seq.empty), mut vm)
-}
-
-pub const Goal.SELECT_GOAL_c1: u32 = 0x80a000dc
-pub const Goal.SELECT_GOAL_c2: u32 = 0x801007ea
+pub const Goal.SELECT_GOAL_c1: u32 = 0x80a000e0
+pub const Goal.SELECT_GOAL_c2: u32 = 0x80100796
 /// (Thm.thm -> Basic_Thm.thm Seq.seq) -> int -> Thm.thm -> Basic_Thm.thm Seq.seq
 pub fn Goal.SELECT_GOAL(tac: V, i: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter3(i, st, tac, mut vm)
-    if (Thm.nprems_of(st, mut vm) == num(1)) && (i == num(1)) {
+    if (Logic.count_prems(st.a(1, vm).a(2, vm), mut vm) == num(1)) && (i == num(1)) {
         vm.sp = sf
         ap_1(tac, st, mut vm)?
     } else {
-        let t = closure2(Goal.restrict_c2, i, num(1), mut vm)
-        let t2 = Goal.unrestrict(i, mut vm)
-        let t3 = keep(closure1(Goal.SELECT_GOAL_PRIMITIVE_c, t2, mut vm), sf + 3, mut vm)
-        let t4 = Seq.maps(tac, Tactical.PRIMSEQ(closure1(Goal.SELECT_GOAL_o_2_c, t, mut vm), st, mut vm)?, mut vm)
+        let t = closure1(Tactical.PRIMITIVE_c1, closure2(Goal.restrict_c2, i, num(1), mut vm), mut vm)
+        let t2 = keep(closure1(Tactical.PRIMITIVE_c1, Goal.unrestrict(i, mut vm), mut vm), sf + 3, mut vm)
+        let t3 = Seq.maps(tac, ap_1(t, st, mut vm)?, mut vm)
         vm.sp = sf
-        Seq.maps(t3, t4, mut vm)
+        Seq.maps(t2, t3, mut vm)
     }
 }
 
-pub const Goal.PREFER_GOAL_PRIMITIVE_c: u32 = 0x801007e7
-pub fn Goal.PREFER_GOAL_PRIMITIVE(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    Tactical.PRIMSEQ(closure1(Goal.PREFER_GOAL_o_c, t, mut vm), t2, mut vm)?
-}
-
-pub const Goal.PREFER_GOAL_o_c: u32 = 0x801007e8
-pub fn Goal.PREFER_GOAL_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let t3 = ap_1(t, t2, mut vm)?
-    Seq.cons_(t3, vm.g(Seq.empty), mut vm)
-}
-
-pub const Goal.PREFER_GOAL_o_2_c: u32 = 0x801007e9
-pub fn Goal.PREFER_GOAL_o_2(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let t3 = ap_1(t, t2, mut vm)?
-    Seq.cons_(t3, vm.g(Seq.empty), mut vm)
-}
-
-pub const Goal.PREFER_GOAL_c1: u32 = 0x80a000db
-pub const Goal.PREFER_GOAL_c2: u32 = 0x801007e6
+pub const Goal.PREFER_GOAL_c1: u32 = 0x80a000df
+pub const Goal.PREFER_GOAL_c2: u32 = 0x80100795
 /// (Basic_Thm.thm -> Basic_Thm.thm Seq.seq) -> int -> Thm.thm -> Basic_Thm.thm Seq.seq
 pub fn Goal.PREFER_GOAL(tac: V, i: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     if if Int.lt(i, num(1), vm) {
         true
     } else {
         let sf = enter3(i, st, tac, mut vm)
-        let t = Thm.nprems_of(st, mut vm)
-        leave(Int.gt(i, t, vm), sf, mut vm)
+        leave(Int.gt(i, Logic.count_prems(st.a(1, vm).a(2, vm), mut vm), vm), sf, mut vm)
     } {
         vm.g(Seq.empty)
     } else {
-        let t2 = Drule.rotate_prems(Int.sub(i, num(1), mut vm), mut vm)
-        let t3 = Drule.rotate_prems(Int.sub(num(1), i, mut vm), mut vm)
-        let sf = enter4(st, t2, t3, tac, mut vm)
-        let t4 = keep(closure1(Goal.PREFER_GOAL_PRIMITIVE_c, t3, mut vm), sf + 4, mut vm)
-        let t5 = Seq.maps(tac, Tactical.PRIMSEQ(closure1(Goal.PREFER_GOAL_o_2_c, t2, mut vm), st, mut vm)?, mut vm)
+        let t = closure1(Tactical.PRIMITIVE_c1, Drule.rotate_prems(Int.sub(i, num(1), mut vm), mut vm), mut vm)
+        let sf = enter4(i, st, t, tac, mut vm)
+        let t2 = keep(
+            closure1(Tactical.PRIMITIVE_c1, Drule.rotate_prems(Int.sub(num(1), i, mut vm), mut vm), mut vm),
+            sf + 4,
+            mut vm
+        )
+        let t3 = Seq.maps(tac, ap_1(t, st, mut vm)?, mut vm)
         vm.sp = sf
-        Seq.maps(t4, t5, mut vm)
+        Seq.maps(t2, t3, mut vm)
     }
 }
 
-pub const Goal.precise_conjunction_tac_SUBGOAL_c: u32 = 0x80100808
+pub const Goal.precise_conjunction_tac_SUBGOAL_c: u32 = 0x801007af
 pub fn Goal.precise_conjunction_tac_SUBGOAL(i: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     Tactical.CSUBGOAL(Goal.precise_conjunction_tac_fn_f, i, t, mut vm)?
 }
 
-pub const Goal.precise_conjunction_tac_fn_c: u32 = 0x80200212
-pub const Goal.precise_conjunction_tac_fn_f: V = V { r: 7504 }
-pub fn Goal.precise_conjunction_tac_fn(t: V, t2: V, mut vm: VM) -> V {
+pub const Goal.precise_conjunction_tac_fn_c: u32 = 0x80200219
+pub const Goal.precise_conjunction_tac_fn_f: V = V { r: 7478 }
+@inline(always) pub fn Goal.precise_conjunction_tac_fn(t: V, t2: V, mut vm: VM) -> V {
     Tactical.all_tac_f
 }
 
-pub const Goal.precise_conjunction_tac_PRIMITIVE_c: u32 = 0x80100807
-pub fn Goal.precise_conjunction_tac_PRIMITIVE(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    Tactical.PRIMSEQ(closure1(Goal.precise_conjunction_tac_o_c, t, mut vm), t2, mut vm)?
-}
-
-pub const Goal.precise_conjunction_tac_o_c: u32 = 0x80100809
-pub fn Goal.precise_conjunction_tac_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let t3 = ap_1(t, t2, mut vm)?
-    Seq.cons_(t3, vm.g(Seq.empty), mut vm)
+pub const Goal.precise_conjunction_tac_hash_gt_c: u32 = 0x801007b0
+pub fn Goal.precise_conjunction_tac_hash_gt(t: V, t2: V, t3: V, t4: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(t, t2, t3, t4, mut vm)
+    let t5 = ap_1(t2, ap_1(t3, t4, mut vm)?, mut vm)?
+    vm.sp = sf
+    ap_1(t, t5, mut vm)?
 }
 
 /// int -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
 pub fn Goal.precise_conjunction_tac(n: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     if n == num(0) {
-        Tactic.eq_assume_tac(i, mut vm)
+        closure1(Tactical.PRIMITIVE_c1, closure1(Thm.eq_assumption_c1, i, mut vm), mut vm)
     } else if n == num(1) {
         closure1(Goal.precise_conjunction_tac_SUBGOAL_c, i, mut vm)
     } else {
         let sf = enter2(i, n, mut vm)
-        let t = Drule.with_subgoal(i, ap_1(vm.g(Conjunction.curry_balanced), n, mut vm)?, mut vm)
-        leave(closure1(Goal.precise_conjunction_tac_PRIMITIVE_c, t, mut vm), sf, mut vm)
+        let t = ap_1(vm.g(Conjunction.curry_balanced), n, mut vm)?
+        let t2 = Drule.rotate_prems(Int.sub(i, num(1), mut vm), mut vm)
+        let t3 = Drule.rotate_prems(Int.sub(num(1), i, mut vm), mut vm)
+        leave(
+            closure1(
+                Tactical.PRIMITIVE_c1,
+                closure3(Goal.precise_conjunction_tac_hash_gt_c, t3, t, t2, mut vm),
+                mut vm
+            ),
+            sf,
+            mut vm
+        )
     }
 }
 
-pub const Goal.adhoc_conjunction_tac_SUBGOAL_c: u32 = 0x80a000dd
-pub const Goal.adhoc_conjunction_tac_SUBGOAL_f: V = V { r: 7482 }
-pub const Goal.adhoc_conjunction_tac_SUBGOAL_c1: u32 = 0x801007ef
+pub const Goal.adhoc_conjunction_tac_SUBGOAL_c: u32 = 0x80a000e1
+pub const Goal.adhoc_conjunction_tac_SUBGOAL_f: V = V { r: 7458 }
+pub const Goal.adhoc_conjunction_tac_SUBGOAL_c1: u32 = 0x80100798
 pub fn Goal.adhoc_conjunction_tac_SUBGOAL(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     Tactical.CSUBGOAL(Goal.adhoc_conjunction_tac_fn_f, t, t2, mut vm)?
 }
 
-pub const Goal.adhoc_conjunction_tac_fn_c: u32 = 0x8020020d
-pub const Goal.adhoc_conjunction_tac_fn_f: V = V { r: 7484 }
+pub const Goal.adhoc_conjunction_tac_fn_c: u32 = 0x80200214
+pub const Goal.adhoc_conjunction_tac_fn_f: V = V { r: 7460 }
 pub fn Goal.adhoc_conjunction_tac_fn(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let t3 = t.a(1, vm)
-    let sf = enter2(t2, t3, mut vm)
-    if Basics.can(Logic.dest_conjunction_f, t3, mut vm)? {
-        let t4 = Tactic.resolve0_tac(cons(vm.g(Conjunction.conjunctionI), nil, mut vm), mut vm)?
+    let goal = t.a(1, vm)
+    let sf = enter2(goal, t2, mut vm)
+    if Basics.can(Logic.dest_conjunction_f, goal, mut vm)? {
+        let t3 = Tactic.resolve0_tac(cons(vm.g(Conjunction.conjunctionI), nil, mut vm), mut vm)?
         vm.sp = sf
-        ap_1(t4, t2, mut vm)?
+        ap_1(t3, t2, mut vm)?
     } else {
         leave(Tactical.no_tac_f, sf, mut vm)
     }
 }
 
-pub const Goal.adhoc_conjunction_tac_c1: u32 = 0x801007ee
+pub const Goal.adhoc_conjunction_tac_c1: u32 = 0x80100797
 /// int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
 pub fn Goal.adhoc_conjunction_tac(i: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     Tactical.REPEAT_ALL_NEW(Goal.adhoc_conjunction_tac_SUBGOAL_f, i, st, mut vm)?
 }
 
-pub const Goal.conjunction_tac_fn_c: u32 = 0x8020020f
-pub const Goal.conjunction_tac_fn_f: V = V { r: 7496 }
+pub const Goal.conjunction_tac_fn_c: u32 = 0x80200216
+pub const Goal.conjunction_tac_fn_f: V = V { r: 7470 }
 pub fn Goal.conjunction_tac_fn(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let t3 = t.a(1, vm)
-    let sf = enter2(t2, t3, mut vm)
-    let t4 = Goal.precise_conjunction_tac(length(Logic.dest_conjunctions(t3, mut vm)?, mut vm), t2, mut vm)?
-    let t5 = closure1(Goal.adhoc_conjunction_tac_c1, t2, mut vm)
-    leave(closure2(Goal.conjunction_tac_ORELSE_c, t4, t5, mut vm), sf, mut vm)
+    let goal = t.a(1, vm)
+    let sf = enter2(goal, t2, mut vm)
+    let t3 = Goal.precise_conjunction_tac(length(Logic.dest_conjunctions(goal, mut vm)?, mut vm), t2, mut vm)?
+    let t4 = closure1(Goal.adhoc_conjunction_tac_c1, t2, mut vm)
+    leave(closure2(Goal.conjunction_tac_ORELSE_c, t3, t4, mut vm), sf, mut vm)
 }
 
-pub const Goal.conjunction_tac_ORELSE_c: u32 = 0x801007fa
+pub const Goal.conjunction_tac_ORELSE_c: u32 = 0x801007a2
 pub fn Goal.conjunction_tac_ORELSE(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter3(t, t2, t3, mut vm)
     let t4 = Seq.pull(ap_1(t, t3, mut vm)?, mut vm)?
@@ -767,42 +843,53 @@ pub fn Goal.conjunction_tac_ORELSE(t: V, t2: V, t3: V, mut vm: VM) -> V needs { 
     }
 }
 
-pub const Goal.conjunction_tac_fn_2_c: u32 = 0x8000008d
-pub fn Goal.conjunction_tac_fn_2(t: V, mut vm: VM) -> V {
+pub const Goal.conjunction_tac_fn_2_c: u32 = 0x80000082
+@inline(always) pub fn Goal.conjunction_tac_fn_2(t: V, mut vm: VM) -> V {
     t
 }
 
-pub const Goal.conjunction_tac_fn_3_c: u32 = 0x8000008e
-pub fn Goal.conjunction_tac_fn_3(t: V, mut vm: VM) -> V {
+pub const Goal.conjunction_tac_fn_3_c: u32 = 0x80000083
+@inline(always) pub fn Goal.conjunction_tac_fn_3(t: V, mut vm: VM) -> V {
     t
 }
 
-pub const Goal.conjunction_tac_c: u32 = 0x80a000df
-pub const Goal.conjunction_tac_f: V = V { r: 7494 }
-pub const Goal.conjunction_tac_c1: u32 = 0x801007f9
+pub const Goal.conjunction_tac_c: u32 = 0x80a000e3
+pub const Goal.conjunction_tac_f: V = V { r: 7468 }
+pub const Goal.conjunction_tac_c1: u32 = 0x801007a1
 /// int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
 pub fn Goal.conjunction_tac(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     Tactical.CSUBGOAL(Goal.conjunction_tac_fn_f, t, t2, mut vm)?
 }
 
-pub const Goal.recover_conjunction_tac_o_c: u32 = 0x80100812
-pub const Goal.recover_conjunction_tac_o_f: V = V { r: 7510 }
-pub fn Goal.recover_conjunction_tac_o(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let sf = enter1(t, mut vm)
-    let t2 = ap_1_1(vm.g(Conjunction.uncurry_balanced), Thm.nprems_of(t, mut vm), t, mut vm)?
-    let t3 = vm.g(Seq.empty)
-    vm.sp = sf
-    Seq.cons_(t2, t3, mut vm)
-}
-
-pub const Goal.recover_conjunction_tac_c: u32 = 0x80100811
-pub const Goal.recover_conjunction_tac_f: V = V { r: 7508 }
+pub const Goal.recover_conjunction_tac_c: u32 = 0x801007b6
+pub const Goal.recover_conjunction_tac_f: V = V { r: 7482 }
 /// Basic_Thm.thm -> Basic_Thm.thm Seq.seq
-pub fn Goal.recover_conjunction_tac(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    Tactical.PRIMSEQ(Goal.recover_conjunction_tac_o_f, t, mut vm)?
+pub fn Goal.recover_conjunction_tac(st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        let sf = enter1(st, mut vm)
+        leave(
+            Seq.cons_(
+                ap_1_1(
+                    vm.g(Conjunction.uncurry_balanced),
+                    Logic.count_prems(st.a(1, vm).a(2, vm), mut vm),
+                    st,
+                    mut vm
+                )?,
+                vm.g(Seq.empty),
+                mut vm
+            ),
+            sf,
+            mut vm
+        )
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Thm.THM) { vm.g(Seq.empty) } else { fail reraise(exn2) }
+    } }
 }
 
-pub const Goal.PRECISE_CONJUNCTS_THEN_c: u32 = 0x801007e5
+pub const Goal.PRECISE_CONJUNCTS_THEN_c: u32 = 0x80100794
 pub fn Goal.PRECISE_CONJUNCTS_THEN(tac: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter3(t, t2, tac, mut vm)
     let t3 = Seq.maps(tac, ap_1(t, t2, mut vm)?, mut vm)
@@ -817,7 +904,7 @@ pub fn Goal.PRECISE_CONJUNCTS(n: V, tac: V, mut vm: VM) -> V needs { Os } fails 
     leave(closure1(Goal.SELECT_GOAL_c1, closure2(Goal.PRECISE_CONJUNCTS_THEN_c, tac, t, mut vm), mut vm), sf, mut vm)
 }
 
-pub const Goal.CONJUNCTS_THEN_c: u32 = 0x801007e4
+pub const Goal.CONJUNCTS_THEN_c: u32 = 0x80100793
 pub fn Goal.CONJUNCTS_THEN(tac: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter3(t, t2, tac, mut vm)
     let t3 = Seq.maps(tac, ap_1(t, t2, mut vm)?, mut vm)
@@ -826,19 +913,19 @@ pub fn Goal.CONJUNCTS_THEN(tac: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fa
 }
 
 /// (Basic_Thm.thm -> Basic_Thm.thm Seq.seq) -> int -> Thm.thm -> Basic_Thm.thm Seq.seq
-pub fn Goal.CONJUNCTS(tac: V, mut vm: VM) -> V {
+@inline(always) pub fn Goal.CONJUNCTS(tac: V, mut vm: VM) -> V {
     let t = closure1(Goal.conjunction_tac_c1, num(1), mut vm)
     closure1(Goal.SELECT_GOAL_c1, closure2(Goal.CONJUNCTS_THEN_c, tac, t, mut vm), mut vm)
 }
 
-pub const Goal.norm_hhf_tac_THEN__c: u32 = 0x80100805
+pub const Goal.norm_hhf_tac_THEN__c: u32 = 0x801007ad
 pub fn Goal.norm_hhf_tac_THEN_(t: V, ctxt: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter3(ctxt, t, t2, mut vm)
     let t3 = ap_1(t, t2, mut vm)?
     leave(closure3(Goal.norm_hhf_tac_THEN_c, ctxt, t2, t3, mut vm), sf, mut vm)
 }
 
-pub const Goal.norm_hhf_tac_THEN_c: u32 = 0x80100804
+pub const Goal.norm_hhf_tac_THEN_c: u32 = 0x801007ac
 pub fn Goal.norm_hhf_tac_THEN(ctxt: V, t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter4(ctxt, t, t2, t3, mut vm)
     let t4 = keep(closure2(Goal.norm_hhf_tac_SUBGOAL_c, ctxt, t, mut vm), sf + 4, mut vm)
@@ -847,21 +934,20 @@ pub fn Goal.norm_hhf_tac_THEN(ctxt: V, t: V, t2: V, t3: V, mut vm: VM) -> V need
     Seq.maps(t4, t5, mut vm)
 }
 
-pub const Goal.norm_hhf_tac_SUBGOAL_c: u32 = 0x80100803
+pub const Goal.norm_hhf_tac_SUBGOAL_c: u32 = 0x801007ab
 pub fn Goal.norm_hhf_tac_SUBGOAL(ctxt: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     Tactical.CSUBGOAL(closure1(Goal.norm_hhf_tac_fn_c, ctxt, mut vm), t, t2, mut vm)?
 }
 
-pub const Goal.norm_hhf_tac_fn_c: u32 = 0x80200211
+pub const Goal.norm_hhf_tac_fn_c: u32 = 0x80200218
 pub fn Goal.norm_hhf_tac_fn(ctxt: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let t3 = t.a(1, vm)
-    if Drule.is_norm_hhf_is_norm(vfalse, t3, mut vm) {
+    if Drule.is_norm_hhf_is_norm(vfalse, t.a(1, vm), mut vm) {
         Tactical.all_tac_f
     } else {
         let sf = enter2(ctxt, t2, mut vm)
-        let t4 = Raw_Simplifier.rewrite_goal_tac(ctxt, vm.g(Drule.norm_hhf_eqs), mut vm)?
+        let t3 = Raw_Simplifier.rewrite_goal_tac(ctxt, vm.g(Drule.norm_hhf_eqs), mut vm)?
         vm.sp = sf
-        ap_1(t4, t2, mut vm)?
+        ap_1(t3, t2, mut vm)?
     }
 }
 
@@ -888,32 +974,37 @@ pub fn Goal.non_atomic(x1: V, mut vm: VM) -> bool {
     }
 }
 
-pub const Goal.assume_rule_tac_fn_c: u32 = 0x8020020e
+pub const Goal.assume_rule_tac_fn_c: u32 = 0x80200215
 pub fn Goal.assume_rule_tac_fn(ctxt: V, goal: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter3(ctxt, goal, i, mut vm)
     let t = Variable.focus_cterm(NONE, goal, ctxt, mut vm)?
-    let t2 = t.a(0, vm)
-    let goal_ = keep(t2.a(1, vm), sf + 3, mut vm)
+    let goal_ = keep(t.a(0, vm).a(1, vm), sf + 3, mut vm)
     let ctxt_ = t.a(1, vm)
-    let t3 = keep(Variable.export(ctxt_, ctxt, mut vm)?, sf + 4, mut vm)
-    let t4 = Drule.mk_term(goal_, mut vm)?
-    let goal__ = Drule.dest_term(Library.the_single(ap_1(t3, cons(t4, nil, mut vm), mut vm)?, mut vm)?, mut vm)?
+    let goal__ = Drule.dest_term(
+        Library.the_single(
+            ap_1(
+                keep(Variable.export(ctxt_, ctxt, mut vm)?, sf + 4, mut vm),
+                cons(Drule.mk_term(goal_, mut vm)?, nil, mut vm),
+                mut vm
+            )?,
+            mut vm
+        )?,
+        mut vm
+    )?
     let Rs = List.filter(Goal.assume_rule_tac_o_f, Drule.strip_imp_prems(goal__, mut vm)?, mut vm)?
-    let t5 = closure1(List.map_c1, closure1(Goal.assume_rule_tac_fn_2_c, ctxt, mut vm), mut vm)
-    let tacs = ap_1(t5, Rs, mut vm)?
-    let t6 = Basics.fold_rev(Goal.assume_rule_tac_curry_f, tacs, Goal.assume_rule_tac_K__f, mut vm)?
+    let tacs = List.map(closure1(Goal.assume_rule_tac_fn_2_c, ctxt, mut vm), Rs, mut vm)?
+    let t2 = Basics.fold_rev(Goal.assume_rule_tac_curry_f, tacs, Goal.assume_rule_tac_K__f, mut vm)?
     vm.sp = sf
-    ap_1(t6, i, mut vm)?
+    ap_1(t2, i, mut vm)?
 }
 
-pub const Goal.assume_rule_tac_o_c: u32 = 0x801007f6
-pub const Goal.assume_rule_tac_o_f: V = V { r: 7490 }
+pub const Goal.assume_rule_tac_o_c: u32 = 0x8010079f
+pub const Goal.assume_rule_tac_o_f: V = V { r: 7466 }
 pub fn Goal.assume_rule_tac_o(t: V, mut vm: VM) -> V {
-    let t2 = t.a(1, vm)
-    vbool(Goal.non_atomic(t2, mut vm))
+    vbool(Goal.non_atomic(t.a(1, vm), mut vm))
 }
 
-pub const Goal.assume_rule_tac_fn_2_c: u32 = 0x801007f5
+pub const Goal.assume_rule_tac_fn_2_c: u32 = 0x8010079e
 pub fn Goal.assume_rule_tac_fn_2(ctxt: V, R: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter2(R, ctxt, mut vm)
     leave(
@@ -933,9 +1024,9 @@ pub fn Goal.assume_rule_tac_fn_2(ctxt: V, R: V, mut vm: VM) -> V needs { Os } fa
 }
 
 pub const Goal.assume_rule_tac_curry_c: u32 = 0x8190002c
-pub const Goal.assume_rule_tac_curry_f: V = V { r: 7488 }
-pub const Goal.assume_rule_tac_curry_c1: u32 = 0x80a000de
-pub const Goal.assume_rule_tac_curry_c2: u32 = 0x801007f4
+pub const Goal.assume_rule_tac_curry_f: V = V { r: 7464 }
+pub const Goal.assume_rule_tac_curry_c1: u32 = 0x80a000e2
+pub const Goal.assume_rule_tac_curry_c2: u32 = 0x8010079d
 pub fn Goal.assume_rule_tac_curry(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter3(t, t2, t3, mut vm)
     let t4 = keep(ap_1(t, t3, mut vm)?, sf + 3, mut vm)
@@ -943,7 +1034,7 @@ pub fn Goal.assume_rule_tac_curry(t: V, t2: V, t3: V, mut vm: VM) -> V needs { O
     leave(closure2(Goal.assume_rule_tac_APPEND_c, t4, t5, mut vm), sf, mut vm)
 }
 
-pub const Goal.assume_rule_tac_APPEND_c: u32 = 0x801007f0
+pub const Goal.assume_rule_tac_APPEND_c: u32 = 0x80100799
 pub fn Goal.assume_rule_tac_APPEND(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter3(t, t2, t3, mut vm)
     let t4 = ap_1(t, t3, mut vm)?
@@ -952,18 +1043,18 @@ pub fn Goal.assume_rule_tac_APPEND(t: V, t2: V, t3: V, mut vm: VM) -> V needs { 
     Seq.append(t4, t5, mut vm)
 }
 
-pub const Goal.assume_rule_tac_fn_3_c: u32 = 0x8000008c
+pub const Goal.assume_rule_tac_fn_3_c: u32 = 0x80000081
 pub fn Goal.assume_rule_tac_fn_3(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     Seq.pull(ap_1(t, t2, mut vm)?, mut vm)?
 }
 
-pub const Goal.assume_rule_tac_K__c: u32 = 0x801007f1
-pub const Goal.assume_rule_tac_K__f: V = V { r: 7486 }
-pub fn Goal.assume_rule_tac_K_(t: V, mut vm: VM) -> V {
+pub const Goal.assume_rule_tac_K__c: u32 = 0x8010079a
+pub const Goal.assume_rule_tac_K__f: V = V { r: 7462 }
+@inline(always) pub fn Goal.assume_rule_tac_K_(t: V, mut vm: VM) -> V {
     Tactical.no_tac_f
 }
 
-pub const Goal.assume_rule_tac_THEN__c: u32 = 0x801007f3
+pub const Goal.assume_rule_tac_THEN__c: u32 = 0x8010079c
 pub fn Goal.assume_rule_tac_THEN_(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter3(t, t2, t3, mut vm)
     let t4 = keep(ap_1(t, t3, mut vm)?, sf + 3, mut vm)
@@ -971,7 +1062,7 @@ pub fn Goal.assume_rule_tac_THEN_(t: V, t2: V, t3: V, mut vm: VM) -> V needs { O
     leave(closure2(Goal.assume_rule_tac_THEN_c, t5, t4, mut vm), sf, mut vm)
 }
 
-pub const Goal.assume_rule_tac_THEN_c: u32 = 0x801007f2
+pub const Goal.assume_rule_tac_THEN_c: u32 = 0x8010079b
 pub fn Goal.assume_rule_tac_THEN(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter3(t, t2, t3, mut vm)
     let t4 = ap_1(t2, t3, mut vm)?

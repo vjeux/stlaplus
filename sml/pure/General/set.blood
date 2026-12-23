@@ -40,6 +40,8 @@ pub trait Set.ARG {
     fn base() -> u32;
     fn code(i: u32) -> u32;
     fn fun_(i: u32) -> V;
+    /// Whether one of these functions may collect garbage.
+    fn collects() -> bool;
     fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex };
     fn ord_direct() -> bool;
     fn ord_v(mut vm: VM) -> V;
@@ -139,10 +141,7 @@ pub fn Set.make2<K: Set.ARG>(arg: V, mut vm: VM) -> V {
             let e3_5 = arg.a(2, vm).a(1, vm)
             return con3(Set.Leaf3, e1_9, e2_9, e3_5, mut vm)
         } else {
-            let t = arg.a(0, vm)
-            let t2 = arg.a(1, vm)
-            let t3 = arg.a(2, vm)
-            return con3(Set.Branch2, t, t2, t3, mut vm)
+            return con3(Set.Branch2, arg.a(0, vm), arg.a(1, vm), arg.a(2, vm), mut vm)
         }
     }
 }
@@ -202,12 +201,7 @@ pub fn Set.make3<K: Set.ARG>(arg: V, mut vm: VM) -> V {
             let e3_6 = arg.a(4, vm).a(0, vm)
             return con3(Set.Leaf3, e1_7, e2_7, e3_6, mut vm)
         } else {
-            let t = arg.a(0, vm)
-            let t2 = arg.a(1, vm)
-            let t3 = arg.a(2, vm)
-            let t4 = arg.a(3, vm)
-            let t5 = arg.a(4, vm)
-            return con5(Set.Branch3, t, t2, t3, t4, t5, mut vm)
+            return con5(Set.Branch3, arg.a(0, vm), arg.a(1, vm), arg.a(2, vm), arg.a(3, vm), arg.a(4, vm), mut vm)
         }
     }
 }
@@ -225,9 +219,13 @@ pub fn Set.unmake<K: Set.ARG>(arg: V, mut vm: VM) -> V {
         let e1_2 = arg.a(0, vm)
         let e2_2 = arg.a(1, vm)
         let e3 = arg.a(2, vm)
-        let t = con3(Set.Branch2, Set.Empty, e1_2, Set.Empty, mut vm)
-        let t2 = con3(Set.Branch2, Set.Empty, e3, Set.Empty, mut vm)
-        con3(Set.Branch2, t, e2_2, t2, mut vm)
+        con3(
+            Set.Branch2,
+            con3(Set.Branch2, Set.Empty, e1_2, Set.Empty, mut vm),
+            e2_2,
+            con3(Set.Branch2, Set.Empty, e3, Set.Empty, mut vm),
+            mut vm
+        )
     } else if arg.is(Set.Size, vm) {
         let arg2 = arg.a(1, vm)
         arg2
@@ -296,11 +294,12 @@ pub fn Set.bound<K: Set.ARG>(arg: V, b: V, mut vm: VM) -> V {
                 let left = arg.a(0, vm)
                 let right = arg.a(2, vm)
                 let sf = enter3(b, left, right, mut vm)
-                let t = Set.box<K>(left, mut vm)
-                let t2 = Int.sub(b, t, mut vm)
-                let t3 = Set.box<K>(right, mut vm)
                 arg = right
-                b = Set.bound<K>(left, Int.sub(t2, t3, mut vm), mut vm)
+                b = Set.bound<K>(
+                    left,
+                    Int.sub(Int.sub(b, Set.box<K>(left, mut vm), mut vm), Set.box<K>(right, mut vm), mut vm),
+                    mut vm
+                )
                 vm.sp = sf
                 continue
             } else if arg.is(Set.Branch3, vm) {
@@ -308,13 +307,20 @@ pub fn Set.bound<K: Set.ARG>(arg: V, b: V, mut vm: VM) -> V {
                 let mid = arg.a(2, vm)
                 let right2 = arg.a(4, vm)
                 let sf = enter4(b, left2, mid, right2, mut vm)
-                let t4 = Set.box<K>(left2, mut vm)
-                let t5 = Int.sub(b, t4, mut vm)
-                let t6 = Set.box<K>(mid, mut vm)
-                let t7 = Int.sub(t5, t6, mut vm)
-                let t8 = Set.box<K>(right2, mut vm)
                 arg = right2
-                b = Set.bound<K>(mid, Set.bound<K>(left2, Int.sub(t7, t8, mut vm), mut vm), mut vm)
+                b = Set.bound<K>(
+                    mid,
+                    Set.bound<K>(
+                        left2,
+                        Int.sub(
+                            Int.sub(Int.sub(b, Set.box<K>(left2, mut vm), mut vm), Set.box<K>(mid, mut vm), mut vm),
+                            Set.box<K>(right2, mut vm),
+                            mut vm
+                        ),
+                        mut vm
+                    ),
+                    mut vm
+                )
                 vm.sp = sf
                 continue
             } else {
@@ -329,8 +335,11 @@ pub fn Set.bound<K: Set.ARG>(arg: V, b: V, mut vm: VM) -> V {
 /// int -> T -> T
 pub fn Set.make_size<K: Set.ARG>(m: V, arg: V, mut vm: VM) -> V {
     let sf = enter2(arg, m, mut vm)
-    let t = Set.bound<K>(arg, num(3), mut vm)
-    if Int.le(t, num(0), vm) { leave(con2(Set.Size, m, arg, mut vm), sf, mut vm) } else { leave(arg, sf, mut vm) }
+    if Int.le(Set.bound<K>(arg, num(3), mut vm), num(0), vm) {
+        leave(con2(Set.Size, m, arg, mut vm), sf, mut vm)
+    } else {
+        leave(arg, sf, mut vm)
+    }
 }
 
 pub const Set.empty: u32 = 1
@@ -505,8 +514,7 @@ pub fn Set.fold_rev_set<K: Set.ARG>(f: V, mut vm: VM) -> V {
 }
 
 pub fn Set.init_o<K: Set.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let t3 = ap_1(t, t2, mut vm)?
-    ap_1(t3, nil, mut vm)?
+    ap_1_1(t, t2, nil, mut vm)?
 }
 
 pub const Set.dest: u32 = 2
@@ -617,11 +625,6 @@ pub fn Set.exists_ex<K: Set.ARG>(pred: V, x1: V, mut vm: VM) -> bool needs { Os 
     }
 }
 
-/// (elem -> bool) -> T -> bool
-pub fn Set.exists<K: Set.ARG>(pred: V, mut vm: VM) -> V {
-    closure1(Set.code<K>(4), pred, mut vm)
-}
-
 // get_first
 pub fn Set.get_first_get_<K: Set.ARG>(f: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let x1 = x1
@@ -722,8 +725,7 @@ pub fn Set.member_elem_ord<K: Set.ARG>(elem: V, e: V, mut vm: VM) -> V needs { O
 }
 
 pub fn Set.member_elem_eq<K: Set.ARG>(elem: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let t2 = Set.member_elem_ord<K>(elem, t, mut vm)?
-    vbool(t2 == EQUAL)
+    vbool(Set.member_elem_ord<K>(elem, t, mut vm)? == EQUAL)
 }
 
 pub fn Set.member_mem<K: Set.ARG>(elem: V, x1: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
@@ -738,7 +740,7 @@ pub fn Set.member_mem<K: Set.ARG>(elem: V, x1: V, mut vm: VM) -> bool needs { Os
         } else if x1.is(Set.Leaf2, vm) {
             let e1 = x1.a(0, vm)
             let e2 = x1.a(1, vm)
-            let sf = enter3(e1, e2, elem, mut vm)
+            let sf = enter_if3(K.collects(), e1, e2, elem, mut vm)
             let t = Set.member_elem_ord<K>(elem, e1, mut vm)?
             if t == LESS {
                 return leave(false, sf, mut vm)
@@ -751,7 +753,7 @@ pub fn Set.member_mem<K: Set.ARG>(elem: V, x1: V, mut vm: VM) -> bool needs { Os
             let e1_2 = x1.a(0, vm)
             let e2_2 = x1.a(1, vm)
             let e3 = x1.a(2, vm)
-            let sf = enter4(e1_2, e2_2, e3, elem, mut vm)
+            let sf = enter_if4(K.collects(), e1_2, e2_2, e3, elem, mut vm)
             let t2 = Set.member_elem_ord<K>(elem, e2_2, mut vm)?
             if t2 == LESS {
                 return leave(Set.member_elem_eq<K>(elem, e1_2, mut vm)?.b(), sf, mut vm)
@@ -764,7 +766,7 @@ pub fn Set.member_mem<K: Set.ARG>(elem: V, x1: V, mut vm: VM) -> bool needs { Os
             let left = x1.a(0, vm)
             let e4 = x1.a(1, vm)
             let right = x1.a(2, vm)
-            let sf = enter4(e4, elem, left, right, mut vm)
+            let sf = enter_if4(K.collects(), e4, elem, left, right, mut vm)
             let t3 = Set.member_elem_ord<K>(elem, e4, mut vm)?
             if t3 == LESS {
                 x1 = left
@@ -783,7 +785,7 @@ pub fn Set.member_mem<K: Set.ARG>(elem: V, x1: V, mut vm: VM) -> bool needs { Os
             let mid = x1.a(2, vm)
             let e2_3 = x1.a(3, vm)
             let right2 = x1.a(4, vm)
-            let sf = enter6(e1_3, e2_3, elem, left2, mid, right2, mut vm)
+            let sf = enter_if6(K.collects(), e1_3, e2_3, elem, left2, mid, right2, mut vm)
             let t4 = Set.member_elem_ord<K>(elem, e1_3, mut vm)?
             if t4 == LESS {
                 x1 = left2
@@ -824,9 +826,9 @@ pub fn Set.subset_o<K: Set.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails
 
 /// T * T -> bool
 pub fn Set.subset<K: Set.ARG>(set1: V, set2: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
-    let t = closure1(Set.code<K>(5), set2, mut vm)
-    let t2 = Set.exists<K>(closure1(Set.code<K>(6), t, mut vm), mut vm)
-    !ap_1(t2, set1, mut vm)?.b()
+    let t = closure1(Set.code<K>(4), set2, mut vm)
+    let t2 = closure1(Set.code<K>(5), t, mut vm)
+    !Set.exists_ex<K>(t2, set1, mut vm)?
 }
 
 // equality and order
@@ -840,8 +842,7 @@ pub fn Set.insert_elem_ord<K: Set.ARG>(elem: V, e: V, mut vm: VM) -> V needs { O
 }
 
 pub fn Set.insert_elem_less<K: Set.ARG>(elem: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let t2 = Set.insert_elem_ord<K>(elem, t, mut vm)?
-    vbool(t2 == LESS)
+    vbool(Set.insert_elem_ord<K>(elem, t, mut vm)? == LESS)
 }
 
 pub fn Set.insert_ins<K: Set.ARG>(elem: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
@@ -869,30 +870,41 @@ pub fn Set.insert_ins<K: Set.ARG>(elem: V, t: V, mut vm: VM) -> V needs { Os } f
                 let t3 = Set.insert_ins<K>(elem, left, mut vm)?
                 if t3.tag(vm) == Set.Stay {
                     let left_ = t3.a(0, vm)
-                    let t4 = Set.make2<K>(tup3(left_, e, right, mut vm), mut vm)
-                    return leave(con1(Set.Stay, t4, mut vm), sf, mut vm)
+                    return leave(
+                        con1(Set.Stay, Set.make2<K>(tup3(left_, e, right, mut vm), mut vm), mut vm),
+                        sf,
+                        mut vm
+                    )
                 } else {
                     let left1 = t3.a(0, vm)
                     let e_ = t3.a(1, vm)
                     let left2 = t3.a(2, vm)
-                    let t5 = Set.make3<K>(tup5(left1, e_, left2, e, right, mut vm), mut vm)
-                    return leave(con1(Set.Stay, t5, mut vm), sf, mut vm)
+                    return leave(
+                        con1(Set.Stay, Set.make3<K>(tup5(left1, e_, left2, e, right, mut vm), mut vm), mut vm),
+                        sf,
+                        mut vm
+                    )
                 }
             } else if t2 == EQUAL {
-                let t6 = Set.make2<K>(tup3(left, e, right, mut vm), mut vm)
-                return leave(con1(Set.Stay, t6, mut vm), sf, mut vm)
+                return leave(con1(Set.Stay, Set.make2<K>(tup3(left, e, right, mut vm), mut vm), mut vm), sf, mut vm)
             } else {
-                let t7 = Set.insert_ins<K>(elem, right, mut vm)?
-                if t7.tag(vm) == Set.Stay {
-                    let right_ = t7.a(0, vm)
-                    let t8 = Set.make2<K>(tup3(left, e, right_, mut vm), mut vm)
-                    return leave(con1(Set.Stay, t8, mut vm), sf, mut vm)
+                let t4 = Set.insert_ins<K>(elem, right, mut vm)?
+                if t4.tag(vm) == Set.Stay {
+                    let right_ = t4.a(0, vm)
+                    return leave(
+                        con1(Set.Stay, Set.make2<K>(tup3(left, e, right_, mut vm), mut vm), mut vm),
+                        sf,
+                        mut vm
+                    )
                 } else {
-                    let right1 = t7.a(0, vm)
-                    let e_2 = t7.a(1, vm)
-                    let right2 = t7.a(2, vm)
-                    let t9 = Set.make3<K>(tup5(left, e, right1, e_2, right2, mut vm), mut vm)
-                    return leave(con1(Set.Stay, t9, mut vm), sf, mut vm)
+                    let right1 = t4.a(0, vm)
+                    let e_2 = t4.a(1, vm)
+                    let right2 = t4.a(2, vm)
+                    return leave(
+                        con1(Set.Stay, Set.make3<K>(tup5(left, e, right1, e_2, right2, mut vm), mut vm), mut vm),
+                        sf,
+                        mut vm
+                    )
                 }
             }
         } else if t.is(Set.Branch3, vm) {
@@ -902,56 +914,95 @@ pub fn Set.insert_ins<K: Set.ARG>(elem: V, t: V, mut vm: VM) -> V needs { Os } f
             let e2 = t.a(3, vm)
             let right3 = t.a(4, vm)
             let sf = enter6(e1, e2, elem, left3, mid, right3, mut vm)
-            let t10 = Set.insert_elem_ord<K>(elem, e1, mut vm)?
-            if t10 == LESS {
-                let t11 = Set.insert_ins<K>(elem, left3, mut vm)?
-                if t11.tag(vm) == Set.Stay {
-                    let left_2 = t11.a(0, vm)
-                    let t12 = Set.make3<K>(tup5(left_2, e1, mid, e2, right3, mut vm), mut vm)
-                    return leave(con1(Set.Stay, t12, mut vm), sf, mut vm)
+            let t5 = Set.insert_elem_ord<K>(elem, e1, mut vm)?
+            if t5 == LESS {
+                let t6 = Set.insert_ins<K>(elem, left3, mut vm)?
+                if t6.tag(vm) == Set.Stay {
+                    let left_2 = t6.a(0, vm)
+                    return leave(
+                        con1(Set.Stay, Set.make3<K>(tup5(left_2, e1, mid, e2, right3, mut vm), mut vm), mut vm),
+                        sf,
+                        mut vm
+                    )
                 } else {
-                    let left1_2 = t11.a(0, vm)
-                    let e_3 = t11.a(1, vm)
-                    let left2_2 = t11.a(2, vm)
-                    let t13 = keep(Set.make2<K>(tup3(left1_2, e_3, left2_2, mut vm), mut vm), sf + 6, mut vm)
-                    let t14 = Set.make2<K>(tup3(mid, e2, right3, mut vm), mut vm)
-                    return leave(con3(Set.Sprout, t13, e1, t14, mut vm), sf, mut vm)
+                    let left1_2 = t6.a(0, vm)
+                    let e_3 = t6.a(1, vm)
+                    let left2_2 = t6.a(2, vm)
+                    return leave(
+                        con3(
+                            Set.Sprout,
+                            keep(Set.make2<K>(tup3(left1_2, e_3, left2_2, mut vm), mut vm), sf + 6, mut vm),
+                            e1,
+                            Set.make2<K>(tup3(mid, e2, right3, mut vm), mut vm),
+                            mut vm
+                        ),
+                        sf,
+                        mut vm
+                    )
                 }
-            } else if t10 == EQUAL {
-                let t15 = Set.make3<K>(tup5(left3, e1, mid, e2, right3, mut vm), mut vm)
-                return leave(con1(Set.Stay, t15, mut vm), sf, mut vm)
+            } else if t5 == EQUAL {
+                return leave(
+                    con1(Set.Stay, Set.make3<K>(tup5(left3, e1, mid, e2, right3, mut vm), mut vm), mut vm),
+                    sf,
+                    mut vm
+                )
             } else {
-                let t16 = Set.insert_elem_ord<K>(elem, e2, mut vm)?
-                if t16 == LESS {
-                    let t17 = Set.insert_ins<K>(elem, mid, mut vm)?
-                    if t17.tag(vm) == Set.Stay {
-                        let mid_ = t17.a(0, vm)
-                        let t18 = Set.make3<K>(tup5(left3, e1, mid_, e2, right3, mut vm), mut vm)
-                        return leave(con1(Set.Stay, t18, mut vm), sf, mut vm)
+                let t7 = Set.insert_elem_ord<K>(elem, e2, mut vm)?
+                if t7 == LESS {
+                    let t8 = Set.insert_ins<K>(elem, mid, mut vm)?
+                    if t8.tag(vm) == Set.Stay {
+                        let mid_ = t8.a(0, vm)
+                        return leave(
+                            con1(Set.Stay, Set.make3<K>(tup5(left3, e1, mid_, e2, right3, mut vm), mut vm), mut vm),
+                            sf,
+                            mut vm
+                        )
                     } else {
-                        let mid1 = t17.a(0, vm)
-                        let e_4 = keep(t17.a(1, vm), sf + 6, mut vm)
-                        let mid2 = keep(t17.a(2, vm), sf + 7, mut vm)
-                        let t19 = keep(Set.make2<K>(tup3(left3, e1, mid1, mut vm), mut vm), sf + 8, mut vm)
-                        let t20 = Set.make2<K>(tup3(mid2, e2, right3, mut vm), mut vm)
-                        return leave(con3(Set.Sprout, t19, e_4, t20, mut vm), sf, mut vm)
+                        let mid1 = t8.a(0, vm)
+                        let e_4 = keep(t8.a(1, vm), sf + 6, mut vm)
+                        let mid2 = keep(t8.a(2, vm), sf + 7, mut vm)
+                        return leave(
+                            con3(
+                                Set.Sprout,
+                                keep(Set.make2<K>(tup3(left3, e1, mid1, mut vm), mut vm), sf + 8, mut vm),
+                                e_4,
+                                Set.make2<K>(tup3(mid2, e2, right3, mut vm), mut vm),
+                                mut vm
+                            ),
+                            sf,
+                            mut vm
+                        )
                     }
-                } else if t16 == EQUAL {
-                    let t21 = Set.make3<K>(tup5(left3, e1, mid, e2, right3, mut vm), mut vm)
-                    return leave(con1(Set.Stay, t21, mut vm), sf, mut vm)
+                } else if t7 == EQUAL {
+                    return leave(
+                        con1(Set.Stay, Set.make3<K>(tup5(left3, e1, mid, e2, right3, mut vm), mut vm), mut vm),
+                        sf,
+                        mut vm
+                    )
                 } else {
-                    let t22 = Set.insert_ins<K>(elem, right3, mut vm)?
-                    if t22.tag(vm) == Set.Stay {
-                        let right_2 = t22.a(0, vm)
-                        let t23 = Set.make3<K>(tup5(left3, e1, mid, e2, right_2, mut vm), mut vm)
-                        return leave(con1(Set.Stay, t23, mut vm), sf, mut vm)
+                    let t9 = Set.insert_ins<K>(elem, right3, mut vm)?
+                    if t9.tag(vm) == Set.Stay {
+                        let right_2 = t9.a(0, vm)
+                        return leave(
+                            con1(Set.Stay, Set.make3<K>(tup5(left3, e1, mid, e2, right_2, mut vm), mut vm), mut vm),
+                            sf,
+                            mut vm
+                        )
                     } else {
-                        let right1_2 = keep(t22.a(0, vm), sf + 6, mut vm)
-                        let e_5 = keep(t22.a(1, vm), sf + 7, mut vm)
-                        let right2_2 = keep(t22.a(2, vm), sf + 8, mut vm)
-                        let t24 = keep(Set.make2<K>(tup3(left3, e1, mid, mut vm), mut vm), sf + 9, mut vm)
-                        let t25 = Set.make2<K>(tup3(right1_2, e_5, right2_2, mut vm), mut vm)
-                        return leave(con3(Set.Sprout, t24, e2, t25, mut vm), sf, mut vm)
+                        let right1_2 = keep(t9.a(0, vm), sf + 6, mut vm)
+                        let e_5 = keep(t9.a(1, vm), sf + 7, mut vm)
+                        let right2_2 = keep(t9.a(2, vm), sf + 8, mut vm)
+                        return leave(
+                            con3(
+                                Set.Sprout,
+                                keep(Set.make2<K>(tup3(left3, e1, mid, mut vm), mut vm), sf + 9, mut vm),
+                                e2,
+                                Set.make2<K>(tup3(right1_2, e_5, right2_2, mut vm), mut vm),
+                                mut vm
+                            ),
+                            sf,
+                            mut vm
+                        )
                     }
                 }
             }
@@ -988,28 +1039,21 @@ pub fn Set.insert<K: Set.ARG>(elem: V, set_: V, mut vm: VM) -> V needs { Os } fa
             leave(con3(Set.Leaf3, e1, e2, elem, mut vm), sf, mut vm)
         }
     } else {
-        let t = Set.count<K>(set_, num(0), mut vm)
-        let t3 = keep(Int.add(t, num(1), mut vm), sf + 2, mut vm)
-        let t2 = Set.insert_ins<K>(elem, set_, mut vm)?
-        let t4 = if t2.tag(vm) == Set.Stay {
-            let set_2 = t2.a(0, vm)
+        let t2 = keep(Int.add(Set.count<K>(set_, num(0), mut vm), num(1), mut vm), sf + 2, mut vm)
+        let t = Set.insert_ins<K>(elem, set_, mut vm)?
+        let t3 = if t.tag(vm) == Set.Stay {
+            let set_2 = t.a(0, vm)
             set_2
         } else {
-            let br1 = t2.a(0, vm)
-            let br2 = t2.a(1, vm)
-            let br3 = t2.a(2, vm)
+            let br1 = t.a(0, vm)
+            let br2 = t.a(1, vm)
+            let br3 = t.a(2, vm)
             let br = tup3(br1, br2, br3, mut vm)
             Set.make2<K>(br, mut vm)
         }
         vm.sp = sf
-        Set.make_size<K>(t3, t4, mut vm)
+        Set.make_size<K>(t2, t3, mut vm)
     }
-}
-
-/// Key.key list -> T
-pub fn Set.make<K: Set.ARG>(elems: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let t = closure2(Basics.fold_c2, Set.fun_<K>(7), elems, mut vm)
-    ap_1(t, vm.g(Set.at<K>(Set.empty)), mut vm)?
 }
 
 // merge
@@ -1023,16 +1067,14 @@ pub fn Set.merge<K: Set.ARG>(set1: V, set2: V, mut vm: VM) -> V needs { Os } fai
         set1
     } else {
         let sf = enter2(set1, set2, mut vm)
-        let t = keep(Set.count<K>(set1, num(0), mut vm), sf + 2, mut vm)
-        let t2 = Set.count<K>(set2, num(0), mut vm)
-        if Int.ge(t, t2, vm) {
-            let t3 = Set.fun_<K>(7)
+        if Int.ge(keep(Set.count<K>(set1, num(0), mut vm), sf + 2, mut vm), Set.count<K>(set2, num(0), mut vm), vm) {
+            let t = Set.fun_<K>(6)
             vm.sp = sf
-            Set.fold_set_fold<K>(t3, set2, set1, mut vm)?
+            Set.fold_set_fold<K>(t, set2, set1, mut vm)?
         } else {
-            let t4 = Set.fun_<K>(7)
+            let t2 = Set.fun_<K>(6)
             vm.sp = sf
-            Set.fold_set_fold<K>(t4, set1, set2, mut vm)?
+            Set.fold_set_fold<K>(t2, set1, set2, mut vm)?
         }
     }
 }
@@ -1083,64 +1125,60 @@ pub fn Set.del<K: Set.ARG>(k: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex
             if t == EQUAL {
                 return leave(tup2(p3, tup2(vtrue, Set.Empty, mut vm), mut vm), sf, mut vm)
             } else {
-                let t2 = Basics.the(k, mut vm)?
-                fail raise_(exn_value(vm.g(Set.at<K>(Set.UNDEF)), S_UNDEF, t2, mut vm), L_set_404, mut vm)
+                fail exn(vm.g(Set.at<K>(Set.UNDEF)), S_UNDEF, Basics.the(k, mut vm)?, L_set_404, mut vm)
             }
         } else if x2.is(Set.Leaf2, vm) {
             let p4 = x2.a(0, vm)
             let q2 = x2.a(1, vm)
             let sf = enter3(k, p4, q2, mut vm)
-            let t3 = Set.compare<K>(k, p4, mut vm)?
-            if t3 == EQUAL {
+            let t2 = Set.compare<K>(k, p4, mut vm)?
+            if t2 == EQUAL {
                 return leave(tup2(p4, tup2(vfalse, con1(Set.Leaf1, q2, mut vm), mut vm), mut vm), sf, mut vm)
             } else {
-                let t4 = Set.compare<K>(k, q2, mut vm)?
-                if t4 == EQUAL {
+                let t3 = Set.compare<K>(k, q2, mut vm)?
+                if t3 == EQUAL {
                     return leave(tup2(q2, tup2(vfalse, con1(Set.Leaf1, p4, mut vm), mut vm), mut vm), sf, mut vm)
                 } else {
-                    let t5 = Basics.the(k, mut vm)?
-                    fail raise_(exn_value(vm.g(Set.at<K>(Set.UNDEF)), S_UNDEF, t5, mut vm), L_set_411, mut vm)
+                    fail exn(vm.g(Set.at<K>(Set.UNDEF)), S_UNDEF, Basics.the(k, mut vm)?, L_set_411, mut vm)
                 }
             }
         } else if x2.is(Set.Leaf3, vm) {
             let p5 = x2.a(0, vm)
             let q3 = x2.a(1, vm)
             let r = x2.a(2, vm)
-            let t6 = con1(Set.Leaf1, p5, mut vm)
-            let t7 = con1(Set.Leaf1, r, mut vm)
-            x2 = con3(Set.Branch2, t6, q3, t7, mut vm)
+            x2 = con3(Set.Branch2, con1(Set.Leaf1, p5, mut vm), q3, con1(Set.Leaf1, r, mut vm), mut vm)
             continue
         } else if x2.is(Set.Branch2, vm) {
             let l = x2.a(0, vm)
             let p6 = x2.a(1, vm)
             let r2 = x2.a(2, vm)
             let sf = enter4(k, l, p6, r2, mut vm)
-            let t8 = keep(Set.compare<K>(k, p6, mut vm)?, sf + 4, mut vm)
-            if t8 == LESS {
-                let t9 = Set.del<K>(k, l, mut vm)?
-                if !t9.a(1, vm).a(0, vm).b() {
-                    let p_ = keep(t9.a(0, vm), sf + 5, mut vm)
-                    let l_ = t9.a(1, vm).a(1, vm)
+            let t4 = keep(Set.compare<K>(k, p6, mut vm)?, sf + 4, mut vm)
+            if t4 == LESS {
+                let t5 = Set.del<K>(k, l, mut vm)?
+                if !t5.a(1, vm).a(0, vm).b() {
+                    let p_ = keep(t5.a(0, vm), sf + 5, mut vm)
+                    let l_ = t5.a(1, vm).a(1, vm)
                     return leave(
                         tup2(p_, tup2(vfalse, Set.make2<K>(tup3(l_, p6, r2, mut vm), mut vm), mut vm), mut vm),
                         sf,
                         mut vm
                     )
                 } else {
-                    let p_2 = keep(t9.a(0, vm), sf + 5, mut vm)
-                    let l_2 = t9.a(1, vm).a(1, vm)
-                    let t10 = Set.unmake<K>(r2, mut vm)
-                    let t11 = if t10.is(Set.Branch2, vm) {
-                        let rl = t10.a(0, vm)
-                        let rp = t10.a(1, vm)
-                        let rr = t10.a(2, vm)
+                    let p_2 = keep(t5.a(0, vm), sf + 5, mut vm)
+                    let l_2 = t5.a(1, vm).a(1, vm)
+                    let t6 = Set.unmake<K>(r2, mut vm)
+                    let t7 = if t6.is(Set.Branch2, vm) {
+                        let rl = t6.a(0, vm)
+                        let rp = t6.a(1, vm)
+                        let rr = t6.a(2, vm)
                         tup2(vtrue, Set.make3<K>(tup5(l_2, p6, rl, rp, rr, mut vm), mut vm), mut vm)
-                    } else if t10.is(Set.Branch3, vm) {
-                        let rl2 = t10.a(0, vm)
-                        let rp2 = keep(t10.a(1, vm), sf + 6, mut vm)
-                        let rm = keep(t10.a(2, vm), sf + 7, mut vm)
-                        let rq = keep(t10.a(3, vm), sf + 8, mut vm)
-                        let rr2 = keep(t10.a(4, vm), sf + 9, mut vm)
+                    } else if t6.is(Set.Branch3, vm) {
+                        let rl2 = t6.a(0, vm)
+                        let rp2 = keep(t6.a(1, vm), sf + 6, mut vm)
+                        let rm = keep(t6.a(2, vm), sf + 7, mut vm)
+                        let rq = keep(t6.a(3, vm), sf + 8, mut vm)
+                        let rr2 = keep(t6.a(4, vm), sf + 9, mut vm)
                         tup2(
                             vfalse,
                             Set.make2<K>(
@@ -1157,19 +1195,19 @@ pub fn Set.del<K: Set.ARG>(k: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex
                     } else {
                         fail match_failure(L_set_418, mut vm)
                     }
-                    return leave(tup2(p_2, t11, mut vm), sf, mut vm)
+                    return leave(tup2(p_2, t7, mut vm), sf, mut vm)
                 }
             } else {
-                let t12 = Set.del<K>(Set.if_equal<K>(t8, NONE, k, mut vm), r2, mut vm)?
-                if !t12.a(1, vm).a(0, vm).b() {
-                    let p_3 = keep(t12.a(0, vm), sf + 5, mut vm)
-                    let r_ = t12.a(1, vm).a(1, vm)
+                let t8 = Set.del<K>(Set.if_equal<K>(t4, NONE, k, mut vm), r2, mut vm)?
+                if !t8.a(1, vm).a(0, vm).b() {
+                    let p_3 = keep(t8.a(0, vm), sf + 5, mut vm)
+                    let r_ = t8.a(1, vm).a(1, vm)
                     return leave(
                         tup2(
                             p_3,
                             tup2(
                                 vfalse,
-                                Set.make2<K>(tup3(l, Set.if_equal<K>(t8, p_3, p6, mut vm), r_, mut vm), mut vm),
+                                Set.make2<K>(tup3(l, Set.if_equal<K>(t4, p_3, p6, mut vm), r_, mut vm), mut vm),
                                 mut vm
                             ),
                             mut vm
@@ -1178,31 +1216,31 @@ pub fn Set.del<K: Set.ARG>(k: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex
                         mut vm
                     )
                 } else {
-                    let p_4 = keep(t12.a(0, vm), sf + 5, mut vm)
-                    let r_2 = keep(t12.a(1, vm).a(1, vm), sf + 6, mut vm)
-                    let t13 = Set.unmake<K>(l, mut vm)
-                    let t14 = if t13.is(Set.Branch2, vm) {
-                        let ll = t13.a(0, vm)
-                        let lp = t13.a(1, vm)
-                        let lr = t13.a(2, vm)
+                    let p_4 = keep(t8.a(0, vm), sf + 5, mut vm)
+                    let r_2 = keep(t8.a(1, vm).a(1, vm), sf + 6, mut vm)
+                    let t9 = Set.unmake<K>(l, mut vm)
+                    let t10 = if t9.is(Set.Branch2, vm) {
+                        let ll = t9.a(0, vm)
+                        let lp = t9.a(1, vm)
+                        let lr = t9.a(2, vm)
                         tup2(
                             vtrue,
-                            Set.make3<K>(tup5(ll, lp, lr, Set.if_equal<K>(t8, p_4, p6, mut vm), r_2, mut vm), mut vm),
+                            Set.make3<K>(tup5(ll, lp, lr, Set.if_equal<K>(t4, p_4, p6, mut vm), r_2, mut vm), mut vm),
                             mut vm
                         )
-                    } else if t13.is(Set.Branch3, vm) {
-                        let ll2 = t13.a(0, vm)
-                        let lp2 = t13.a(1, vm)
-                        let lm = t13.a(2, vm)
-                        let lq = keep(t13.a(3, vm), sf + 7, mut vm)
-                        let lr2 = keep(t13.a(4, vm), sf + 8, mut vm)
+                    } else if t9.is(Set.Branch3, vm) {
+                        let ll2 = t9.a(0, vm)
+                        let lp2 = t9.a(1, vm)
+                        let lm = t9.a(2, vm)
+                        let lq = keep(t9.a(3, vm), sf + 7, mut vm)
+                        let lr2 = keep(t9.a(4, vm), sf + 8, mut vm)
                         tup2(
                             vfalse,
                             Set.make2<K>(
                                 tup3(
                                     keep(Set.make2<K>(tup3(ll2, lp2, lm, mut vm), mut vm), sf + 9, mut vm),
                                     lq,
-                                    Set.make2<K>(tup3(lr2, Set.if_equal<K>(t8, p_4, p6, mut vm), r_2, mut vm), mut vm),
+                                    Set.make2<K>(tup3(lr2, Set.if_equal<K>(t4, p_4, p6, mut vm), r_2, mut vm), mut vm),
                                     mut vm
                                 ),
                                 mut vm
@@ -1212,7 +1250,7 @@ pub fn Set.del<K: Set.ARG>(k: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex
                     } else {
                         fail match_failure(L_set_426, mut vm)
                     }
-                    return leave(tup2(p_4, t14, mut vm), sf, mut vm)
+                    return leave(tup2(p_4, t10, mut vm), sf, mut vm)
                 }
             }
         } else if x2.is(Set.Branch3, vm) {
@@ -1222,14 +1260,14 @@ pub fn Set.del<K: Set.ARG>(k: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex
             let q4 = x2.a(3, vm)
             let r3 = x2.a(4, vm)
             let sf = enter6(k, l2, m, p7, q4, r3, mut vm)
-            let t15 = keep(Set.compare<K>(k, q4, mut vm)?, sf + 6, mut vm)
-            if t15 == LESS {
-                let t16 = keep(Set.compare<K>(k, p7, mut vm)?, sf + 7, mut vm)
-                if t16 == LESS {
-                    let t17 = Set.del<K>(k, l2, mut vm)?
-                    if !t17.a(1, vm).a(0, vm).b() {
-                        let p_5 = keep(t17.a(0, vm), sf + 8, mut vm)
-                        let l_3 = t17.a(1, vm).a(1, vm)
+            let t11 = keep(Set.compare<K>(k, q4, mut vm)?, sf + 6, mut vm)
+            if t11 == LESS {
+                let t12 = keep(Set.compare<K>(k, p7, mut vm)?, sf + 7, mut vm)
+                if t12 == LESS {
+                    let t13 = Set.del<K>(k, l2, mut vm)?
+                    if !t13.a(1, vm).a(0, vm).b() {
+                        let p_5 = keep(t13.a(0, vm), sf + 8, mut vm)
+                        let l_3 = t13.a(1, vm).a(1, vm)
                         return leave(
                             tup2(
                                 p_5,
@@ -1240,24 +1278,24 @@ pub fn Set.del<K: Set.ARG>(k: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex
                             mut vm
                         )
                     } else {
-                        let p_6 = keep(t17.a(0, vm), sf + 8, mut vm)
-                        let l_4 = t17.a(1, vm).a(1, vm)
-                        let t18 = Set.unmake<K>(m, mut vm)
-                        let t19 = Set.unmake<K>(r3, mut vm)
-                        let t20 = if t18.is(Set.Branch2, vm) && t19.is(Set.Branch2, vm) {
-                            let ml = t18.a(0, vm)
-                            let mp = t18.a(1, vm)
-                            let mr = t18.a(2, vm)
+                        let p_6 = keep(t13.a(0, vm), sf + 8, mut vm)
+                        let l_4 = t13.a(1, vm).a(1, vm)
+                        let t14 = Set.unmake<K>(m, mut vm)
+                        let t15 = Set.unmake<K>(r3, mut vm)
+                        let t16 = if t14.is(Set.Branch2, vm) && t15.is(Set.Branch2, vm) {
+                            let ml = t14.a(0, vm)
+                            let mp = t14.a(1, vm)
+                            let mr = t14.a(2, vm)
                             Set.make2<K>(
                                 tup3(Set.make3<K>(tup5(l_4, p7, ml, mp, mr, mut vm), mut vm), q4, r3, mut vm),
                                 mut vm
                             )
-                        } else if t18.is(Set.Branch3, vm) {
-                            let ml2 = t18.a(0, vm)
-                            let mp2 = keep(t18.a(1, vm), sf + 9, mut vm)
-                            let mm = keep(t18.a(2, vm), sf + 10, mut vm)
-                            let mq = keep(t18.a(3, vm), sf + 11, mut vm)
-                            let mr2 = keep(t18.a(4, vm), sf + 12, mut vm)
+                        } else if t14.is(Set.Branch3, vm) {
+                            let ml2 = t14.a(0, vm)
+                            let mp2 = keep(t14.a(1, vm), sf + 9, mut vm)
+                            let mm = keep(t14.a(2, vm), sf + 10, mut vm)
+                            let mq = keep(t14.a(3, vm), sf + 11, mut vm)
+                            let mr2 = keep(t14.a(4, vm), sf + 12, mut vm)
                             Set.make3<K>(
                                 tup5(
                                     keep(Set.make2<K>(tup3(l_4, p7, ml2, mut vm), mut vm), sf + 13, mut vm),
@@ -1269,15 +1307,15 @@ pub fn Set.del<K: Set.ARG>(k: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex
                                 ),
                                 mut vm
                             )
-                        } else if t18.is(Set.Branch2, vm) && t19.is(Set.Branch3, vm) {
-                            let ml3 = t18.a(0, vm)
-                            let mp3 = keep(t18.a(1, vm), sf + 9, mut vm)
-                            let mr3 = keep(t18.a(2, vm), sf + 10, mut vm)
-                            let rl3 = keep(t19.a(0, vm), sf + 11, mut vm)
-                            let rp3 = keep(t19.a(1, vm), sf + 12, mut vm)
-                            let rm2 = keep(t19.a(2, vm), sf + 13, mut vm)
-                            let rq2 = keep(t19.a(3, vm), sf + 14, mut vm)
-                            let rr3 = keep(t19.a(4, vm), sf + 15, mut vm)
+                        } else if t14.is(Set.Branch2, vm) && t15.is(Set.Branch3, vm) {
+                            let ml3 = t14.a(0, vm)
+                            let mp3 = keep(t14.a(1, vm), sf + 9, mut vm)
+                            let mr3 = keep(t14.a(2, vm), sf + 10, mut vm)
+                            let rl3 = keep(t15.a(0, vm), sf + 11, mut vm)
+                            let rp3 = keep(t15.a(1, vm), sf + 12, mut vm)
+                            let rm2 = keep(t15.a(2, vm), sf + 13, mut vm)
+                            let rq2 = keep(t15.a(3, vm), sf + 14, mut vm)
+                            let rr3 = keep(t15.a(4, vm), sf + 15, mut vm)
                             Set.make3<K>(
                                 tup5(
                                     keep(Set.make2<K>(tup3(l_4, p7, ml3, mut vm), mut vm), sf + 16, mut vm),
@@ -1292,20 +1330,20 @@ pub fn Set.del<K: Set.ARG>(k: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex
                         } else {
                             fail match_failure(L_set_438, mut vm)
                         }
-                        return leave(tup2(p_6, tup2(vfalse, t20, mut vm), mut vm), sf, mut vm)
+                        return leave(tup2(p_6, tup2(vfalse, t16, mut vm), mut vm), sf, mut vm)
                     }
                 } else {
-                    let t21 = Set.del<K>(Set.if_equal<K>(t16, NONE, k, mut vm), m, mut vm)?
-                    if !t21.a(1, vm).a(0, vm).b() {
-                        let p_7 = keep(t21.a(0, vm), sf + 8, mut vm)
-                        let m_ = t21.a(1, vm).a(1, vm)
+                    let t17 = Set.del<K>(Set.if_equal<K>(t12, NONE, k, mut vm), m, mut vm)?
+                    if !t17.a(1, vm).a(0, vm).b() {
+                        let p_7 = keep(t17.a(0, vm), sf + 8, mut vm)
+                        let m_ = t17.a(1, vm).a(1, vm)
                         return leave(
                             tup2(
                                 p_7,
                                 tup2(
                                     vfalse,
                                     Set.make3<K>(
-                                        tup5(l2, Set.if_equal<K>(t16, p_7, p7, mut vm), m_, q4, r3, mut vm),
+                                        tup5(l2, Set.if_equal<K>(t12, p_7, p7, mut vm), m_, q4, r3, mut vm),
                                         mut vm
                                     ),
                                     mut vm
@@ -1316,18 +1354,18 @@ pub fn Set.del<K: Set.ARG>(k: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex
                             mut vm
                         )
                     } else {
-                        let p_8 = keep(t21.a(0, vm), sf + 8, mut vm)
-                        let m_2 = keep(t21.a(1, vm).a(1, vm), sf + 9, mut vm)
-                        let t22 = Set.unmake<K>(l2, mut vm)
-                        let t23 = Set.unmake<K>(r3, mut vm)
-                        let t24 = if t22.is(Set.Branch2, vm) && t23.is(Set.Branch2, vm) {
-                            let ll3 = t22.a(0, vm)
-                            let lp3 = t22.a(1, vm)
-                            let lr3 = t22.a(2, vm)
+                        let p_8 = keep(t17.a(0, vm), sf + 8, mut vm)
+                        let m_2 = keep(t17.a(1, vm).a(1, vm), sf + 9, mut vm)
+                        let t18 = Set.unmake<K>(l2, mut vm)
+                        let t19 = Set.unmake<K>(r3, mut vm)
+                        let t20 = if t18.is(Set.Branch2, vm) && t19.is(Set.Branch2, vm) {
+                            let ll3 = t18.a(0, vm)
+                            let lp3 = t18.a(1, vm)
+                            let lr3 = t18.a(2, vm)
                             Set.make2<K>(
                                 tup3(
                                     Set.make3<K>(
-                                        tup5(ll3, lp3, lr3, Set.if_equal<K>(t16, p_8, p7, mut vm), m_2, mut vm),
+                                        tup5(ll3, lp3, lr3, Set.if_equal<K>(t12, p_8, p7, mut vm), m_2, mut vm),
                                         mut vm
                                     ),
                                     q4,
@@ -1336,33 +1374,33 @@ pub fn Set.del<K: Set.ARG>(k: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex
                                 ),
                                 mut vm
                             )
-                        } else if t22.is(Set.Branch3, vm) {
-                            let ll4 = t22.a(0, vm)
-                            let lp4 = t22.a(1, vm)
-                            let lm2 = t22.a(2, vm)
-                            let lq2 = keep(t22.a(3, vm), sf + 10, mut vm)
-                            let lr4 = keep(t22.a(4, vm), sf + 11, mut vm)
+                        } else if t18.is(Set.Branch3, vm) {
+                            let ll4 = t18.a(0, vm)
+                            let lp4 = t18.a(1, vm)
+                            let lm2 = t18.a(2, vm)
+                            let lq2 = keep(t18.a(3, vm), sf + 10, mut vm)
+                            let lr4 = keep(t18.a(4, vm), sf + 11, mut vm)
                             Set.make3<K>(
                                 tup5(
                                     keep(Set.make2<K>(tup3(ll4, lp4, lm2, mut vm), mut vm), sf + 12, mut vm),
                                     lq2,
-                                    Set.make2<K>(tup3(lr4, Set.if_equal<K>(t16, p_8, p7, mut vm), m_2, mut vm), mut vm),
+                                    Set.make2<K>(tup3(lr4, Set.if_equal<K>(t12, p_8, p7, mut vm), m_2, mut vm), mut vm),
                                     q4,
                                     r3,
                                     mut vm
                                 ),
                                 mut vm
                             )
-                        } else if t23.is(Set.Branch3, vm) {
-                            let rl4 = t23.a(0, vm)
-                            let rp4 = keep(t23.a(1, vm), sf + 10, mut vm)
-                            let rm3 = keep(t23.a(2, vm), sf + 11, mut vm)
-                            let rq3 = keep(t23.a(3, vm), sf + 12, mut vm)
-                            let rr4 = keep(t23.a(4, vm), sf + 13, mut vm)
+                        } else if t19.is(Set.Branch3, vm) {
+                            let rl4 = t19.a(0, vm)
+                            let rp4 = keep(t19.a(1, vm), sf + 10, mut vm)
+                            let rm3 = keep(t19.a(2, vm), sf + 11, mut vm)
+                            let rq3 = keep(t19.a(3, vm), sf + 12, mut vm)
+                            let rr4 = keep(t19.a(4, vm), sf + 13, mut vm)
                             Set.make3<K>(
                                 tup5(
                                     l2,
-                                    keep(Set.if_equal<K>(t16, p_8, p7, mut vm), sf + 14, mut vm),
+                                    keep(Set.if_equal<K>(t12, p_8, p7, mut vm), sf + 14, mut vm),
                                     keep(Set.make2<K>(tup3(m_2, q4, rl4, mut vm), mut vm), sf + 15, mut vm),
                                     rp4,
                                     Set.make2<K>(tup3(rm3, rq3, rr4, mut vm), mut vm),
@@ -1373,21 +1411,21 @@ pub fn Set.del<K: Set.ARG>(k: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex
                         } else {
                             fail match_failure(L_set_450, mut vm)
                         }
-                        return leave(tup2(p_8, tup2(vfalse, t24, mut vm), mut vm), sf, mut vm)
+                        return leave(tup2(p_8, tup2(vfalse, t20, mut vm), mut vm), sf, mut vm)
                     }
                 }
             } else {
-                let t25 = Set.del<K>(Set.if_equal<K>(t15, NONE, k, mut vm), r3, mut vm)?
-                if !t25.a(1, vm).a(0, vm).b() {
-                    let q_ = keep(t25.a(0, vm), sf + 7, mut vm)
-                    let r_3 = t25.a(1, vm).a(1, vm)
+                let t21 = Set.del<K>(Set.if_equal<K>(t11, NONE, k, mut vm), r3, mut vm)?
+                if !t21.a(1, vm).a(0, vm).b() {
+                    let q_ = keep(t21.a(0, vm), sf + 7, mut vm)
+                    let r_3 = t21.a(1, vm).a(1, vm)
                     return leave(
                         tup2(
                             q_,
                             tup2(
                                 vfalse,
                                 Set.make3<K>(
-                                    tup5(l2, p7, m, Set.if_equal<K>(t15, q_, q4, mut vm), r_3, mut vm),
+                                    tup5(l2, p7, m, Set.if_equal<K>(t11, q_, q4, mut vm), r_3, mut vm),
                                     mut vm
                                 ),
                                 mut vm
@@ -1398,59 +1436,59 @@ pub fn Set.del<K: Set.ARG>(k: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex
                         mut vm
                     )
                 } else {
-                    let q_2 = keep(t25.a(0, vm), sf + 7, mut vm)
-                    let r_4 = keep(t25.a(1, vm).a(1, vm), sf + 8, mut vm)
-                    let t26 = Set.unmake<K>(l2, mut vm)
-                    let t27 = Set.unmake<K>(m, mut vm)
-                    let t28 = if t26.is(Set.Branch2, vm) && t27.is(Set.Branch2, vm) {
-                        let ml4 = t27.a(0, vm)
-                        let mp4 = t27.a(1, vm)
-                        let mr4 = t27.a(2, vm)
+                    let q_2 = keep(t21.a(0, vm), sf + 7, mut vm)
+                    let r_4 = keep(t21.a(1, vm).a(1, vm), sf + 8, mut vm)
+                    let t22 = Set.unmake<K>(l2, mut vm)
+                    let t23 = Set.unmake<K>(m, mut vm)
+                    let t24 = if t22.is(Set.Branch2, vm) && t23.is(Set.Branch2, vm) {
+                        let ml4 = t23.a(0, vm)
+                        let mp4 = t23.a(1, vm)
+                        let mr4 = t23.a(2, vm)
                         Set.make2<K>(
                             tup3(
                                 l2,
                                 p7,
                                 Set.make3<K>(
-                                    tup5(ml4, mp4, mr4, Set.if_equal<K>(t15, q_2, q4, mut vm), r_4, mut vm),
+                                    tup5(ml4, mp4, mr4, Set.if_equal<K>(t11, q_2, q4, mut vm), r_4, mut vm),
                                     mut vm
                                 ),
                                 mut vm
                             ),
                             mut vm
                         )
-                    } else if t27.is(Set.Branch3, vm) {
-                        let ml5 = t27.a(0, vm)
-                        let mp5 = t27.a(1, vm)
-                        let mm2 = t27.a(2, vm)
-                        let mq2 = keep(t27.a(3, vm), sf + 9, mut vm)
-                        let mr5 = keep(t27.a(4, vm), sf + 10, mut vm)
+                    } else if t23.is(Set.Branch3, vm) {
+                        let ml5 = t23.a(0, vm)
+                        let mp5 = t23.a(1, vm)
+                        let mm2 = t23.a(2, vm)
+                        let mq2 = keep(t23.a(3, vm), sf + 9, mut vm)
+                        let mr5 = keep(t23.a(4, vm), sf + 10, mut vm)
                         Set.make3<K>(
                             tup5(
                                 l2,
                                 p7,
                                 keep(Set.make2<K>(tup3(ml5, mp5, mm2, mut vm), mut vm), sf + 11, mut vm),
                                 mq2,
-                                Set.make2<K>(tup3(mr5, Set.if_equal<K>(t15, q_2, q4, mut vm), r_4, mut vm), mut vm),
+                                Set.make2<K>(tup3(mr5, Set.if_equal<K>(t11, q_2, q4, mut vm), r_4, mut vm), mut vm),
                                 mut vm
                             ),
                             mut vm
                         )
-                    } else if t26.is(Set.Branch3, vm) && t27.is(Set.Branch2, vm) {
-                        let ll5 = t26.a(0, vm)
-                        let lp5 = t26.a(1, vm)
-                        let lm3 = t26.a(2, vm)
-                        let lq3 = keep(t26.a(3, vm), sf + 9, mut vm)
-                        let lr5 = keep(t26.a(4, vm), sf + 10, mut vm)
-                        let ml6 = keep(t27.a(0, vm), sf + 11, mut vm)
-                        let mp6 = keep(t27.a(1, vm), sf + 12, mut vm)
-                        let mr6 = keep(t27.a(2, vm), sf + 13, mut vm)
+                    } else if t22.is(Set.Branch3, vm) && t23.is(Set.Branch2, vm) {
+                        let ll5 = t22.a(0, vm)
+                        let lp5 = t22.a(1, vm)
+                        let lm3 = t22.a(2, vm)
+                        let lq3 = keep(t22.a(3, vm), sf + 9, mut vm)
+                        let lr5 = keep(t22.a(4, vm), sf + 10, mut vm)
+                        let ml6 = keep(t23.a(0, vm), sf + 11, mut vm)
+                        let mp6 = keep(t23.a(1, vm), sf + 12, mut vm)
+                        let mr6 = keep(t23.a(2, vm), sf + 13, mut vm)
                         Set.make3<K>(
                             tup5(
                                 keep(Set.make2<K>(tup3(ll5, lp5, lm3, mut vm), mut vm), sf + 14, mut vm),
                                 lq3,
                                 keep(Set.make2<K>(tup3(lr5, p7, ml6, mut vm), mut vm), sf + 15, mut vm),
                                 mp6,
-                                Set.make2<K>(tup3(mr6, Set.if_equal<K>(t15, q_2, q4, mut vm), r_4, mut vm), mut vm),
+                                Set.make2<K>(tup3(mr6, Set.if_equal<K>(t11, q_2, q4, mut vm), r_4, mut vm), mut vm),
                                 mut vm
                             ),
                             mut vm
@@ -1458,7 +1496,7 @@ pub fn Set.del<K: Set.ARG>(k: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex
                     } else {
                         fail match_failure(L_set_463, mut vm)
                     }
-                    return leave(tup2(q_2, tup2(vfalse, t28, mut vm), mut vm), sf, mut vm)
+                    return leave(tup2(q_2, tup2(vfalse, t24, mut vm), mut vm), sf, mut vm)
                 }
             }
         } else {
@@ -1473,13 +1511,10 @@ pub fn Set.del<K: Set.ARG>(k: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex
 pub fn Set.remove<K: Set.ARG>(elem: V, set_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter2(elem, set_, mut vm)
     if Set.member<K>(set_, elem, mut vm)? {
-        let t = Set.count<K>(set_, num(0), mut vm)
-        let t5 = keep(Int.sub(t, num(1), mut vm), sf + 2, mut vm)
-        let t2 = Set.del<K>(some(elem, mut vm), set_, mut vm)?
-        let t3 = t2.a(1, vm)
-        let t4 = t3.a(1, vm)
+        let t = keep(Int.sub(Set.count<K>(set_, num(0), mut vm), num(1), mut vm), sf + 2, mut vm)
+        let t2 = Set.del<K>(some(elem, mut vm), set_, mut vm)?.a(1, vm).a(1, vm)
         vm.sp = sf
-        Set.make_size<K>(t5, t4, mut vm)
+        Set.make_size<K>(t, t2, mut vm)
     } else {
         leave(set_, sf, mut vm)
     }
@@ -1490,9 +1525,9 @@ pub const Set.subtract: u32 = 4
 pub fn Set.init<K: Set.ARG>(mut vm: VM) {
     vm.set_g(Set.at<K>(Set.empty), Set.Empty)
     let t = Set.fold_rev_set<K>(Basics.cons__f, mut vm)
-    vm.set_g(Set.at<K>(Set.dest), closure1(Set.code<K>(10), t, mut vm))
-    vm.set_g(Set.at<K>(Set.UNDEF), ref_(some(Set.fun_<K>(11), mut vm), mut vm))
-    vm.set_g(Set.at<K>(Set.subtract), Set.fold_set<K>(Set.fun_<K>(12), mut vm))
+    vm.set_g(Set.at<K>(Set.dest), closure1(Set.code<K>(9), t, mut vm))
+    vm.set_g(Set.at<K>(Set.UNDEF), ref_(some(Set.fun_<K>(10), mut vm), mut vm))
+    vm.set_g(Set.at<K>(Set.subtract), Set.fold_set<K>(Set.fun_<K>(11), mut vm))
 }
 
 // conventional set operations
@@ -1501,8 +1536,9 @@ pub fn Set.init<K: Set.ARG>(mut vm: VM) {
 pub struct Intset {}
 impl Set.ARG for Intset {
     fn base() -> u32 { 4218 }
-    fn code(i: u32) -> u32 { match i { 0 => 0x80a00293, 1 => 0x80101b15, 2 => 0x80a0027f, 3 => 0x80101b01, 8 => 0x80101b3d, 9 => 0x80101b4a, 10 => 0x80101b29, 11 => 0x80200563, 12 => 0x80a002aa, _ => 0 } }
-    fn fun_(i: u32) -> V { V { r: match i { 11 => 12938, 12 => 12986, _ => 0 } } }
+    fn code(i: u32) -> u32 { match i { 0 => 0x80a00297, 1 => 0x80101a61, 2 => 0x80a00283, 3 => 0x80101a4d, 7 => 0x80101a89, 8 => 0x80101a96, 9 => 0x80101a75, 10 => 0x80200567, 11 => 0x80a002ae, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 10 => 12946, 11 => 12994, _ => 0 } } }
+    fn collects() -> bool { false }
     fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } {
         LargeInt.compare(a, b, mut vm)
     }
@@ -1519,8 +1555,9 @@ pub fn Init.set_ML_533(mut vm: VM) {
 pub struct Symset {}
 impl Set.ARG for Symset {
     fn base() -> u32 { 4223 }
-    fn code(i: u32) -> u32 { match i { 0 => 0x80a00294, 1 => 0x80101b16, 2 => 0x80a00280, 3 => 0x80101b02, 4 => 0x80101b00, 5 => 0x80101b42, 6 => 0x80101b5e, 7 => 0x80a002a7, 8 => 0x80101b3e, 9 => 0x80101b4b, 10 => 0x80101b2a, 11 => 0x80200564, 12 => 0x80a002ab, 13 => 0x80200577, _ => 0 } }
-    fn fun_(i: u32) -> V { V { r: match i { 7 => 12978, 11 => 12940, 12 => 12988, 13 => 12984, _ => 0 } } }
+    fn code(i: u32) -> u32 { match i { 0 => 0x80a00298, 1 => 0x80101a62, 2 => 0x80a00284, 3 => 0x80101a4e, 4 => 0x80101a8e, 5 => 0x80101aaa, 6 => 0x80a002ab, 7 => 0x80101a8a, 8 => 0x80101a97, 9 => 0x80101a76, 10 => 0x80200568, 11 => 0x80a002af, 12 => 0x8020057b, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 6 => 12986, 10 => 12948, 11 => 12996, 12 => 12992, _ => 0 } } }
+    fn collects() -> bool { false }
     fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } {
         Library.fast_string_ord(a, b, mut vm)
     }

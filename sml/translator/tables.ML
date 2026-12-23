@@ -155,6 +155,12 @@ fun enter_function n =
      "}"]
   end;
 
+fun enter_if_function n =
+  let val xs = params_text n in
+    ["@inline(always) pub fn enter_if" ^ string_of_int n ^ "(on: bool, " ^ commas (typed xs @ ["mut vm: VM"]) ^ ") -> u32 { if on { enter" ^
+       string_of_int n ^ "(" ^ commas (xs @ ["mut vm"]) ^ ") } else { vm.sp } }"]
+  end;
+
 fun poll_function n =
   let val xs = params_text n in
     ["@inline(always) pub fn poll" ^ string_of_int n ^ "(" ^ commas (typed xs @ ["mut vm: VM"]) ^ ") { if vm.sp >= vm.limit { poll" ^
@@ -187,7 +193,7 @@ fun objects_file namespace =
   maps (fn n => object_function "tup" [] (fn n => "header(0, " ^ string_of_int n ^ ")") n) (numbers "tup") @
   maps (fn n => object_function "con" ["tag: u32"] (fn n => "header(tag, " ^ string_of_int n ^ ")") n) (numbers "con") @
   maps (fn n => object_function "closure" ["c: u32"] (fn n => "closure_header(" ^ string_of_int (n + 1) ^ ")") n) (numbers "closure") @
-  maps enter_function (numbers "enter") @ maps poll_function (numbers "poll");
+  maps enter_function (sort_distinct int_ord (numbers "enter" @ numbers "enter_if")) @ maps enter_if_function (numbers "enter_if") @ maps poll_function (numbers "poll");
 
 
 (* constants *)
@@ -252,7 +258,8 @@ fun constants_file namespace =
     val ints_at = places_at + 6 * length places;
     val ints = Symtab.dest (! Static.ints) |> map (fn (_, (n, i, k)) => (i, (n, k))) |> sort (int_ord o apply2 #1) |> map #2;
     fun int_words k = 1 + (let fun go (m: int) = if m = 0 then 0 else 1 + go (m div 4294967296) in go (Int.abs k) end) + 1;
-    val (int_addresses, last) = fold_map (fn (_, k) => fn a => (a, a + int_words k)) ints ints_at;
+    val (int_addresses, packets_at) = fold_map (fn (_, k) => fn a => (a, a + int_words k)) ints ints_at;
+    val last = packets_at + 5 * length places;
     val shapes = Symtab.dest (! Gen.shapes);
     (*for each shape with several arguments the closure words after the first one*)
     val next =
@@ -263,13 +270,15 @@ fun constants_file namespace =
     fun offsets _ [] = [] | offsets n (l :: ls) = n :: offsets (n + length l) ls;
   in
     ["namespace " ^ namespace, "",
-     "// Constants with a fixed place at the start of the heap: strings, places of `raise` in the source, large integers.",
+     "// Constants with a fixed place at the start of the heap: strings, places of `raise` in the source, large integers, and",
+     "// room for a packet for each of these places.",
      "",
      "pub const SLOTS_END: u32 = " ^ string_of_int (! slots_end),
      "pub const STATIC_CLOSURES: u32 = " ^ string_of_int nst,
      "pub const STRINGS_AT: u32 = " ^ string_of_int strings_at,
      "pub const PLACES_AT: u32 = " ^ string_of_int places_at,
      "pub const INTS_AT: u32 = " ^ string_of_int ints_at,
+     "pub const PACKETS_AT: u32 = " ^ string_of_int packets_at,
      "pub const STATIC_END: u32 = " ^ string_of_int last,
      "pub const DEAD: u32 = 0xfff00000", ""] @
     map2 (fn (n, s) => fn a => "/// " ^ comment_of s ^ "\npub const " ^ n ^ ": V = " ^ v_const a) strings string_addresses @ [""] @
