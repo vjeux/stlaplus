@@ -102,8 +102,8 @@ must refuse, `--options FROM TO` makes `etc/options.yxml` from `etc/options`.
   941 theories were run in this way, with 1, 2 or 8 threads and a collection after 32 to 3,000 kilobytes (16,384 for the two
   largest): 1.6 million collections moved 2.2 billion new objects and 410 million old ones. No object was lost, and all theories
   ended as in the original. In 89 of them a line was there or missing that comes only in some runs of the original, too. The same
-  was done with 2,040 broken theories (see below): both programs refuse the same 1,307, one of them with another text because of a
-  wrong character in ML code, and accept the same 679. The other 54 were left out, because the original did not end within a minute:
+  was done with 2,040 broken theories, others than those below: both programs refuse the same 1,307, one of them with another text because of a
+  wrong character in ML code, and accept the same 679. The other 54 did not run here at all, because the original did not end within a minute:
   `auto` (41), `blast` (10) or `clarsimp` (3) looks there for a proof of something that most often is not true any more. The 2,229
   programs of `effects.ML`, `folds.ML`, `shapes.ML` and `unused.ML` below gave the same answers with a collection after every 32 and
   after every 100 kilobytes.
