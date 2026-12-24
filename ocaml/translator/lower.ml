@@ -1010,7 +1010,9 @@ and exp0 st cx e : exp =
         | a :: rest -> bind ~name:"left" left (fun left -> bind ~name:"right" (exp st cx a.bop_exp) (fun right -> loop (call (use a) [ left; right ]) rest))
       in
       let x = loop (exp st cx let_.bop_exp) ands in
-      let f = func st cx "fun" loc env e.exp_type [] (Tfunction_cases { cases = [ body ]; partial; param; loc; exp_extra = None; attributes = [] }) in
+      (* A match that fails is reported where the body stands, see [transl_letop] in translcore.ml. *)
+      let at = body.c_rhs.exp_loc in
+      let f = func ~whole:at st cx "fun" loc env e.exp_type [] (Tfunction_cases { cases = [ body ]; partial; param; loc = at; exp_extra = None; attributes = [] }) in
       f.valued <- true;
       call (use let_) [ x; mk V (FnVal f) ]
   | Texp_extension_constructor (_, p) -> resolve_ext st env p
@@ -1369,7 +1371,7 @@ and define_function st cx f b =
   match b.vb_expr.exp_desc with
   | Texp_function (ps, body) ->
       let short = String.sub f.fname (String.length cx.prefix + 1) (String.length f.fname - String.length cx.prefix - 1) in
-      fill st { cx with owner = short } f ps body;
+      fill ~whole:b.vb_expr.exp_loc st { cx with owner = short } f ps body;
       finish st f
   | _ -> assert false
 
@@ -1378,11 +1380,11 @@ and named_function st cx id b =
   define_function st cx f b;
   f
 
-and func st cx name loc env ty ps body =
+and func ?whole st cx name loc env ty ps body =
   let f = new_fn st cx (fresh_name st cx.prefix (owner_name cx name)) loc in
   prepare st f env ty ps body;
   let short = String.sub f.fname (String.length cx.prefix + 1) (String.length f.fname - String.length cx.prefix - 1) in
-  fill st { cx with owner = short } f ps body;
+  fill ~whole:(Option.value ~default:loc whole) st { cx with owner = short } f ps body;
   finish st f;
   f
 
@@ -1442,7 +1444,8 @@ and prepare ?self st f _env _ty ps body =
       in
       f.params <- Option.to_list self @ ps' @ last
 
-and fill ?(self = false) st cx f ps body =
+(** [whole] is the place of the whole function. When its only argument is a tuple, a match that fails is reported there. *)
+and fill ?(self = false) ~whole st cx f ps body =
   let result e = coerce f.ret e in
   let cases_steps ?original value todo cases partial loc =
     let rows () = List.filter_map (fun c -> case_row st cx f.ret c todo) cases in
@@ -1450,17 +1453,18 @@ and fill ?(self = false) st cx f ps body =
     compiled st loc ~total value (of_cases (Option.value ~default:cases original)) (fun () -> close total (fun () -> raise_match_failure loc) (steps_of st [] (rows ())))
   in
   if f.tupled > 0 then begin
-    let whole = `Parts (List.map (fun v -> Some (mk v.vrepr (Var v))) f.params) in
+    let value = `Parts (List.map (fun v -> Some (mk v.vrepr (Var v))) f.params) in
     let parts p = Check.see_pat p; match p.pat_desc with Tpat_tuple l -> List.map2 (fun v (_, p) -> mk v.vrepr (Var v), p) f.params l | _ -> [] in
     let rec alts p = match p.pat_desc with Tpat_or (a, b, _) -> Check.see_pat p; alts a @ alts b | _ -> [ p ] in
     match ps, body with
-    | [ { fp_kind = Tparam_pat p; fp_partial; fp_loc; _ } ], Tfunction_body e ->
+    | [ { fp_kind = Tparam_pat p; fp_partial; _ } ], Tfunction_body e ->
         let row () = { todo = parts p; binds = []; guarded = false; rhs = (fun b -> bind_all st b (fun () -> arrive st (fun () -> [ Done (result (exp st cx e)) ]))) } in
         let total = fp_partial = Total in
-        f.body <- tidy f.ret (compiled st fp_loc ~total whole (of_pattern p) (fun () -> negate (close total (fun () -> raise_match_failure fp_loc) (steps_of st [] [ row () ]))))
+        f.body <- tidy f.ret (compiled st whole ~total value (of_pattern p) (fun () -> negate (close total (fun () -> raise_match_failure whole) (steps_of st [] [ row () ]))))
     | _, Tfunction_cases { cases = original; partial; loc; _ } ->
+        let whole = if Check.takes_tuple ps body then whole else loc in
         let cases = List.concat_map (fun c -> match alts c.c_lhs with [ _ ] -> [ c ] | l -> List.map (fun p -> { c with c_lhs = p }) l) original in
-        f.body <- tidy f.ret (cases_steps ~original whole parts cases partial loc)
+        f.body <- tidy f.ret (cases_steps ~original value parts cases partial whole)
     | _ -> assert false
   end
   else begin
@@ -2384,7 +2388,7 @@ and method_ st cx name loc e =
       let short = String.sub f.fname (String.length cx.prefix + 1) (String.length f.fname - String.length cx.prefix - 1) in
       f.valued <- true;
       f.ftype <- type_text b.exp_env b.exp_type;
-      fill ~self:true st { cx with owner = short } f ps body;
+      fill ~self:true ~whole:e.exp_loc st { cx with owner = short } f ps body;
       finish st f;
       f
   | _ -> bug loc "method"

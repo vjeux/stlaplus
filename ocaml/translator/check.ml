@@ -95,12 +95,22 @@ let trees : Typedtree.structure list ref = ref []
 
 type wanted = Exception | Handler | Assignment | Doing  (** a call or an operation *)
 
+(** Whether the native compiler passes the parts of a tuple one by one. If they do not fit, it names the place of the whole function
+    then, and not the one of the cases or of the parameter, see [transl_tupled_function] in translcore.ml. The function of a method
+    gets the object too, so it is another case. *)
+let takes_tuple ps (body : Typedtree.function_body) =
+  let open Typedtree in
+  match ps, body with
+  | [], Tfunction_cases { cases = { c_lhs = { pat_desc = Tpat_tuple _; _ }; _ } :: _ as cases; _ } -> List.for_all (fun c -> match c.c_lhs.pat_desc with Tpat_tuple _ | Tpat_any -> true | _ -> false) cases
+  | [ { fp_kind = Tparam_pat { pat_desc = Tpat_tuple _; _ }; _ } ], Tfunction_body _ -> true
+  | _ -> false
+
 (** Primitives that are constants of the system. *)
 let fixed = Hashtbl.of_seq (List.to_seq (List.map (fun n -> n, ()) [ "%big_endian"; "%backend_type"; "%word_size"; "%int_size"; "%max_wosize"; "%ostype_unix"; "%ostype_win32"; "%ostype_cygwin" ]))
 
 let wanted ?(in_left = false) f =
   let open Typedtree in
-  let with_arguments = Hashtbl.create 1000 in
+  let with_arguments = Hashtbl.create 1000 and in_methods = Hashtbl.create 100 in
   let rec fits : type k. k general_pattern -> bool =
    fun p ->
     match p.pat_desc with
@@ -123,8 +133,13 @@ let wanted ?(in_left = false) f =
           if partial = Partial then f "match that is not complete" Exception e.exp_loc;
           if List.exists (fun c -> snd (split_pattern c.c_lhs) <> None) cases then f "match with an exception" Handler a.exp_loc
       | Texp_function (ps, body) ->
-          List.iter (fun p -> if p.fp_partial = Partial then f "parameter that does not always fit" Exception p.fp_loc) ps;
-          (match body with Tfunction_cases { partial = Partial; loc; _ } -> f "function that is not complete" Exception loc | _ -> ())
+          (match ps, body with
+          | [ { fp_param; _ } ], Tfunction_body b when String.starts_with ~prefix:"self-" (Ident.name fp_param) -> Hashtbl.replace in_methods (number_of b) ()
+          | _ -> ());
+          let at loc = if takes_tuple ps body && not (Hashtbl.mem in_methods (number_of e)) then e.exp_loc else loc in
+          List.iter (fun p -> if p.fp_partial = Partial then f "parameter that does not always fit" Exception (at p.fp_loc)) ps;
+          (match body with Tfunction_cases { partial = Partial; loc; _ } -> f "function that is not complete" Exception (at loc) | _ -> ())
+      | Texp_letop { partial = Partial; body; _ } -> f "let with an operator that does not always fit" Exception body.c_rhs.exp_loc
       | Texp_apply ({ exp_desc = Texp_ident (_, _, { val_kind = Val_prim { prim_name = "%raise" | "%reraise" | "%raise_notrace"; _ }; _ }); _ }, [ _ ]) -> f "raise" Exception e.exp_loc
       | Texp_apply ({ exp_desc = Texp_ident (_, _, { val_kind = Val_prim p; _ }); _ }, l) when List.length l >= p.prim_arity && List.for_all (function _, Arg _ -> true | _ -> false) l -> (
           match p.prim_name with
