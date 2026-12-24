@@ -90,6 +90,16 @@ let bug loc s =
   let p = loc.Location.loc_start in
   failwith (Printf.sprintf "%s:%d: %s" p.Lexing.pos_fname p.Lexing.pos_lnum s)
 
+(** Places that the translator does not take although it could go on: the reason is not that it does not know them, but that OCaml's
+    native compiler does not always do there what the source says. All of them are named before it stops, see [stop_if_refused]. *)
+let refused : string list ref = ref []
+let refuse loc s = let p = loc.Location.loc_start in refused := Printf.sprintf "%s:%d: %s" p.Lexing.pos_fname p.Lexing.pos_lnum s :: !refused
+
+let stop_if_refused () =
+  match List.sort_uniq compare !refused with
+  | [] -> ()
+  | l -> List.iter prerr_endline l; failwith (Printf.sprintf "%d places are refused" (List.length l))
+
 let key = Ident.unique_name
 
 let fresh_name st prefix name =
@@ -823,7 +833,7 @@ let check_cases cases =
       let looks (type k) (p : k general_pattern) = match p.pat_desc with Tpat_any -> false | _ -> true in
       let pat (type k) it (p : k general_pattern) =
         (match p.pat_desc with
-        | Tpat_lazy _ when List.length cases > 1 -> bug p.pat_loc "a lazy pattern in one of several cases"
+        | Tpat_lazy _ when List.length cases > 1 -> refuse p.pat_loc "a lazy pattern in one of several cases"
         | Tpat_record (l, _) when List.exists (fun (_, (d : Data_types.label_description), q) -> d.lbl_mut = Mutable && looks q) l -> found := true
         | Tpat_array (_, l) when List.exists looks l -> found := true
         | _ -> ());
@@ -1971,7 +1981,7 @@ and prim_exp st cx loc env _path (p : Primitive.description) types result xs ori
          bytecode. [programs.txt] names the places where the result keeps its tag. *)
       let place = Printf.sprintf "%s:%d" (Filename.basename loc.Location.loc_start.pos_fname) loc.Location.loc_start.pos_lnum in
       if Hashtbl.mem known_shifts place then app (Hashtbl.find Prims.table name) xs
-      else bug loc "a shift by 63 or more, which OCaml's native compiler does not always do as it is defined"
+      else (refuse loc "a shift by 63 or more, which OCaml's native compiler does not always do as it is defined"; app (Hashtbl.find Prims.table name) xs)
   | _ when Hashtbl.mem Prims.table name -> app (Hashtbl.find Prims.table name) xs
   | _ when name.[0] = '%' -> Hashtbl.replace Prims.missing name (); app (Prims.op ~eff:any "absent" (Printf.sprintf "vm.absent(\"%s\", [%s])" name (String.concat ", " (List.mapi (fun i _ -> "%" ^ string_of_int i) xs))) (List.map (fun _ -> V) xs) V) xs
   | _ ->

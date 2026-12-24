@@ -218,7 +218,8 @@ let main () =
   (* What stood in a handler that is gone now may be a literal, or never return, or need less variables of outer functions. *)
   let rec effects () = Analyze.effects live; if Analyze.handlers_away live then (Analyze.clean_all live; Analyze.lift live; effects ()) in
   effects ();
-  Analyze.guards_that_change !Lower.asked_guards;
+  Analyze.guards_that_change ~refuse:Lower.refuse !Lower.asked_guards;
+  Lower.stop_if_refused ();
   phase "effects";
   circles live;
   let l = Analyze.recursive live in

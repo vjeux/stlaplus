@@ -405,13 +405,23 @@ let effects (fs : fn list) =
   done;
   List.iter (fun f -> forget f) fs
 
-(** Stops if one of these guards can change something: a later case looks at what can change, see [Lower.any_cases]. *)
-let guards_that_change l =
-  List.iter
-    (fun ((loc : Location.t), g) ->
-      iter_exp (fun e -> e.ef <- None) g;
-      if (eff g).wr then failwith (Check.place loc ^ ": this guard can change something, and a later case looks at a mutable field or an array"))
-    l
+(** Refuses these guards if they can change something: a later case looks at what can change, see [Lower.any_cases]. The guards are
+    as they were made at first, with objects still in them, but what the functions do that they call is known now. *)
+let guards_that_change ~refuse l =
+  let changes g =
+    let found = ref false in
+    iter_exp
+      (fun e ->
+        match e.d with
+        | Call (f, _) -> if f.feff.wr then found := true
+        | Op (o, _) -> if o.oeff.wr then found := true
+        | Apply _ | Send _ | LetRec _ | Assign _ | SetGlob _ | Methods _ | Object _ | SetIvar _ -> found := true
+        | Var _ | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Named _ | Trap _ | Glob _ | FnVal _ | Block _ | List _ | Let _ | Seq _ | And _ | Or _ | While _
+        | LetFun _ | If _ | For _ | Cases _ | Try _ | Raise _ | Conv _ | Ivar _ | Test _ -> ())
+      g;
+    !found
+  in
+  List.iter (fun ((loc : Location.t), g) -> if changes g then refuse loc "this guard can change something, and a later case looks at a mutable field or an array") l
 
 (** Takes out handlers of what cannot fail. Says whether there were any. *)
 let handlers_away (fs : fn list) =

@@ -17,6 +17,12 @@ let write f s = Out_channel.with_open_bin f (fun oc -> output_string oc s)
 let temp = Str.regexp "tlapm_[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]"
 let plain s = Str.global_replace temp "tlapm_XXXXXX" s
 
+(** The place of this installation, and the directory in which the program runs. Both stand in theories and in what Isabelle says. *)
+let root = match Str.search_forward (Str.regexp_string "/lib/tlapm/") Sys.executable_name 0 with i -> String.sub Sys.executable_name 0 i | exception Not_found -> Sys.executable_name
+let here = Sys.getcwd ()
+let without_places s = s |> Str.global_replace (Str.regexp_string here) "@@HERE@@" |> Str.global_replace (Str.regexp_string root) "@@ROOT@@"
+let with_places s = s |> Str.global_replace (Str.regexp_string "@@HERE@@") (String.concat "\\\\" (String.split_on_char '\\' here)) |> Str.global_replace (Str.regexp_string "@@ROOT@@") root
+
 let run cmd args input out err limit =
   let flags = [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC ] in
   let o = Unix.openfile out flags 0o644 and e = Unix.openfile err flags 0o644 in
@@ -39,6 +45,14 @@ let () =
   let line = String.concat " " (Array.to_list args) in
   (* The names of the files, which can stand inside of an argument. *)
   let files = List.filter_map (function Str.Delim f when Sys.file_exists f -> Some f | _ -> None) (Str.full_split (Str.regexp "[^ \"\\\\(]*tlapm_[0-9a-f]+\\.[a-z0-9]+") line) in
+  (* Isabelle gets the name of a theory, inside of a command, without the end of the file's name. *)
+  let files =
+    match Str.search_forward (Str.regexp "use_thy \"\\([^\"]*\\)\"") line 0 with
+    | exception Not_found -> files
+    | _ ->
+        let f = Str.matched_group 1 line ^ ".thy" in
+        if Sys.file_exists f then files @ [ f ] else (prerr_endline ("prover: there is no theory " ^ f); exit 2)
+  in
   let input = if name = "ls4" then In_channel.input_all stdin else "" in
   let asks_version = files = [] && name <> "ls4" in
   let contents = List.map read files in
@@ -52,7 +66,7 @@ let () =
   | _ -> ());
   let line = plain (List.fold_left (fun l f -> Str.global_replace (Str.regexp_string f) (Filename.basename f) l) line files) in
   let line = Str.global_replace (Str.regexp "\"[^\"]*/Isabelle-install") "\"Isabelle-install" line in
-  let text = Printf.sprintf "%s %s\n%s" name line (plain (String.concat "\n" (contents @ [ input ]))) in
+  let text = Printf.sprintf "%s %s\n%s" name line (without_places (plain (String.concat "\n" (contents @ [ input ])))) in
   let key = Filename.concat answers (name ^ "-" ^ Digest.to_hex (Digest.string text)) in
   if not (Sys.file_exists (key ^ ".code")) then begin
     let t = Printf.sprintf "%s.%d" key (Unix.getpid ()) in
@@ -62,13 +76,19 @@ let () =
       if Sys.file_exists real then run real args (t ^ ".in") (t ^ ".o") (t ^ ".e") (float_of_string (env "STLA_LIMIT"))
       else (write (t ^ ".o") "unknown\n"; write (t ^ ".e") ""; 1)
     in
-    let keep from ext = write (t ^ ".n") (plain (read (t ^ from))); Sys.rename (t ^ ".n") (key ^ ext) in
-    keep ".o" ".out";
-    keep ".e" ".err";
-    write (t ^ ".n") text;
-    Sys.rename (t ^ ".n") (key ^ ".in");
-    write (t ^ ".n") (string_of_int code);
-    Sys.rename (t ^ ".n") (key ^ ".code");
+    (* Another process may have asked the same in the meantime. The first answer stays, so that nobody sees two. *)
+    let lock = Unix.openfile (Filename.concat answers "lock") [ Unix.O_WRONLY; Unix.O_CREAT ] 0o644 in
+    Unix.lockf lock Unix.F_LOCK 0;
+    if not (Sys.file_exists (key ^ ".code")) then begin
+      let keep from ext = write (t ^ ".n") (without_places (plain (read (t ^ from)))); Sys.rename (t ^ ".n") (key ^ ext) in
+      keep ".o" ".out";
+      keep ".e" ".err";
+      write (t ^ ".n") text;
+      Sys.rename (t ^ ".n") (key ^ ".in");
+      write (t ^ ".n") (string_of_int code);
+      Sys.rename (t ^ ".n") (key ^ ".code")
+    end;
+    Unix.close lock;
     List.iter (fun e -> Sys.remove (t ^ e)) [ ".in"; ".o"; ".e" ]
   end;
   if not asks_version then begin
@@ -76,7 +96,7 @@ let () =
     output_string oc (Filename.basename key ^ "\n");
     close_out oc
   end;
-  let back s = if real_name = "" then s else Str.global_replace (Str.regexp_string "tlapm_XXXXXX") real_name s in
+  let back s = with_places @@ if real_name = "" then s else Str.global_replace (Str.regexp_string "tlapm_XXXXXX") real_name s in
   print_string (back (read (key ^ ".out")));
   prerr_string (back (read (key ^ ".err")));
   exit (int_of_string (String.trim (read (key ^ ".code"))))

@@ -137,6 +137,11 @@ and con l c =
 (** While it is true, patterns have no variables. *)
 let closed = ref false
 
+(** The translator refuses a lazy pattern in one of several cases, and a guard that changes something if a later case looks at what
+    can change. So the first is only true outside of cases, the second only where no case has a guard. *)
+let lazies = ref true
+let changing = ref true
+
 (** A pattern, and the variables that it binds. With [~all] it fits every value. *)
 let rec pattern ~all env ty d : string * (string * ty) list =
   let p t = pattern ~all env t (d - 1) in
@@ -160,12 +165,13 @@ let rec pattern ~all env ty d : string * (string * ty) list =
     | Pair (a, b) -> let l, vs = several [ a; b ] in spf "(%s)" (String.concat ", " l), vs
     | Three (a, b, c) -> let l, vs = several [ a; b; c ] in spf "(%s)" (String.concat ", " l), vs
     | Unit -> "()", []
+    | Ref _ | Arr _ when not !changing -> wild ()
     | Ref t -> let q, vs = p t in spf "{ contents = %s }" q, vs
-    (* The translator does not take a lazy pattern in one of several alternatives. *)
-    | Lazy _ when !closed -> wild ()
+    (* The translator does not take a lazy pattern in one of several alternatives either. *)
+    | Lazy _ when !closed || not !lazies -> wild ()
     | Lazy t -> let q, vs = p t in spf "(lazy %s)" q, vs
     | Rec i ->
-        let fs = List.filter (fun _ -> chance 60) (List.nth !records i) in
+        let fs = List.filter (fun f -> (!changing || not f.m) && chance 60) (List.nth !records i) in
         if fs = [] then wild () else let l, vs = several (List.map (fun f -> f.t) fs) in spf "{ %s; _ }" (String.concat "; " (List.map2 (fun f q -> spf "%s = %s" f.f q) fs l)), vs
     | _ when all -> wild ()
     | Int -> (if chance 20 then spf "(%d | %d | %d)" (rnd 9) (rnd 9) (rnd 99) else string_of_int (rnd 9)), []
@@ -179,7 +185,8 @@ let rec pattern ~all env ty d : string * (string * ty) list =
     | Arr t -> let l, vs = several (times (rnd 3) (fun () -> t)) in spf "[|%s|]" (String.concat "; " l), vs
     | Sum i -> (
         let c = pick (List.nth !sums i) in
-        if c.inline <> [] then let l, vs = several (List.map (fun f -> f.t) c.inline) in spf "(%s { %s })" c.c (String.concat "; " (List.map2 (fun f q -> spf "%s = %s" f.f q) c.inline l)), vs
+        if c.inline <> [] && not (!changing || List.for_all (fun f -> not f.m) c.inline) then spf "(%s _)" c.c, []
+        else if c.inline <> [] then let l, vs = several (List.map (fun f -> f.t) c.inline) in spf "(%s { %s })" c.c (String.concat "; " (List.map2 (fun f q -> spf "%s = %s" f.f q) c.inline l)), vs
         else match c.args with [] -> c.c, [] | [ t ] -> let q, vs = p t in spf "(%s %s)" c.c q, vs | ts -> if chance 20 then spf "(%s _)" c.c, [] else let l, vs = several ts in spf "(%s (%s))" c.c (String.concat ", " l), vs)
     | Var -> let q, vs = (match rnd 4 with 0 -> "`A", [] | 1 -> let q, vs = p Int in spf "`B %s" q, vs | 2 -> let l, vs = several [ Str; Float ] in spf "`C (%s)" (String.concat ", " l), vs | _ -> "`A | `D", []) in spf "(%s : Rlib.v)" q, vs
     | Exn -> exn_pattern env d
@@ -199,15 +206,31 @@ let rec exp (env : env) ty d : string =
 (** Anything, whose value is thrown away. *)
 and any env d = if chance 60 then exp env Unit d else spf "ignore %s" (exp env (some_type 1) d)
 
-and cases env ty r d =
-  let n = 1 + rnd 4 in
-  let one ~all () =
-    let p, vs = pattern ~all env ty 2 in
+(** [more]: these are not all cases. *)
+and cases ?(more = false) env ty r d =
+  let n = 1 + rnd 4 and last = chance 75 in
+  let guards = List.init n (fun _ -> chance 20) in
+  (* Guards that change nothing. *)
+  let quiet = chance 40 in
+  let one guarded =
+    let before = !lazies, !changing in
+    lazies := not (more || last || n > 1);
+    changing := quiet || not (List.mem true guards);
+    let p, vs = pattern ~all:false env ty 2 in
+    lazies := fst before;
+    changing := snd before;
     let e = adds vs env in
-    let guard = if chance 20 then spf " when %s" (exp e Bool (d - 1)) else "" in
+    let ints = List.filter_map (fun (x, t) -> if t = Int then Some x else None) e and bools = List.filter_map (fun (x, t) -> if t = Bool then Some x else None) e in
+    let guard =
+      if not guarded then ""
+      else if not quiet then spf " when %s" (exp e Bool (d - 1))
+      else if ints <> [] && chance 60 then spf " when %s > %d" (pick ints) (rnd 60)
+      else if bools <> [] then spf " when %s" (pick bools)
+      else spf " when %b" (chance 50)
+    in
     spf "| %s%s -> %s" p guard (exp e r d)
   in
-  String.concat " " (times n (one ~all:false) @ if chance 75 then [ spf "| %s -> %s" (if chance 50 then "_" else fresh "v") (exp env r d) ] else [])
+  String.concat " " (List.map one guards @ if last then [ spf "| %s -> %s" (if chance 50 then "_" else fresh "v") (exp env r d) ] else [])
 
 and handlers env r d =
   let one () = let p, vs = exn_pattern env 2 in spf "| %s%s -> %s" p (if chance 15 then spf " when %s" (exp (adds vs env) Bool 1) else "") (exp (adds vs env) r d) in
@@ -250,7 +273,7 @@ and general env ty d =
       spf "(match %s, %s with %s)" (exp env a d) (exp env b d) (cases env (Pair (a, b)) ty d)
   | 12 ->
       let t = some_type 1 in
-      spf "(match %s with exception %s -> %s %s)" (exp env t d) (let p, vs = exn_pattern env 1 in if vs = [] then p else "Not_found") (e d) (cases env t ty d)
+      spf "(match %s with exception %s -> %s %s)" (exp env t d) (let p, vs = exn_pattern env 1 in if vs = [] then p else "Not_found") (e d) (cases ~more:true env t ty d)
   | 13 | 14 -> spf "(try %s with %s)" (e d) (handlers env ty (d - 1))
   | 15 | 16 | 17 -> ( match List.filter (fun f -> f.r = ty) !fns with [] -> e d | l -> call env (pick l) d)
   | 18 ->
