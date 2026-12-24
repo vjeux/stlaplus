@@ -93,7 +93,7 @@ public final class Debug {
     void flush() { for (Map<String, Object> m : events) log.append(m.get("event") == null ? "? " + show(m, "") : "event " + m.get("event") + " " + show(m.get("body"), "")).append('\n'); events.clear(); }
     List<Long> frames = new ArrayList<>(), refs = new ArrayList<>(), states = new ArrayList<>();
     int seq, stops, seen;
-    boolean closed, silent, alive;
+    boolean closed, silent, alive, ended;
 
     Side(boolean reference, Path dir, List<String> args) throws Exception {
       this.dir = dir;
@@ -154,7 +154,7 @@ public final class Debug {
     Object ask(String command, String args) throws Exception {
       int k = ++seq;
       byte[] b = ("{\"seq\": " + k + ", \"type\": \"request\", \"command\": " + quote(command) + (args == null ? "" : ", \"arguments\": " + args) + "}").getBytes(StandardCharsets.UTF_8);
-      try { to.write(("Content-Length: " + b.length + "\r\n\r\n").getBytes()); to.write(b); to.flush(); } catch (IOException e) { closed = true; }
+      try { to.write(("Content-Length: " + b.length + "\r\n\r\n").getBytes()); to.write(b); to.flush(); } catch (IOException e) { } // it has ended, but what it wrote until then is still to be read
       long end = System.nanoTime() + 60_000_000_000L;
       while (!closed && System.nanoTime() < end) {
         Map<String, Object> m = next(500);
@@ -165,6 +165,7 @@ public final class Debug {
       }
       events.clear();
       log.append(closed || !p.isAlive() ? "the end\n" : "no answer\n");
+      ended = true;
       silent = !closed && p.isAlive();
       return null;
     }
@@ -172,7 +173,8 @@ public final class Debug {
     void stopped() throws Exception {
       long end = System.nanoTime() + 60_000_000_000L;
       while (!closed && stops <= seen && System.nanoTime() < end) { Map<String, Object> m = next(500); if (m != null) event(m); else if (!p.isAlive()) break; }
-      if (stops <= seen) { events.clear(); log.append(closed || !p.isAlive() ? "the end\n" : "still running\n"); silent = !closed && p.isAlive(); closed = true; }
+      if (ended) events.clear();
+      else if (stops <= seen) { events.clear(); log.append(closed || !p.isAlive() ? "the end\n" : "still running\n"); ended = true; silent = !closed && p.isAlive(); closed = true; }
       seen = stops;
       flush();
     }
