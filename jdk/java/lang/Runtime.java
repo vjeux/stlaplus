@@ -2,6 +2,8 @@ package java.lang;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 
 public class Runtime {
@@ -10,7 +12,18 @@ public class Runtime {
   private boolean down;
 
   public static Runtime getRuntime() { return ONE; }
-  public int availableProcessors() { return Sys.processors(); }
+  /** As many as the process may use, and not more than its control group gives time for: `cpu.max` has the time in each period. */
+  public int availableProcessors() {
+    int n = Sys.processors();
+    try {
+      for (String l : Files.readAllLines(Path.of("/proc/self/cgroup"))) {
+        if (!l.startsWith("0::")) continue;
+        String[] w = Files.readString(Path.of("/sys/fs/cgroup" + l.substring(3) + "/cpu.max")).trim().split(" ");
+        if (!w[0].equals("max")) { long quota = Long.parseLong(w[0]), period = Long.parseLong(w[1]); if (quota > 0 && period > 0) n = (int) Math.min(n, Math.max(1, (quota + period - 1) / period)); }
+      }
+    } catch (IOException | RuntimeException e) { }
+    return n;
+  }
   public long maxMemory() { return Sys.memory(0); }
   public long totalMemory() { return Sys.memory(1); }
   public long freeMemory() { return Sys.memory(1) - Sys.memory(2); }

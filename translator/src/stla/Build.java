@@ -353,7 +353,7 @@ void images() {
   }
 
   /** Functions of the runtime that generated code calls by a bare name. */
-  static final Set<String> RUNTIME = Set.of("published nullAt leave thrown caught npe idiv irem ldiv lrem drem frem band bor classOf classOfArray newMulti cat1 cat2 cat3 cat4 cat5 cat6 cat7 cat8".split(" "));
+  static final Set<String> RUNTIME = Set.of("published nullAt leave thrown caught npe idiv irem ldiv lrem drem frem band bor classOf classOfArray newMulti cat1 cat2 cat3 cat4 cat5 cat6 cat7 cat8 badCast badIndex noMethod noted initBegin initEnd initFailed invoke".split(" "));
 
   static String local(String s) {
     s = ident(s);
@@ -411,7 +411,8 @@ void images() {
         if (b.length() > 100) { b.setLength(base.length()); b.append('_').append(m.params.size()).append('_').append(tyName(w, m.params.get(0))); }
         base = b.toString();
       }
-      m.name = unique(c, base);
+      // Inside of a type its own functions hide those of the runtime.
+      m.name = unique(c, RUNTIME.contains(base) ? base + "_" : base);
     }
     if (c.clinit != null) c.clinit.name = unique(c, "clinit");
     for (Fld v : c.fields) {

@@ -49,6 +49,7 @@ function common(my, memory, processors) {
       v.setBigInt64((p >>> 0) + 8, BigInt(Math.floor(t % 1000 * 1e6)), true);
       return 0;
     },
+    stla_affinity: () => -1,
     stla_sysconf: id => BigInt(id === 84 ? processors : 65536),
     stla_getrandom: (p, n) => {
       const b = new Uint8Array(n);

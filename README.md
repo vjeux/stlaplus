@@ -6,7 +6,7 @@ The reference is tlaplus commit [`7c00e6c4f`](https://github.com/tlaplus/tlaplus
 
 ## Use
 
-You need Linux on x86-64 with the GNU C library, Clang, LLD and Blood 0.0.19. The program reserves 64 GB of addresses, not memory, so `ulimit -v` must not be lower.
+You need Linux on x86-64 with the GNU C library, Clang, LLD and Blood 0.0.22. The program reserves 64 GB of addresses, not memory, so `ulimit -v` must not be lower.
 
 ```
 blood build --lto=thin -o stla

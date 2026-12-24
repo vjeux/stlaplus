@@ -34,12 +34,12 @@ public final class Reflection {
 
   @SuppressWarnings("unchecked") public static <E extends Throwable> RuntimeException sneak(Throwable t) throws E { throw (E) t; }
 
-  /** The class for a name as in "I", "[J" or "Ljava.lang.String;". */
+  /** The class for a name as in "I", "[J" or "Ljava.lang.String;". Its static initializer does not run. */
   public static Class<?> type(String d) {
     int i = "IJBCSZDFV".indexOf(d.charAt(0));
     if (i >= 0) return Class.primitive(i);
     if (d.charAt(0) == '[') return array(d);
-    try { return Class.forName(d.substring(1, d.length() - 1)); } catch (ClassNotFoundException e) { throw new NoClassDefFoundError(d); }
+    try { return Class.forName(d.substring(1, d.length() - 1), false, ClassLoader.getSystemClassLoader()); } catch (ClassNotFoundException e) { throw new NoClassDefFoundError(d); }
   }
   static Class<?> array(String d) {
     Class<?> c = type(d.substring(1));

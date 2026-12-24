@@ -4,8 +4,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * One number says who has the lock: a bit for a writer, and how many times it is held for reading. Who does not get it waits in the
- * monitor of the lock, and leaves a bit that tells the others to wake it. As in Java, a new reader lets a writer that waits go first.
+ * One number says who has the lock: a bit for a writer, and how many times it is held for reading. Who does not get it stands in a
+ * queue, and a bit says that there is one. Who gives the lock back wakes the first in the queue only, and a reader that gets it wakes
+ * the reader behind it. As in Java, who comes at the right moment may get the lock before the queue, but a new reader lets a writer
+ * at the head of the queue go first.
  */
 public class ReentrantReadWriteLock implements ReadWriteLock, java.io.Serializable {
   private static final int WRITER = 1 << 30, WAITING = 1 << 29, WANTED = 1 << 28, READS = WANTED - 1;
@@ -15,8 +17,7 @@ public class ReentrantReadWriteLock implements ReadWriteLock, java.io.Serializab
   private final AtomicInteger state = new AtomicInteger();
   private Thread writer;
   private int holds;
-  // How many threads wait, and how many of them want to write. Only changed in the monitor.
-  private int waiting, wanting;
+  private Node head, tail; // only changed in the monitor
   private final ReadLock read = new ReadLock(this);
   private final WriteLock write = new WriteLock(this);
   public ReentrantReadWriteLock() {}
@@ -30,62 +31,91 @@ public class ReentrantReadWriteLock implements ReadWriteLock, java.io.Serializab
   public int getReadHoldCount() { return Held.of(Thread.currentThread()).times(this); }
 
   /**
-   * Takes the lock if that is possible now. `off` are bits to clear in the same step. Whatever can fail comes before that step, here
+   * Takes the lock if that is possible now. Whatever can fail comes before that step, here
    * and where the lock is given back: a StackOverflowError must not leave the lock taken, or let a thread sleep on.
    */
-  private boolean attempt(Thread t, boolean toWrite, int off, boolean barge) {
+  private boolean attempt(Thread t, boolean toWrite, boolean first) {
     Held h = toWrite ? null : Held.of(t).room();
     while (true) {
       int x = state.get();
       if (toWrite) {
-        if (writer == t) { holds++; return off == 0 || clear(off); }
+        if (writer == t) { holds++; return true; }
         if ((x & (WRITER | READS)) != 0) return false;
-        if (state.compareAndSet(x, (x | WRITER) & ~off)) { writer = t; holds = 1; return true; }
+        if (state.compareAndSet(x, x | WRITER)) { writer = t; holds = 1; return true; }
       } else {
-        if (writer != t && ((x & WRITER) != 0 || !barge && (x & WANTED) != 0 && h.times(this) == 0)) return false;
+        if (writer != t && ((x & WRITER) != 0 || !first && (x & WANTED) != 0 && h.times(this) == 0)) return false;
         if ((x & READS) == READS) throw new Error("Maximum lock count exceeded");
-        if (state.compareAndSet(x, x + 1 & ~off)) { h.add(this); return true; }
+        if (state.compareAndSet(x, x + 1)) { h.add(this); return true; }
       }
     }
   }
-  private boolean clear(int off) { int x; do x = state.get(); while (!state.compareAndSet(x, x & ~off)); return true; }
-  /** Waits for the lock, at most so many nanoseconds if `limit` is above zero. Answers false if the time was over. */
-  private boolean await(Thread t, boolean toWrite, long limit, boolean stop) throws InterruptedException {
-    long end = limit > 0 ? System.nanoTime() + limit : 0;
-    for (int i = 0; i < SPINS; i++) if (attempt(t, toWrite, 0, false)) return true;
-    boolean stopped = false, done = false;
-    synchronized (this) {
-      waiting++;
-      if (toWrite) wanting++;
-      try {
-        while (true) {
-          // Who gets the lock takes the bits away that stood for it alone. A writer in the monitor is not kept back by its own wish.
-          int off = waiting == 1 ? WAITING | WANTED : wanting == (toWrite ? 1 : 0) ? WANTED : 0;
-          if (attempt(t, toWrite, off, false)) { done = true; break; }
-          int x = state.get(), y = x | WAITING | (wanting > 0 ? WANTED : 0);
-          if (x != y) { state.compareAndSet(x, y); continue; }
-          long left = 0;
-          if (limit > 0) { left = end - System.nanoTime(); if (left <= 0) break; }
-          try { wait(limit > 0 ? left / 1000000 + 1 : 0); } catch (InterruptedException e) { if (stop) throw e; stopped = true; }
-        }
-      } finally {
-        waiting--;
-        if (toWrite) wanting--;
-        if (!done) { int off = waiting == 0 ? WAITING | WANTED : wanting == 0 ? WANTED : 0; if (off != 0) clear(off); if (toWrite) notifyAll(); }
+  private void change(int off, int on) { int x; do x = state.get(); while (!state.compareAndSet(x, x & ~off | on)); }
+
+  /** A thread that waits. */
+  private static final class Node {
+    final boolean toWrite;
+    Node before, next;
+    private boolean called;
+    Node(boolean w) { toWrite = w; }
+    synchronized void call() { called = true; notify(); }
+    /** Waits until it is called. Answers false if the time was over before. */
+    synchronized boolean sit(long end) throws InterruptedException {
+      while (!called) {
+        long left = 0;
+        if (end != 0) { left = end - System.nanoTime(); if (left <= 0) return false; }
+        wait(end != 0 ? left / 1000000 + 1 : 0);
       }
+      called = false;
+      return true;
     }
-    if (stopped) t.interrupt();
-    return done;
+    int await(long end) { try { return sit(end) ? 0 : LATE; } catch (InterruptedException e) { return STOPPED; } }
   }
-  /** Gives back what one call took, and wakes those who wait if the lock is free then. */
+  /** Says in the state who is first in the queue. */
+  private void mark() { change(WAITING | WANTED, head == null ? 0 : head.toWrite ? WAITING | WANTED : WAITING); }
+  private synchronized void join(Node n) { if (tail == null) head = n; else { tail.next = n; n.before = tail; } tail = n; mark(); }
+  private synchronized Node leave(Node n) {
+    if (n.before == null) head = n.next; else n.before.next = n.next;
+    if (n.next == null) tail = n.before; else n.next.before = n.before;
+    mark();
+    return head;
+  }
+  private static final int GOT = 1, LATE = 2, STOPPED = 4;
+  /** Waits for the lock, until `end` if that is not 0. Answers false if the time was over. */
+  private boolean await(Thread t, boolean toWrite, long end, boolean stop) throws InterruptedException {
+    for (int i = 0; i < SPINS; i++) if (attempt(t, toWrite, false)) return true;
+    Node n = new Node(toWrite);
+    join(n);
+    int r = 0;
+    try { r = queued(t, n, end, stop); } finally { pass(leave(n), (r & GOT) != 0, toWrite); }
+    if ((r & STOPPED) != 0) t.interrupt();
+    return (r & GOT) != 0;
+  }
+  private int queued(Thread t, Node n, long end, boolean stop) throws InterruptedException {
+    int r = 0;
+    while (true) {
+      // The first one looks again after it stands in the queue: nobody may have seen it there.
+      if (n.before == null && attempt(t, n.toWrite, true)) return r | GOT;
+      int k = n.await(end);
+      if (k == LATE) return r | LATE;
+      if (k == STOPPED) { if (stop) throw new InterruptedException(); r |= STOPPED; }
+    }
+  }
+  /** A reader lets the next one in. One that gives up may have been called, or have kept others back. */
+  private void pass(Node first, boolean done, boolean toWrite) {
+    if (first == null) return;
+    if (done ? !toWrite && !first.toWrite : (state.get() & WRITER) == 0) first.call();
+  }
+
+  /** Gives back what one call took, and wakes the first who waits if the lock is free then. */
   private void free(Held h) {
     while (true) {
       int x = state.get(), y = h == null ? x & ~WRITER : x - 1;
       if ((x & WAITING) != 0 && (y & (WRITER | READS)) == 0) {
         synchronized (this) {
-          give(h);
+          Node first = head;
+          if (h == null) writer = null; else h.remove(this);
           do x = state.get(); while (!state.compareAndSet(x, h == null ? x & ~WRITER : x - 1));
-          notifyAll();
+          if (first != null) first.call();
           return;
         }
       }
@@ -94,7 +124,6 @@ public class ReentrantReadWriteLock implements ReadWriteLock, java.io.Serializab
       if (h == null) writer = Thread.currentThread();
     }
   }
-  private void give(Held h) { if (h == null) writer = null; else h.remove(this); }
 
   private static abstract class Half implements Lock {
     final ReentrantReadWriteLock l;
@@ -102,21 +131,21 @@ public class ReentrantReadWriteLock implements ReadWriteLock, java.io.Serializab
     abstract boolean toWrite();
     public void lock() {
       Thread t = Thread.currentThread();
-      if (l.attempt(t, toWrite(), 0, false)) return;
+      if (l.attempt(t, toWrite(), false)) return;
       try { l.await(t, toWrite(), 0, false); } catch (InterruptedException e) { throw new Error(e); }
     }
     public void lockInterruptibly() throws InterruptedException {
       Thread t = Thread.currentThread();
       if (Thread.interrupted()) throw new InterruptedException();
-      if (!l.attempt(t, toWrite(), 0, false)) l.await(t, toWrite(), 0, true);
+      if (!l.attempt(t, toWrite(), false)) l.await(t, toWrite(), 0, true);
     }
     /** Does not care who waits. */
-    public boolean tryLock() { return l.attempt(Thread.currentThread(), toWrite(), 0, true); }
+    public boolean tryLock() { return l.attempt(Thread.currentThread(), toWrite(), true); }
     public boolean tryLock(long n, TimeUnit u) throws InterruptedException {
       Thread t = Thread.currentThread();
       long limit = u.toNanos(n);
       if (Thread.interrupted()) throw new InterruptedException();
-      return l.attempt(t, toWrite(), 0, false) || limit > 0 && l.await(t, toWrite(), limit, true);
+      return l.attempt(t, toWrite(), false) || limit > 0 && l.await(t, toWrite(), System.nanoTime() + limit | 1, true);
     }
   }
   public static class ReadLock extends Half {
