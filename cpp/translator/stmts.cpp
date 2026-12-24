@@ -16,6 +16,7 @@ std::string Body::local(const std::string &n) {
 }
 
 void Body::declare(const VarDecl *V) {
+  if (u.audit) u.declared.insert(V);
   if (V->hasExternalStorage() || V->isLocalExternDecl()) return;
   QualType T = V->getType();
   const Expr *I = V->getInit();
@@ -121,6 +122,13 @@ bool Body::jumpsTo(const Stmt *in, const Stmt *t, bool cont) {
 void Body::targets(const Stmt *S, const Stmt *brk, const Stmt *cont) {
   if (!S || isa<LambdaExpr>(S)) return;
   if (!isa<CompoundStmt>(S)) for (auto *K : S->children()) if (auto *L = dyn_cast_or_null<LabelStmt>(K)) if (isa<ReturnStmt>(L->getSubStmt())) lone.insert(L->getDecl());
+  if (auto *K = dyn_cast<CompoundStmt>(S)) for (auto I = K->body_begin(); I != K->body_end(); ++I)
+    if (auto *L = dyn_cast<LabelStmt>(*I)) {
+      std::vector<const Stmt *> rest{L->getSubStmt()};
+      for (auto J = I + 1; J != K->body_end(); ++J) rest.push_back(*J);
+      auto *Last = rest.back();
+      if (isa<ReturnStmt>(Last) || (isa<Expr>(Last) && isa<CXXThrowExpr>(cast<Expr>(Last)->IgnoreParenImpCasts())) || (isa<ExprWithCleanups>(Last) && isa<CXXThrowExpr>(cast<ExprWithCleanups>(Last)->getSubExpr()->IgnoreParenImpCasts()))) tailOf[L->getDecl()] = rest;
+    }
   if (isa<BreakStmt>(S)) { breakOf[S] = brk; return; }
   if (isa<ContinueStmt>(S)) { breakOf[S] = cont; return; }
   if (isa<WhileStmt>(S) || isa<ForStmt>(S) || isa<DoStmt>(S) || isa<CXXForRangeStmt>(S)) { for (auto *K : S->children()) targets(K, S, S); return; }
@@ -185,8 +193,15 @@ void Body::scoped(const Stmt *S) {
 static const LabelStmt *label(const Stmt *S) { return dyn_cast<LabelStmt>(S); }
 static bool mentions(const Stmt *S, const ValueDecl *V) {
   if (!S) return false;
-  if (auto *R = dyn_cast<DeclRefExpr>(S)) if (R->getDecl() == V) return true;
-  if (auto *L = dyn_cast<LambdaExpr>(S)) for (auto &K : L->captures()) if (K.capturesVariable() && K.getCapturedVar() == V) return true;
+  if (auto *R = dyn_cast<DeclRefExpr>(S)) {
+    if (R->getDecl() == V) return true;
+    if (auto *B = dyn_cast<BindingDecl>(R->getDecl())) if (B->getDecomposedDecl() == V) return true;
+  }
+  if (auto *L = dyn_cast<LambdaExpr>(S)) for (auto &K : L->captures()) {
+    if (!K.capturesVariable()) continue;
+    auto *B = dyn_cast<BindingDecl>(K.getCapturedVar());
+    if (K.getCapturedVar() == V || (B && B->getDecomposedDecl() == V)) return true;
+  }
   if (auto *D = dyn_cast<DeclStmt>(S)) for (auto *X : D->decls()) if (auto *W = dyn_cast<VarDecl>(X)) if (W->getInit() && mentions(W->getInit(), V)) return true;
   for (auto *K : S->children()) if (mentions(K, V)) return true;
   return false;
@@ -194,7 +209,8 @@ static bool mentions(const Stmt *S, const ValueDecl *V) {
 
 std::vector<Body::Flagged> Body::share(const std::vector<std::vector<const Stmt *>> &parts) {
   std::vector<Flagged> r;
-  // One scope in C++, several here: variables that more than one part uses stand before them.
+  // One scope in C++, several here: variables that more than one part uses stand before them, and those that are
+  // destroyed at the end of the scope.
   for (size_t i = 0; i < parts.size(); i++) for (auto *S : parts[i]) {
     const Stmt *X = S;
     while (true) { if (auto *K = dyn_cast<SwitchCase>(X)) X = K->getSubStmt(); else if (auto *L = dyn_cast<LabelStmt>(X)) X = L->getSubStmt(); else break; }
@@ -203,11 +219,19 @@ std::vector<Body::Flagged> Body::share(const std::vector<std::vector<const Stmt 
     for (auto *K : D->decls()) {
       auto *V = dyn_cast<VarDecl>(K);
       if (!V || !V->hasLocalStorage()) continue;
-      bool shared = false;
+      bool shared = i + 1 < parts.size() && u.destructible(V->getType()) && !V->getType()->isReferenceType();
       for (size_t j = 0; j < parts.size() && !shared; j++) if (j != i) for (auto *Y : parts[j]) if (mentions(Y, V)) { shared = true; break; }
       if (!shared) continue;
       QualType T = V->getType();
-      std::string n = local(V->getNameAsString());
+      std::string n = local(V->getIdentifier() ? V->getNameAsString() : "d" + std::to_string(++ids) + "_");
+      if (auto *D = dyn_cast<DecompositionDecl>(V)) for (auto *B : D->bindings()) if (auto *H = B->getHoldingVar()) {
+        if (!H->getType()->isReferenceType()) u.fail(H->getLocation(), "a part of a pair that is not a reference");
+        Local &P = locals[H];
+        P.k = Local::Ref;
+        P.name = local(H->getIdentifier() ? H->getNameAsString() : "d" + std::to_string(++ids) + "_");
+        line("let " + P.name + ": u64 = 0");
+        hoisted.insert(H);
+      }
       Local &L = locals[V];
       L.name = n;
       if (T->isReferenceType()) { L.k = Local::Ref; line("let " + n + ": u64 = 0"); }
@@ -274,12 +298,43 @@ void Body::group(const CompoundStmt *S) {
   line("defer { if " + on + " > 0 { " + mark('C', std::to_string(id), {"fp", on}) + " } }");
 }
 
+/// The labels in the body of an endless loop to which something in the block around it jumps from outside.
+std::vector<const LabelDecl *> Body::doorsInto(const Stmt *S, const CompoundStmt *around) {
+  std::vector<const LabelDecl *> r;
+  auto *W = dyn_cast<WhileStmt>(S);
+  auto *B = W && !W->getConditionVariable() && isTrue(W->getCond(), C) ? dyn_cast<CompoundStmt>(W->getBody()) : nullptr;
+  if (!B) return r;
+  std::set<const LabelDecl *> from;
+  std::function<void(const Stmt *)> find = [&](const Stmt *X) {
+    if (!X || X == S || isa<LambdaExpr>(X)) return;
+    if (auto *G = dyn_cast<GotoStmt>(X)) from.insert(G->getLabel());
+    for (auto *K : X->children()) find(K);
+  };
+  find(around);
+  for (auto *X : B->body()) for (auto *L = label(X); L; L = label(L->getSubStmt())) if (from.count(L->getDecl())) r.push_back(L->getDecl());
+  return r;
+}
+
 void Body::compound(const CompoundStmt *S) {
   group(S);
-  bool labels = false;
-  for (auto *X : S->body()) if (auto *L = label(X)) if (L->getDecl()->isUsed() || L->getDecl()->isReferenced() || true) labels = true;
+  // Labels count when something in this block jumps to them. For jumps from outside see `entry` and `tailOf`.
+  std::set<const LabelDecl *> to;
+  std::function<void(const Stmt *)> find = [&](const Stmt *X) {
+    if (!X || isa<LambdaExpr>(X)) return;
+    if (auto *G = dyn_cast<GotoStmt>(X)) to.insert(G->getLabel());
+    for (auto *K : X->children()) find(K);
+  };
+  find(S);
+  bool labels = entry.count(S) != 0;
+  for (auto *X : S->body()) {
+    for (auto *L = label(X); L; L = label(L->getSubStmt())) labels |= to.count(L->getDecl()) != 0;
+    labels |= !doorsInto(X, S).empty();
+  }
   if (!labels) {
-    for (auto *X : S->body()) stmt(X);
+    for (const Stmt *X : S->body()) {
+      while (auto *L = label(X)) { comments(L->getBeginLoc()); X = L->getSubStmt(); }
+      stmt(X);
+    }
     comments(S->getRBracLoc());
     return;
   }
@@ -297,6 +352,18 @@ void Body::compound(const CompoundStmt *S) {
       l.targets[L->getDecl()] = parts.size() - 1;
       Y = L->getSubStmt();
     }
+    auto in = doorsInto(Y, S);
+    if (!in.empty()) {
+      if (first) parts.emplace_back();
+      auto *B = cast<CompoundStmt>(cast<WhileStmt>(Y)->getBody());
+      std::string v = entry[B] = fresh("enter");
+      line("let " + v + ": i32 = 0");
+      int part = 0;
+      for (auto *K : B->body()) {
+        if (label(K)) part++;
+        for (auto *L = label(K); L; L = label(L->getSubStmt())) if (std::find(in.begin(), in.end(), L->getDecl()) != in.end()) { doors[L->getDecl()] = {v, part, S}; l.targets[L->getDecl()] = parts.size() - 1; }
+      }
+    }
     parts.back().push_back(Y);
   }
   // What stands before the first label runs once, unless it jumps itself.
@@ -306,12 +373,13 @@ void Body::compound(const CompoundStmt *S) {
     for (auto *K : X->children()) if (jumps(K)) return true;
     return false;
   };
-  bool early = true;
+  bool early = !entry.count(S);
   for (auto *X : parts[0]) early &= !jumps(X);
   size_t from = 0;
   if (early) { for (auto *X : parts[0]) stmt(X); parts[0].clear(); from = 1; }
   l.flags = share(parts);
-  line("let " + l.pc + ": i32 = 0");
+  line("let " + l.pc + ": i32 = " + (entry.count(S) ? entry[S] : "0"));
+  if (entry.count(S)) line(entry[S] + " = 0");
   std::string pc = l.pc;
   once(l, [&] {
     bool open = true;
@@ -330,6 +398,7 @@ void Body::compound(const CompoundStmt *S) {
 }
 
 void Body::stmt(const Stmt *S) {
+  Counted counted(*this, S);
   if (isa<NullStmt>(S)) { comments(S->getBeginLoc()); return; }
   comments(S->getBeginLoc());
   uint64_t m = cur;
@@ -364,7 +433,8 @@ void Body::stmt(const Stmt *S) {
     case Stmt::GotoStmtClass: {
       auto *L = cast<GotoStmt>(S)->getLabel();
       // To a statement that is not in a block and ends in a return: that statement, here.
-      if (lone.count(L)) stmt(L->getStmt()->getSubStmt()); else jump(L, 2);
+      going = cast<GotoStmt>(S);
+      if (lone.count(L)) { if (leavesObjects(S, L->getStmt())) u.fail(S->getBeginLoc(), "goto out of a block with objects that are destroyed"); stmt(L->getStmt()->getSubStmt()); } else jump(L, 2);
       break;
     }
     case Stmt::LabelStmtClass:
@@ -425,6 +495,7 @@ std::string Body::cond(const Expr *E, bool loop, bool number) {
 }
 
 void Body::ifStmt(const IfStmt *S, const std::string &prefix) {
+  Counted counted(*this, S);
   if (S->isConstexpr()) {
     auto N = S->getNondiscardedCase(C);
     if (!prefix.empty()) line("} else {"), ind++;
@@ -668,6 +739,35 @@ void Body::once(Level l, const std::function<bool()> &code) {
   after();
 }
 
+/// Whether a jump leaves a block in which there are objects that it has to destroy, on its way out of the blocks that are
+/// not around its target. Code that is repeated instead of jumped to would run before they are destroyed.
+bool Body::leavesObjects(const Stmt *from, const Stmt *to) {
+  auto path = [&](const Stmt *X) {
+    std::vector<const Stmt *> r;
+    std::function<bool(const Stmt *)> go = [&](const Stmt *S) {
+      if (!S) return false;
+      r.push_back(S);
+      if (S == X) return true;
+      for (auto *K : S->children()) if (go(K)) return true;
+      r.pop_back();
+      return false;
+    };
+    go(F->getBody());
+    return r;
+  };
+  auto a = path(from), b = path(to);
+  size_t i = 0;
+  while (i < a.size() && i < b.size() && a[i] == b[i]) i++;
+  for (; i + 1 < a.size(); i++) {
+    if (isa<CXXCatchStmt>(a[i])) return true;
+    std::vector<const VarDecl *> vs;
+    if (auto *K = dyn_cast<CompoundStmt>(a[i])) { for (auto *X : K->body()) { if (X == a[i + 1]) break; if (auto *D = dyn_cast<DeclStmt>(X)) for (auto *V : D->decls()) if (auto *W = dyn_cast<VarDecl>(V)) vs.push_back(W); } }
+    else for (auto *X : a[i]->children()) if (X && X != a[i + 1]) if (auto *D = dyn_cast<DeclStmt>(X)) for (auto *V : D->decls()) if (auto *W = dyn_cast<VarDecl>(V)) vs.push_back(W);
+    for (auto *V : vs) if (V->hasLocalStorage() && !V->getType()->isReferenceType() && u.destructible(V->getType())) return true;
+  }
+  return false;
+}
+
 void Body::jump(const void *target, int kind) {
   std::vector<size_t> crossed;
   for (size_t i = levels.size(); i-- > 0;) {
@@ -675,7 +775,10 @@ void Body::jump(const void *target, int kind) {
     bool hit = kind == 0 ? l.brk == target : kind == 1 ? l.cont == target : l.targets.count(static_cast<const LabelDecl *>(target)) != 0;
     if (!hit) { crossed.push_back(i); continue; }
     if (kind == 2) {
-      int to = l.targets[static_cast<const LabelDecl *>(target)];
+      auto *L = static_cast<const LabelDecl *>(target);
+      int to = l.targets[L];
+      auto d = doors.find(L);
+      if (d != doors.end() && d->second.around == l.labels) line(d->second.var + " = " + std::to_string(d->second.part));
       for (size_t k = l.flags.size(); k-- > 0;) if (l.flags[k].part >= to) line("if " + l.flags[k].on + " { " + l.flags[k].on + " = false; " + l.flags[k].destroy + " }");
       line(l.pc + " = " + std::to_string(to));
     }
@@ -688,6 +791,19 @@ void Body::jump(const void *target, int kind) {
     line("jmp = " + std::to_string(code));
     line("break");
     return;
+  }
+  // Into another branch: when that ends in a `return` or `throw`, the same statements stand here once more.
+  if (kind == 2) {
+    auto t = tailOf.find(static_cast<const LabelDecl *>(target));
+    if (t != tailOf.end()) {
+      if (leavesObjects(going, static_cast<const LabelDecl *>(target)->getStmt())) u.fail(going->getBeginLoc(), "goto out of a block with objects that are destroyed");
+      line("{");
+      ind++;
+      for (auto *X : t->second) stmt(X);
+      ind--;
+      line("}");
+      return;
+    }
   }
   u.fail(SourceLocation(), "jump out of nowhere, kind " + std::to_string(kind));
 }

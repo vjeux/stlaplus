@@ -46,7 +46,10 @@ struct Dispatch { string name; bool virt = false; int sym = -1, type = -1; vecto
 struct Linker {
   string out, ns = "x", root, program = "a.out";
   vector<string> unitFiles, runtimeFiles;
-  string absentFile, absentKeys;            // where to list the functions that are not ported
+  string absentFile, absentKeys;
+  string namesFile;
+  set<string> counted;       // counters of the arrays that are being built, where that can fail
+  set<std::pair<const Func *, string>> arrived;   // marks of `--audit` that came through to the text            // where to list the functions that are not ported
   vector<std::pair<string, string>> sources;       // how a file is shown -> where it is
 
   vector<ir::Sym> syms;
@@ -61,6 +64,7 @@ struct Linker {
   vector<ir::Var> vars;
   std::unordered_map<int, int> varOf;
   vector<int> inits;                               // in the order of the files
+  std::unordered_map<int, string> initIn;           // the file of the translator's results that each came from
   map<string, Runtime> runtime;
   map<int, Dispatch> virt, ptr;
   map<std::tuple<int, int64_t, int64_t>, int> ids; // numbers of functions
@@ -198,7 +202,7 @@ struct Linker {
       ir::Var g = v;
       g.sym = s;
       for (auto &r : g.relocs) r.target = r.kind == 'S' ? m.str[r.target] : m.sym[r.target];
-      if (g.init >= 0) { g.init = m.sym[g.init]; inits.push_back(g.init); }
+      if (g.init >= 0) { g.init = m.sym[g.init]; inits.push_back(g.init); initIn[g.init] = std::filesystem::path(file).filename().string(); }
       vars.push_back(g);
     }
   }
@@ -330,6 +334,8 @@ struct Linker {
   }
   Need dispatch(const Dispatch &d) { return {d.fail, d.sp, d.needs, d.mem}; }
 
+  /// Whether a text changes the memory, as a call or within a block.
+  static bool changes(const string &s) { for (const char *w : {"mut mem", "mem.set_", "mem.copy_object(", "mem.zero("}) if (s.find(w) != string::npos) return true; return false; }
   static bool writes(const string &op) { return op.compare(0, 4, "set_") == 0 || op == "copy_object" || op == "zero"; }
 
   Need need(const Nodes &ns) {
@@ -355,6 +361,7 @@ struct Linker {
         }
         case 'E': { Need b = need(n.args[0]); b.fail = false; if (false) r |= b; r.mem = std::max(r.mem, b.mem); r.sp |= b.sp; r.needs |= b.needs; continue; }
         case 'Q': { Need b = need(n.args[1]); if (b.fail) r |= need(n.args[0]); r |= b; continue; }
+        case 'X': { Need b = need(n.args[1]); if (b.fail) r |= need(n.args[0]); r |= b; continue; }
         default: break;
       }
       for (auto &a : n.args) r |= need(a);
@@ -476,6 +483,8 @@ struct Linker {
     for (int r : rs) recName[r] = unique(recs[r].name, recs[r].key);
     for (int r : rs) {
       names.insert(recName[r] + ".sizeof");
+      // The functions that read and write a class that is a value in Blood are called `ld`, `st` and `zero`.
+      if (recs[r].value == 2) for (const char *n : {".ld", ".st", ".zero"}) unique(recName[r] + n, recs[r].key + n);
       for (int f : usedFields[r]) fieldNames[{r, f}] = unique(recName[r] + "." + (f < 0 ? "base_" + lastPart(recs[recs[r].bases[-1 - f].rec].name) : recs[r].fields[f].name), recs[r].key + to_string(f));
     }
     map<string, vector<int>> same;
@@ -584,6 +593,7 @@ struct Linker {
       case 'Z': s += recName1(n.a) + ".sizeof"; break;
       case 'O': if (tagging) { s += '\1'; placeOf[fieldName(n.a, n.b)] = place(n.a, n.b); } s += fieldName(n.a, n.b); break;
       case 'N': s += constName.at(n.a); break;
+      case '#': arrived.insert({x.f, n.t}); break;
       case 'A': { const string &c = constName.at(n.a); s += (c.find('.') == string::npos && islower((unsigned char)c[0]) ? this->ns + "." : string()) + c; break; }
       case 'I': s += to_string(n.a + 1); break;
       case 'L': s += recName1(n.a) + ".ld(" + text(n.args[0], x) + ", mem)"; break;
@@ -596,7 +606,7 @@ struct Linker {
         size_t start = op.compare(0, 4, "set_") == 0 ? 4 : 0;
         bool scalar = op != "copy_object" && op != "zero", bits = op.compare(start, 5, "bits_") == 0;
         int outer = tagging;
-        for (auto &y : n.args) { tagging = scalar && a.empty(); a.push_back(text(y, x)); first |= a.back().find("mut mem") != string::npos; }
+        for (auto &y : n.args) { tagging = scalar && a.empty(); a.push_back(text(y, x)); first |= changes(a.back()); }
         tagging = outer;
         string at;
         if (scalar) at = splitPlace(a[0]);
@@ -622,6 +632,14 @@ struct Linker {
       case 'J': s += n.a >= 0 ? "rt.absent(\"an exception in " + symName.at(n.a) + "\", mem)" : text(n.args[0], x); break;
       case 'E': if (x.f && (x.f->fail || need(x.f->body).fail)) s += text(n.args[0], x); break;
       case 'Q': if (need(n.args[1]).fail) s += "{ errdefer " + text(n.args[0], x) + "; " + text(n.args[1], x) + " }"; else s += text(n.args[1], x); break;
+      case 'X': {
+        bool f = need(n.args[1]).fail;
+        if (f && !n.t.empty()) counted.insert(n.t);
+        s += (f ? text(n.args[0], x) : string()) + text(n.args[1], x) + (f ? text(n.args[2], x) : string());
+        counted.erase(n.t);
+        break;
+      }
+      case 'U': if (counted.count(n.t)) s += text(n.args[0], x); break;
       case 'Y': {
         size_t p = n.t.find(';');
         string pad = n.t.substr(0, p), e = n.t.substr(p + 1);
@@ -1031,6 +1049,7 @@ struct Linker {
       else if (a == "--stops") stops.insert(args[++i]);
       else if (a == "--instead") instead.insert(args[++i]);
       else if (a == "--absent") absentFile = args[++i];
+      else if (a == "--names") namesFile = args[++i];
       else if (a == "--source") { string d = args[++i]; size_t e = d.find('='); sources.push_back({d.substr(0, e), d.substr(e + 1)}); }
       else if (a[0] == '@') { std::ifstream in(a.substr(1)); string l; while (in >> l) unitFiles.push_back(l); }
       else unitFiles.push_back(a);
@@ -1050,6 +1069,17 @@ struct Linker {
     place();
     emitAll();
     if (!absentFile.empty()) std::ofstream(absentFile) << absentKeys;
+    if (!namesFile.empty()) {
+      // For tests/audit.cpp: the C++ name of each function, its name in Blood, and what it is.
+      std::ofstream o(namesFile);
+      for (auto &f : funcs) o << syms[f.f.sym].key << "\t" << symName.at(f.f.sym) << "\t" << (f.f.value ? "value" : syms[f.f.sym].isVirtual ? "virtual" : "function") << "\t" << f.f.file << ":" << f.f.line << "\n";
+      for (int s : stubs) o << syms[s].key << "\t" << symName.at(s) << "\tstub\n";
+      for (int i : inits) o << syms[i].key << "\t" << symName.at(i) << "\tinit\t" << initIn[i] << "\n";
+      for (auto &p : strName) { for (unsigned char c : strings[p.first]) o << "0123456789abcdef"[c >> 4] << "0123456789abcdef"[c & 15]; o << "\t" << p.second << "\ttext\n"; }
+    }
+    long marks = 0, came = 0;
+    for (auto &f : funcs) { set<string> m; walk(f.body, [&](const Node &n) { if (n.k == '#') m.insert(n.t); }); marks += m.size(); for (auto &t : m) { bool y = arrived.count({&f, t}); came += y; if (!y) std::cout << "  not in the Blood code: one in " << symName.at(f.f.sym) << std::endl; } }
+    if (marks) std::cout << marks << " assignments in the functions of all files, " << came << " in the Blood code" << std::endl;
     std::cout << funcs.size() << " functions, " << recs.size() << " classes, " << vars.size() << " variables, " << stubs.size() << " functions not ported, " << liveTables.size() << " tables, " << top << " bytes" << std::endl;
     return 0;
   }

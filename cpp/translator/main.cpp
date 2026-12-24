@@ -26,7 +26,7 @@ using namespace clang;
 #endif
 
 namespace {
-struct Options { std::string out, root; std::vector<std::string> strip; std::vector<std::pair<std::string, std::string>> dirs; bool all = false; } opt;
+struct Options { bool audit = false; std::string out, root; std::vector<std::string> strip; std::vector<std::pair<std::string, std::string>> dirs; bool all = false; } opt;
 
 /// Everything that a file defines itself. What it needs from headers follows from there.
 struct Roots : RecursiveASTVisitor<Roots> {
@@ -100,7 +100,9 @@ struct Consumer : ASTConsumer {
     (void)FE;
     u.collectOuter(C.getTranslationUnitDecl());
     Roots(u).TraverseDecl(C.getTranslationUnitDecl());
+    u.audit = opt.audit;
     u.run();
+    if (opt.audit) { std::ofstream t(opt.out + ".audit"); for (auto &p : u.tally) t << p.second << "\t" << p.first << "\n"; }
     ir::Out o;
     ir::write(U, o);
     std::ofstream f(opt.out, std::ios::binary);
@@ -125,8 +127,10 @@ static int translate(const char *self, const std::vector<std::string> &a) {
   fs::create_directories(tmp);
   std::ifstream in(a[0]);
   if (!in) { std::cerr << "cannot read " << a[0] << std::endl; return 2; }
-  std::vector<std::string> files, flags, unit, last = {"--source", "=" + src.string() + "/", "--absent", (tmp / "absent.txt").string()};
+  std::vector<std::string> files, flags, unit, last = {"--source", "=" + src.string() + "/", "--absent", (tmp / "absent.txt").string(), "--names", (tmp / "names.txt").string()};
   std::string l, out = here.string();
+  // TRANSLATOR_AUDIT=1: counts in the build directory what became of each assignment and statement, see audit.cpp.
+  if (getenv("TRANSLATOR_AUDIT")) unit.push_back("--audit");
   while (std::getline(in, l)) {
     std::istringstream w(l);
     std::string k, v;
@@ -194,6 +198,7 @@ int main(int argc, char **argv) {
     if (a[i] == "-o") opt.out = a[++i];
     else if (a[i] == "--root") opt.root = a[++i];
     else if (a[i] == "--strip") opt.strip.push_back(a[++i]);
+    else if (a[i] == "--audit") opt.audit = true;
     else if (a[i] == "--dir") { std::string d = a[++i]; size_t e = d.find('='); opt.dirs.push_back({d.substr(0, e), d.substr(e + 1)}); }
     else { std::cerr << "unknown option " << a[i] << std::endl; return 2; }
   }

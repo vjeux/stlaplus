@@ -38,8 +38,14 @@ using clang::VarDecl;
 /// What evaluating an expression does to others around it.
 struct Fx {
   bool rd = false, wr = false;                 // memory
+  bool quiet = false;                          // `wr` only stands for calls of functions that change nothing, see Unit::quiet
   llvm::SmallVector<const void *, 2> r, w;     // variables that are not in memory
+  void write() { wr = true; quiet = false; }
+  /// Whether something is changed. An expression that only reads can go when nobody wants its value.
+  bool acts() const { return (wr && !quiet) || !w.empty(); }
+  void touch() { rd = true; write(); }
   Fx &operator|=(const Fx &o) {
+    quiet = (wr || o.wr) && (!wr || quiet) && (!o.wr || o.quiet);
     rd |= o.rd; wr |= o.wr;
     r.append(o.r.begin(), o.r.end()); w.append(o.w.begin(), o.w.end());
     return *this;
@@ -57,6 +63,7 @@ struct Val {
   Fx fx;
   bool lit = false;       // a number without a type of its own
   uint64_t n = 0;         // that number, extended to 64 bits
+  bool raw = false;       // a floating point number without a type of its own
   std::string at(int min) const { return p < min ? "(" + s + ")" : s; }
 };
 
@@ -138,6 +145,8 @@ public:
   std::string idArgs(llvm::ArrayRef<clang::TemplateArgument> A);
   std::string scopeOf(const clang::DeclContext *DC);
   std::string idFunction(const FunctionDecl *F);
+  std::string typeText(QualType T);
+  std::map<std::string, std::string> places;
   std::string where(SourceLocation L, uint32_t *offset);
   std::string mangled(GlobalDecl GD);
 
@@ -145,6 +154,13 @@ public:
   llvm::DenseMap<const FunctionDecl *, Pure> pures;
   llvm::DenseSet<const FunctionDecl *> asking;
   const Pure &pure(const FunctionDecl *F);
+  llvm::DenseMap<const FunctionDecl *, bool> quiets;
+  /// Whether a function changes nothing: no memory, no variable but its own.
+  bool quiet(const FunctionDecl *F);
+  int dispatcher(const clang::CXXMethodDecl *M);
+  bool reads(const Stmt *S);
+  bool canHold(const CXXRecordDecl *R, QualType T);
+  bool sameClass(const clang::RecordDecl *R, const llvm::DenseSet<const FieldDecl *> &fields);
   bool readOnlyParam(const FunctionDecl *F, unsigned i, int depth = 0);
   llvm::DenseMap<const clang::ParmVarDecl *, int> roParam;
 
@@ -163,6 +179,15 @@ public:
 
   [[noreturn]] void fail(SourceLocation L, const std::string &why);
   std::string context;    // what is being translated, for messages
+
+  // With `--audit` each assignment leaves an invisible mark in the text, and audit.cpp looks for the ones without.
+  bool audit = false;
+  llvm::DenseMap<const Stmt *, int> marks;
+  int markOf(const Stmt *S) { return marks.try_emplace(S, marks.size() + 1).first->second; }
+  llvm::DenseMap<const Stmt *, int> written;       // how many lines came out of a statement
+  llvm::DenseSet<const VarDecl *> declared;
+  std::map<std::string, long> tally;
+  void check(const FunctionDecl *F, const std::string &body);
 };
 
 /// The body of one function.
@@ -184,7 +209,7 @@ public:
   void line(const std::string &s);
   std::vector<std::string> capture(const std::function<void()> &g);
   int ids = 0;
-  std::string fresh(const char *prefix) { return prefix + std::to_string(++ids); }
+  std::string fresh(const char *prefix) { std::string s; do s = prefix + std::to_string(++ids); while (u.outer.count(s)); return s; }
 
   // ---- memory for locals
   uint64_t cur = 0, top = 0;
@@ -215,6 +240,36 @@ public:
   void begin(Full &x);
   void end(Full &x);             // prints what stands before the value, in braces if needed
   void cleanup(const std::string &call);
+  void guard(size_t from, const std::string &undo);
+  /// The parts of an object that is being built, one after the other. When building one fails, those before it are destroyed.
+  struct Parts {
+    Body &b;
+    std::vector<std::pair<size_t, std::string>> made;
+    explicit Parts(Body &b) : b(b) {}
+    void add(QualType T, const std::string &at) { if (!T->isReferenceType() && b.u.destructible(T)) made.push_back({b.region->pre.size(), b.destroy(T, at)}); }
+    ~Parts() { while (!made.empty()) { b.guard(made.back().first, made.back().second); made.pop_back(); } }
+  };
+  /// The elements of an array in a list. Clang says how many are there before the first one is built, so temporaries die earlier.
+  struct Elements {
+    Body &b;
+    size_t from;
+    std::string i, undo;
+    Elements(Body &b, QualType ET, const std::string &dest, uint64_t n) : b(b), from(b.region->pre.size()) {
+      if (n < 1 || !b.u.destructible(ET)) return;
+      i = b.fresh("i");
+      undo = b.undoLoop(i, std::to_string(n), dest, ET);
+    }
+    void add(uint64_t k) { if (!undo.empty()) b.region->pre.push_back(mark('U', i, {i + " = " + std::to_string(k + 1)})); }
+    ~Elements() {
+      if (undo.empty()) return;
+      auto &pre = b.region->pre;
+      std::string group;
+      for (size_t k = from; k < pre.size(); k++) group += (k > from ? "\n" : "") + pre[k];
+      pre.resize(from);
+      pre.push_back(mark('X', i, {"let " + i + ": u64 = 0\n" + undo, group, ""}));
+    }
+  };
+  std::string undoLoop(const std::string &i, const std::string &n, const std::string &dest, QualType ET, const std::string &then = "");
 
   // ---- values
   Val atom(const std::string &s, const std::string &ty) { Val v; v.s = s; v.ty = ty; return v; }
@@ -244,12 +299,13 @@ public:
   std::string tmp(const Expr *E, bool extended = false);   // a temporary object in memory
   void effect(const Expr *E);
   LV incdec(const clang::UnaryOperator *E);
-  LV assign(const clang::BinaryOperator *E);
+  LV assign(const clang::BinaryOperator *E, bool used);     // used: somebody wants the place afterwards
   LV compound(const clang::CompoundAssignOperator *E);
   Val arith(clang::BinaryOperatorKind op, Val a, Val b, QualType T, SourceLocation L);
   Val call(const clang::CallExpr *E, const std::string &dest);
   Val invoke(GlobalDecl GD, Val *self, std::vector<std::pair<const Expr *, QualType>> args, const std::string &dest, QualType ret, bool virt, bool variadic, SourceLocation L, unsigned fixed);
-  Val valueCall(const FunctionDecl *FD, const Expr *self, bool arrow, llvm::ArrayRef<const Expr *> args);
+  /// `object`: the place of the object, when the caller has evaluated it already.
+  Val valueCall(const FunctionDecl *FD, const Expr *self, bool arrow, llvm::ArrayRef<const Expr *> args, const LV *object = nullptr);
   Val builtin(const clang::CallExpr *E, unsigned id);
   Val construct(const clang::CXXConstructExpr *E);          // of a class that has a value
   void constructAt(const clang::CXXConstructExpr *E, const std::string &dest);
@@ -262,6 +318,15 @@ public:
   Val baseCast(Val p, const clang::CastExpr *E, bool ptr, bool down);
   std::string destroy(QualType T, const std::string &addr);
   Val runtime(const std::string &name, std::vector<Val> args, const std::string &ty, bool rd, bool wr);
+  /// For `--audit`: notes that a statement went through the translation, and how many lines came out.
+  struct Counted {
+    Body &b; const Stmt *S; size_t n;
+    Counted(Body &b, const Stmt *S) : b(b), S(S), n(b.lines.size()) {}
+    ~Counted() { if (b.u.audit) b.u.written[S] += b.lines.size() > n ? b.lines.size() - n : 0; }
+  };
+  const Stmt *now = nullptr;     // the assignment that is being written
+  struct Now { Body &b; Now(Body &b, const Stmt *S) : b(b) { b.now = S; } ~Now() { b.now = nullptr; } };
+  std::string tag() { return u.audit && now ? mark('#', std::to_string(u.markOf(now))) : std::string(); }
   static std::string mark(char k, const std::string &payload, const std::vector<std::string> &args = {});
   /// An operation of the memory, such as `mem.u32(a)`. The linker writes it, because only it knows which operands change memory.
   static std::string memory(const std::string &op, const std::vector<std::string> &args) { return mark('M', op, args); }
@@ -317,12 +382,20 @@ public:
   void tryStmt(const clang::CXXTryStmt *S);
   void once(Level l, const std::function<bool()> &code);
   void jump(const void *target, int kind);
+  bool leavesObjects(const Stmt *from, const Stmt *to);
+  const clang::GotoStmt *going = nullptr;
   void after();
   void leave(size_t level, int kind);
   std::set<int> pendingOf;       // jumps through the loop that was just written
   llvm::DenseMap<const Stmt *, const Stmt *> breakOf;
   void targets(const Stmt *S, const Stmt *brk, const Stmt *cont);
   std::set<const clang::LabelDecl *> lone;   // labels of a `return` that is not in a block
+  std::map<const clang::LabelDecl *, std::vector<const Stmt *>> tailOf;   // what comes after a label, if it ends in a `return` or `throw`
+  // A `goto` from outside into the body of an endless loop: a variable says at which part the body starts the first time.
+  struct Door { std::string var; int part; const Stmt *around; };
+  std::map<const clang::LabelDecl *, Door> doors;
+  std::map<const Stmt *, std::string> entry;
+  std::vector<const clang::LabelDecl *> doorsInto(const Stmt *loop, const clang::CompoundStmt *around);
   void tailBreaks(const Stmt *S, const Stmt *T, llvm::DenseSet<const Stmt *> &r);
   int breaksTo(const Stmt *in, const Stmt *t);
   std::string cond(const Expr *E, bool loop, bool number = false);

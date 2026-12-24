@@ -1,4 +1,5 @@
 // Prints what the C++ language does: the output has to be the same when this file is translated to Blood.
+#include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -162,7 +163,41 @@ static void note(const char *f, ...) {
   printf("%d <%s> <", n, b); vprintf(f, ap); va_end(ap); printf(">\n");
   va_start(ap, f); char c[64]; vsprintf(c, f, ap); va_end(ap); va_start(ap, f); vfprintf(stdout, f, ap); va_end(ap); printf(" %d\n", strcmp(b, c));
 }
+// A jump into the body of a loop.
+static int into(int n, bool jump) {
+  int r = 0, k = 0;
+  Noisy a("into");
+  if (jump) goto work;
+  while (true) {
+    r += 100;
+    if (++k > 3) return r;
+    if (k == 2) continue;
+  work:
+    Noisy b("work");
+    r += n;
+    if (r % 7 == 0 && r < 60) goto work;
+    if (r > 400) break;
+    n++;
+  }
+  return -r;
+}
+// A jump into another branch.
+static int branch(int n) {
+  Noisy a("branch");
+  if (n == 1) { if (depth > 100) return 1; else goto other; }
+  else if (n == 2) return 2;
+  else { other: Noisy b("other"); std::string s = "n" + std::to_string(n); throw s; }
+}
+static int caught(int n) { try { return branch(n); } catch (const std::string &s) { return 1000 + s.size() * 10 + s[1]; } }
+static void numbers() {
+  for (double x : {0.3, -0.7, 1e-310, 0.0, 1e300, 12345.678}) {
+    int e = 7; double m = frexp(x, &e); printf("%.17g %d %.17g %.17g %.17g %.17g\n", m, e, sin(x), cos(x), tan(x), atan(x));
+    printf("%.17g %.17g %.17g %.17g\n", atan2(x, 2), nextafter(x, 1), tanh(x), asinh(x));
+  }
+  printf("%.17g %.17g %.17g %.17g %.17g %.17g\n", asin(0.4), acos(0.4), sinh(0.4), cosh(0.4), acosh(1.4), atanh(0.4));
+  __builtin_prefetch(&depth, 0, 3);
+}
 static void variadic() { printf("%.2f\n", sum(5, 1, 2.5, 3, 4.25, 5)); note("line %u, expected '%s' %c %ld", 7u, "and", 'x', -5l); note("%5.1f|%-6s|%06d|%x|%%", 3.14159, "ab", 42, 255); }
 
 int counter = 5; static Noisy global("global"); int later = counter * 2 + rec(5);
-int main() { integers(); floats(); structures(); classes(); exceptions(); control(); variadic(); say("later", later); return 3; }
+int main() { integers(); floats(); structures(); classes(); exceptions(); control(); say("into", into(3, false)); say("into", into(3, true)); say("into", into(7, true)); say("into", into(500, true)); for (int n = 1; n < 4; n++) say("branch", caught(n)); variadic(); numbers(); say("later", later); return 3; }

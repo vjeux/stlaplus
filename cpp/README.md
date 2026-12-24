@@ -65,8 +65,40 @@ Recorded calls: 9,951 different calls of Z3 by the ported proof manager. For 9,5
 
 On short runs the port needs as much time as the original, on long ones 1.15 times.
 
-What is ported was found by a run of the original on all these files: each source file that it uses is ported whole, and others that close gaps in them, 415 files with the headers they need. A function outside of them stops the program with its name; there is no answer then. That is so for the other input formats, for the solver options `sat.smt=true`, `smt.threads` and `smt.arith.solver=2`, and for the time limit `-T:` (`-t:` and `timeout=` work).
+What is ported was found by a run of the original on all these files: each source file that it uses is ported whole, and others that close gaps in them, 413 files with the headers they need. A function outside of them stops the program with its name; there is no answer then. That is so for the other input formats, for the solver options `sat.smt=true`, `smt.threads` and `smt.arith.solver=2`, and for the time limit `-T:` (`-t:` and `timeout=` work).
 
 With the original proof manager: 159 modules with 8,353 proof obligations, once with the original provers and once with these two. 8,350 obligations have the same status. The other three take the original 4.4 to 6.4 seconds and the port a little more, and a prover gets about 5: when they are repeated, now one is in time and now the other.
+
+## Whether something got lost
+
+A program that gives the same answers can still lack a check that never fires on good input. So the translation itself is counted.
+
+`tests/audit.cpp` compares the Blood code with what Clang makes of the same files without optimization. It goes function by function (57,040 in Z3, 665 in LS4) and prints every call, `throw`, handler or text that is there less often in Blood. The assignments and statements are counted in the syntax tree, by code that has nothing to do with the translation (`translator/audit.cpp`, which runs when `TRANSLATOR_AUDIT=1` is set); each leaves a mark in the text and has to arrive with it.
+
+| | LS4 | Z3 | in Blood |
+| --- | ---: | ---: | --- |
+| calls of functions | 3,413 | 312,469 | all but 472 in Z3: nobody uses their result, and Blood's compiler knows that these functions change nothing, because they get no memory that they could write to, and that no exception comes out of them |
+| calls through pointers and tables | 133 | 2,575 | all; 2 and 1,000 of them are direct, because only one function of the program can be meant |
+| `throw` | 18 | 1,555 | all |
+| handlers | 2 | 161 | all but 9, which stand around code that throws nothing |
+| calls that only a passing exception comes to, mostly destructors | 83 | 25,765 | all but 23 and 6,819, where none passes |
+| texts | 683 | 17,285 | all |
+| assignments, `++` and `--` | 1,824 | 113,917 | all but 2, which Clang says are never reached, and 3 in the handlers from above |
+| `if`, loops, `switch`, `goto`, `return`, `try` | 2,360 | 240,050 | all |
+
+`UNREACHABLE()` and `VERIFY()` are among the calls. `SASSERT` is nothing in the release build of the original either.
+
+`tests/random.cpp` writes random programs in which nearly every operand, argument, index and condition prints something, changes something or throws. Clang with `-O0`, Clang with `-O2` and the port have to print the same:
+
+```
+clang++ -std=c++17 -O1 cpp/tests/random.cpp -o /tmp/random
+/tmp/random /tmp/T/src 100 1 cpp/runtime                 # 100 programs in one, with seed 1
+clang++ -std=gnu++20 -fwrapv -w /tmp/T/src/main.cpp /tmp/T/src/p{0..99}.cpp -o /tmp/T/original
+/tmp/translator all /tmp/T/src/translate.txt /tmp/T/src /tmp/T/units
+(cd /tmp/T/src/blood && blood build --dev -o ../../port)
+/tmp/T/original 7; /tmp/T/port 7                         # the program p7
+```
+
+400 programs with 681,000 lines of output are the same. The first ones found ten mistakes in the translator that no comparison of answers had shown: places and arguments that were evaluated twice, too early or not at all, and parts of half-built objects that were not destroyed when an exception came. Four of the ten occur in Z3: 87 places in which an index was looked up twice, small objects that were read before the next argument was evaluated, five half-built objects, and one call whose result nobody uses (`get_value(v).is_rational()`, where `is_rational` is static). The second kind occurs in LS4 too. The answers are the same with and without these mistakes, in all files.
 
 `runtime/tests/` has programs that print what the C++ language and its library do. They print the same when they are compiled with GCC's library and when they are translated to Blood.

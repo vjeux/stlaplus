@@ -47,6 +47,7 @@ struct Fn {
   int sym = -1;
   std::string file; uint32_t offset = 0;   // place of the definition
   uint32_t begin = 0, end = 0;             // what it covers in the source
+  uint32_t line = 0;
   uint32_t order = 0;                      // among functions at one place: constructor variants, implicit members
   std::vector<Param> params;
   std::string ret;                // type of the result, empty for none

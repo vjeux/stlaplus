@@ -146,6 +146,25 @@ void Body::end(Full &x) {
   full = x.outer;
 }
 
+/// What was hoisted from a place on can fail; then this is to be undone. The linker leaves it out when nothing there can fail.
+void Body::guard(size_t from, const std::string &undo) {
+  auto &pre = region->pre;
+  if (pre.size() <= from) return;
+  std::string group;
+  for (size_t i = from; i < pre.size(); i++) group += (i > from ? "\n" : "") + pre[i];
+  pre.resize(from);
+  std::string on = fresh("on");
+  pre.push_back(mark('X', "", {"let " + on + " = true\nerrdefer { if " + on + " { " + undo + " } }\n", group, "\n" + on + " = false"}));
+}
+
+/// Destroys the elements of an array that are there when building one of them fails.
+std::string Body::undoLoop(const std::string &i, const std::string &n, const std::string &dest, QualType ET, const std::string &then) {
+  std::string s;
+  if (u.destructible(ET)) s = "while " + i + " > 0 { " + i + " -= 1; " + destroy(ET, dest + " + " + i + " * " + sizeOf(ET).s) + " }";
+  if (!then.empty()) s += (s.empty() ? "" : "; ") + then;
+  return s.empty() ? s : "errdefer { if " + i + " < " + n + " { " + s + " } }\n";
+}
+
 /// Runs a destructor at the end of the full expression.
 void Body::cleanup(const std::string &call) {
   full->scope = true;

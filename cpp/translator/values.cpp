@@ -36,7 +36,7 @@ static Val lit(uint64_t n, const std::string &t) {
 
 /// The text of a value where nothing else says which type a number has.
 std::string Body::typed(const Val &v) {
-  if (!v.lit) return v.s;
+  if (!v.lit && !v.raw) return v.s;
   std::string s = v.s[0] == '\'' ? std::to_string(v.n) : v.s;
   return v.p < P_ATOM ? "(" + s + v.ty + ")" : s + v.ty;
 }
@@ -72,16 +72,16 @@ Val Body::conv(Val v, const std::string &to, const std::string &from) {
   if (to == from || to.empty()) return v;
   if (v.lit && isInt(to)) return lit(v.n, to);
   if (v.lit && to == "bool") return atom(v.n ? "true" : "false", "bool");
-  if (v.lit && to[0] == 'f') { Val r = atom(floating(isSigned(from) ? double(int64_t(v.n)) : double(v.n), to == "f32"), to); if (r.s[0] == '-') r.p = P_UNARY; return r; }
+  if (v.lit && to[0] == 'f') { Val r = atom(floating(isSigned(from) ? double(int64_t(v.n)) : double(v.n), to == "f32"), to); r.raw = true; if (r.s[0] == '-') r.p = P_UNARY; return r; }
   Val r;
   r.ty = to;
   r.fx = v.fx;
   if (from == "bool") {
-    if (v.s == "true" || v.s == "false") { if (isInt(to)) return lit(v.s == "true", to); return atom(v.s == "true" ? "1.0" : "0.0", to); }
+    if (v.s == "true" || v.s == "false") { if (isInt(to)) return lit(v.s == "true", to); Val z = atom(v.s == "true" ? "1.0" : "0.0", to); z.raw = true; return z; }
     r.s = "bool_" + to + "(" + v.s + ")";
     return r;
   }
-  if (from[0] == 'f' && !v.s.empty() && isdigit((unsigned char)v.s[v.s.size() - 1]) && (isdigit((unsigned char)v.s[0]) || v.s[0] == '-') && v.s.find_first_not_of("0123456789.e+-") == std::string::npos) { v.s = (v.s[0] == '-' ? "(" : "") + v.s + from + (v.s[0] == '-' ? ")" : ""); v.p = P_ATOM; }
+  if (v.raw) { v.s = typed(v); v.p = P_ATOM; v.raw = false; }
   if (to == "bool") { r.s = v.at(P_EQ + 1) + (from[0] == 'f' ? " != 0.0" : " != 0"); r.p = P_EQ; return r; }
   if (from[0] == 'f' && isInt(to)) { r.s = from + "_" + to + "(" + v.s + ")"; return r; }
   r.s = v.at(P_ATOM) + ".to_" + to + "()";
@@ -92,7 +92,7 @@ Val Body::bin(const char *op, int prec, Val a, Val b, const std::string &ty) {
   Val r;
   r.ty = ty;
   r.p = prec;
-  bool both = a.lit && b.lit;
+  bool both = (a.lit && b.lit) || (a.raw && b.raw);
   r.s = (both ? typed(a) : a.at(prec)) + " " + op + " " + b.at(prec + 1);
   r.fx = a.fx;
   r.fx |= b.fx;
@@ -156,37 +156,37 @@ void Body::store(const LV &l, Val v, QualType T) {
   Fx fx = v.fx;
   if (l.k == LV::Reg) {
     fx.w.push_back(l.var);
-    hoist(l.a.s + " = " + v.s, fx);
+    hoist(l.a.s + " = " + v.s + tag(), fx);
     return;
   }
   writes();
   fx |= l.a.fx;
-  fx.wr = true;
+  fx.write();
   if (l.k == LV::Bits) {
     std::string un = unitType(C, l.bit), t = u.bty(l.bit->getType());
     uint64_t w = C.getTypeSize(l.bit->getType()), off = C.getFieldOffset(l.bit) % w, n = l.bit->getBitWidthValue();
     Val x = conv(v, un, t);
-    hoist(memory("set_bits_" + un, {l.a.s, std::to_string(off), std::to_string(n), x.s}), fx);
+    hoist(memory("set_bits_" + un, {l.a.s, std::to_string(off), std::to_string(n), x.s}) + tag(), fx);
     return;
   }
   auto *R = T.getCanonicalType()->getAsRecordDecl();
-  if (R && u.repr(R).kind == 2) { hoist(mark('W', std::to_string(u.rec(R)), {l.a.s, v.s}), fx); return; }
-  hoist(memory("set_" + u.bty(T), {l.a.s, v.s}), fx);
+  if (R && u.repr(R).kind == 2) { hoist(mark('W', std::to_string(u.rec(R)), {l.a.s, v.s}) + tag(), fx); return; }
+  hoist(memory("set_" + u.bty(T), {l.a.s, v.s}) + tag(), fx);
 }
 
 void Body::copy(const std::string &dest, Val src, QualType T) {
   auto *R = T->getAsCXXRecordDecl();
-  if (R && R->isEmpty()) { if (src.fx.wr) spill(src); return; }
+  if (R && R->isEmpty()) { if (src.fx.wr) spill(src); if (u.audit && now) u.tally["assignments of objects without content, which do nothing"]++, u.written[now] = 1; return; }
   writes();
   Fx fx = src.fx;
-  fx.rd = fx.wr = true;
-  hoist(memory("copy_object", {dest, src.s, sizeOf(T).s}), fx);
+  fx.touch();
+  hoist(memory("copy_object", {dest, src.s, sizeOf(T).s}) + tag(), fx);
 }
 
 void Body::zeroAt(const std::string &dest, QualType T) {
   writes();
   Fx fx;
-  fx.wr = true;
+  fx.write();
   if (!u.isMem(T)) { LV l; l.a = atom(dest, "u64"); store(l, atom(u.zero(T), u.bty(T)), T); return; }
   hoist(memory("zero", {dest, sizeOf(T).s}), fx);
 }
@@ -355,7 +355,7 @@ LV Body::lv(const Expr *E) {
     case Stmt::BinaryOperatorClass: {
       auto *B = cast<BinaryOperator>(E);
       if (B->getOpcode() == BO_Comma) { effect(B->getLHS()); return lv(B->getRHS()); }
-      if (B->getOpcode() == BO_Assign) return assign(B);
+      if (B->getOpcode() == BO_Assign) return assign(B, true);
       if (B->getOpcode() == BO_PtrMemD || B->getOpcode() == BO_PtrMemI) {
         Val a = B->getOpcode() == BO_PtrMemD ? lv(B->getLHS()).a : rv(B->getLHS());
         Pend pa(*this, a);
@@ -396,7 +396,12 @@ LV Body::lv(const Expr *E) {
       if (M && O && (M->isCopyAssignmentOperator() || M->isMoveAssignmentOperator()) && M->isTrivial() && isa<CXXOperatorCallExpr>(K)) {
         QualType T = O->getType();
         if (!u.isMem(T)) {
-          Val v = K->getArg(1)->isGLValue() ? load(lv(K->getArg(1)), T) : rv(K->getArg(1));
+          // The right side is a reference: its place comes first, but it is read last.
+          bool place = K->getArg(1)->isGLValue();
+          LV from;
+          Val v;
+          if (place) from = lv(K->getArg(1)); else v = rv(K->getArg(1));
+          if (place && from.k != LV::Reg) v = from.a;
           std::optional<Pend> pv(std::in_place, *this, v);
           LV p = lv(O);
           if (p.k == LV::Mem) {
@@ -405,7 +410,8 @@ LV Body::lv(const Expr *E) {
             settle(p.a);
           }
           pv.reset();
-          store(p, v, T);
+          if (place) { if (from.k != LV::Reg) from.a = v; v = load(from, T); }
+          { Now n(*this, E); store(p, v, T); }
           return p;
         }
         Val v = lv(K->getArg(1)).a;
@@ -417,12 +423,16 @@ LV Body::lv(const Expr *E) {
           settle(p.a);
         }
         pv.reset();
-        copy(p.a.s, v, T);
+        { Now n(*this, E); copy(p.a.s, v, T); }
         return p;
       }
       if (M && O && u.pure(M).pure && u.pure(M).self) {
-        if (arrow) { l.a = rv(O); settle(l.a); } else l = lv(O);
-        Val r = valueCall(M, O, arrow, llvm::ArrayRef<const Expr *>(K->getArgs() + (isa<CXXOperatorCallExpr>(K) ? 1 : 0), K->getNumArgs() - (isa<CXXOperatorCallExpr>(K) ? 1 : 0)));
+        if (arrow && value && isa<CXXThisExpr>(O->IgnoreParenImpCasts())) { l.k = LV::Reg; l.a = atom("this", u.bty(C.getCanonicalTagType(M->getParent()))); l.var = this; l.a.fx.r.push_back(this); }
+        else if (arrow) l.a = rv(O);
+        else l = lv(O);
+        if (l.k == LV::Mem) settle(l.a);
+        else if (l.k == LV::Reg && !l.var) { spill(l.a); if (l.a.lit) l.a = atom(l.a.s, l.a.ty); l.var = K; }
+        Val r = valueCall(M, O, arrow, llvm::ArrayRef<const Expr *>(K->getArgs() + (isa<CXXOperatorCallExpr>(K) ? 1 : 0), K->getNumArgs() - (isa<CXXOperatorCallExpr>(K) ? 1 : 0)), &l);
         (void)r;
         return l;
       }

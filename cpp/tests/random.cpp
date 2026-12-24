@@ -1,0 +1,611 @@
+// Writes random C++ programs, to compare what a compiler and the translator make of them.
+//
+//   random DIRECTORY COUNT [SEED [RUNTIME]]
+//
+// writes p0.cpp ... and main.cpp; they are one program: `main N` runs the N-th, and `main init` prints what happened
+// before `main`. With the directory of the runtime (cpp/runtime) it also writes what the translator and Blood need:
+//
+//   random T/src 100 1 cpp/runtime
+//   clang++ -std=gnu++20 -fwrapv -w T/src/main.cpp T/src/p{0..99}.cpp -o T/original
+//   translator all T/src/translate.txt T/src T/units
+//   cd T/src/blood && blood build --dev -o ../../port
+//
+// Nearly every operand, argument, index, condition and initializer prints, changes something, or throws when its turn
+// comes, so that a wrong order or a lost evaluation shows at once. Where C++ leaves the order open the programs use it
+// all the same: the port has to do what Clang does. Signed overflow wraps (-fwrapv).
+
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+using std::string;
+
+static uint64_t state;
+static uint64_t rnd() { state ^= state << 13; state ^= state >> 7; state ^= state << 17; return state * 0x2545F4914F6CDD1Dull; }
+static int R(int n) { return int((rnd() >> 33) % uint64_t(n)); }
+static bool one(int n) { return R(n) == 0; }
+template <class T> static const T &pick(const std::vector<T> &v) { return v[R(v.size())]; }
+static string S(long n) { return std::to_string(n); }
+
+static const char *const prelude = R"(// Written by random.cpp.
+#include <exception>
+#include <functional>
+#include <math.h>
+#include <new>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <string>
+#include <utility>
+#include <vector>
+
+extern bool quiet;
+extern int fuse, count, budget;
+extern long total;
+extern int early[200000];
+extern int earlies;
+void show(int id, long long v);
+void showd(int id, double v);
+void tick();
+
+struct Broken { int n; Broken(int n) : n(n) {} Broken(const Broken &o) : n(o.n) { show(9001, n); } virtual ~Broken() { show(9002, n); } virtual int kind() const { return 1; } };
+struct Worse : Broken { long more; Worse(int n) : Broken(n), more(n * 3l) {} int kind() const override { return 2; } };
+struct Other { int a, b; };
+
+// Throws when its turn comes.
+inline void boom(int id) { tick(); if (++count == fuse) { switch (id & 7) { case 0: throw id; case 1: throw Worse(id); case 2: throw std::string("text ") + std::to_string(id); case 3: throw Other{id, -id}; case 4: throw (long)id; default: throw Broken(id); } } }
+template <class T> T t(int id, T v) { show(id, (long long)v); return v; }
+inline double t(int id, double v) { showd(id, v); return v; }
+inline float t(int id, float v) { showd(id, v); return v; }
+template <class T> T b(int id, T v) { boom(id); return t(id, v); }
+template <class T> T &r(int id, T &v) { boom(id); show(id, (long long)v); return v; }
+template <class T> T bump(int id, T &v) { v = T(v * 3 + 1); show(id, (long long)v); return v; }
+template <class T> T *adr(int id, T &v) { show(id, 0); return &v; }
+// Shifts by too much: not in C++, but the processor does something, and a program compiled without knowing the number, too.
+template <class A, class B> __attribute__((noinline)) A over(A a, B n) { return a << n; }
+template <class A> __attribute__((noinline)) A down(A a, int n) { return a >> n; }
+inline int whole(double d) { return d >= -1e9 && d <= 1e9 ? (int)d : -7; }
+
+// Says what happens to it.
+struct N {
+  int v;
+  N() : v(0) { show(9010, v); }
+  N(int x) : v(x) { boom(x & 1023); show(9011, v); }
+  N(int id, int x) : v(x) { boom(id); show(id, v); }
+  N(const N &o) : v(o.v) { boom(v & 1023); show(9012, v); }
+  N(N &&o) : v(o.v) { o.v = -1; show(9013, v); }
+  ~N() { show(9014, v); v = -99; }
+  N &operator=(const N &o) { boom(9 + (v & 511)); show(9015, v); v = o.v; return *this; }
+  N &operator=(N &&o) { show(9016, v); v = o.v; o.v = -2; return *this; }
+  N &operator+=(const N &o) { show(9017, o.v); v += o.v; return *this; }
+  N operator+(const N &o) const { show(9018, v); return N(v + o.v); }
+  N &operator++() { show(9019, v); ++v; return *this; }
+  N operator++(int) { show(9020, v); N old(*this); ++v; return old; }
+  bool operator==(const N &o) const { show(9021, v); return v == o.v; }
+  bool operator<(const N &o) const { show(9022, v); return v < o.v; }
+  int &operator[](int i) { show(9023, i); return v; }
+  int operator()(int a, int c) const { show(9024, a); return v ^ (a + 2 * c); }
+  explicit operator bool() const { show(9025, v); return v & 1; }
+  int get() const { return v; }
+  N &self() { show(9026, v); return *this; }
+  N twice() const & { show(9027, v); return N(v * 2); }
+  N twice() && { show(9028, v); v *= 2; return std::move(*this); }
+};
+// A number with a name, and a pair of them.
+struct Lit { int x; Lit() : x(-2) {} explicit Lit(int x) : x(x) {} Lit(int v, bool s) : x(v + v + (int)s) {} Lit operator~() const { return Lit(x ^ 1); } Lit operator^(bool s) const { Lit q; q.x = x ^ (unsigned)s; return q; } bool sign() const { return x & 1; } int var() const { return x >> 1; } bool operator==(Lit o) const { return x == o.x; } Lit &flip() { x ^= 1; return *this; } Lit &join(const Lit &o) { x += o.x; x = x * 2 + o.x; return *this; } void set(int v) { x = v; } unsigned index() const { return unsigned(x); } };
+struct Two { int a; unsigned c; Two(int a, unsigned c) : a(a), c(c) {} Two() : a(1), c(2) {} int sum() const { return a + int(c); } Two swap() const { return Two(int(c), unsigned(a)); } Two &add(int k) { a += k; c -= k; return *this; } Two &mix(const Two &o) { a += o.a; c += o.a; a ^= int(o.c); return *this; } Two &operator+=(const Two &o) { a += int(o.c); c += o.a; return *this; } bool operator==(const Two &o) const { return a == o.a && c == o.c; } };
+struct Bits { unsigned lo : 3; int mid : 9; unsigned long hi : 40; bool on : 1; signed char c : 4; };
+union Mix { int i; unsigned u; unsigned char b[8]; float f; double d; };
+template <class T> struct Box {
+  T v; static int made;
+  Box(T x) : v(x) { made++; }
+  Box(const Box &o) : v(o.v) { made += 10; }
+  ~Box() { made--; }
+  const T &get() const { return v; }
+  T take() { T x = v; v = T(); return x; }
+  template <class U> U as(int id) const { return U(t(id, v)); }
+  Box &operator=(const Box &o) = default;
+};
+template <class T> int Box<T>::made = 0;
+struct Shape { int w; Shape(int id, int w) : w(w) { show(id, area(1)); } virtual ~Shape() { show(9030, area(2)); } virtual int area(int k) const { return w * k; } virtual Shape &grow(int k) { w += k; return *this; } int twice(int k) { return area(k) + area(k + 1); } };
+struct Named { int tag; Named(int g) : tag(g) { show(9031, name()); } virtual ~Named() { show(9032, tag); } virtual int name() const { return tag; } };
+struct Square : Shape { int h; Square(int id, int w, int h) : Shape(id, w), h(h) { show(id, area(1)); } ~Square() { show(9033, area(2)); } int area(int k) const override { return w * h * k; } Square &grow(int k) override { Shape::grow(k); h -= k; return *this; } };
+struct Both : Square, Named { N n; Both(int id, int a, int c) : Square(id, a, c), Named(c), n(id, a) {} int name() const override { return tag + area(1) + n.v; } int area(int k) const override { return Square::area(k) + h; } };
+enum Color { Red, Green = 5, Blue, Last = -3 };
+enum class Level : unsigned char { Low = 3, High = 250 };
+struct Agg { int a; N n; long b = 7; Two t; };
+struct Many { N a; N arr[3]; Lit l; N c; Many(int id, int k) : a(id, k), arr{N(id + 1, k), N(id + 2, 3), N(id + 3, 4)}, l(k), c(id + 4, 5) { boom(id); } };
+struct Mem {
+  int x, y; Mem(int x) : x(x), y(1) {} virtual ~Mem() {}
+  int get(int k) const { return x * k + y; }
+  int set(int k) { show(9040, k); y += k; return x = k; }
+  virtual int virt(int k) { show(9041, k); return y - k; }
+};
+struct Mem2 : Mem { Mem2(int x) : Mem(x + 1) {} int virt(int k) override { show(9042, k); return y + k; } };
+inline int byval(N n, Two t, Lit l, const Lit &m) { show(9044, n.v); n.v += t.a; t.add(3); l.flip(); return n.v + t.sum() + l.x * 3 + m.x; }
+inline N pass(N n) { boom(n.v & 1023); n.v++; return n; }
+inline N made(int id, int k) { N n(id, k); if (k & 1) return n; N other(id, k + 2); boom(id); n = other; return n; }
+inline Two two(int id, Two &t) { boom(id); t.a += 2; return t; }
+inline Two &same(int id, Two &t) { boom(id); t.c ^= 5; return t; }
+inline Lit &same(int id, Lit &l) { boom(id); l.x += 4; return l; }
+struct Pack { char tag; Two t; short s[3]; Lit l; double d; Pack(int k) : tag(char(k)), t(k, 1), s{1, short(k), 3}, l(k), d(k / 4.0) {} int sum() const { return tag + t.sum() + s[1] + l.x + whole(d); } };
+struct Cell { Two t; Lit l; int n = 3; };
+inline Cell cell(int id, const Two &t) { boom(id); Cell c; c.t = t; c.l.set(id); return c; }
+template <class T, class U> auto plus2(const T &a, U b) -> decltype(a + b) { return a + b; }
+// An exception out of a destructor, unless there is one on its way already.
+struct Loud { int id; ~Loud() noexcept(false) { show(9045, id); if (std::uncaught_exceptions() == 0) boom(id); } int get() const { return id; } };
+struct Quiet { int id; ~Quiet() { try { boom(id); show(9046, std::uncaught_exceptions()); } catch (...) { show(9047, id); } } };
+struct Counter { static int alive; int k; Counter(int id, int k) : k(k) { alive++; boom(id); } Counter(const Counter &o) : k(o.k) { alive++; } ~Counter() { alive--; } static int now() { return alive; } Counter &up() { ++k; return *this; } };
+inline int Counter::alive = 0;
+inline Counter count_(int id, int k) { Counter c(id, k); return c; }
+inline int alias(int id, int &x, const int &y) { boom(id); x += y; x = x * 2 + y; return x; }
+inline int free1(int k) { show(9043, k); return k + 1; }
+inline int free2(int k) { boom(k & 1023); return k ^ 77; }
+template <class F> int apply(int id, F f) { boom(id); return f(id & 3) + f(2); }
+inline int hold(int id, const std::function<int(int)> &f) { boom(id); return f ? f(id & 7) * 3 + f(1) : -1; }
+// Numbers that do not fit: not in C++ either, but the processor does something.
+template <class T> __attribute__((noinline)) T cut(double d) { return T(d); }
+)";
+
+/// Everything about one program.
+struct Gen {
+  std::ostream &o;
+  int ids = 0;
+  struct V { string s; char k; };     // k: i int, u unsigned, l long, m unsigned long, c signed char, y unsigned char, h short, w unsigned short, B bool
+  std::vector<V> vars;                // numbers that can be changed
+  std::vector<string> doubles, floats, objects, lits, twos, shapes, arrays;
+  std::vector<string> functions;      // of (int, unsigned, long &) -> int
+  std::vector<string> methods;        // of the class that is being written
+  int loops = 0, ind = 1, fn = 0, nest = 0;
+  bool inSwitch = false, inTry = false, result = true;
+  explicit Gen(std::ostream &o) : o(o) {}
+
+  string id() { return S(++ids % 8999 + 1); }
+  void line(const string &s) { o << string(2 * ind, ' ') << s << "\n"; }
+  static string type(char k) { switch (k) { case 'i': return "int"; case 'u': return "unsigned"; case 'l': return "long"; case 'm': return "unsigned long"; case 'c': return "signed char"; case 'y': return "unsigned char"; case 'h': return "short"; case 'w': return "unsigned short"; default: return "bool"; } }
+  static char kind() { return "iiiiuullmmcyhwB"[R(15)]; }
+
+  string literal() {
+    static const std::vector<string> v = {"0", "1", "2", "3", "7", "-1", "-5", "100", "255", "256", "65535", "2147483647", "(-2147483647 - 1)", "4294967295u", "4000000000u", "9223372036854775807l", "(-9223372036854775807l - 1)", "18446744073709551615ul", "'a'", "'\\xff'", "true", "false", "0x80u", "(1ul << 40)"};
+    return one(3) ? pick(v) : S(R(40) - 10);
+  }
+  /// A number that is an integer, of any type.
+  string I(int d) {
+    if (d <= 0) {
+      switch (R(5)) {
+        case 0: return literal();
+        case 1: return "t(" + id() + ", " + literal() + ")";
+        case 2: return "b(" + id() + ", " + place(0) + ")";
+        case 3: return "bump(" + id() + ", " + place(0) + ")";
+        default: return place(0);
+      }
+    }
+    switch (R(50)) {
+      case 40: return "byval(" + O(d - 1) + ", " + T2(d - 1) + ", " + L(d - 1) + ", " + L(d - 1) + ")";
+      case 41: return pick<string>({"pass(", "std::move("}) + O(d - 1) + ").v";
+      case 42: return "made(" + id() + ", (int)" + I(d - 1) + ")(" + I(d - 1) + ", 2)";
+      case 43: return "cell(" + id() + ", " + T2(d - 1) + ")" + pick<string>({".t.sum()", ".l.x", ".n"});
+      case 44: return "plus2(" + I(d - 1) + ", " + I(d - 1) + ")";
+      case 46: return "Loud{(int)" + id() + "}.get()";
+      case 47: return "count_(" + id() + ", (int)" + I(d - 1) + ").now()";
+      case 48: return "Counter(" + id() + ", (int)" + I(d - 1) + ")" + pick<string>({".up().up().k", ".up().now()", ".alive"});
+      case 49: return "(" + O(d - 1) + ", " + I(d - 1) + ")";
+      case 45: return "(sizeof(int) * " + I(d - 1) + ")";
+      case 34: return "alias(" + id() + ", " + ints(d - 1) + ", " + ints(d - 1) + ")";
+      case 35: return "cut<" + type("iulm"[R(4)]) + ">((double)" + D(d - 1) + ")";
+      case 36: return "apply(" + id() + ", " + grab + "(int z) { show(" + id() + ", z); return z + (int)" + I(d - 1) + "; })";
+      case 37: return "hold(" + id() + ", " + grab + "(int z) { return z * 2 + (int)" + I(d - 1) + "; })";
+      case 38: return "dflt" + tag + "((int)" + I(d - 1) + (one(2) ? ", (int)" + I(d - 1) : "") + ")";
+      case 39: return pick<string>({"free1", "free2"}) + "((int)" + I(d - 1) + ")";
+      case 0: case 1: return "(" + I(d - 1) + " + " + I(d - 1) + ")";
+      case 2: return "(" + I(d - 1) + " - " + I(d - 1) + ")";
+      case 3: return "(" + I(d - 1) + " * " + I(d - 1) + ")";
+      case 4: return "(" + I(d - 1) + " / ((" + I(d - 1) + " & 15) + 1))";
+      case 5: return "(" + I(d - 1) + " % ((" + I(d - 1) + " & 31) + 3))";
+      case 6: return "(" + I(d - 1) + pick<string>({" & ", " | ", " ^ "}) + I(d - 1) + ")";
+      case 7: return "(" + I(d - 1) + " << (" + I(d - 1) + " & 31))";
+      case 8: return "(" + I(d - 1) + " >> (" + I(d - 1) + " & 31))";
+      case 9: return pick<string>({"-", "~", "+", "!"}) + "(" + I(d - 1) + ")";
+      case 10: return "(" + C(d - 1) + " ? " + I(d - 1) + " : " + I(d - 1) + ")";
+      case 11: return "(" + I(d - 1) + ", " + I(d - 1) + ")";
+      case 12: case 13: return "(" + place(d - 1) + " = " + I(d - 1) + ")";
+      case 14: return "(" + place(d - 1) + pick<string>({" += ", " -= ", " *= ", " ^= ", " |= ", " &= "}) + I(d - 1) + ")";
+      case 15: return "(" + place(d - 1) + pick<string>({" <<= ", " >>= "}) + "(" + I(d - 1) + " & 7))";
+      case 16: return "(" + place(d - 1, true) + "++)";
+      case 17: return "(" + place(d - 1, true) + "--)";
+      case 18: return "(++" + place(d - 1, true) + ")";
+      case 19: case 20: return "b(" + id() + ", " + I(d - 1) + ")";
+      case 21: return "(" + type(kind()) + ")(" + I(d - 1) + ")";
+      case 22: case 23: return call(d - 1);
+      case 24: return C(d - 1);
+      case 25: return "over<" + type("iulm"[R(4)]) + ">(" + I(d - 1) + ", (int)(" + I(d - 1) + " & 63))";
+      case 26: return "whole(" + D(d - 1) + ")";
+      case 27: return one(2) ? "down((" + type("il"[R(2)]) + ")" + I(d - 1) + ", (int)" + I(d - 1) + ")" : "(int)sizeof(" + I(d - 1) + ")";
+      case 28: return O(d - 1) + ".get()";
+      case 29: return L(d - 1) + pick<string>({".var()", ".x", ".sign()", ".index()"});
+      case 30: return T2(d - 1) + pick<string>({".sum()", ".a", ".c"});
+      case 31: return O(d - 1) + "(" + I(d - 1) + ", " + I(d - 1) + ")";
+      case 32: return shapes.empty() ? "bump(" + id() + ", " + place(0) + ")" : one(3) ? pick(shapes) + "->grow((int)" + I(d - 1) + ").w" : pick(shapes) + pick<string>({"->area(", "->twice("}) + "(int)" + I(d - 1) + ")";
+      default: return "Box<int>((int)" + I(d - 1) + ").as<" + type(kind()) + ">(" + id() + ")";
+    }
+  }
+  /// A place that holds an `int`.
+  string ints(int d) {
+    std::vector<string> v;
+    for (auto &x : vars) if (x.k == 'i') v.push_back(x.s);
+    string s = v.empty() ? "gi" : pick(v);
+    return d > 0 && one(3) ? "r(" + id() + ", " + s + ")" : s;
+  }
+  string tag, grab = "[]";            // what a lambda outside of a function can use
+  std::vector<string> outs;           // labels behind enclosing blocks
+  int real = 0;                       // loops around, without `switch`
+  /// A place that holds a number.
+  string place(int d, bool number = false) {
+    if (d > 0) switch (R(9)) {
+      case 0: return "r(" + id() + ", " + place(d - 1, number) + ")";
+      case 1: { char k = vars[R(vars.size())].k; std::vector<string> v; for (auto &x : vars) if (x.k == k) v.push_back(x.s); return k == 'B' && number ? place(0, true) : "(" + C(d - 1) + " ? " + pick(v) + " : " + pick(v) + ")"; }
+      case 2: return "(" + I(d - 1) + ", " + place(d - 1, number) + ")";
+      case 3: return "(*adr(" + id() + ", " + place(d - 1, number) + "))";
+      case 4: return arrays.empty() ? place(0, number) : pick(arrays) + "[" + I(d - 1) + " & 3]";
+      case 5: return O(d - 1) + ".self()[" + "(int)" + I(d - 1) + "]";
+      default: break;
+    }
+    while (true) { auto &v = pick(vars); if (!number || v.k != 'B') return v.s; }
+  }
+  string C(int d) {
+    if (d <= 0) return one(3) ? "(" + place(0) + " != 0)" : one(2) ? "b(" + id() + ", " + pick<string>({"true", "false"}) + ")" : "(" + place(0) + pick<string>({" < ", " > ", " == "}) + place(0) + ")";
+    switch (R(11)) {
+      case 0: case 1: return "(" + C(d - 1) + " && " + C(d - 1) + ")";
+      case 2: return "(" + C(d - 1) + " || " + C(d - 1) + ")";
+      case 3: return "!(" + C(d - 1) + ")";
+      case 4: case 5: return "(" + I(d - 1) + pick<string>({" < ", " <= ", " > ", " >= ", " == ", " != "}) + I(d - 1) + ")";
+      case 6: return "(" + D(d - 1) + pick<string>({" < ", " <= ", " > ", " >= ", " == ", " != "}) + D(d - 1) + ")";
+      case 7: return "(" + O(d - 1) + pick<string>({" < ", " == "}) + O(d - 1) + ")";
+      case 8: return "(" + L(d - 1) + " == " + L(d - 1) + ")";
+      case 9: return "(bool(" + O(d - 1) + "))";
+      default: return "(" + T2(d - 1) + " == " + T2(d - 1) + ")";
+    }
+  }
+  string D(int d) {
+    static const std::vector<string> v = {"0.0", "-0.0", "1.5", "-2.25", "1e300", "1e-310", "0.1", "INFINITY", "(double)NAN", "3.0", "0.5f", "1e10f"};
+    if (d <= 0) return one(3) ? pick(v) : one(2) && !doubles.empty() ? pick(doubles) : "t(" + id() + ", " + pick(v) + ")";
+    switch (R(10)) {
+      case 0: return "(" + D(d - 1) + " + " + D(d - 1) + ")";
+      case 1: return "(" + D(d - 1) + " - " + D(d - 1) + ")";
+      case 2: return "(" + D(d - 1) + " * " + D(d - 1) + ")";
+      case 3: return "(" + D(d - 1) + " / " + D(d - 1) + ")";
+      case 4: return "-(" + D(d - 1) + ")";
+      case 5: return "(" + pick<string>({"double", "float"}) + ")(" + I(d - 1) + ")";
+      case 6: return "b(" + id() + ", " + "(double)" + D(d - 1) + ")";
+      case 7: return doubles.empty() ? D(0) : "(" + pick(doubles) + pick<string>({" = ", " += ", " *= ", " -= "}) + D(d - 1) + ")";
+      case 8: return pick<string>({"fabs", "floor", "sqrt", "trunc"}) + "((double)" + D(d - 1) + ")";
+      default: return "(" + C(d - 1) + " ? " + D(d - 1) + " : " + D(d - 1) + ")";
+    }
+  }
+  /// An object with a history.
+  string O(int d) {
+    if (d <= 0 || objects.empty()) return !objects.empty() && one(2) ? pick(objects) : "N(" + id() + ", (int)" + I(0) + ")";
+    switch (R(9)) {
+      case 0: return "(" + O(d - 1) + " + " + O(d - 1) + ")";
+      case 1: return "(" + pick(objects) + " = " + O(d - 1) + ")";
+      case 2: return "(" + pick(objects) + " += " + O(d - 1) + ")";
+      case 3: return "(++" + pick(objects) + ")";
+      case 4: return "(" + pick(objects) + "++)";
+      case 5: return O(d - 1) + ".twice()";
+      case 6: return "(" + C(d - 1) + " ? " + pick(objects) + " : " + pick(objects) + ")";
+      case 7: return "(" + C(d - 1) + " ? N(" + id() + ", (int)" + I(d - 1) + ") : " + pick(objects) + ")";
+      default: return "N(" + id() + ", (int)" + I(d - 1) + ")";
+    }
+  }
+  string L(int d) {
+    if (d <= 0) return !lits.empty() && one(2) ? pick(lits) : "Lit((int)" + I(0) + ")";
+    switch (R(10)) {
+      case 8: return lits.empty() ? L(0) : "same(" + id() + ", " + pick(lits) + ")" + pick<string>({"", ".flip()"});
+      case 9: return lits.empty() ? L(0) : pick(lits) + ".flip().flip()";
+      case 7: return lits.empty() ? L(0) : pick(lits) + ".join(" + (one(2) ? pick(lits) : L(d - 1)) + ")";
+      case 0: return "(~" + L(d - 1) + ")";
+      case 1: return "(" + L(d - 1) + " ^ " + C(d - 1) + ")";
+      case 2: return "Lit((int)" + I(d - 1) + ", " + C(d - 1) + ")";
+      case 3: return lits.empty() ? L(0) : pick(lits) + ".flip()";
+      case 4: return lits.empty() ? L(0) : "(" + pick(lits) + " = " + L(d - 1) + ")";
+      case 5: return "(" + C(d - 1) + " ? " + L(d - 1) + " : " + L(d - 1) + ")";
+      default: return "Lit((int)" + I(d - 1) + ")";
+    }
+  }
+  string T2(int d) {
+    if (d <= 0) return !twos.empty() && one(2) ? pick(twos) : "Two((int)" + I(0) + ", " + I(0) + ")";
+    switch (R(12)) {
+      case 9: return twos.empty() ? T2(0) : pick(twos) + ".add((int)" + I(d - 1) + ").add((int)" + I(d - 1) + ")";
+      case 10: return twos.empty() ? T2(0) : "two(" + id() + ", " + pick(twos) + ")";
+      case 11: return twos.empty() ? T2(0) : "same(" + id() + ", " + pick(twos) + ")" + pick<string>({"", ".add(2)", ".swap()"});
+      case 6: case 7: return twos.empty() ? T2(0) : pick(twos) + (one(2) ? ".mix(" : ".operator+=(") + T2(d - 1) + ")";
+      case 8: return twos.empty() ? T2(0) : "(" + pick(twos) + " += " + (one(2) ? pick(twos) : T2(d - 1)) + ")";
+      case 0: return T2(d - 1) + ".swap()";
+      case 1: return twos.empty() ? T2(0) : pick(twos) + ".add((int)" + I(d - 1) + ")";
+      case 2: return twos.empty() ? T2(0) : "(" + pick(twos) + " = " + T2(d - 1) + ")";
+      case 3: return "(" + C(d - 1) + " ? " + T2(d - 1) + " : " + T2(d - 1) + ")";
+      default: return "Two((int)" + I(d - 1) + ", " + I(d - 1) + ")";
+    }
+  }
+  string longs() { std::vector<string> v; for (auto &x : vars) if (x.k == 'l') v.push_back(x.s); return v.empty() ? "gl" : pick(v); }
+  string call(int d) {
+    std::vector<string> f = functions;
+    f.insert(f.end(), methods.begin(), methods.end());
+    if (f.empty()) return "b(" + id() + ", " + I(d) + ")";
+    return pick(f) + "((int)" + I(d) + ", " + I(d) + ", " + longs() + ")";
+  }
+
+  struct Scope { Gen &g; size_t v, d, o, l, t, s, a; Scope(Gen &g) : g(g), v(g.vars.size()), d(g.doubles.size()), o(g.objects.size()), l(g.lits.size()), t(g.twos.size()), s(g.shapes.size()), a(g.arrays.size()) {} ~Scope() { g.vars.resize(v); g.doubles.resize(d); g.objects.resize(o); g.lits.resize(l); g.twos.resize(t); g.shapes.resize(s); g.arrays.resize(a); } };
+  int names = 0;
+  string name(const char *p) { return p + S(++names); }
+  int E() { return one(3) ? 2 + R(2) : 1; }
+
+  void declare() {
+    switch (R(39)) {
+      case 35: { string n = name("lo"); line("Loud " + n + "{(int)" + id() + "}; Quiet " + n + "q{(int)" + id() + "}; " + n + ".id += (int)" + I(1) + " & 1;"); break; }
+      case 36: { string n = name("ca"); line("Counter " + n + "[2] = {count_(" + id() + ", (int)" + I(1) + "), {" + id() + ", (int)" + I(1) + "}}; show(" + id() + ", " + n + "[0].k + " + n + "[1].up().k + " + n + "->now());"); break; }
+      case 37: { string n = name("sn"); line("static Counter " + n + "(" + id() + ", (int)" + I(1) + "); show(" + id() + ", " + n + ".k++);"); vars.push_back({n + ".k", 'i'}); break; }
+      case 38: { string n = name("ex"); line("int " + n + " = [&]() -> int { try { Loud z{(int)" + id() + "}; return (int)" + I(1) + "; } catch (int e) { return e; } catch (const Broken &e) { return e.kind(); } catch (...) { if (" + C(1) + ") throw; return -5; } }();"); vars.push_back({n, 'i'}); break; }
+      case 29: { string n = name("pk"); line("Pack " + n + "((int)" + I(1) + "), " + n + "b = " + n + "; " + n + ".t.add((int)" + I(1) + "); " + n + ".s[(" + I(1) + ") & 1] = (short)" + I(1) + "; show(" + id() + ", " + n + ".sum() + " + n + "b.sum() + (" + n + "b = " + n + ").s[1]);"); twos.push_back(n + ".t"); lits.push_back(n + ".l"); vars.push_back({n + ".s[2]", 'h'}); break; }
+      case 30: { string n = name("ce"); line("Cell " + n + " = cell(" + id() + ", " + T2(1) + "); " + n + ".t = " + T2(1) + "; show(" + id() + ", " + n + ".t.sum() + " + n + ".l.x);"); twos.push_back(n + ".t"); lits.push_back(n + ".l"); break; }
+      case 31: { string n = name("tp"); line(string("Two *") + n + " = &" + (twos.empty() ? "gq0" : pick(twos)) + "; " + n + "->add((int)" + I(1) + "); show(" + id() + ", " + n + "->sum()); *" + n + " = " + T2(1) + ";"); twos.push_back("(*" + n + ")"); break; }
+      case 32: { string n = name("ta"); line("Two " + n + "[3] = {" + T2(1) + ", " + T2(1) + "}; " + n + "[(int)" + I(1) + " & 1] = " + n + "[2]; show(" + id() + ", " + n + "[0].sum() + " + n + "[1].sum());"); twos.push_back(n + "[1]"); break; }
+      case 33: { string n = name("no"); line("N " + n + "[3] = {N(" + id() + ", (int)" + I(1) + "), " + O(1) + "}; " + n + "[2] = " + O(1) + "; show(" + id() + ", " + n + "[1].v);"); objects.push_back(n + "[2]"); break; }
+      case 34: { string n = name("mv"); line("N " + n + "(std::move(" + (objects.empty() ? string("go0") : pick(objects)) + ")); N " + n + "b = pass(" + O(1) + "); std::swap(" + n + ", " + n + "b);"); objects.push_back(n); break; }
+      case 17: { string n = name("ag"); line("Agg " + n + "{(int)" + I(1) + ", " + O(1) + (one(2) ? ", " + string("(long)") + I(1) + ", " + T2(1) : "") + "}; Agg " + n + "c = " + n + "; " + n + "c.a++; show(" + id() + ", " + n + "c.a + " + n + ".n.v + " + n + ".b + " + n + "c.t.a);"); vars.push_back({n + ".b", 'l'}); vars.push_back({n + ".a", 'i'}); twos.push_back(n + ".t"); objects.push_back(n + ".n"); break; }
+      case 18: { string n = name("many"); ids += 5; line("Many " + n + "(" + id() + ", (int)" + I(1) + "); " + n + ".arr[(int)" + I(1) + " & 1] = " + O(1) + ";"); lits.push_back(n + ".l"); objects.push_back(n + ".arr[2]"); break; }
+      case 19: { string n = name("pt"); line("int " + n + "a[5] = {1, (int)" + I(1) + ", 3}; int *" + n + " = " + n + "a; *" + n + "++ = (int)" + I(1) + "; *++" + n + " ^= (int)" + I(1) + "; show(" + id() + ", *" + n + "-- + (" + n + " - " + n + "a)); " + n + " += (int)" + I(1) + " & 1; *--" + n + " += " + n + "[1]++; show(" + id() + ", " + n + "a[0] + " + n + "a[1] * 3 + " + n + "a[2] * 5 + (" + n + " < " + n + "a + 2));"); arrays.push_back(n + "a"); break; }
+      case 20: { string n = name("co"); line("Color " + n + " = (Color)((int)" + I(1) + " & 7); Level " + n + "l = (Level)((int)" + I(1) + " & 255); switch (" + n + ") { case Red: show(" + id() + ", 1); break; case Green: show(" + id() + ", 2); default: " + n + " = Blue; } show(" + id() + ", " + n + " + (" + n + "l > Level::Low ? (int)" + n + "l : -(int)" + n + "l));"); break; }
+      case 21: { string n = name("fp"); line("int (*" + n + ")(int) = " + C(1) + " ? free1 : &free2; show(" + id() + ", " + n + "((int)" + I(1) + ") + (*" + n + ")(3)); Mem2 " + n + "m((int)" + I(1) + "); int (Mem::*" + n + "v)(int) = " + C(1) + " ? &Mem::virt : &Mem::set; int Mem::*" + n + "f = " + C(1) + " ? &Mem::x : &Mem::y; Mem *" + n + "q = &" + n + "m; show(" + id() + ", (" + n + "m.*" + n + "v)((int)" + I(1) + ") + (" + n + "q->*" + n + "v)(2) + " + n + "m.*" + n + "f + " + n + "q->*" + n + "f);"); vars.push_back({n + "m.x", 'i'}); break; }
+      case 22: { string n = name("sb"); line("auto [" + n + "a, " + n + "c] = " + T2(1) + "; show(" + id() + ", " + n + "a + (int)" + n + "c);"); if (!twos.empty()) { line("auto &[" + n + "x, " + n + "y] = " + pick(twos) + "; " + n + "x += 3;"); vars.push_back({n + "x", 'i'}); } break; }
+      case 23: { string n = name("h"); line("N *" + n + " = new N(" + id() + ", (int)" + I(1) + "); " + n + "->v ^= (int)" + I(1) + "; show(" + id() + ", " + n + "->twice().v); delete " + n + "; N *" + n + "a = new N[(" + I(1) + " & 1) + 1]; " + n + "a[0] = " + O(1) + "; show(" + id() + ", " + n + "a[0].v); delete[] " + n + "a;"); break; }
+      case 24: { string n = name("dy"), x = "(" + id() + ", (int)" + I(1) + ", (int)" + I(1) + ")"; line("Shape *" + n + " = " + C(1) + " ? new Square" + x + " : " + C(1) + " ? (Shape *)new Both" + x + " : new Shape(" + id() + ", 2); if (auto *z = dynamic_cast<Square *>(" + n + ")) show(" + id() + ", z->h); if (auto *z = dynamic_cast<Named *>(" + n + ")) show(" + id() + ", z->name()); show(" + id() + ", " + n + "->twice((int)" + I(1) + ")); delete " + n + ";"); break; }
+      case 25: { string n = name("sf"); auto v = vars[R(vars.size())]; line("std::function<int(int)> " + n + " = [&](int z) { show(" + id() + ", z); return z + (int)bump(" + id() + ", " + v.s + "); }; if (" + C(1) + ") " + n + " = free2; show(" + id() + ", " + n + "((int)" + I(1) + ") + hold(" + id() + ", " + n + "));"); break; }
+      case 26: { string n = name("st"); line("std::string " + n + " = std::to_string((int)" + I(1) + ") + \"-\" + (" + C(1) + " ? \"yes\" : \"no\"); " + n + " += (char)('a' + (" + I(1) + " & 7)); show(" + id() + ", (long)" + n + ".size() * 1000 + " + n + ".back()); for (char c : " + n + ") show(" + id() + ", c);"); break; }
+      case 27: { string n = name("cr"); line("const N &" + n + " = " + O(1) + "; show(" + id() + ", " + n + ".v);"); line("const int &" + n + "i = (int)" + I(1) + "; show(" + id() + ", " + n + "i + " + ints(1) + ");"); break; }
+      case 28: { string n = name("va"); line("int " + n + " = 0; { std::vector<N> " + n + "v; " + n + "v.reserve(4); " + n + "v.push_back(" + O(1) + "); " + n + "v.emplace_back(" + id() + ", (int)" + I(1) + "); for (auto &z : " + n + "v) " + n + " += z.v; " + n + "v.pop_back(); }"); vars.push_back({n, 'i'}); break; }
+      case 0: case 1: case 2: { char k = kind(); string n = name("v"); line(type(k) + " " + n + " = " + I(E()) + ";"); vars.push_back({n, k}); break; }
+      case 3: { string n = name("d"); line("double " + n + " = " + D(E()) + ";"); doubles.push_back(n); break; }
+      case 4: case 5: { string n = name("o"); line(one(2) ? "N " + n + " = " + O(E()) + ";" : "N " + n + "(" + id() + ", (int)" + I(E()) + ");"); objects.push_back(n); break; }
+      case 6: { string n = name("p"); line("Lit " + n + " = " + L(E()) + ";"); lits.push_back(n); break; }
+      case 7: { string n = name("q"); line("Two " + n + " = " + T2(E()) + ";"); twos.push_back(n); break; }
+      case 8: { string n = name("a"); char k = "iul"[R(3)]; line(type(k) + " " + n + "[4] = {(" + type(k) + ")" + I(2) + ", (" + type(k) + ")" + I(1) + ", (" + type(k) + ")" + I(1) + "};"); arrays.push_back(n); vars.push_back({n + "[" + S(R(4)) + "]", k}); break; }
+      case 9: { auto v = vars[R(vars.size())]; string n = name("ref"); line(type(v.k) + " &" + n + " = " + (one(2) ? v.s : "r(" + id() + ", " + v.s + ")") + ";"); vars.push_back({n, v.k}); break; }
+      case 10: { string n = name("s"); line("static " + type('i') + " " + n + " = " + "(int)" + I(2) + ";"); vars.push_back({n, 'i'}); break; }
+      case 11: { string n = name("so"); line("static N " + n + "(" + id() + ", (int)" + I(1) + ");"); objects.push_back(n); break; }
+      case 12: { string n = name("k"), c = pick<string>({"Shape", "Square", "Both"}); string x = "(" + id() + ", (int)" + I(1) + (c == "Shape" ? "" : ", (int)" + I(1)) + ")"; line(c + " " + n + x + ";"); string p = name("kp"); line("Shape *" + p + " = &" + n + ";"); shapes.push_back(p); if (c == "Both") line("Named *" + p + "n = &" + n + "; show(" + id() + ", " + p + "n->name());"); break; }
+      case 13: { string n = name("bf"); line("Bits " + n + " = {}; " + n + ".lo = " + I(1) + "; " + n + ".mid = (int)" + I(1) + "; " + n + ".hi = " + I(1) + "; " + n + ".on = " + C(1) + "; " + n + ".c = (signed char)" + I(1) + ";"); line("show(" + id() + ", (" + n + ".lo += 5) + " + n + ".mid-- + (long)" + n + ".hi + " + n + ".on + (" + n + ".c = " + n + ".mid));"); break; }
+      case 14: { string n = name("mx"); line("Mix " + n + "; " + n + ".d = 0; " + n + ".i = (int)" + I(1) + "; " + n + ".b[" + S(R(4)) + "] ^= (unsigned char)" + I(1) + "; show(" + id() + ", " + n + ".u);"); vars.push_back({n + ".u", 'u'}); break; }
+      case 15: { string n = name("f"); auto v = vars[R(vars.size())], w = vars[R(vars.size())]; bool plain = w.s.find_first_of(".[>") == string::npos; line("auto " + n + " = [&" + (plain ? ", c_ = " + w.s : string(", c_ = 5")) + "](int z) mutable { c_ += 2; show(" + id() + ", z + c_); boom(" + id() + "); return z + (int)bump(" + id() + ", " + v.s + ") + (int)c_; };"); line("show(" + id() + ", " + n + "((int)" + I(1) + ") + " + n + "((int)" + I(1) + "));"); break; }
+      default: { string n = name("m"); line("char " + n + "b[sizeof(N)]; N *" + n + " = new (" + n + "b) N(" + id() + ", (int)" + I(1) + "); show(" + id() + ", " + n + "->v); " + n + "->~N();"); break; }
+    }
+  }
+  /// A value that nobody uses.
+  void unused() {
+    switch (R(12)) {
+      case 0: line(I(E()) + ";"); break;
+      case 1: line("(void)" + I(E()) + ";"); break;
+      case 2: line(C(E()) + ";"); break;
+      case 3: line(D(E()) + ";"); break;
+      case 4: line("(void)(" + O(E()) + ");"); break;
+      case 5: line("(void)(" + L(E()) + " == " + L(1) + ");"); break;
+      case 6: line(T2(E()) + ".sum();"); break;
+      case 7: line("(" + I(2) + ", " + I(1) + ");"); break;
+      case 8: line("(void)(" + C(1) + " ? " + I(1) + " : " + I(1) + ");"); break;
+      case 9: line("(void)std::string(" + string("(size_t)(") + I(1) + " & 7), 'x').size();"); break;
+      case 10: line("(void)*adr(" + id() + ", " + place(1) + ");"); break;
+      default: line(C(1) + " && " + C(2) + ";"); break;
+    }
+  }
+  void block(int n) { ind++; { Scope s(*this); for (int i = 0; i < n; i++) statement(); } ind--; }
+  void leave() {
+    switch (R(8)) {
+      case 0: case 1: if (loops) { line("break;"); return; } break;
+      case 2: if (real) { line("continue;"); return; } break;
+      case 4: case 5: if (!outs.empty()) { line("goto " + pick(outs) + ";"); return; } break;
+      case 3: line("throw " + pick<string>({"(int)" + I(1), "Worse((int)" + I(1) + ")", "Other{(int)" + I(1) + ", 3}", "std::string(\"left\")"}) + ";"); return;
+      default: break;
+    }
+    line("return " + I(2) + ";");
+  }
+  void statement() {
+    if (nest > 3) { unused(); return; }
+    nest++;
+    switch (R(31)) {
+      case 30: { string n = name("br"); line("if (" + C(1) + ") {"); line("{"); block(1); line("}"); line(n + ":"); line("{"); block(1); line("}"); line("return " + I(1) + ";"); line("} else {"); line("{"); block(1); line("}"); line("if (" + C(1) + ") goto " + n + ";"); line("}"); break; }
+      case 22: { string n = name("out"); line("{"); outs.push_back(n); block(2 + R(3)); outs.pop_back(); line("}"); line(n + ":;"); break; }
+      case 23: { string n = name("again"); line("{ int " + n + "c = 0; " + n + ": " + n + "c++; {"); block(1 + R(3)); line("}"); line("if (" + n + "c < 3 && " + C(1) + ") goto " + n + "; }"); break; }
+      case 24: { string n = name("mid"); line("if (" + C(1) + ") goto " + n + ";"); line("{"); block(1 + R(2)); line("}"); line(n + ":;"); break; }
+      case 25: { string n = name("in"); line("{ int " + n + "c = 0; if (" + C(1) + ") goto " + n + "; while (true) { if (" + n + "c++ > 2 || " + C(1) + ") break;"); loops++; real++; bool w = inSwitch; inSwitch = false; line("{"); block(1 + R(2)); line("}"); line(n + ":;"); block(1 + R(2)); inSwitch = w; loops--; real--; line("} }"); break; }
+      case 26: { string n = name("ci"); line("if (int " + n + " = (int)" + I(2) + ") {"); { Scope s(*this); vars.push_back({n, 'i'}); block(1 + R(2)); line("} else { show(" + id() + ", " + n + ");"); } line("}"); break; }
+      case 27: { string n = name("cw"); line("int " + n + "k = 3; while (int " + n + " = (--" + n + "k > 0 ? (int)" + I(1) + " : 0)) {"); loops++; real++; bool w = inSwitch; inSwitch = false; { Scope s(*this); vars.push_back({n, 'i'}); block(1 + R(2)); } inSwitch = w; loops--; real--; line("}"); break; }
+      case 28: { string n = name("cn"); line("if (N " + n + "(" + id() + ", (int)" + I(1) + "); " + n + ".v & 1) {"); { Scope s(*this); objects.push_back(n); block(1 + R(2)); if (one(2)) { line("} else {"); block(1); } } line("}"); break; }
+      case 29: { string n = name("cs"); line("switch (int " + n + " = (int)" + I(1) + "; " + n + " & 3) {"); loops++; bool w = inSwitch; inSwitch = true; { Scope s(*this); vars.push_back({n, 'i'}); line("case 0: case 1:"); line("{"); block(1); line("}"); line("[[fallthrough]];"); line("default: {"); block(1); line("} break;"); line("case 2: show(" + id() + ", " + n + ");"); } inSwitch = w; loops--; line("}"); break; }
+      case 0: case 1: case 2: case 3: case 4: case 5: declare(); break;
+      case 6: case 7: unused(); break;
+      case 8: case 9: line(place(2) + pick<string>({" = ", " += ", " -= ", " ^= "}) + I(E()) + ";"); break;
+      case 10: line("show(" + id() + ", (long long)" + I(E()) + ");"); break;
+      case 11: case 12: {
+        line("if (" + C(E()) + ") {"); block(1 + R(3));
+        if (one(2)) { line("} else if (" + C(2) + ") {"); block(1 + R(2)); }
+        if (one(2)) { line("} else {"); block(1 + R(2)); }
+        line("}");
+        break;
+      }
+      case 13: { string n = name("i"); line("for (int " + n + " = 0; " + n + " < " + S(1 + R(4)) + " && " + C(1) + "; " + n + "++, " + I(1) + ") {"); loops++; real++; bool w = inSwitch; inSwitch = false; block(1 + R(3)); inSwitch = w; loops--; real--; line("}"); break; }
+      case 14: { string n = name("w"); line("int " + n + " = " + S(R(5)) + "; while (" + n + "-- > 0 && " + C(1) + ") {"); loops++; real++; bool w = inSwitch; inSwitch = false; block(1 + R(3)); inSwitch = w; loops--; real--; line("}"); break; }
+      case 15: { string n = name("w"); line("int " + n + " = " + S(R(4)) + "; do {"); loops++; real++; bool w = inSwitch; inSwitch = false; block(1 + R(3)); inSwitch = w; loops--; real--; line("} while (--" + n + " > 0 && " + C(1) + ");"); break; }
+      case 16: {
+        line("switch ((int)" + I(2) + " & 7) {");
+        int k = 1 + R(5); bool dflt = false;
+        loops++; bool w = inSwitch; inSwitch = true;
+        for (int i = 0; i < k; i++) {
+          if (!dflt && one(4)) { line("default: {"); dflt = true; } else line("case " + S(i) + ": {");
+          block(1 + R(2));
+          line(one(3) ? "}" : "} break;");
+        }
+        inSwitch = w; loops--;
+        line("}");
+        break;
+      }
+      case 17: case 18: {
+        line("try {"); block(1 + R(4));
+        std::vector<string> h = {"} catch (int e) { show(" + id() + ", e);", "} catch (const Broken &e) { show(" + id() + ", e.n + e.kind());", "} catch (Broken &e) { e.n++; show(" + id() + ", e.n);", "} catch (Worse e) { show(" + id() + ", e.more);", "} catch (const std::string &e) { show(" + id() + ", (long)e.size());", "} catch (Other e) { show(" + id() + ", e.a * e.b);"};
+        bool any = false;
+        for (int i = R(3); i >= 0; i--) { size_t k = R(h.size()); line(h[k]); h.erase(h.begin() + k); any = true; ind++; if (one(5)) line("throw;"); else { Scope s(*this); statement(); } ind--; }
+        if (!any || one(3)) { line("} catch (...) { show(" + id() + ", 0);"); block(1); }
+        line("}");
+        break;
+      }
+      case 19: { string n = name("x"); line("for (auto " + pick<string>({"", "&"}) + n + " : " + (arrays.empty() || one(2) ? "std::vector<int>{(int)" + I(1) + ", (int)" + I(1) + "}" : pick(arrays)) + ") {"); loops++; real++; bool w = inSwitch; inSwitch = false; ind++; line("show(" + id() + ", " + n + ");"); ind--; block(1 + R(2)); inSwitch = w; loops--; real--; line("}"); break; }
+      case 20: { line("{"); block(2 + R(3)); line("}"); break; }
+      default: { line("if (" + C(1) + ") {"); ind++; leave(); ind--; line("}"); break; }
+    }
+    nest--;
+  }
+  void body(int n) {
+    Scope s(*this);
+    line("tick();");
+    for (int i = 0; i < n; i++) { nest = 0; statement(); }
+    line("return " + I(2) + ";");
+  }
+  void globals(const string &p) {
+    tag = p;
+    o << "static long gl = 5;\nstatic int gi = 3;\n";
+    o << "static int dflt" << p << "(int a, int c = bump(9050, gi), const N &n = N(9051, 3), int e = b(9052, gl) & 7) { show(9053, c); return a * 3 + c + n.v + e; }\n";
+    vars.push_back({"gl", 'l'}); vars.push_back({"gi", 'i'});
+    for (int i = 0; i < 5; i++) {
+      char k = kind();
+      string n = name("g");
+      o << pick<string>({"static ", "", "static "}) << type(k) << " " << n << " = " << I(i ? 2 : 0) << ";\n";
+      vars.push_back({n, k});
+    }
+    string n = name("go"); o << "static N " << n << "(" << id() << ", (int)" << I(1) << ");\n"; objects.push_back(n);
+    n = name("gd"); o << "static double " << n << " = " << D(2) << ";\n"; doubles.push_back(n);
+    n = name("ga"); o << "static int " << n << "[4] = {(int)" << I(1) << ", 2, (int)" << I(1) << "};\n"; arrays.push_back(n);
+    n = name("gp"); o << "static Lit " << n << " = " << L(1) << ";\n"; lits.push_back(n);
+    o << "static Two gq0(4, 5u);\nstatic N go0(3);\n";
+    n = name("gq"); o << "static Two " << n << " = " << T2(1) << ";\n"; twos.push_back(n);
+    (void)p;
+  }
+  /// A class of its own, with members, a base, and methods that call each other.
+  void classes(const string &p) {
+    size_t fs = functions.size();
+    string c = "K" + p, base = one(2) ? "Square" : "Both";
+    o << "struct " << c << " : " << base << " {\n";
+    size_t v = vars.size();
+    std::vector<V> mine;
+    for (int i = 0; i < 3 + R(3); i++) { char k = kind(); mine.push_back({"m" + S(i) + "_", k}); o << "  " << type(k) << " m" << i << "_" << (one(5) && k != 'B' ? " : 7" : "") << ";\n"; }
+    o << "  int arr_[4]; N obj_; static int shared_;\n";
+    o << "  " << c << "(int a, unsigned u) : " << base << "(" << id() << ", a, (int)" << I(1) << ")";
+    for (auto &m : mine) o << ", " << m.s << "(" << I(1) << ")";
+    o << ", arr_{(int)" << I(1) << ", a, 3, (int)u}, obj_(" << id() << ", (int)" << I(1) << ") { show(" << id() << ", area(1)); shared_++; }\n";
+    o << "  ~" << c << "() { show(" << id() << ", shared_--); }\n";
+    // The members with a random type are only read, in `area`: some are bit fields, which have no address.
+    vars.push_back({"arr_[1]", 'i'}); vars.push_back({"obj_.v", 'i'}); vars.push_back({"shared_", 'i'}); vars.push_back({"w", 'i'}); vars.push_back({"this->h", 'i'});
+    objects.push_back("obj_"); arrays.push_back("arr_");
+    int n = 1 + R(3);
+    for (int i = 0; i < n; i++) {
+      bool st = one(4);
+      string f = "m" + S(i);
+      if (st) {
+        // A static method sees no members.
+        auto kv = vars; auto ko = objects; auto ka = arrays; auto km = methods;
+        vars.resize(v); vars.push_back({"shared_", 'i'}); objects.pop_back(); arrays.pop_back(); methods.clear();
+        o << "  static int " << f << "(int a, unsigned u, long &l) {\n"; ind = 2;
+        { Scope s(*this); vars.push_back({"a", 'i'}); vars.push_back({"u", 'u'}); vars.push_back({"l", 'l'}); body(1 + R(3)); }
+        vars = kv; objects = ko; arrays = ka; methods = km;
+      } else {
+        o << "  " << (one(3) ? "virtual " : "") << "int " << f << "(int a, unsigned u, long &l) {\n"; ind = 2;
+        { Scope s(*this); vars.push_back({"a", 'i'}); vars.push_back({"u", 'u'}); vars.push_back({"l", 'l'}); body(2 + R(3)); }
+      }
+      o << "  }\n";
+      methods.push_back(f);
+    }
+    o << "  int area(int k) const override { show(" << id() << ", k); return " << base << "::area(k) + (int)(m0_ + m1_ * 3 + m2_) + arr_[k & 3]; }\n";
+    o << "};\nint " << c << "::shared_ = " << R(9) << ";\n";
+    vars.resize(v); objects.pop_back(); arrays.pop_back(); methods.clear();
+    string f = "use" + p + S(fs);
+    o << "static int " << f << "(int a, unsigned u, long &l) {\n  " << c << " k(a, u); " << c << " *q = &k; int r = 0;\n";
+    for (int i = 0; i < n; i++) o << "  r += " << (one(2) ? "k." : "q->") << "m" << i << "(a + " << i << ", u, l);\n";
+    o << "  " << c << " other(k); other.arr_[0]++; k = other; show(" << id() << ", k.area(0) + r);\n  return r;\n}\n";
+    functions.push_back(f);
+  }
+  void function(const string &p) {
+    string f = "f" + p + "_" + S(++fn);
+    int k = R(5);
+    ind = 1;
+    if (k == 0) o << "template <class X> int " << f << "t(X a, unsigned u, long &l) {\n";
+    else o << (k < 3 ? "static " : "inline ") << "int " << f << "(int a, unsigned u, long &l) {\n";
+    { Scope s(*this); vars.push_back({"a", k == 0 ? 'l' : 'i'}); if (k == 0) vars.back() = vars.front(); vars.push_back({"u", 'u'}); vars.push_back({"l", 'l'}); body(3 + R(5)); }
+    o << "}\n";
+    if (k == 0) o << "static int " << f << "(int a, unsigned u, long &l) { return " << f << "t<" << type("iulmc"[R(5)]) << ">(a, u, l) + " << f << "t<" << type("iul"[R(3)]) << ">(a + 1, u, l); }\n";
+    functions.push_back(f);
+  }
+  void program(const string &p) {
+    o << prelude << "\nnamespace p" << p << " {\n";
+    globals(p);
+    grab = "[&]";
+    int n = 2 + R(3);
+    for (int i = 0; i < n; i++) { function(p); if (i == 1) classes(p); }
+    o << "void run() {\n";
+    for (int f : {0, 1, 2, 3, 5, 8, 12, 17, 23, 30, 40, 55, 80, 120, 200}) {
+      o << "  fuse = " << f << "; count = 0; budget = 1500; show(9100, " << f << ");\n  try { long l = " << R(100) << "; show(9101, " << functions.back() << "(" << R(50) << ", " << R(50) << "u, l)); show(9102, l); }\n"
+        << "  catch (int e) { show(9103, e); } catch (const Broken &e) { show(9104, e.n * 10 + e.kind()); } catch (const std::string &e) { show(9105, (long)e.size()); } catch (Other e) { show(9106, e.a); } catch (long e) { show(9107, e); }\n";
+    }
+    for (auto &v : vars) o << "  show(9110, (long long)" << v.s << ");\n";
+    for (auto &v : objects) o << "  show(9111, " << v << ".v);\n";
+    for (auto &v : doubles) o << "  showd(9112, " << v << ");\n";
+    o << "  show(9113, " << lits[0] << ".x); show(9114, " << twos[0] << ".sum()); show(9115, Box<int>::made);\n}\n}\n";
+  }
+};
+
+int main(int argc, char **argv) {
+  if (argc < 3) { std::cerr << "random DIRECTORY COUNT [SEED [RUNTIME]]\n"; return 2; }
+  string d = argv[1];
+  std::filesystem::create_directories(d);
+  int n = std::stoi(argv[2]);
+  uint64_t seed = argc > 3 ? std::stoull(argv[3]) : 1;
+  for (int i = 0; i < n; i++) {
+    state = (seed * 1000003 + i + 1) * 0x9E3779B97F4A7C15ull | 1;
+    for (int k = 0; k < 20; k++) rnd();
+    std::ofstream o(d + "/p" + S(i) + ".cpp");
+    Gen(o).program(S(i));
+  }
+  if (argc > 4) {
+    string r = std::filesystem::absolute(argv[4]).string(), l;
+    std::filesystem::create_directories(d + "/blood");
+    std::ofstream t(d + "/translate.txt"), b(d + "/blood/package.blood");
+    t << "namespace rnd\nprogram rnd\nheaders " << r << "/include\nextra " << r << "/lib/std.cpp\ninclude .\nflag -std=gnu++20\nflag -D__NO_CTYPE\nfile main.cpp\n";
+    for (int i = 0; i < n; i++) t << "file p" << i << ".cpp\n";
+    for (string f : {"mem", "os", "rt", "libc", "stdio", "start"}) t << "runtime " << r << "/" << f << ".blood\n";
+    t << "out blood\n";
+    // LS4 is described in the same way.
+    for (std::ifstream in(r + "/../ls4/package.blood"); std::getline(in, l);) {
+      for (size_t at; (at = l.find("\"ls4")) != string::npos;) l.replace(at, 4, "\"rnd");
+      b << l << "\n";
+    }
+  }
+  std::ofstream o(d + "/main.cpp");
+  o << R"(#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+bool quiet = false, started = false;
+int fuse = 0, count = 0, budget = 1000000;
+long total = 0;
+int early[200000];
+int earlies = 0;
+// What happens before `main` is kept, and `main init` prints it.
+void show(int id, long long v) { if (quiet) return; if (!started) { if (earlies < 199998) { early[earlies++] = id; early[earlies++] = (int)(v ^ (v >> 32)); } return; } printf("%d %lld\n", id, v); }
+void showd(int id, double v) { long long k; if (v != v) v = 0.0 / 0.0 > 1 ? 0 : 7777; memcpy(&k, &v, 8); show(id, k); }
+void tick() { if (--budget < 0) { printf("enough\n"); quiet = true; exit(3); } }
+)";
+  for (int i = 0; i < n; i++) o << "namespace p" << i << " { void run(); }\n";
+  o << "int main(int argc, char **argv) {\n  started = true;\n  if (argc < 2) return 2;\n  if (!strcmp(argv[1], \"init\")) { for (int i = 0; i < earlies; i += 2) printf(\"%d %d\\n\", early[i], early[i + 1]); return 0; }\n  switch (atoi(argv[1])) {\n";
+  for (int i = 0; i < n; i++) o << "    case " << i << ": p" << i << "::run(); break;\n";
+  o << "  }\n  quiet = true;\n  return 0;\n}\n";
+}

@@ -1,5 +1,6 @@
 // Types, names, classes and global variables of one C++ file.
 #include "emit.h"
+#include "llvm/Support/FileSystem.h"
 #include "uses.h"
 #include "clang/AST/Attr.h"
 #include "clang/Basic/Builtins.h"
@@ -263,6 +264,29 @@ std::string Unit::idFunction(const FunctionDecl *F) {
   return scope + n;
 }
 
+/// The name of a type. Clang writes the place of a class without a name into it, `(lambda at /some/where/f.cpp:12:3)`;
+/// the result must not depend on where the sources are.
+std::string Unit::typeText(QualType T) {
+  std::string s = T.getAsString(), r;
+  size_t i = 0;
+  for (size_t at; (at = s.find(" at /", i)) != std::string::npos;) {
+    size_t e = s.find(':', at);
+    if (e == std::string::npos) break;
+    std::string file = s.substr(at + 4, e - at - 4);
+    auto k = places.try_emplace(file);
+    if (k.second) {
+      llvm::SmallString<256> real;
+      std::string n = llvm::sys::fs::real_path(file, real) ? file : std::string(real.str());
+      if (!root.empty() && n.compare(0, root.size(), root) == 0) n = n.substr(root.size());
+      else for (auto &d : dirs) if (n.compare(0, d.first.size(), d.first) == 0) { n = d.second + n.substr(d.first.size()); break; }
+      k.first->second = n;
+    }
+    r += s.substr(i, at + 4 - i) + k.first->second;
+    i = e;
+  }
+  return r + s.substr(i);
+}
+
 std::string Unit::where(SourceLocation L, uint32_t *offset) {
   L = SM.getExpansionLoc(L);
   if (L.isInvalid()) { if (offset) *offset = 0; return ""; }
@@ -304,7 +328,7 @@ int Unit::str(const std::string &b) {
 
 int Unit::typeId(QualType T) {
   T = T.getCanonicalType().getUnqualifiedType();
-  std::string k = T.getAsString();
+  std::string k = typeText(T);
   auto r = typeIdx.try_emplace(k, U.types.size());
   if (r.second) {
     ir::TypeId t;
@@ -329,7 +353,7 @@ void Unit::signature(const FunctionProtoType *P, std::vector<std::string> &ps, s
 int Unit::ftype(QualType T, bool method) {
   T = T.getCanonicalType();
   if (auto *P = T->getAs<FunctionProtoType>()) T = C.getFunctionType(P->getReturnType(), P->getParamTypes(), FunctionProtoType::ExtProtoInfo());
-  std::string k = (method ? "this " : "") + T.getCanonicalType().getAsString();
+  std::string k = (method ? "this " : "") + typeText(T.getCanonicalType());
   auto r = ftypeIdx.try_emplace(k, U.ftypes.size());
   if (r.second) {
     int i = r.first->second;
@@ -370,7 +394,7 @@ int Unit::rec(const RecordDecl *R) {
   ir::Rec r;
   QualType T = C.getCanonicalTagType(R);
   auto *D = dyn_cast<CXXRecordDecl>(R);
-  std::string key = T.getAsString();
+  std::string key = typeText(T);
   if (!R->isExternallyVisible() || (D && D->isLambda()) || !R->getIdentifier()) {
     uint32_t o;
     std::string f = where(R->getLocation(), &o);
@@ -380,7 +404,7 @@ int Unit::rec(const RecordDecl *R) {
     const DeclContext *DC = R->getDeclContext();
     while (DC && !DC->isTranslationUnit()) {
       if (auto *F = dyn_cast<FunctionDecl>(DC)) { key += "@" + mangled(isa<CXXConstructorDecl>(F) ? GlobalDecl(cast<CXXConstructorDecl>(F), Ctor_Complete) : isa<CXXDestructorDecl>(F) ? GlobalDecl(cast<CXXDestructorDecl>(F), Dtor_Complete) : GlobalDecl(F)); break; }
-      if (auto *S = dyn_cast<ClassTemplateSpecializationDecl>(DC)) key += "@" + QualType(C.getCanonicalTagType(S)).getAsString();
+      if (auto *S = dyn_cast<ClassTemplateSpecializationDecl>(DC)) key += "@" + typeText(C.getCanonicalTagType(S));
       DC = DC->getParent();
     }
   }
@@ -560,7 +584,7 @@ struct PureWalk {
       case Stmt::MemberExprClass: {
         auto *M = cast<MemberExpr>(S);
         auto *D = dyn_cast<FieldDecl>(M->getMemberDecl());
-        if (!D) { auto *V = dyn_cast<VarDecl>(M->getMemberDecl()); return V && V->getType().isConstQualified() && V->getType()->isIntegralOrEnumerationType() && V->getAnyInitializer() && V->evaluateValue(); }
+        if (!D) { auto *V = dyn_cast<VarDecl>(M->getMemberDecl()); return V && (M->isImplicitAccess() || ok(M->getBase())) && V->getType().isConstQualified() && V->getType()->isIntegralOrEnumerationType() && V->getAnyInitializer() && V->evaluateValue(); }
         if (u.repr(D->getParent()).kind == 0 || D->getType()->isReferenceType()) return false;
         if (M->isArrow()) { thisUsed = true; return isa<CXXThisExpr>(M->getBase()->IgnoreParenImpCasts()); }
         return ok(M->getBase());
@@ -592,6 +616,7 @@ struct PureWalk {
         auto *E = cast<CallExpr>(S);
         auto *D = E->getDirectCallee();
         if (!D || D->isVariadic()) return false;
+        if (auto *ME = dyn_cast<MemberExpr>(E->getCallee()->IgnoreParenImpCasts())) if (!ME->isImplicitAccess() && !ok(ME->getBase())) return false;
         return callee(D, nullptr, false, llvm::ArrayRef<const Expr *>(E->getArgs(), E->getNumArgs()));
       }
       case Stmt::CXXMemberCallExprClass: {
@@ -628,6 +653,158 @@ struct PureWalk {
   }
 };
 } // namespace
+
+/// A pointer to a virtual method calls the method of the object's own class: a small function does that.
+int Unit::dispatcher(const CXXMethodDecl *M) {
+  int m = sym(M);
+  ir::Sym s = U.syms[m];
+  s.key += "$dispatch";
+  if (!done.insert(s.key).second) for (size_t i = 0; i < U.syms.size(); i++) if (U.syms[i].key == s.key) return i;
+  s.name += ".dispatch";
+  s.isVirtual = s.pure = false;
+  s.slot = -1;
+  ir::Fn g;
+  s.file = g.file = where(M->getParent()->getLocation(), &g.offset);
+  g.order = 4;
+  g.inline_ = true;
+  std::vector<std::string> a;
+  QualType R = M->getReturnType();
+  if (!R->isReferenceType() && isMem(R)) { g.params.push_back({"ret", "u64"}); a.push_back("ret"); }
+  else if (!R->isVoidType()) g.ret = R->isReferenceType() ? "u64" : bty(R);
+  g.params.push_back({"this", "u64"});
+  a.push_back("this");
+  for (auto *P : M->parameters()) {
+    QualType T = P->getType();
+    std::string n = "a" + std::to_string(a.size());
+    g.params.push_back({n, T->isReferenceType() || isMem(T) ? "u64" : bty(T)});
+    a.push_back(n);
+  }
+  g.body = std::string("    ") + (g.ret.empty() ? "" : "return ") + Body::mark('V', std::to_string(m), a) + "\n";
+  g.sym = U.syms.size();
+  U.syms.push_back(s);
+  U.fns.push_back(std::move(g));
+  return U.fns.back().sym;
+}
+
+// ---------------------------------------------------------------- functions that only read
+
+/// Whether a statement of a function changes nothing but the function's own variables.
+bool Unit::reads(const Stmt *S) {
+  auto all = [&] { for (const Stmt *K : S->children()) if (K && !reads(K)) return false; return true; };
+  auto own = [](const Expr *E) {
+    auto *D = dyn_cast<DeclRefExpr>(E->IgnoreParens());
+    auto *V = D ? dyn_cast<VarDecl>(D->getDecl()) : nullptr;
+    return V && V->hasLocalStorage() && !V->getType()->isReferenceType() && !D->refersToEnclosingVariableOrCapture();
+  };
+  switch (S->getStmtClass()) {
+    case Stmt::CompoundStmtClass: case Stmt::IfStmtClass: case Stmt::WhileStmtClass: case Stmt::ForStmtClass: case Stmt::DoStmtClass: case Stmt::NullStmtClass: case Stmt::ReturnStmtClass:
+    case Stmt::BreakStmtClass: case Stmt::ContinueStmtClass: case Stmt::SwitchStmtClass: case Stmt::CaseStmtClass: case Stmt::DefaultStmtClass: case Stmt::AttributedStmtClass:
+    case Stmt::ParenExprClass: case Stmt::ConditionalOperatorClass: case Stmt::ConstantExprClass: case Stmt::SubstNonTypeTemplateParmExprClass: case Stmt::MemberExprClass: case Stmt::ArraySubscriptExprClass:
+    case Stmt::ImplicitCastExprClass: case Stmt::CStyleCastExprClass: case Stmt::CXXStaticCastExprClass: case Stmt::CXXFunctionalCastExprClass: case Stmt::CXXReinterpretCastExprClass: case Stmt::CXXConstCastExprClass:
+      return all();
+    case Stmt::IntegerLiteralClass: case Stmt::CharacterLiteralClass: case Stmt::FloatingLiteralClass: case Stmt::CXXBoolLiteralExprClass: case Stmt::CXXNullPtrLiteralExprClass: case Stmt::StringLiteralClass:
+    case Stmt::UnaryExprOrTypeTraitExprClass: case Stmt::TypeTraitExprClass: case Stmt::GNUNullExprClass: case Stmt::DeclRefExprClass: case Stmt::CXXThisExprClass:
+      return true;
+    case Stmt::DeclStmtClass:
+      for (auto *D : cast<DeclStmt>(S)->decls()) {
+        auto *V = dyn_cast<VarDecl>(D);
+        if (!V || isa<DecompositionDecl>(V) || !V->hasLocalStorage() || (!V->getType()->isReferenceType() && isMem(V->getType())) || (V->getInit() && !reads(V->getInit()))) return false;
+      }
+      return true;
+    case Stmt::UnaryOperatorClass: return (!cast<UnaryOperator>(S)->isIncrementDecrementOp() || own(cast<UnaryOperator>(S)->getSubExpr())) && all();
+    case Stmt::BinaryOperatorClass: case Stmt::CompoundAssignOperatorClass: return (!cast<BinaryOperator>(S)->isAssignmentOp() || own(cast<BinaryOperator>(S)->getLHS())) && all();
+    case Stmt::CallExprClass: case Stmt::CXXMemberCallExprClass: case Stmt::CXXOperatorCallExprClass: {
+      auto *D = cast<CallExpr>(S)->getDirectCallee();
+      if (!D || D->getBuiltinID()) return false;
+      if (auto *M = dyn_cast<CXXMethodDecl>(D)) if (M->isVirtual()) return false;
+      return quiet(D) && all();
+    }
+    default: return false;
+  }
+}
+
+bool Unit::quiet(const FunctionDecl *F0) {
+  F0 = F0->getCanonicalDecl();
+  auto it = quiets.find(F0);
+  if (it != quiets.end()) return it->second;
+  quiets[F0] = false;      // the answer while it is being looked for
+  const FunctionDecl *F = nullptr;
+  bool r = F0->isDefined(F) && F && !F->isDeleted() && F->hasBody() && !F->isVariadic() && !isa<CXXConstructorDecl>(F) && !isa<CXXDestructorDecl>(F) &&
+           (F->getReturnType()->isReferenceType() || !isMem(F->getReturnType())) && reads(F->getBody());
+  return quiets[F0] = r;
+}
+
+/// A method that changes its object and has a reference to a value of a type that is in the object, too: `x.add(x)`,
+/// `x.add(x.count)`. The reference may be to the object itself, and then the method sees its own changes. This looks for
+/// a read of the parameter after such a change; then the object has to stay in memory.
+struct AliasWalk {
+  Unit &u;
+  const ParmVarDecl *P;
+  llvm::DenseSet<const FieldDecl *> changed;
+  bool any = false, all = false, bad = false;
+
+  static bool thisOrDeref(const Expr *E) {
+    E = E->IgnoreParenImpCasts();
+    if (isa<CXXThisExpr>(E)) return true;
+    auto *U = dyn_cast<UnaryOperator>(E);
+    return U && U->getOpcode() == UO_Deref && isa<CXXThisExpr>(U->getSubExpr()->IgnoreParenImpCasts());
+  }
+  /// The first field on the way from the object to a place, or null.
+  static const FieldDecl *first(const Expr *E, bool &self) {
+    E = E->IgnoreParenImpCasts();
+    const FieldDecl *f = nullptr;
+    while (auto *M = dyn_cast<MemberExpr>(E)) { f = dyn_cast<FieldDecl>(M->getMemberDecl()); E = M->getBase()->IgnoreParenImpCasts(); }
+    self = thisOrDeref(E);
+    return f;
+  }
+  void change(const Expr *E) {
+    bool self = false;
+    auto *f = first(E, self);
+    if (!self) return;
+    any = true;
+    if (f) changed.insert(f); else all = true;
+  }
+  bool isP(const Expr *E) { auto *D = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts()); return D && D->getDecl() == P; }
+  void walk(const Stmt *S) {
+    if (!S || bad) return;
+    if (auto *M = dyn_cast<MemberExpr>(S)) if (isP(M->getBase()) && !M->isArrow()) {
+      auto *f = dyn_cast<FieldDecl>(M->getMemberDecl());
+      if (f && u.sameClass(f->getParent(), changed)) { bad |= all || changed.count(f); return; }
+    }
+    if (auto *D = dyn_cast<DeclRefExpr>(S)) { if (D->getDecl() == P) bad |= any; return; }
+    if (auto *B = dyn_cast<BinaryOperator>(S)) if (B->isAssignmentOp()) { walk(B->getRHS()); walk(B->getLHS()); change(B->getLHS()); return; }
+    if (isa<WhileStmt>(S) || isa<ForStmt>(S) || isa<DoStmt>(S)) { for (int k = 0; k < 2; k++) for (auto *K : S->children()) walk(K); return; }
+    for (auto *K : S->children()) walk(K);
+    if (auto *U = dyn_cast<UnaryOperator>(S)) if (U->isIncrementDecrementOp()) change(U->getSubExpr());
+    if (auto *C = dyn_cast<CallExpr>(S)) {
+      auto *M = dyn_cast_or_null<CXXMethodDecl>(C->getDirectCallee());
+      if (!M || M->isStatic()) return;
+      const Expr *O = nullptr;
+      if (auto *X = dyn_cast<CXXMemberCallExpr>(C)) { if (auto *ME = dyn_cast<MemberExpr>(X->getCallee()->IgnoreParens())) O = ME->getBase(); }
+      else if (isa<CXXOperatorCallExpr>(C) && C->getNumArgs()) O = C->getArg(0);
+      if (O && !M->isConst()) change(O);
+    }
+  }
+};
+
+/// Whether the fields of a class are among those that the object has itself.
+bool Unit::sameClass(const RecordDecl *R, const llvm::DenseSet<const FieldDecl *> &fields) {
+  for (auto *f : fields) if (f->getParent()->getCanonicalDecl() == R->getCanonicalDecl()) return true;
+  return false;
+}
+
+/// Whether an object of a class can contain a value of a type.
+bool Unit::canHold(const CXXRecordDecl *R, QualType T) {
+  if (C.hasSameUnqualifiedType(C.getCanonicalTagType(R), T)) return true;
+  for (auto &B : R->bases()) if (auto *K = B.getType()->getAsCXXRecordDecl()) if (canHold(K, T)) return true;
+  for (auto *F : R->fields()) {
+    QualType X = F->getType();
+    while (auto *A = C.getAsArrayType(X)) X = A->getElementType();
+    if (C.hasSameUnqualifiedType(X, T)) return true;
+    if (auto *K = X->getAsCXXRecordDecl()) if (K->hasDefinition() && canHold(K->getDefinition(), T)) return true;
+  }
+  return false;
+}
 
 const Pure &Unit::pure(const FunctionDecl *F0) {
   static const Pure no;
@@ -673,6 +850,11 @@ const Pure &Unit::pure(const FunctionDecl *F0) {
     us.function(F);
     for (auto *P : F->parameters()) if (P->getType()->isReferenceType() && (us.taken.count(P) || us.assigned.count(P))) { r = Pure(); return; }
     for (auto *V : us.taken) if (isa<VarDecl>(V)) { r = Pure(); return; }
+    if (r.mutThis) for (auto *P : F->parameters()) if (P->getType()->isReferenceType() && canHold(w.parent, P->getType().getNonReferenceType())) {
+      AliasWalk a{*this, P};
+      a.walk(F->getBody());
+      if (a.bad) { r = Pure(); return; }
+    }
   };
   decide();
   asking.erase(F0);
@@ -898,12 +1080,15 @@ void Unit::function(GlobalDecl GD) {
   ir::Fn f;
   f.sym = s;
   f.file = where(Def->getLocation(), &f.offset);
+  f.line = SM.getExpansionLineNumber(Def->getLocation());
   if (!Def->isImplicit()) { where(Def->getOuterLocStart(), &f.begin); where(Def->getEndLoc(), &f.end); }
   f.order = isa<CXXDestructorDecl>(Def) && GD.getDtorType() == Dtor_Deleting ? 2 : Def->isImplicit() || Def->isDefaulted() ? 1 : 0;
   f.inline_ = Def->isInlined() || Def->isTemplateInstantiation() || Def->isImplicit();
   if (auto *P = Def->getType()->getAs<FunctionProtoType>()) f.noexcept_ = P->canThrow() == CT_Cannot;
   Body b(*this, f);
   b.run(GD);
+  // The deleting destructor only calls the other one.
+  if (audit && !(isa<CXXDestructorDecl>(Def) && GD.getDtorType() == Dtor_Deleting)) check(Def, f.body);
   U.fns.push_back(std::move(f));
   context = old;
 }

@@ -67,6 +67,7 @@ Val Body::plainValue(const Expr *E) {
       size_t p = s.find("e+");
       if (p != std::string::npos) s.erase(p + 1, 1);
       Val v = atom(s, t);
+      v.raw = true;
       if (s[0] == '-') v.p = P_UNARY;
       return v;
     }
@@ -76,6 +77,7 @@ Val Body::plainValue(const Expr *E) {
       if (T->isVoidType()) return atom("()", "");
       Val v = atom(u.zero(T), u.bty(T));
       if (v.s == "0") { v.lit = true; v.n = 0; }
+      if (v.s == "0.0") v.raw = true;
       return v;
     }
     case Stmt::UnaryExprOrTypeTraitExprClass: {
@@ -174,7 +176,7 @@ Val Body::plainValue(const Expr *E) {
     case Stmt::StmtExprClass: {
       auto *B = cast<StmtExpr>(E)->getSubStmt();
       Fx fx;
-      fx.rd = fx.wr = true;
+      fx.touch();
       std::string t;
       if (!T->isVoidType()) { t = fresh("t"); hoist("let " + t + ": " + u.bty(T) + " = " + u.zero(T), Fx()); }
       const Stmt *Last = B->body_empty() ? nullptr : B->body_back();
@@ -207,7 +209,7 @@ Val Body::plainValue(const Expr *E) {
       std::string t = fresh("t");
       hoist("let " + t + ": u64 = " + p.s, p.fx);
       Fx fx;
-      fx.wr = true;
+      fx.write();
       writes();
       hoist(memory("set_u64", {l.a.s, t + " + 8"}), fx);
       if (u.isMem(T)) return loadAt(atom(t, "u64"), C.VoidPtrTy);
@@ -310,13 +312,15 @@ LV Body::incdec(const UnaryOperator *E) {
   if (l.k == LV::Reg) {
     Fx fx = l.a.fx;
     fx.w.push_back(l.var);
-    if (T->isBooleanType()) hoist(l.a.s + " = true", fx); else hoist(l.a.s + " " + op + "= " + by, fx);
+    Now n(*this, E);
+    if (T->isBooleanType()) hoist(l.a.s + " = true" + tag(), fx); else hoist(l.a.s + " " + op + "= " + by + tag(), fx);
     return l;
   }
   Val v = load(l, T);
   Val r = atom(v.at(P_ADD) + " " + op + " " + by, v.ty);
   r.p = P_ADD;
   r.fx = v.fx;
+  Now n(*this, E);
   store(l, r, T);
   return l;
 }
@@ -326,7 +330,10 @@ Val Body::rvUnary(const UnaryOperator *E) {
   QualType T = E->getType();
   switch (E->getOpcode()) {
     case UO_AddrOf: {
-      if (T->isMemberFunctionPointerType()) return atom(mark('F', std::to_string(u.sym(cast<FunctionDecl>(cast<DeclRefExpr>(S->IgnoreParens())->getDecl())))), "u64");
+      if (T->isMemberFunctionPointerType()) {
+        auto *M = cast<CXXMethodDecl>(cast<DeclRefExpr>(S->IgnoreParens())->getDecl());
+        return atom(mark('F', std::to_string(M->isVirtual() ? u.dispatcher(M) : u.sym(M))), "u64");
+      }
       if (T->isMemberPointerType()) { Val v = fieldOffset(cast<FieldDecl>(cast<DeclRefExpr>(S->IgnoreParens())->getDecl())); return conv(v, "i64", "u64"); }
       LV l = lv(S);
       if (l.k != LV::Mem) u.fail(E->getExprLoc(), "address of a variable that is not in memory");
@@ -334,7 +341,12 @@ Val Body::rvUnary(const UnaryOperator *E) {
     }
     case UO_Deref: return load(lv(E), T);
     case UO_Plus: case UO_Extension: return rv(S);
-    case UO_Minus: { Val v = rv(S); Val r = atom("-" + v.at(P_UNARY + 1), v.ty); r.p = P_UNARY; r.fx = v.fx; if (v.ty[0] == 'u') { r.s = "0 - " + v.at(P_ADD + 1); r.p = P_ADD; r.s = "0" + v.ty + " - " + v.at(P_ADD + 1); } return r; }
+    case UO_Minus: {
+      Val v = rv(S);
+      if (v.raw) { v.s = v.s[0] == '-' ? v.s.substr(1) : "-" + v.s; v.p = v.s[0] == '-' ? P_UNARY : P_ATOM; return v; }
+      Val r = atom("-" + v.at(P_UNARY + 1), v.ty); r.p = P_UNARY; r.fx = v.fx; if (v.ty[0] == 'u') { r.s = "0 - " + v.at(P_ADD + 1); r.p = P_ADD; r.s = "0" + v.ty + " - " + v.at(P_ADD + 1); }
+      return r;
+    }
     case UO_Not: { Val v = rv(S); Val r = atom("~" + (v.lit ? "(" + typed(v) + ")" : v.at(P_UNARY)), v.ty); r.p = P_UNARY; r.fx = v.fx; return r; }
     case UO_LNot: { Val v = truth(S); Val r = atom("!" + v.at(P_UNARY), "bool"); r.p = P_UNARY; r.fx = v.fx; return r; }
     case UO_PreInc: case UO_PreDec: {
@@ -347,7 +359,7 @@ Val Body::rvUnary(const UnaryOperator *E) {
       Fx fx = v.fx;
       hoist("let " + t + ": " + v.ty + " = " + v.at(P_ADD) + (E->isIncrementOp() ? " + " : " - ") + by, fx);
       Val r = atom(t, v.ty);
-      store(l, r, T);
+      { Now n(*this, E); store(l, r, T); }
       if (l.k == LV::Bits) return load(l, T);
       return r;
     }
@@ -361,7 +373,7 @@ Val Body::rvUnary(const UnaryOperator *E) {
       Val r = atom(t + (E->isIncrementOp() ? " + " : " - ") + by, v.ty);
       r.p = P_ADD;
       if (T->isBooleanType()) r = atom("true", "bool");
-      store(l, r, T);
+      { Now n(*this, E); store(l, r, T); }
       return atom(t, v.ty);
     }
     default: u.fail(E->getExprLoc(), "operator " + UnaryOperator::getOpcodeStr(E->getOpcode()).str());
@@ -391,7 +403,7 @@ Val Body::arith(BinaryOperatorKind op, Val a, Val b, QualType T, SourceLocation 
   }
 }
 
-LV Body::assign(const BinaryOperator *E) {
+LV Body::assign(const BinaryOperator *E, bool used) {
   QualType T = E->getLHS()->getType();
   if (u.isMem(T)) {        // C only
     Val v = lv(E->getRHS()).a;
@@ -402,6 +414,7 @@ LV Body::assign(const BinaryOperator *E) {
     settle(l.a);
     pl.reset();
     pv.reset();
+    Now n(*this, E);
     copy(l.a.s, v, T);
     return l;
   }
@@ -412,8 +425,10 @@ LV Body::assign(const BinaryOperator *E) {
   if (l.k != LV::Reg) {
     Pend pl(*this, l.a);
     if (clash(l.a.fx, v.fx)) spill(v);
+    if (used) settle(l.a);
   }
   pv.reset();
+  Now n(*this, E);
   store(l, v, T);
   return l;
 }
@@ -440,13 +455,15 @@ LV Body::compound(const CompoundAssignOperator *E) {
     Fx fx = b.fx;
     fx |= l.a.fx;
     fx.w.push_back(l.var);
-    hoist(l.a.s + " " + direct.at(op) + " " + b.s, fx);
+    Now n(*this, E);
+    hoist(l.a.s + " " + direct.at(op) + " " + b.s + tag(), fx);
     return l;
   }
   Val a = load(l, T);
   Val r;
   if (T->isPointerType()) r = arith(op, a, b, T, E->getExprLoc());
   else r = conv(arith(op, conv(a, u.bty(CT), t), b, CT, E->getExprLoc()), t, u.bty(RT));
+  Now n(*this, E);
   store(l, r, T);
   return l;
 }
@@ -465,20 +482,20 @@ Val Body::rvBinary(const BinaryOperator *E) {
   }
   if (op == BO_PtrMemD || op == BO_PtrMemI) return load(lv(E), T);
   if (E->isAssignmentOp()) {
-    if (E->getLHS()->getType()->isRecordType() && u.isMem(T)) return assign(E).a;
+    if (E->getLHS()->getType()->isRecordType() && u.isMem(T)) return assign(E, true).a;
     // The value of an assignment is what is in the place then.
     if (op == BO_Assign) {
       Val v = rv(R);
       std::optional<Pend> pv(std::in_place, *this, v);
       LV l = lv(L);
-      if (l.k == LV::Reg) { pv.reset(); store(l, v, L->getType()); return l.a; }
+      if (l.k == LV::Reg) { pv.reset(); Now n(*this, E); store(l, v, L->getType()); return l.a; }
       std::optional<Pend> pl(std::in_place, *this, l.a);
-      if (l.k == LV::Bits) { if (clash(l.a.fx, v.fx)) spill(v); settle(l.a); pl.reset(); pv.reset(); store(l, v, L->getType()); return load(l, L->getType()); }
+      if (l.k == LV::Bits) { if (clash(l.a.fx, v.fx)) spill(v); settle(l.a); pl.reset(); pv.reset(); { Now n(*this, E); store(l, v, L->getType()); } return load(l, L->getType()); }
       if (!v.lit && !v.fx.none()) spill(v);
       else if (!v.lit && v.s.size() > 20) { std::string t = fresh("t"); hoist("let " + t + ": " + v.ty + " = " + v.s, v.fx); v = atom(t, v.ty); }
       pl.reset();
       pv.reset();
-      store(l, v, L->getType());
+      { Now n(*this, E); store(l, v, L->getType()); }
       return v;
     }
     LV l = compound(cast<CompoundAssignOperator>(E));
@@ -528,7 +545,7 @@ const Expr *Body::throwSide(const AbstractConditionalOperator *E) {
   if (!t && !throws(E->getFalseExpr())) return nullptr;
   Val c = truth(E->getCond());
   Fx fx = c.fx;
-  fx.wr = true;
+  fx.write();
   std::optional<Pend> pc(std::in_place, *this, c);
   auto s = innerStmts([&] { effect(t ? E->getTrueExpr() : E->getFalseExpr()); }, fx);
   pc.reset();
@@ -557,11 +574,12 @@ Val Body::conditional(const AbstractConditionalOperator *E) {
   Val r = atom("if " + c.s + " " + text(a) + " else " + text(b), u.bty(T));
   r.p = P_BLOCK;
   r.fx = c.fx; r.fx |= a.fx; r.fx |= b.fx;
-  if (clashReg(c.fx, a.fx) || clashReg(c.fx, b.fx)) r.fx.wr = true;
+  if (clashReg(c.fx, a.fx) || clashReg(c.fx, b.fx)) r.fx.write();
   return r;
 }
 
-/// Evaluates an expression whose value nobody wants.
+/// Evaluates an expression whose value nobody wants. Calls of functions that only read are left out: they change nothing
+/// and no exception comes out of them (see Unit::quiet, and tests/audit.cpp, which looks for lost calls).
 void Body::effect(const Expr *E) {
   E = E->IgnoreParens();
   switch (E->getStmtClass()) {
@@ -581,7 +599,7 @@ void Body::effect(const Expr *E) {
     case Stmt::MemberExprClass: effect(cast<MemberExpr>(E)->getBase()); return;
     case Stmt::BinaryOperatorClass: case Stmt::CompoundAssignOperatorClass: {
       auto *B = cast<BinaryOperator>(E);
-      if (B->getOpcode() == BO_Assign) { assign(B); return; }
+      if (B->getOpcode() == BO_Assign) { assign(B, false); return; }
       if (B->isAssignmentOp()) { compound(cast<CompoundAssignOperator>(B)); return; }
       if (B->getOpcode() == BO_LAnd || B->getOpcode() == BO_LOr) {
         Val c = truth(B->getLHS());
@@ -589,7 +607,7 @@ void Body::effect(const Expr *E) {
         Fx fx = c.fx;
         auto s = innerStmts([&] { effect(B->getRHS()); }, fx);
         pc.reset();
-        if (s.empty()) { if (c.fx.wr) hoist("let _ = " + c.s, c.fx); return; }
+        if (s.empty()) { if (c.fx.acts()) hoist("let _ = " + c.s, c.fx); return; }
         hoist(nest("if " + (B->getOpcode() == BO_LAnd ? c.s : "!" + c.at(P_UNARY)) + " {", s, "}"), fx);
         return;
       }
@@ -606,7 +624,7 @@ void Body::effect(const Expr *E) {
       Fx fx = c.fx;
       auto a = innerStmts([&] { effect(K->getTrueExpr()); }, fx), b = innerStmts([&] { effect(K->getFalseExpr()); }, fx);
       pc.reset();
-      if (a.empty() && b.empty()) { if (c.fx.wr) hoist("let _ = " + c.s, c.fx); return; }
+      if (a.empty() && b.empty()) { if (c.fx.acts()) hoist("let _ = " + c.s, c.fx); return; }
       if (a.empty()) { hoist(nest("if !" + c.at(P_UNARY) + " {", b, "}"), fx); return; }
       std::string s = nest("if " + c.s + " {", a, "}");
       if (!b.empty()) s += nest(" else {", b, "}");
@@ -617,10 +635,10 @@ void Body::effect(const Expr *E) {
       if (u.isMem(E->getType()) && !E->isGLValue()) { tmp(E); return; }
       Val v;
       auto *D = cast<CallExpr>(E)->getDirectCallee();
-      if (E->isGLValue() && D && (u.pure(D).self || D->getBuiltinID() == Builtin::BImove || D->getBuiltinID() == Builtin::BIforward || (isa<CXXMethodDecl>(D) && cast<CXXMethodDecl>(D)->isTrivial()))) { lv(E); return; }
+      if (E->isGLValue() && D && (u.pure(D).self || D->getBuiltinID() == Builtin::BImove || D->getBuiltinID() == Builtin::BIforward || (isa<CXXMethodDecl>(D) && cast<CXXMethodDecl>(D)->isTrivial()))) { LV l = lv(E); if (l.k != LV::Reg && l.a.fx.acts()) hoist("let _ = " + l.a.s, l.a.fx); return; }
       v = call(cast<CallExpr>(E), "");
       if (v.s == "()" || (v.fx.none() && !v.ty.empty())) return;
-      if (!v.fx.rd && !v.fx.wr && v.fx.w.empty() && !v.ty.empty()) return;
+      if (!v.fx.acts() && !v.ty.empty()) return;
       hoist((v.ty.empty() ? "" : "let _ = ") + v.s, v.fx);
       return;
     }
@@ -629,7 +647,7 @@ void Body::effect(const Expr *E) {
       if (auto *M = dyn_cast<MaterializeTemporaryExpr>(S)) S = M->getSubExpr();
       if (u.isMem(S->getType())) { tmp(S); return; }
       Val v = rv(S);
-      if (v.fx.wr) hoist("let _ = " + v.s, v.fx);
+      if (v.fx.acts()) hoist("let _ = " + v.s, v.fx);
       return;
     }
     case Stmt::CXXDeleteExprClass: deleteExpr(cast<CXXDeleteExpr>(E)); return;
@@ -641,5 +659,5 @@ void Body::effect(const Expr *E) {
   }
   if (u.isMem(E->getType()) && !E->isGLValue()) { tmp(E); return; }
   Val v = E->isGLValue() ? lv(E).a : rv(E);
-  if (v.fx.wr) hoist((v.ty.empty() ? "" : "let _ = ") + v.s, v.fx);
+  if (v.fx.acts()) hoist((v.ty.empty() ? "" : "let _ = ") + v.s, v.fx);
 }

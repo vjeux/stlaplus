@@ -29,7 +29,7 @@ template <class A> static void unit(A &a, Unit &u) {
   io(a, u.tu);
   each(a, u.syms, [&](Sym &s) { all(a, s.key, s.name, s.suffix, s.parent, s.type, s.func, s.isVirtual, s.pure, s.internal, s.slot, s.noexcept_, s.file); each(a, s.ptypes, [&](std::string &t) { io(a, t); }); io(a, s.rtype); });
   each(a, u.fns, [&](Fn &f) {
-    all(a, f.sym, f.file, f.offset, f.begin, f.end, f.order);
+    all(a, f.sym, f.file, f.offset, f.begin, f.end, f.line, f.order);
     each(a, f.params, [&](Param &p) { all(a, p.name, p.type); });
     all(a, f.ret, f.body, f.frame, f.mem, f.inline_, f.noexcept_, f.value, f.comment);
   });
