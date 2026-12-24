@@ -162,8 +162,11 @@ and clean_ e =
     | Object (a, l) -> Object (c a, l)
     | Ivar (a, n) -> Ivar (c a, n)
     | SetIvar (a, n, b) -> SetIvar (c a, n, c b)
-    | Test (({ d = Int n; _ } as a), l) when List.for_all (function Lint _ -> true | _ -> false) l -> Check.excuse_unused ~why:known a; Bool (List.mem (Lint n) l)
-    | Test (({ d = Char ch; _ } as a), l) when List.for_all (function Lchar _ -> true | _ -> false) l -> Check.excuse_unused ~why:known a; Bool (List.mem (Lchar ch) l)
+    | Test (({ d = Int _ | Char _; _ } as a), l) when List.for_all (function Lint _ | Lchar _ -> true | _ -> false) l ->
+        (* The code of a character is a number too. *)
+        let value = match a.d with Int n -> n | Char ch -> Char.code ch | _ -> assert false in
+        Check.excuse_unused ~why:known a;
+        Bool (List.exists (function Lint n -> n = value | Lchar ch -> Char.code ch = value | _ -> false) l)
     | Test (a, l) -> Test (c a, l)
     | LetRec (l, b) -> LetRec (List.map (fun (v, n, a) -> v, n, c a) l, c b)
     | If (a, b, d) -> If (c a, c b, c d)
