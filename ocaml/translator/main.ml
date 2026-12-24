@@ -10,7 +10,8 @@
      program NAME DIR      the units that follow belong to this program and go to this directory
      unit FILE.cmt [SOURCE]
      instead NAME FILE.ml  this source of our own stands for the unit NAME, wherever it comes from
-     leave_out NAME        calls of functions of this unit at the toplevel are not translated *)
+     leave_out NAME        calls of functions of this unit at the toplevel are not translated
+     shift_by_63 FILE:LINE a shift by 63 that may stay, see [Lower.prim_exp] *)
 
 open Lower
 
@@ -141,6 +142,7 @@ let instruction l =
   | "instead" :: n :: f :: _ -> Hashtbl.replace own n f
   | "effects" :: _ -> with_effects := !program :: !with_effects
   | "circle" :: ns -> in_circles := !in_circles @ ns
+  | "shift_by_63" :: place :: _ -> Hashtbl.replace Lower.known_shifts place ()
   | "leave_out" :: ns -> List.iter (fun n -> Hashtbl.replace left_out n (ref 0)) ns
   | w :: _ -> failwith ("unknown instruction " ^ w)
 

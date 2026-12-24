@@ -464,7 +464,7 @@ let rec skip_alias p acc a =
   | Tpat_any ->
       Check.see_pat p;
       (* Nobody needs this part of the value. *)
-      (match a.d with Op (_, [ _ ]) -> Check.excuse_node Check.unused a | _ -> ());
+      (match a.d with Op (_, [ _ ]) -> Check.excuse_unused a | _ -> ());
       None, acc
   | _ -> Some p, acc
 
@@ -875,6 +875,22 @@ let with_name = "are functions that have a name"
 let rest_of_list = "are rests of lists"
 let called = "are names of what is called"
 let became_variable = "are references that became variables"
+(* Places of shifts by 63 for which somebody looked at what the native compiler makes of them. *)
+let known_shifts : (string, unit) Hashtbl.t = Hashtbl.create 3
+
+(* The number that OCaml's compiler knows an expression to be. *)
+let rec fixed_int e =
+  let two f a b = match fixed_int a, fixed_int b with Some a, Some b -> Some (f a b) | _ -> None in
+  match e.d with
+  | Int n -> Some n
+  | Named (_, x) | Conv x -> fixed_int x
+  | Op ({ name = "addint"; _ }, [ a; b ]) -> two ( + ) a b
+  | Op ({ name = "subint"; _ }, [ a; b ]) -> two ( - ) a b
+  | Op ({ name = "mulint"; _ }, [ a; b ]) -> two ( * ) a b
+  | _ -> None
+
+let is_opaque e = match e.exp_desc with Texp_apply ({ exp_desc = Texp_ident (_, _, { val_kind = Val_prim { prim_name = "%opaque"; _ }; _ }); _ }, _) -> true | _ -> false
+
 let unneeded = "are names that are matched, but no case looks at the value"
 
 (** Whether a pattern does more than give a name to a value. *)
@@ -1543,7 +1559,7 @@ and match_ st cx loc r arg cases partial =
                 (match row with
                 | None -> []
                 | Some row -> [ { row with todo = []; guarded = true; rhs = (fun _ -> [ When (c1, row.rhs binds) ]) } ]))
-          vals
+          (reached vals)
       in
       List.iteri (fun i (x, _) -> if simple x && not (List.exists (fun c -> looks_at_part i (value_case c).c_lhs) (reached vals)) then Check.excuse_node unneeded x) xs;
       let steps = compiled st loc ~total (`Parts (List.map Option.some parts)) (of_cases (List.map value_case vals)) (fun () -> close total fail (steps_of st [] (rows ()))) in
@@ -1872,6 +1888,13 @@ and prim_exp st cx loc env _path (p : Primitive.description) types result xs ori
       ( match place.d with
       | Block (0, "", [ a; k ]) -> Check.excuse_node dissolved place; app field (a :: k :: rest)
       | _ -> bind ~name:"place" (coerce V place) (fun p -> app field (Prims.field 0 p :: Prims.field 1 p :: rest)))
+  | ("%lslint" | "%lsrint" | "%asrint") when (match xs, orig with _, [ _; Some e ] when is_opaque e -> false | [ _; b ], _ -> ( match fixed_int b with Some n -> n < 0 || n >= 63 | None -> false) | _ -> false) ->
+      (* Where the result is needed without its tag, OCaml's native compiler makes one shift of this one and the one that removes
+         the tag, by 64 for 63, and the processor does nothing then: [float_of_int (3 lsr 63)] is 7 in native code and 0 in
+         bytecode. [programs.txt] names the places where the result keeps its tag. *)
+      let place = Printf.sprintf "%s:%d" (Filename.basename loc.Location.loc_start.pos_fname) loc.Location.loc_start.pos_lnum in
+      if Hashtbl.mem known_shifts place then app (Hashtbl.find Prims.table name) xs
+      else bug loc "a shift by 63 or more, which OCaml's native compiler does not always do as it is defined"
   | _ when Hashtbl.mem Prims.table name -> app (Hashtbl.find Prims.table name) xs
   | _ when name.[0] = '%' -> Hashtbl.replace Prims.missing name (); app (Prims.op ~eff:any "absent" (Printf.sprintf "vm.absent(\"%s\", [%s])" name (String.concat ", " (List.mapi (fun i _ -> "%" ^ string_of_int i) xs))) (List.map (fun _ -> V) xs) V) xs
   | _ ->

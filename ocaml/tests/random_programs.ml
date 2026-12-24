@@ -318,7 +318,7 @@ and own env ty d =
   match ty with
   | Int -> (
       match rnd 32 with
-      | 24 -> spf "(%s %s %s)" (e Int) (pick [ "lsl"; "lsr"; "asr" ]) (if chance 50 then e Int else pick [ "63"; "64"; "65"; "(-1)"; "127" ])
+      | 24 -> spf "(%s %s %s)" (e Int) (pick [ "lsl"; "lsr"; "asr" ]) (if chance 50 then e Int else spf "(Sys.opaque_identity %s)" (pick [ "63"; "64"; "65"; "(-1)"; "127" ]))
       | 25 -> spf "(%s %s (-1))" (if chance 50 then "min_int" else e Int) (pick [ "/"; "mod" ])
       | 26 -> let t = some_type 1 in let x = fresh "v" and a = fresh "v" in spf "(List.fold_right (fun (%s : %s) (%s : int) -> %s) %s %s)" x (name t) a (exp (add x t (add a Int env)) Int (d - 1)) (e (List t)) (e Int)
       | 27 -> let t = some_type 1 in spf "(Option.fold ~none:%s ~some:%s %s)" (e Int) (fn t Int) (e (Opt t))
