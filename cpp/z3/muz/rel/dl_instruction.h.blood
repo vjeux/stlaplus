@@ -1,0 +1,290 @@
+namespace z3
+
+// Translated from muz/rel/dl_instruction.h
+
+// ++
+// Copyright (c) 2006 Microsoft Corporation
+//
+// Module Name:
+//
+//    dl_instruction.h
+//
+// Abstract:
+//
+//    <abstract>
+//
+// Author:
+//
+//    Krystof Hoder (t-khoder) 2010-09-14.
+//
+// Revision History:
+//
+// --
+@inline(always) @overflow(wrap) pub fn datalog.check_overflow(i: u32, mut mem: [u8]) needs { Os } fails { Ex } {
+    if i == 4294967295 {
+        let e1 = rt.exception(out_of_memory_error.sizeof, 597, F_out_of_memory_error.dtor, mut mem)
+        out_of_memory_error.ctor(e1, mut mem)
+        fail Ex { v: e1 }
+    }
+}
+
+// -----------------------------------
+// execution_context
+// -----------------------------------
+// class datalog.execution_context
+pub const datalog.execution_context.sizeof: u64 = 112
+pub const datalog.execution_context.m_context: u64 = 0  // u64
+pub const datalog.execution_context.m_registers: u64 = 8  // reg_vector
+pub const datalog.execution_context.m_reg_annotation: u64 = 16  // reg_annotations
+pub const datalog.execution_context.m_stopwatch: u64 = 40  // u64
+pub const datalog.execution_context.m_timelimit_ms: u64 = 48  // u32
+pub const datalog.execution_context.m_stats: u64 = 52  // stats
+
+//           \brief A register number that should never be referenced to. Can stand e.g. for a tail
+//           table in a rule with no tail.
+pub const datalog.execution_context.void_register: u32 = 4294967295
+
+// zero means no limit
+// struct datalog.execution_context.stats
+pub const datalog.execution_context.stats.sizeof: u64 = 56
+pub const datalog.execution_context.stats.m_join: u64 = 0  // u32
+pub const datalog.execution_context.stats.m_project: u64 = 4  // u32
+pub const datalog.execution_context.stats.m_filter: u64 = 8  // u32
+pub const datalog.execution_context.stats.m_total: u64 = 12  // u32
+pub const datalog.execution_context.stats.m_unary_singleton: u64 = 16  // u32
+pub const datalog.execution_context.stats.m_filter_by_negation: u64 = 20  // u32
+pub const datalog.execution_context.stats.m_select_equal_project: u64 = 24  // u32
+pub const datalog.execution_context.stats.m_join_project: u64 = 28  // u32
+pub const datalog.execution_context.stats.m_project_rename: u64 = 32  // u32
+pub const datalog.execution_context.stats.m_union: u64 = 36  // u32
+pub const datalog.execution_context.stats.m_filter_interp_project: u64 = 40  // u32
+pub const datalog.execution_context.stats.m_filter_id: u64 = 44  // u32
+pub const datalog.execution_context.stats.m_filter_eq: u64 = 48  // u32
+
+@inline(always) @overflow(wrap) pub fn datalog.execution_context.stats.ctor(this: u64, mut mem: [u8]) {
+    datalog.execution_context.stats.reset(this, mut mem)
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.execution_context.stats.reset(this: u64, mut mem: [u8]) {
+    let _ = c.memset(this, 0, 56, mut mem)
+}
+
+//           \brief Return reference to \c i -th register that contains pointer to a relation.
+//
+//           If register contains zero, it should be treated as if it contains an empty relation.
+@inline @overflow(wrap) pub fn datalog.execution_context.reg(this: u64, i: u32, mem: [u8]) -> u64 {
+    if i >= vector_relation_base_p.size(this + datalog.execution_context.m_registers, mem) {
+        return 0
+    }
+    return mem.u64(vector_relation_base_p.op_index_unsigned_int_c(this + datalog.execution_context.m_registers, i, mem))
+}
+
+//           \brief Return value of the register and assign zero into it place.
+@inline @overflow(wrap) pub fn datalog.execution_context.release_reg(this: u64, i: u32, mut mem: [u8]) -> u64 {
+    let res: u64 = mem.u64(vector_relation_base_p.op_index_unsigned_int(this + datalog.execution_context.m_registers, i, mem))
+    mem.set_u64(vector_relation_base_p.op_index_unsigned_int(this + datalog.execution_context.m_registers, i, mem), 0, 0)
+    return res
+}
+
+//           \brief Assign value to a register. If it was non-empty, deallocate its content first.
+@inline @overflow(wrap) pub fn datalog.execution_context.set_reg(this: u64, i: u32, val: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if i >= vector_relation_base_p.size(this + datalog.execution_context.m_registers, mem) {
+        datalog.check_overflow(i, mut mem[..])?
+        vector_relation_base_p.resize(this + datalog.execution_context.m_registers, i + 1, mut mem[..], sp)
+    }
+    if mem.u64(vector_relation_base_p.op_index_unsigned_int(this + datalog.execution_context.m_registers, i, mem)) != 0 {
+        datalog.tr_infrastructure_relation_traits.base_ancestor.deallocate.v(mem.u64(vector_relation_base_p.op_index_unsigned_int(this + datalog.execution_context.m_registers, i, mem)), mut mem[..], sp)
+    }
+    mem.set_u64(vector_relation_base_p.op_index_unsigned_int(this + datalog.execution_context.m_registers, i, mem), 0, val)
+}
+
+@inline @overflow(wrap) pub fn datalog.execution_context.make_empty(this: u64, i: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if datalog.execution_context.reg(this, i, mem) != 0 {
+        datalog.execution_context.set_reg(this, i, 0, mut mem, sp)?
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.execution_context.register_count(this: u64, mem: [u8]) -> u32 {
+    return vector_relation_base_p.size(this + datalog.execution_context.m_registers, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.execution_context.get_register_annotation(this: u64, reg: u32, res: u64, mut mem: [u8], sp: u64) -> bool {
+    let fp = sp - 16
+    mem.set_u32(fp, 0, reg)
+    return table2map_default_map_entry_unsigned_int_string_u_hash_u_eq.find(this + datalog.execution_context.m_reg_annotation, fp, res, mut mem, fp)
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.execution_context.set_register_annotation(this: u64, reg: u32, str_: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    mem.set_u32(fp, 0, reg)
+    table2map_default_map_entry_unsigned_int_string_u_hash_u_eq.insert(this + datalog.execution_context.m_reg_annotation, fp, str_, mut mem, fp)
+}
+
+// -----------------------------------
+// instruction
+// -----------------------------------
+//    \brief Base class for instructions used in datalog saturation.
+//
+//    A relation in a register is owned by that register and is not referenced from anywhere else.
+//
+//    Instructions that move context of one register to another leave the source register empty
+//    and deallocate the previous content of the target register.
+// class datalog.instruction
+pub const datalog.instruction.sizeof: u64 = 72
+pub const datalog.instruction.base_accounted_object: u64 = 8
+pub const datalog.instruction.m_fn_cache: u64 = 48  // fn_cache
+@inline @overflow(wrap) pub fn datalog.instruction.ctor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    datalog.accounted_object.ctor(this + datalog.instruction.base_accounted_object, mut mem)
+    mem.set_u64(this, 0, T_datalog.instruction + 16)
+    u_map_tr_infrastructure_base_fn_p.ctor(this + datalog.instruction.m_fn_cache, mut mem, sp)
+}
+
+pub const datalog.instruction.rk_encode_base: i32 = 1024
+
+@inline(always) @overflow(wrap) pub fn datalog.instruction.encode_kind(k: i32) -> u32 {
+    return k.to_u32()
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.instruction.encode_kinds_family_id_family_id(k1_: i32, k2_: i32) -> u32 {
+    return ((k1_ + 1) * datalog.instruction.rk_encode_base + k2_).to_u32()
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.instruction.encode_kinds_family_id_family_id_family_id(k1_: i32, k2_: i32, k3_: i32) -> u32 {
+    return (((k1_ + 1) * datalog.instruction.rk_encode_base + k2_) * datalog.instruction.rk_encode_base + k3_).to_u32()
+}
+
+@inline @overflow(wrap) pub fn datalog.instruction.find_fn_tr_infrastructure_mutator_fn(this: u64, r: u64, result: u64, mut mem: [u8], sp: u64) -> bool {
+    let fp = sp - 16
+    mem.set_u32(fp, 0, datalog.instruction.encode_kind(datalog.tr_infrastructure_relation_traits.base_ancestor.get_kind(r, mem)))
+    return table2map_default_map_entry_unsigned_int_tr_infrastructure_base_fn_p_u_hash_u_eq.find(this + datalog.instruction.m_fn_cache, fp, result, mut mem, fp)
+}
+@inline @overflow(wrap) pub fn datalog.instruction.find_fn_tr_infrastructure_transformer_fn(this: u64, r: u64, result: u64, mut mem: [u8], sp: u64) -> bool {
+    let fp = sp - 16
+    mem.set_u32(fp, 0, datalog.instruction.encode_kind(datalog.tr_infrastructure_relation_traits.base_ancestor.get_kind(r, mem)))
+    return table2map_default_map_entry_unsigned_int_tr_infrastructure_base_fn_p_u_hash_u_eq.find(this + datalog.instruction.m_fn_cache, fp, result, mut mem, fp)
+}
+
+@inline @overflow(wrap) pub fn datalog.instruction.find_fn_tr_infrastructure_join_fn(this: u64, r1_: u64, r2_: u64, result: u64, mut mem: [u8], sp: u64) -> bool {
+    let fp = sp - 16
+    mem.set_u32(fp, 0, datalog.instruction.encode_kinds_family_id_family_id(datalog.tr_infrastructure_relation_traits.base_ancestor.get_kind(r1_, mem), datalog.tr_infrastructure_relation_traits.base_ancestor.get_kind(r2_, mem)))
+    return table2map_default_map_entry_unsigned_int_tr_infrastructure_base_fn_p_u_hash_u_eq.find(this + datalog.instruction.m_fn_cache, fp, result, mut mem, fp)
+}
+@inline @overflow(wrap) pub fn datalog.instruction.find_fn_tr_infrastructure_union_fn_relation_base_r_relation_base_r_datal_a992e916(this: u64, r1_: u64, r2_: u64, result: u64, mut mem: [u8], sp: u64) -> bool {
+    let fp = sp - 16
+    mem.set_u32(fp, 0, datalog.instruction.encode_kinds_family_id_family_id(datalog.tr_infrastructure_relation_traits.base_ancestor.get_kind(r1_, mem), datalog.tr_infrastructure_relation_traits.base_ancestor.get_kind(r2_, mem)))
+    return table2map_default_map_entry_unsigned_int_tr_infrastructure_base_fn_p_u_hash_u_eq.find(this + datalog.instruction.m_fn_cache, fp, result, mut mem, fp)
+}
+@inline @overflow(wrap) pub fn datalog.instruction.find_fn_tr_infrastructure_intersection_filter_fn(this: u64, r1_: u64, r2_: u64, result: u64, mut mem: [u8], sp: u64) -> bool {
+    let fp = sp - 16
+    mem.set_u32(fp, 0, datalog.instruction.encode_kinds_family_id_family_id(datalog.tr_infrastructure_relation_traits.base_ancestor.get_kind(r1_, mem), datalog.tr_infrastructure_relation_traits.base_ancestor.get_kind(r2_, mem)))
+    return table2map_default_map_entry_unsigned_int_tr_infrastructure_base_fn_p_u_hash_u_eq.find(this + datalog.instruction.m_fn_cache, fp, result, mut mem, fp)
+}
+
+@inline @overflow(wrap) pub fn datalog.instruction.find_fn_tr_infrastructure_union_fn_relation_base_r_relation_base_r_relat_afd22a5b(this: u64, r1_: u64, r2_: u64, r3_: u64, result: u64, mut mem: [u8], sp: u64) -> bool {
+    let fp = sp - 16
+    mem.set_u32(fp, 0, datalog.instruction.encode_kinds_family_id_family_id_family_id(datalog.tr_infrastructure_relation_traits.base_ancestor.get_kind(r1_, mem), datalog.tr_infrastructure_relation_traits.base_ancestor.get_kind(r2_, mem), datalog.tr_infrastructure_relation_traits.base_ancestor.get_kind(r3_, mem)))
+    return table2map_default_map_entry_unsigned_int_tr_infrastructure_base_fn_p_u_hash_u_eq.find(this + datalog.instruction.m_fn_cache, fp, result, mut mem, fp)
+}
+
+@inline @overflow(wrap) pub fn datalog.instruction.store_fn_relation_base_r_base_relation_fn_p(this: u64, r: u64, fn_: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    mem.set_u32(fp, 0, datalog.instruction.encode_kind(datalog.tr_infrastructure_relation_traits.base_ancestor.get_kind(r, mem)))
+    mem.set_u64(fp, 8, fn_)
+    table2map_default_map_entry_unsigned_int_tr_infrastructure_base_fn_p_u_hash_u_eq.insert(this + datalog.instruction.m_fn_cache, fp, fp + 8, mut mem, fp)
+}
+
+@inline @overflow(wrap) pub fn datalog.instruction.store_fn_relation_base_r_relation_base_r_base_relation_fn_p(this: u64, r1_: u64, r2_: u64, fn_: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    mem.set_u32(fp, 0, datalog.instruction.encode_kinds_family_id_family_id(datalog.tr_infrastructure_relation_traits.base_ancestor.get_kind(r1_, mem), datalog.tr_infrastructure_relation_traits.base_ancestor.get_kind(r2_, mem)))
+    mem.set_u64(fp, 8, fn_)
+    table2map_default_map_entry_unsigned_int_tr_infrastructure_base_fn_p_u_hash_u_eq.insert(this + datalog.instruction.m_fn_cache, fp, fp + 8, mut mem, fp)
+}
+
+@inline @overflow(wrap) pub fn datalog.instruction.store_fn_relation_base_r_relation_base_r_relation_base_r_base_relation_fn_p(this: u64, r1_: u64, r2_: u64, r3_: u64, fn_: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    mem.set_u32(fp, 0, datalog.instruction.encode_kinds_family_id_family_id_family_id(datalog.tr_infrastructure_relation_traits.base_ancestor.get_kind(r1_, mem), datalog.tr_infrastructure_relation_traits.base_ancestor.get_kind(r2_, mem), datalog.tr_infrastructure_relation_traits.base_ancestor.get_kind(r3_, mem)))
+    mem.set_u64(fp, 8, fn_)
+    table2map_default_map_entry_unsigned_int_tr_infrastructure_base_fn_p_u_hash_u_eq.insert(this + datalog.instruction.m_fn_cache, fp, fp + 8, mut mem, fp)
+}
+
+//           Process not only costs associated with the current instruction, but in case of
+//           block instructions, process also costs associated with its child instructions.
+//           \brief Output one line header of the current instruction.
+//
+//           The newline character at the end should not be printed.
+@inline(always) @overflow(wrap) pub fn datalog.instruction.display_head_impl(this: u64, ctx: u64, out: u64, mut mem: [u8]) -> u64 needs { Os } {
+    return cxx.op_shl_ostream_r_char_p(out, S_instruction_d3c6, mut mem)
+}
+
+//           \brief If relevant, output the body of the current instruction.
+//
+//           Each line must be prepended by \c indentation and ended by a newline character.
+@inline(always) @overflow(wrap) pub fn datalog.instruction.display_body_impl(this: u64, ctx: u64, out: u64, indentation: u64) {
+}
+
+@inline @overflow(wrap) pub fn datalog.instruction.display(this: u64, ctx: u64, out: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    {
+        cxx.string.ctor_char_p(fp, S_x_3771, mut mem)
+        defer cxx.string.dtor(fp, mut mem)
+        datalog.instruction.display_indented(this, ctx, out, fp, mut mem, fp)?
+    }
+}
+
+//           \brief The store operation moves the relation from a register into the context. The register
+//           is set to zero after the operation.
+// maybe not necessary
+//           \brief Return instruction that performs \c body as long as at least one register
+//           in \c control_regs contains non-empty relation.
+//
+//           The instruction object takes over the ownership of the \c body object.
+//           \brief The mark_saturated instruction marks a relation as saturated, so that after
+//           next restart it does not have to be part of the saturation again.
+// -----------------------------------
+// instruction_block
+// -----------------------------------
+// class datalog.instruction_block
+pub const datalog.instruction_block.sizeof: u64 = 16
+pub const datalog.instruction_block.m_data: u64 = 0  // instr_seq_type
+pub const datalog.instruction_block.m_observer: u64 = 8  // u64
+
+// struct datalog.instruction_block.instruction_observer
+pub const datalog.instruction_block.instruction_observer.sizeof: u64 = 8
+@inline(always) @overflow(wrap) pub fn datalog.instruction_block.instruction_observer.ctor(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, 0, T_datalog.instruction_block.instruction_observer + 16)
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.instruction_block.instruction_observer.dtor(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, 0, T_datalog.instruction_block.instruction_observer + 16)
+}
+@inline(always) @overflow(wrap) pub fn datalog.instruction_block.instruction_observer.delete_(this: u64, mut mem: [u8]) {
+    datalog.instruction_block.instruction_observer.dtor(this, mut mem)
+    c.free(this, mut mem)
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.instruction_block.instruction_observer.notify(this: u64, i: u64) {
+}
+
+@inline @overflow(wrap) pub fn datalog.instruction_block.ctor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    ptr_vector_instruction.ctor(this + datalog.instruction_block.m_data, mut mem, sp)
+    mem.set_u64(this, datalog.instruction_block.m_observer, 0)
+}
+
+@inline @overflow(wrap) pub fn datalog.instruction_block.push_back(this: u64, i: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    mem.set_u64(fp, 0, i)
+    let _ = vector_instruction_p_false.push_back(this + datalog.instruction_block.m_data, fp, mut mem[..], fp)
+    if mem.u64(this, datalog.instruction_block.m_observer) != 0 {
+        datalog.instruction_block.instruction_observer.notify.v(mem.u64(this, datalog.instruction_block.m_observer), i, mut mem[..], fp)
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.instruction_block.set_observer(this: u64, o: u64, mut mem: [u8]) {
+    mem.set_u64(this, datalog.instruction_block.m_observer, o)
+}
+
+//           \brief Perform instructions in the block. If the run was interrupted before completion,
+//           return false; otherwise return true.
+//
+//           The execution can terminate before completion if the function
+//           \c execution_context::should_terminate() returns true.

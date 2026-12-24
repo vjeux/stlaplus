@@ -1,0 +1,1717 @@
+namespace z3
+
+// Translated from muz/rel/dl_sparse_table.cpp
+
+// ++
+// Copyright (c) 2006 Microsoft Corporation
+//
+// Module Name:
+//
+//    dl_sparse_table.cpp
+//
+// Abstract:
+//
+//    <abstract>
+//
+// Author:
+//
+//    Krystof Hoder (t-khoder) 2010-09-24.
+//
+// Revision History:
+//
+// --
+// -----------------------------------
+// entry_storage
+// -----------------------------------
+@overflow(wrap) pub fn datalog.entry_storage.insert_or_get_reserve_content(this: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let entry_ofs: u64 = ({ let p = core_hashtable_default_hash_entry_unsigned_long_offset_hash_proc_offset_eq_proc.insert_if_not_there(this + datalog.entry_storage.m_data_indexer, this + datalog.entry_storage.m_reserve, mut mem[..], sp); mem.u64(p) })
+    if mem.u64(this, datalog.entry_storage.m_reserve) == entry_ofs {
+        // entry inserted, so reserve is no longer a reserve
+        mem.set_u64(this, datalog.entry_storage.m_reserve, datalog.entry_storage.NO_RESERVE)
+    }
+    return entry_ofs
+}
+
+@overflow(wrap) pub fn datalog.entry_storage.insert_reserve_content(this: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    let entry_ofs: u64 = ({ let p = core_hashtable_default_hash_entry_unsigned_long_offset_hash_proc_offset_eq_proc.insert_if_not_there(this + datalog.entry_storage.m_data_indexer, this + datalog.entry_storage.m_reserve, mut mem[..], sp); mem.u64(p) })
+    if mem.u64(this, datalog.entry_storage.m_reserve) == entry_ofs {
+        // entry inserted, so reserve is no longer a reserve
+        mem.set_u64(this, datalog.entry_storage.m_reserve, datalog.entry_storage.NO_RESERVE)
+        return true
+    }
+    return false
+}
+
+@overflow(wrap) pub fn datalog.entry_storage.remove_reserve_content(this: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let entry_ofs = fp
+    if !datalog.entry_storage.find_reserve_content(this, entry_ofs, mut mem, fp) {
+        // the fact was not in the table
+        return false
+    }
+    datalog.entry_storage.remove_offset(this, mem.u64(entry_ofs), mut mem, fp)?
+    return true
+}
+
+@overflow(wrap) pub fn datalog.entry_storage.remove_offset(this: u64, ofs: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    mem.set_u64(fp, 0, ofs)
+    core_hashtable_default_hash_entry_unsigned_long_offset_hash_proc_offset_eq_proc.remove(this + datalog.entry_storage.m_data_indexer, fp, mut mem[..], fp)
+    let last_ofs: u64 = datalog.entry_storage.after_last_offset(this, mem) - mem.u32(this, datalog.entry_storage.m_entry_size).to_u64()
+    if ofs != last_ofs {
+        // we don't want any holes, so we put the last element at the place
+        // of the removed one
+        mem.set_u64(fp, 0, last_ofs)
+        core_hashtable_default_hash_entry_unsigned_long_offset_hash_proc_offset_eq_proc.remove(this + datalog.entry_storage.m_data_indexer, fp, mut mem[..], fp)
+        let base: u64 = vector_char_false_unsigned_long.get(this + datalog.entry_storage.m_data, 0, mem)
+        let _ = c.memcpy(base + ofs, base + last_ofs, mem.u32(this, datalog.entry_storage.m_entry_size).to_u64(), mut mem[..])
+        mem.set_u64(fp, 0, ofs)
+        core_hashtable_default_hash_entry_unsigned_long_offset_hash_proc_offset_eq_proc.insert_data_r_2(this + datalog.entry_storage.m_data_indexer, fp, mut mem[..], fp)
+    }
+    if datalog.entry_storage.has_reserve(this, mem) {
+        // we already have a reserve, so we need to shrink a little to keep having just one
+        datalog.entry_storage.resize_data(this, mem.u64(this, datalog.entry_storage.m_data_size) - mem.u32(this, datalog.entry_storage.m_entry_size).to_u64(), mut mem[..], fp)?
+    }
+    mem.set_u64(this, datalog.entry_storage.m_reserve, last_ofs)
+}
+
+@overflow(wrap) pub fn datalog.entry_storage.get_size_estimate_bytes(this: u64, mem: [u8]) -> u32 {
+    let sz: u64 = vector_char_false_unsigned_long.capacity(this + datalog.entry_storage.m_data, mem)
+    let t1: u64 = core_hashtable_default_hash_entry_unsigned_long_offset_hash_proc_offset_eq_proc.capacity(this + datalog.entry_storage.m_data_indexer, mem).to_u64() * 16
+    sz += t1
+    return sz.to_u32()
+}
+
+// -----------------------------------
+// sparse_table::column_layout
+// -----------------------------------
+@overflow(wrap) pub fn datalog.get_domain_length(dom_size: u64) -> u32 {
+    let length: u32 = 0
+    let dom_size_sm: u32 = 0
+    if dom_size > 4294967295 {
+        dom_size_sm = (dom_size >> 32).to_u32()
+        length += 32
+        if dom_size & 4294967295 != 0 && dom_size_sm != 4294967295 {
+            dom_size_sm += 1
+        }
+    } else {
+        dom_size_sm = dom_size.to_u32()
+    }
+    if dom_size_sm == 1 {
+        length += 1 // unary domains
+    } else if dom_size_sm > 2147483648 {
+        length += 32
+    } else {
+        let t1: u32 = get_num_1bits_unsigned_int(next_power_of_two(dom_size_sm) - 1)
+        length += t1 // ceil(log2(dom_size))
+    }
+    return length
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.column_layout.ctor_table_signature_r(this: u64, sig: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 32
+    svector_column_info.ctor(this, mut mem[..], fp)
+    mem.set_u32(this, datalog.sparse_table.column_layout.m_functional_col_cnt, datalog.table_signature.functional_columns(sig, mem))
+    let ofs: u32 = 0
+    let sig_sz: u32 = vector_unsigned_long_false.size(sig, mem)
+    let first_functional: u32 = sig_sz - mem.u32(this, datalog.sparse_table.column_layout.m_functional_col_cnt)
+    {
+        let i: u32 = 0
+        while i < sig_sz {
+            let dom_size: u64 = mem.u64(vector_unsigned_long_false.op_index_unsigned_int_c(sig, i, mem))
+            let length: u32 = datalog.get_domain_length(dom_size)
+            if vector_column_info_false.size(this, mem) > 0 && (length > 54 || i == first_functional) {
+                // large domains must start byte-aligned, as well as functional columns
+                datalog.sparse_table.column_layout.make_byte_aligned_end(this, vector_column_info_false.size(this, mem) - 1, mut mem[..], fp)
+                ofs = datalog.sparse_table.column_info.next_ofs(vector_column_info_false.back(this, mem), mem)
+            }
+            datalog.sparse_table.column_info.ctor(fp, ofs, length, mut mem[..])
+            let _ = vector_column_info_false.push_back(this, fp, mut mem[..], fp)
+            ofs += length
+            i += 1
+        }
+    }
+    datalog.sparse_table.column_layout.make_byte_aligned_end(this, vector_column_info_false.size(this, mem) - 1, mut mem[..], fp)
+    // the entries must be aligned to whole bytes
+    mem.set_u32(this, datalog.sparse_table.column_layout.m_entry_size, datalog.sparse_table.column_info.next_ofs(vector_column_info_false.back(this, mem), mem) / 8)
+    if mem.u32(this, datalog.sparse_table.column_layout.m_functional_col_cnt) != 0 {
+        mem.set_u32(this, datalog.sparse_table.column_layout.m_functional_part_size, mem.u32(this, datalog.sparse_table.column_layout.m_entry_size) - mem.u32(vector_column_info_false.op_index_unsigned_int(this, first_functional, mem), datalog.sparse_table.column_info.m_offset) / 8)
+    } else {
+        mem.set_u32(this, datalog.sparse_table.column_layout.m_functional_part_size, 0)
+    }
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.column_layout.make_byte_aligned_end(this: u64, col_index0: u32, mut mem: [u8], sp: u64) {
+    let fp = sp - 48
+    let ofs: u32 = datalog.sparse_table.column_info.next_ofs(vector_column_info_false.op_index_unsigned_int(this, col_index0, mem), mem)
+    let ofs_bit_part: u32 = ofs % 8
+    let rounded_ofs: u32 = if ofs_bit_part == 0 { ofs } else { ofs + 8 - ofs_bit_part }
+    if rounded_ofs != ofs {
+        let diff = fp
+        mem.set_i32(diff, 0, (rounded_ofs - ofs).to_i32())
+        let col_idx: u32 = col_index0 + 1
+        while mem.i32(diff) != 0 {
+            // we should always be able to fix the alignment by the time we reach zero
+            col_idx -= 1
+            let ci: u64 = vector_column_info_false.op_index_unsigned_int(this, col_idx, mem)
+            let new_length: u32 = mem.u32(ci, datalog.sparse_table.column_info.m_length)
+            if mem.u32(ci, datalog.sparse_table.column_info.m_length) < 64 {
+                mem.set_i32(fp, 4, 64 - mem.u32(ci, datalog.sparse_table.column_info.m_length).to_i32())
+                let swallowed: u32 = mem.i32(cxx.min_int(fp + 4, diff, mem)).to_u32()
+                mem.set_i32(diff, 0, (mem.i32(diff).to_u32() - swallowed).to_i32())
+                new_length += swallowed
+            }
+            let new_ofs: u32 = mem.u32(ci, datalog.sparse_table.column_info.m_offset) + mem.i32(diff).to_u32()
+            datalog.sparse_table.column_info.ctor(fp + 8, new_ofs, new_length, mut mem[..])
+            mem.copy_object(ci, fp + 8, datalog.sparse_table.column_info.sizeof)
+        }
+    }
+}
+
+// -----------------------------------
+// sparse_table
+// -----------------------------------
+// class datalog.sparse_table.our_iterator_core
+pub const datalog.sparse_table.our_iterator_core.sizeof: u64 = 72
+pub const datalog.sparse_table.our_iterator_core.m_end: u64 = 16  // u64
+pub const datalog.sparse_table.our_iterator_core.m_ptr: u64 = 24  // u64
+pub const datalog.sparse_table.our_iterator_core.m_fact_size: u64 = 32  // u32
+pub const datalog.sparse_table.our_iterator_core.m_row_obj: u64 = 40  // our_row
+pub const datalog.sparse_table.our_iterator_core.m_layout: u64 = 64  // u64
+@inline @overflow(wrap) pub fn datalog.sparse_table.our_iterator_core.dtor(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, 0, T_datalog.sparse_table.our_iterator_core + 16)
+    defer datalog.table_base.iterator_core.dtor(this, mut mem)
+    defer datalog.sparse_table.our_iterator_core.our_row.dtor(this + datalog.sparse_table.our_iterator_core.m_row_obj, mut mem)
+}
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.our_iterator_core.delete_(this: u64, mut mem: [u8]) {
+    datalog.sparse_table.our_iterator_core.dtor(this, mut mem)
+    c.free(this, mut mem)
+}
+
+// class datalog.sparse_table.our_iterator_core.our_row
+pub const datalog.sparse_table.our_iterator_core.our_row.sizeof: u64 = 24
+pub const datalog.sparse_table.our_iterator_core.our_row.m_parent: u64 = 16  // u64
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.our_iterator_core.our_row.dtor(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, 0, T_datalog.sparse_table.our_iterator_core.our_row + 16)
+    defer datalog.table_base.row_interface.dtor(this, mut mem)
+}
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.our_iterator_core.our_row.delete_(this: u64, mut mem: [u8]) {
+    datalog.sparse_table.our_iterator_core.our_row.dtor(this, mut mem)
+    c.free(this, mut mem)
+}
+
+@inline @overflow(wrap) pub fn datalog.sparse_table.our_iterator_core.our_row.ctor(this: u64, t: u64, parent: u64, mut mem: [u8]) {
+    datalog.table_base.row_interface.ctor(this, t, mut mem)
+    mem.set_u64(this, 0, T_datalog.sparse_table.our_iterator_core.our_row + 16)
+    mem.set_u64(this, datalog.sparse_table.our_iterator_core.our_row.m_parent, parent)
+}
+
+@inline @overflow(wrap) pub fn datalog.sparse_table.our_iterator_core.our_row.op_index(this: u64, col: u32, mut mem: [u8], sp: u64) -> u64 {
+    return datalog.sparse_table.column_layout.get(mem.u64(mem.u64(this, datalog.sparse_table.our_iterator_core.our_row.m_parent), datalog.sparse_table.our_iterator_core.m_layout), mem.u64(mem.u64(this, datalog.sparse_table.our_iterator_core.our_row.m_parent), datalog.sparse_table.our_iterator_core.m_ptr), col, mut mem[..], sp)
+}
+
+@inline @overflow(wrap) pub fn datalog.sparse_table.our_iterator_core.ctor(this: u64, t: u64, finished: bool, mut mem: [u8]) {
+    datalog.table_base.iterator_core.ctor(this, mut mem[..])
+    mem.set_u64(this, 0, T_datalog.sparse_table.our_iterator_core + 16)
+    mem.set_u64(this, datalog.sparse_table.our_iterator_core.m_end, datalog.entry_storage.after_last(t + datalog.sparse_table.m_data, mem))
+    mem.set_u64(this, datalog.sparse_table.our_iterator_core.m_ptr, if finished { mem.u64(this, datalog.sparse_table.our_iterator_core.m_end) } else { datalog.entry_storage.begin_c(t + datalog.sparse_table.m_data, mem) })
+    mem.set_u32(this, datalog.sparse_table.our_iterator_core.m_fact_size, mem.u32(t, datalog.sparse_table.m_fact_size))
+    datalog.sparse_table.our_iterator_core.our_row.ctor(this + datalog.sparse_table.our_iterator_core.m_row_obj, t, this, mut mem[..])
+    mem.set_u64(this, datalog.sparse_table.our_iterator_core.m_layout, t + datalog.sparse_table.m_column_layout)
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.our_iterator_core.is_finished(this: u64, mem: [u8]) -> bool {
+    return mem.u64(this, datalog.sparse_table.our_iterator_core.m_ptr) == mem.u64(this, datalog.sparse_table.our_iterator_core.m_end)
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.our_iterator_core.op_deref(this: u64) -> u64 {
+    return this + datalog.sparse_table.our_iterator_core.m_row_obj
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.our_iterator_core.op_inc(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, datalog.sparse_table.our_iterator_core.m_ptr, mem.u64(this, datalog.sparse_table.our_iterator_core.m_ptr) + mem.u32(this, datalog.sparse_table.our_iterator_core.m_fact_size).to_u64())
+}
+
+// class datalog.sparse_table.key_indexer
+pub const datalog.sparse_table.key_indexer.sizeof: u64 = 16
+pub const datalog.sparse_table.key_indexer.m_key_cols: u64 = 8  // unsigned_vector
+
+//           Iterators returned by \c begin() and \c end() are valid only as long as the \c query_result
+//           object that returned them exists.
+// struct datalog.sparse_table.key_indexer.query_result
+pub const datalog.sparse_table.key_indexer.query_result.sizeof: u64 = 24
+pub const datalog.sparse_table.key_indexer.query_result.m_singleton: u64 = 0  // bool
+pub const datalog.sparse_table.key_indexer.query_result._1: u64 = 8  // datalog::sparse_table::key_indexer::query_result::(anonymous union)
+
+// union datalog.sparse_table.key_indexer.query_result.anon248
+pub const datalog.sparse_table.key_indexer.query_result.anon248.sizeof: u64 = 16
+pub const datalog.sparse_table.key_indexer.query_result.anon248.m_single_result: u64 = 0  // u64
+pub const datalog.sparse_table.key_indexer.query_result.anon248.m_many: u64 = 0  // datalog.sparse_table.key_indexer.query_result.anon248.anon250
+
+// struct datalog.sparse_table.key_indexer.query_result.anon248.anon250
+@derive(Copy, Eq) pub struct datalog.sparse_table.key_indexer.query_result.anon248.anon250 { pub begin: u64, pub end: u64 }
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.key_indexer.query_result.anon248.anon250.ld(a: u64, mem: [u8]) -> datalog.sparse_table.key_indexer.query_result.anon248.anon250 { datalog.sparse_table.key_indexer.query_result.anon248.anon250 { begin: mem.u64(a), end: mem.u64(a, 8) } }
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.key_indexer.query_result.anon248.anon250.st(a: u64, v: datalog.sparse_table.key_indexer.query_result.anon248.anon250, mut mem: [u8]) { mem.set_u64(a, 0, v.begin); mem.set_u64(a, 8, v.end) }
+pub const datalog.sparse_table.key_indexer.query_result.anon248.anon250.zero: datalog.sparse_table.key_indexer.query_result.anon248.anon250 = datalog.sparse_table.key_indexer.query_result.anon248.anon250 { begin: 0, end: 0 }
+pub const datalog.sparse_table.key_indexer.query_result.anon248.anon250.sizeof: u64 = 16
+pub const datalog.sparse_table.key_indexer.query_result.anon248.anon250.begin: u64 = 0  // u64
+pub const datalog.sparse_table.key_indexer.query_result.anon248.anon250.end: u64 = 8  // u64
+
+//               \brief Empty result.
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.key_indexer.query_result.ctor(this: u64, mut mem: [u8]) {
+    mem.set_bool(this, datalog.sparse_table.key_indexer.query_result.m_singleton, false)
+    mem.set_u64(this, datalog.sparse_table.key_indexer.query_result._1 + datalog.sparse_table.key_indexer.query_result.anon248.m_many + datalog.sparse_table.key_indexer.query_result.anon248.anon250.begin, 0)
+    mem.set_u64(this, datalog.sparse_table.key_indexer.query_result._1 + datalog.sparse_table.key_indexer.query_result.anon248.m_many + datalog.sparse_table.key_indexer.query_result.anon248.anon250.end, 0)
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.key_indexer.query_result.ctor_offset_iterator_offset_iterator(this: u64, begin: u64, end: u64, mut mem: [u8]) {
+    mem.set_bool(this, datalog.sparse_table.key_indexer.query_result.m_singleton, false)
+    mem.set_u64(this, datalog.sparse_table.key_indexer.query_result._1 + datalog.sparse_table.key_indexer.query_result.anon248.m_many + datalog.sparse_table.key_indexer.query_result.anon248.anon250.begin, begin)
+    mem.set_u64(this, datalog.sparse_table.key_indexer.query_result._1 + datalog.sparse_table.key_indexer.query_result.anon248.m_many + datalog.sparse_table.key_indexer.query_result.anon248.anon250.end, end)
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.key_indexer.query_result.ctor_store_offset(this: u64, single_result: u64, mut mem: [u8]) {
+    mem.set_bool(this, datalog.sparse_table.key_indexer.query_result.m_singleton, true)
+    mem.set_u64(this, datalog.sparse_table.key_indexer.query_result._1 + datalog.sparse_table.key_indexer.query_result.anon248.m_single_result, single_result)
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.key_indexer.query_result.begin(this: u64, mem: [u8]) -> u64 {
+    return if mem.bool(this, datalog.sparse_table.key_indexer.query_result.m_singleton) { this + datalog.sparse_table.key_indexer.query_result._1 + datalog.sparse_table.key_indexer.query_result.anon248.m_single_result } else { mem.u64(this, datalog.sparse_table.key_indexer.query_result._1 + datalog.sparse_table.key_indexer.query_result.anon248.m_many + datalog.sparse_table.key_indexer.query_result.anon248.anon250.begin) }
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.key_indexer.query_result.end(this: u64, mem: [u8]) -> u64 {
+    return if mem.bool(this, datalog.sparse_table.key_indexer.query_result.m_singleton) { this + datalog.sparse_table.key_indexer.query_result._1 + datalog.sparse_table.key_indexer.query_result.anon248.m_single_result + 8 } else { mem.u64(this, datalog.sparse_table.key_indexer.query_result._1 + datalog.sparse_table.key_indexer.query_result.anon248.m_many + datalog.sparse_table.key_indexer.query_result.anon248.anon250.end) }
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.key_indexer.query_result.empty(this: u64, mem: [u8]) -> bool {
+    return datalog.sparse_table.key_indexer.query_result.begin(this, mem) == datalog.sparse_table.key_indexer.query_result.end(this, mem)
+}
+
+@inline @overflow(wrap) pub fn datalog.sparse_table.key_indexer.ctor(this: u64, key_len: u32, key_cols: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_datalog.sparse_table.key_indexer + 16)
+    svector_unsigned_int.ctor_unsigned_int_unsigned_int_p(this + datalog.sparse_table.key_indexer.m_key_cols, key_len, key_cols, mut mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.key_indexer.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_datalog.sparse_table.key_indexer + 16)
+    defer svector_unsigned_int.dtor(this + datalog.sparse_table.key_indexer.m_key_cols, mut mem, sp)
+}
+@inline @overflow(wrap) pub fn datalog.sparse_table.key_indexer.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    datalog.sparse_table.key_indexer.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.key_indexer.update(this: u64, t: u64) {
+}
+
+// class datalog.sparse_table.general_key_indexer
+pub const datalog.sparse_table.general_key_indexer.sizeof: u64 = 136
+pub const datalog.sparse_table.general_key_indexer.m_map: u64 = 16  // index_map
+pub const datalog.sparse_table.general_key_indexer.m_keys: u64 = 40  // entry_storage
+pub const datalog.sparse_table.general_key_indexer.m_first_nonindexed: u64 = 128  // u64
+@inline @overflow(wrap) pub fn datalog.sparse_table.general_key_indexer.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_datalog.sparse_table.general_key_indexer + 16)
+    defer datalog.sparse_table.key_indexer.dtor(this, mut mem, sp)
+    defer size_t_map_svector_unsigned_long.dtor(this + datalog.sparse_table.general_key_indexer.m_map, mut mem, sp)
+    defer datalog.entry_storage.dtor(this + datalog.sparse_table.general_key_indexer.m_keys, mut mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.general_key_indexer.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    datalog.sparse_table.general_key_indexer.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+@inline @overflow(wrap) pub fn datalog.sparse_table.general_key_indexer.key_to_reserve(this: u64, key: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    datalog.entry_storage.ensure_reserve(this + datalog.sparse_table.general_key_indexer.m_keys, mut mem, sp)?
+    datalog.entry_storage.write_into_reserve(this + datalog.sparse_table.general_key_indexer.m_keys, vector_unsigned_long_false.data(key, mem), mut mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn datalog.sparse_table.general_key_indexer.get_matching_offset_vector(this: u64, key: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    datalog.sparse_table.general_key_indexer.key_to_reserve(this, key, mut mem[..], fp)?
+    let ofs: u64 = datalog.entry_storage.insert_or_get_reserve_content(this + datalog.sparse_table.general_key_indexer.m_keys, mut mem[..], fp)
+    mem.set_u64(fp, 0, ofs)
+    let e: u64 = table2map_default_map_entry_unsigned_long_svector_unsigned_long_size_t_hash_size_t_eq.find_core(this + datalog.sparse_table.general_key_indexer.m_map, fp, mut mem[..], fp)
+    if !(e != 0) {
+        {
+            mem.set_u64(fp, 0, ofs)
+            mem.zero(fp + 8, svector_unsigned_long.sizeof)
+            svector_unsigned_long.ctor(fp + 8, mut mem[..], fp)
+            defer svector_unsigned_long.dtor(fp + 8, mut mem[..], fp)
+            e = table2map_default_map_entry_unsigned_long_svector_unsigned_long_size_t_hash_size_t_eq.insert_if_not_there3(this + datalog.sparse_table.general_key_indexer.m_map, fp, fp + 8, mut mem[..], fp)
+        }
+    }
+    return default_hash_entry__key_data_unsigned_long_svector_unsigned_long.get_data(e) + _key_data_unsigned_long_svector_unsigned_long.m_value
+}
+
+@inline @overflow(wrap) pub fn datalog.sparse_table.general_key_indexer.ctor(this: u64, key_len: u32, key_cols: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    datalog.sparse_table.key_indexer.ctor(this, key_len, key_cols, mut mem, sp)
+    errdefer datalog.sparse_table.key_indexer.dtor(this, mut mem, sp)
+    mem.set_u64(this, 0, T_datalog.sparse_table.general_key_indexer + 16)
+    size_t_map_svector_unsigned_long.ctor(this + datalog.sparse_table.general_key_indexer.m_map, mut mem, sp)
+    errdefer size_t_map_svector_unsigned_long.dtor(this + datalog.sparse_table.general_key_indexer.m_map, mut mem, sp)
+    datalog.entry_storage.ctor_unsigned_int_unsigned_int_unsigned_int(this + datalog.sparse_table.general_key_indexer.m_keys, (key_len.to_u64() * 8).to_u32(), 0, 0, mut mem, sp)?
+    errdefer datalog.entry_storage.dtor(this + datalog.sparse_table.general_key_indexer.m_keys, mut mem, sp)
+    mem.set_u64(this, datalog.sparse_table.general_key_indexer.m_first_nonindexed, 0)
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.general_key_indexer.update(this: u64, t: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if mem.u64(this, datalog.sparse_table.general_key_indexer.m_first_nonindexed) == datalog.entry_storage.after_last_offset(t + datalog.sparse_table.m_data, mem) {
+        return
+    }
+    // we need to add new facts into the index
+    let key_len: u32 = vector_unsigned_int_false.size(this + datalog.sparse_table.key_indexer.m_key_cols, mem)
+    let ofs: u64 = mem.u64(this, datalog.sparse_table.general_key_indexer.m_first_nonindexed)
+    let after_last: u64 = datalog.entry_storage.after_last_offset(t + datalog.sparse_table.m_data, mem)
+    let key = fp
+    svector_unsigned_long.ctor(key, mut mem[..], fp)
+    defer svector_unsigned_long.dtor(key, mut mem[..], fp)
+    vector_unsigned_long_false.resize(key, key_len, mut mem[..], fp)
+    let index_entry: u64 = 0
+    let key_modified: bool = true
+    while ofs != after_last {
+        {
+            let i: u32 = 0
+            while i < key_len {
+                let col_val: u64 = datalog.sparse_table.get_cell(t, ofs, mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + datalog.sparse_table.key_indexer.m_key_cols, i, mem)), mut mem[..], fp)
+                if mem.u64(vector_unsigned_long_false.op_index_unsigned_int(key, i, mem)) != col_val {
+                    mem.set_u64(vector_unsigned_long_false.op_index_unsigned_int(key, i, mem), 0, col_val)
+                    key_modified = true
+                }
+                i += 1
+            }
+        }
+        if key_modified {
+            index_entry = datalog.sparse_table.general_key_indexer.get_matching_offset_vector(this, key, mut mem[..], fp)?
+            key_modified = false
+        }
+        // here we insert the offset of the fact in m_data vector into the indexer
+        mem.set_u64(fp, 8, ofs)
+        vector_unsigned_long_false.insert(index_entry, fp + 8, mut mem[..], fp)
+        ofs += mem.u32(t, datalog.sparse_table.m_fact_size).to_u64()
+    }
+    mem.set_u64(this, datalog.sparse_table.general_key_indexer.m_first_nonindexed, datalog.entry_storage.after_last_offset(t + datalog.sparse_table.m_data, mem))
+}
+
+@inline @overflow(wrap) pub fn datalog.sparse_table.general_key_indexer.get_matching_offsets(ret: u64, this: u64, key: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    datalog.sparse_table.general_key_indexer.key_to_reserve(this, key, mut mem, fp)?
+    let ofs = fp
+    if !datalog.entry_storage.find_reserve_content(this + datalog.sparse_table.general_key_indexer.m_keys, ofs, mut mem, fp) {
+        datalog.sparse_table.key_indexer.query_result.ctor(ret, mut mem)
+        return
+    }
+    let e: u64 = table2map_default_map_entry_unsigned_long_svector_unsigned_long_size_t_hash_size_t_eq.find_core(this + datalog.sparse_table.general_key_indexer.m_map, ofs, mut mem, fp)
+    if !(e != 0) {
+        datalog.sparse_table.key_indexer.query_result.ctor(ret, mut mem)
+        return
+    }
+    let res: u64 = default_hash_entry__key_data_unsigned_long_svector_unsigned_long.get_data(e) + _key_data_unsigned_long_svector_unsigned_long.m_value
+    datalog.sparse_table.key_indexer.query_result.ctor_offset_iterator_offset_iterator(ret, vector_unsigned_long_false.begin_c(res, mem), vector_unsigned_long_false.end_c(res, mem), mut mem)
+    return
+}
+
+//       When doing lookup using this index, the content of the reserve in sparse_table::m_data changes.
+// class datalog.sparse_table.full_signature_key_indexer
+pub const datalog.sparse_table.full_signature_key_indexer.sizeof: u64 = 40
+pub const datalog.sparse_table.full_signature_key_indexer.m_table: u64 = 16  // u64
+pub const datalog.sparse_table.full_signature_key_indexer.m_permutation: u64 = 24  // unsigned_vector
+pub const datalog.sparse_table.full_signature_key_indexer.m_key_fact: u64 = 32  // table_fact
+@inline @overflow(wrap) pub fn datalog.sparse_table.full_signature_key_indexer.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_datalog.sparse_table.full_signature_key_indexer + 16)
+    defer datalog.sparse_table.key_indexer.dtor(this, mut mem, sp)
+    defer svector_unsigned_int.dtor(this + datalog.sparse_table.full_signature_key_indexer.m_permutation, mut mem, sp)
+    defer svector_unsigned_long.dtor(this + datalog.sparse_table.full_signature_key_indexer.m_key_fact, mut mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.full_signature_key_indexer.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    datalog.sparse_table.full_signature_key_indexer.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+//           Permutation of key columns to make it into table facts. If empty, no permutation is necessary.
+@inline @overflow(wrap) pub fn datalog.sparse_table.full_signature_key_indexer.can_handle(key_len: u32, key_cols: u64, t: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    let fp = sp - 48
+    let non_func_cols: u32 = datalog.table_signature.first_functional(datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(t), mem)
+    if key_len != non_func_cols {
+        return false
+    }
+    let ctr = fp
+    counter.ctor(ctr, mut mem, fp)
+    defer counter.dtor(ctr, mut mem, fp)
+    let _ = counter.count_unsigned_int_unsigned_int_p_int(ctr, key_len, key_cols, 1, mut mem, fp)
+    if (counter.get_max_counter_value(ctr, mut mem, fp) != 1 || ({ counter.get_max_positive(fp + 24, ctr, mut mem, fp); mem.set_i32(fp, 32, 0); cxx.optional_unsigned_int.value_or_int(fp + 24, fp + 32, mem) != non_func_cols - 1 })) {
+        return false
+    }
+    return true
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.full_signature_key_indexer.ctor(this: u64, key_len: u32, key_cols: u64, t: u64, mut mem: [u8], sp: u64) needs { Os } {
+    datalog.sparse_table.key_indexer.ctor(this, key_len, key_cols, mut mem[..], sp)
+    mem.set_u64(this, 0, T_datalog.sparse_table.full_signature_key_indexer + 16)
+    mem.set_u64(this, datalog.sparse_table.full_signature_key_indexer.m_table, t)
+    svector_unsigned_int.ctor(this + datalog.sparse_table.full_signature_key_indexer.m_permutation, mut mem[..], sp)
+    svector_unsigned_long.ctor(this + datalog.sparse_table.full_signature_key_indexer.m_key_fact, mut mem[..], sp)
+    vector_unsigned_int_false.resize(this + datalog.sparse_table.full_signature_key_indexer.m_permutation, key_len, mut mem[..], sp)
+    {
+        let i: u32 = 0
+        while i < key_len {
+            // m_permutation[m_key_cols[i]] = i;
+            let t1: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + datalog.sparse_table.key_indexer.m_key_cols, i, mem))
+            mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + datalog.sparse_table.full_signature_key_indexer.m_permutation, i, mem), 0, t1)
+            i += 1
+        }
+    }
+    vector_unsigned_long_false.resize(this + datalog.sparse_table.full_signature_key_indexer.m_key_fact, vector_unsigned_long_false.size(datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(t), mem), mut mem[..], sp)
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.full_signature_key_indexer.get_matching_offsets(ret: u64, this: u64, key: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let key_len: u32 = vector_unsigned_int_false.size(this + datalog.sparse_table.key_indexer.m_key_cols, mem)
+    {
+        let i: u32 = 0
+        while i < key_len {
+            let t1: u64 = mem.u64(vector_unsigned_long_false.op_index_unsigned_int_c(key, i, mem))
+            mem.set_u64(vector_unsigned_long_false.op_index_unsigned_int(this + datalog.sparse_table.full_signature_key_indexer.m_key_fact, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(this + datalog.sparse_table.full_signature_key_indexer.m_permutation, i, mem)), mem), 0, t1)
+            i += 1
+        }
+    }
+    // We will change the content of the reserve; which does not change the 'high-level'
+    // content of the table.
+    let t: u64 = mem.u64(this, datalog.sparse_table.full_signature_key_indexer.m_table)
+    datalog.sparse_table.write_into_reserve(t, vector_unsigned_long_false.data(this + datalog.sparse_table.full_signature_key_indexer.m_key_fact, mem), mut mem[..], fp)?
+    let res = fp
+    if !datalog.entry_storage.find_reserve_content(t + datalog.sparse_table.m_data, res, mut mem[..], fp) {
+        datalog.sparse_table.key_indexer.query_result.ctor(ret, mut mem[..])
+        return
+    }
+    datalog.sparse_table.key_indexer.query_result.ctor_store_offset(ret, mem.u64(res), mut mem[..])
+    return
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.ctor_sparse_table_plugin_r_table_signature_r_unsigned_int(this: u64, p: u64, sig: u64, init_capacity: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    datalog.table_base.ctor(this, p, sig, mut mem[..], fp)
+    errdefer datalog.table_base.dtor(this, mut mem[..], fp)
+    mem.set_u64(this, 0, T_datalog.sparse_table + 16)
+    datalog.sparse_table.column_layout.ctor_table_signature_r(this + datalog.sparse_table.m_column_layout, sig, mut mem[..], fp)
+    errdefer datalog.sparse_table.column_layout.dtor(this + datalog.sparse_table.m_column_layout, mut mem[..], fp)
+    mem.set_u32(this, datalog.sparse_table.m_fact_size, mem.u32(this, datalog.sparse_table.m_column_layout + datalog.sparse_table.column_layout.m_entry_size))
+    datalog.entry_storage.ctor_unsigned_int_unsigned_int_unsigned_int(this + datalog.sparse_table.m_data, mem.u32(this, datalog.sparse_table.m_fact_size), mem.u32(this, datalog.sparse_table.m_column_layout + datalog.sparse_table.column_layout.m_functional_part_size), init_capacity, mut mem[..], fp)?
+    errdefer datalog.entry_storage.dtor(this + datalog.sparse_table.m_data, mut mem[..], fp)
+    mem.zero(fp, datalog.svector_hash_proc_unsigned_hash.sizeof)
+    mem.zero(fp + 1, datalog.vector_eq_proc_svector_unsigned_int.sizeof)
+    map_svector_unsigned_int_key_indexer_p_svector_hash_proc_unsigned_hash_vector_eq_proc_svecto_1cd30137(this + datalog.sparse_table.m_key_indexes, fp, fp + 1, mut mem[..], fp)
+    errdefer map_svector_unsigned_int_key_indexer_p_svector_hash_proc_unsigned_hash_vector_eq_proc_svecto_3679d076(this + datalog.sparse_table.m_key_indexes, mut mem[..], fp)
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.ctor_sparse_table_r(this: u64, t: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    datalog.table_base.ctor(this, datalog.sparse_table.get_plugin(t, mem), datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(t), mut mem[..], fp)
+    mem.set_u64(this, 0, T_datalog.sparse_table + 16)
+    datalog.sparse_table.column_layout.ctor_column_layout_r(this + datalog.sparse_table.m_column_layout, t + datalog.sparse_table.m_column_layout, mut mem[..], fp)
+    mem.set_u32(this, datalog.sparse_table.m_fact_size, mem.u32(t, datalog.sparse_table.m_fact_size))
+    datalog.entry_storage.ctor_entry_storage_r(this + datalog.sparse_table.m_data, t + datalog.sparse_table.m_data, mut mem[..], fp)
+    mem.zero(fp, datalog.svector_hash_proc_unsigned_hash.sizeof)
+    mem.zero(fp + 1, datalog.vector_eq_proc_svector_unsigned_int.sizeof)
+    map_svector_unsigned_int_key_indexer_p_svector_hash_proc_unsigned_hash_vector_eq_proc_svecto_1cd30137(this + datalog.sparse_table.m_key_indexes, fp, fp + 1, mut mem[..], fp)
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.clone_(this: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    return datalog.sparse_table_plugin.mk_clone(datalog.sparse_table.get_plugin(this, mem), this, mut mem, sp)?
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_datalog.sparse_table + 16)
+    defer datalog.table_base.dtor(this, mut mem, sp)
+    defer datalog.sparse_table.column_layout.dtor(this + datalog.sparse_table.m_column_layout, mut mem, sp)
+    defer datalog.entry_storage.dtor(this + datalog.sparse_table.m_data, mut mem, sp)
+    defer map_svector_unsigned_int_key_indexer_p_svector_hash_proc_unsigned_hash_vector_eq_proc_svecto_3679d076(this + datalog.sparse_table.m_key_indexes, mut mem, sp)
+    datalog.sparse_table.reset_indexes(this, mut mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    datalog.sparse_table.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.reset(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    datalog.sparse_table.reset_indexes(this, mut mem, sp)
+    datalog.entry_storage.reset(this + datalog.sparse_table.m_data, mut mem, sp)?
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.begin(ret: u64, this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let t1: u64 = memory.allocate(72, mut mem, sp)
+    datalog.sparse_table.our_iterator_core.ctor(t1, this, false, mut mem)
+    datalog.table_base.mk_iterator(ret, t1, mut mem, sp)
+    return
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.end(ret: u64, this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let t1: u64 = memory.allocate(72, mut mem, sp)
+    datalog.sparse_table.our_iterator_core.ctor(t1, this, true, mut mem)
+    datalog.table_base.mk_iterator(ret, t1, mut mem, sp)
+    return
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.get_key_indexer(this: u64, key_len: u32, key_cols: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let _va = fp
+    datalog.verbose_action.ctor(_va, S_get_key_indexer_3b51, 11, mut mem[..], fp)
+    defer datalog.verbose_action.dtor(_va, mut mem[..], fp)
+    let kspec = fp + 16
+    svector_unsigned_int.ctor(kspec, mut mem[..], fp)
+    defer svector_unsigned_int.dtor(kspec, mut mem[..], fp)
+    vector_unsigned_int_false.append_unsigned_int_unsigned_int_p(kspec, key_len, key_cols, mut mem[..], fp)
+    mem.set_u64(fp, 24, 0)
+    let key_map_entry: u64 = table2map_default_map_entry_svector_unsigned_int_key_indexer_p_svector_hash_proc_unsigned_ha_6c5122d3(this + datalog.sparse_table.m_key_indexes, kspec, fp + 24, mut mem[..], fp)
+    if !(mem.u64(default_hash_entry__key_data_svector_unsigned_int_key_indexer_p.get_data(key_map_entry), _key_data_svector_unsigned_int_key_indexer_p.m_value) != 0) {
+        if datalog.sparse_table.full_signature_key_indexer.can_handle(key_len, key_cols, this, mut mem[..], fp) {
+            let t1: u64 = memory.allocate(40, mut mem[..], fp)
+            datalog.sparse_table.full_signature_key_indexer.ctor(t1, key_len, key_cols, this, mut mem[..], fp)
+            mem.set_u64(default_hash_entry__key_data_svector_unsigned_int_key_indexer_p.get_data(key_map_entry), _key_data_svector_unsigned_int_key_indexer_p.m_value, t1)
+        } else {
+            let t2: u64 = memory.allocate(136, mut mem[..], fp)
+            datalog.sparse_table.general_key_indexer.ctor(t2, key_len, key_cols, mut mem[..], fp)?
+            mem.set_u64(default_hash_entry__key_data_svector_unsigned_int_key_indexer_p.get_data(key_map_entry), _key_data_svector_unsigned_int_key_indexer_p.m_value, t2)
+        }
+    }
+    let indexer: u64 = mem.u64(default_hash_entry__key_data_svector_unsigned_int_key_indexer_p.get_data(key_map_entry), _key_data_svector_unsigned_int_key_indexer_p.m_value)
+    datalog.sparse_table.key_indexer.update.v(indexer, this, mut mem[..], fp)?
+    return indexer
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.reset_indexes(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let kmit = fp
+    core_hashtable_default_map_entry_svector_unsigned_int_key_indexer_p_table2map_default_map_en_d89543d8.st(kmit, table2map_default_map_entry_svector_unsigned_int_key_indexer_p_svector_hash_proc_unsigned_ha_690670ef.begin(this + datalog.sparse_table.m_key_indexes, mut mem[..], fp), mut mem)
+    let kmend: core_hashtable_default_map_entry_svector_unsigned_int_key_indexer_p_table2map_default_map_en_d89543d8 = table2map_default_map_entry_svector_unsigned_int_key_indexer_p_svector_hash_proc_unsigned_ha_690670ef.end(this + datalog.sparse_table.m_key_indexes, mut mem[..], fp)
+    while core_hashtable_default_map_entry_svector_unsigned_int_key_indexer_p_table2map_default_map_en_d89543d8.op_ne(core_hashtable_default_map_entry_svector_unsigned_int_key_indexer_p_table2map_default_map_en_d89543d8.ld(kmit, mem), kmend) {
+        dealloc_key_indexer(mem.u64(core_hashtable_default_map_entry_svector_unsigned_int_key_indexer_p_table2map_default_map_en_d89543d8.op_deref(kmit, mem), _key_data_svector_unsigned_int_key_indexer_p.m_value), mut mem[..], fp)
+        let _ = core_hashtable_default_map_entry_svector_unsigned_int_key_indexer_p_table2map_default_map_en_d89543d8.op_inc(kmit, mut mem[..])
+    }
+    table2map_default_map_entry_svector_unsigned_int_key_indexer_p_svector_hash_proc_unsigned_ha_690670ef.reset(this + datalog.sparse_table.m_key_indexes, mut mem[..], fp)
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.write_into_reserve(this: u64, f: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    datalog.entry_storage.ensure_reserve(this + datalog.sparse_table.m_data, mut mem[..], sp)?
+    let reserve: u64 = datalog.entry_storage.get_reserve_ptr(this + datalog.sparse_table.m_data, mem)
+    let col_cnt: u32 = vector_column_info_false.size(this + datalog.sparse_table.m_column_layout, mem)
+    {
+        let i: u32 = 0
+        while i < col_cnt {
+            // the value fits into the table signature
+            datalog.sparse_table.column_layout.set(this + datalog.sparse_table.m_column_layout, reserve, i, mem.u64(f + i.to_u64() * 8), mut mem[..], sp)
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.add_fact_char_p(this: u64, data: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let _va = fp
+    datalog.verbose_action.ctor(_va, S_add_fact_e777, 10, mut mem, fp)
+    defer datalog.verbose_action.dtor(_va, mut mem, fp)
+    datalog.entry_storage.write_into_reserve(this + datalog.sparse_table.m_data, data, mut mem, fp)?
+    return datalog.sparse_table.add_reserve_content(this, mut mem, fp)
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.add_fact_table_fact_r(this: u64, f: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    datalog.sparse_table.write_into_reserve(this, vector_unsigned_long_false.data(f, mem), mut mem, sp)?
+    let _ = datalog.sparse_table.add_reserve_content(this, mut mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table.add_reserve_content(this: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    return datalog.entry_storage.insert_reserve_content(this + datalog.sparse_table.m_data, mut mem, sp)
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.contains_fact(this: u64, f: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let _va = fp
+    datalog.verbose_action.ctor(_va, S_contains_fact_2309, 2, mut mem[..], fp)
+    defer datalog.verbose_action.dtor(_va, mut mem[..], fp)
+    let t: u64 = this
+    datalog.sparse_table.write_into_reserve(t, vector_unsigned_long_false.data(f, mem), mut mem[..], fp)?
+    let func_col_cnt: u32 = datalog.table_signature.functional_columns(datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(this), mem)
+    if func_col_cnt == 0 {
+        return datalog.entry_storage.reserve_content_already_present(t + datalog.sparse_table.m_data, mut mem[..], fp)
+    } else {
+        let ofs = fp + 16
+        if !datalog.entry_storage.find_reserve_content(t + datalog.sparse_table.m_data, ofs, mut mem[..], fp) {
+            return false
+        }
+        let sz: u32 = vector_unsigned_long_false.size(datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(this), mem)
+        {
+            let i: u32 = func_col_cnt
+            while i < sz {
+                if datalog.sparse_table.get_cell(t, mem.u64(ofs), i, mut mem[..], fp) != mem.u64(vector_unsigned_long_false.op_index_unsigned_int_c(f, i, mem)) {
+                    return false
+                }
+                i += 1
+            }
+        }
+        return true
+    }
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.fetch_fact(this: u64, f: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let _va = fp
+    datalog.verbose_action.ctor(_va, S_fetch_fact_ace7, 2, mut mem[..], fp)
+    defer datalog.verbose_action.dtor(_va, mut mem[..], fp)
+    let sig: u64 = datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(this)
+    if datalog.table_signature.functional_columns(sig, mem) == 0 {
+        return datalog.sparse_table.contains_fact(this, f, mut mem[..], fp)?
+    } else {
+        let t: u64 = this
+        datalog.sparse_table.write_into_reserve(t, vector_unsigned_long_false.data(f, mem), mut mem[..], fp)?
+        let ofs = fp + 16
+        if !datalog.entry_storage.find_reserve_content(t + datalog.sparse_table.m_data, ofs, mut mem[..], fp) {
+            return false
+        }
+        let sz: u32 = vector_unsigned_long_false.size(sig, mem)
+        {
+            let i: u32 = datalog.table_signature.first_functional(sig, mem)
+            while i < sz {
+                let t1: u64 = datalog.sparse_table.get_cell(t, mem.u64(ofs), i, mut mem[..], fp)
+                mem.set_u64(vector_unsigned_long_false.op_index_unsigned_int(f, i, mem), 0, t1)
+                i += 1
+            }
+        }
+        return true
+    }
+}
+
+//       In this function we modify the content of table functional columns without resetting indexes.
+//       This is ok as long as we do not allow indexing on functional columns.
+@overflow(wrap) pub fn datalog.sparse_table.ensure_fact(this: u64, f: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let _va = fp
+    datalog.verbose_action.ctor(_va, S_ensure_fact_eb69, 2, mut mem[..], fp)
+    defer datalog.verbose_action.dtor(_va, mut mem[..], fp)
+    let sig: u64 = datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(this)
+    if datalog.table_signature.functional_columns(sig, mem) == 0 {
+        datalog.sparse_table.add_fact_table_fact_r(this, f, mut mem[..], fp)?
+    } else {
+        datalog.sparse_table.write_into_reserve(this, vector_unsigned_long_false.data(f, mem), mut mem[..], fp)?
+        let ofs = fp + 16
+        if !datalog.entry_storage.find_reserve_content(this + datalog.sparse_table.m_data, ofs, mut mem[..], fp) {
+            datalog.sparse_table.add_fact_table_fact_r(this, f, mut mem[..], fp)?
+            return
+        }
+        let sz: u32 = vector_unsigned_long_false.size(sig, mem)
+        {
+            let i: u32 = datalog.table_signature.first_functional(sig, mem)
+            while i < sz {
+                datalog.sparse_table.set_cell(this, mem.u64(ofs), i, mem.u64(vector_unsigned_long_false.op_index_unsigned_int_c(f, i, mem)), mut mem[..], fp)
+                i += 1
+            }
+        }
+    }
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.remove_fact(this: u64, f: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let _va = fp
+    datalog.verbose_action.ctor(_va, S_remove_fact_2c88, 2, mut mem, fp)
+    defer datalog.verbose_action.dtor(_va, mut mem, fp)
+    // first insert the fact so that we find it's original location and remove it
+    datalog.sparse_table.write_into_reserve(this, f, mut mem, fp)?
+    if !datalog.entry_storage.remove_reserve_content(this + datalog.sparse_table.m_data, mut mem, fp)? {
+        // the fact was not in the table
+        return
+    }
+    datalog.sparse_table.reset_indexes(this, mut mem, fp)
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.copy_columns(src_layout: u64, dest_layout: u64, start_index: u32, after_last: u32, src: u64, dest: u64, dest_idx: u64, pre_projection_idx: u64, next_removed: u64, mut mem: [u8], sp: u64) {
+    {
+        let i: u32 = start_index
+        while i < after_last {
+            if mem.u32(mem.u64(next_removed)) == mem.u32(pre_projection_idx) {
+                mem.set_u64(next_removed, 0, mem.u64(next_removed) + 4)
+                i += 1
+                mem.set_u32(pre_projection_idx, 0, mem.u32(pre_projection_idx) + 1)
+                continue
+            }
+            let t1: u32 = mem.u32(dest_idx)
+            mem.set_u32(dest_idx, 0, t1 + 1)
+            datalog.sparse_table.column_layout.set(dest_layout, dest, t1, datalog.sparse_table.column_layout.get(src_layout, src, i, mut mem[..], sp), mut mem[..], sp)
+            i += 1
+            mem.set_u32(pre_projection_idx, 0, mem.u32(pre_projection_idx) + 1)
+        }
+    }
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.concatenate_rows(layout1: u64, layout2: u64, layout_res: u64, ptr1: u64, ptr2: u64, res: u64, removed_cols: u64, mut mem: [u8], sp: u64) {
+    let fp = sp - 16
+    let t1non_func: u32 = vector_column_info_false.size(layout1, mem) - mem.u32(layout1, datalog.sparse_table.column_layout.m_functional_col_cnt)
+    let t2non_func: u32 = vector_column_info_false.size(layout2, mem) - mem.u32(layout2, datalog.sparse_table.column_layout.m_functional_col_cnt)
+    let t1cols: u32 = vector_column_info_false.size(layout1, mem)
+    let t2cols: u32 = vector_column_info_false.size(layout2, mem)
+    let orig_i = fp
+    mem.set_u32(orig_i, 0, 0)
+    let res_i = fp + 4
+    mem.set_u32(res_i, 0, 0)
+    let next_removed = fp + 8
+    mem.set_u64(next_removed, 0, removed_cols)
+    datalog.sparse_table.copy_columns(layout1, layout_res, 0, t1non_func, ptr1, res, res_i, orig_i, next_removed, mut mem[..], fp)
+    datalog.sparse_table.copy_columns(layout2, layout_res, 0, t2non_func, ptr2, res, res_i, orig_i, next_removed, mut mem[..], fp)
+    datalog.sparse_table.copy_columns(layout1, layout_res, t1non_func, t1cols, ptr1, res, res_i, orig_i, next_removed, mut mem[..], fp)
+    datalog.sparse_table.copy_columns(layout2, layout_res, t2non_func, t2cols, ptr2, res, res_i, orig_i, next_removed, mut mem[..], fp)
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.garbage_collect(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if memory.above_high_watermark(mut mem, sp) {
+        datalog.sparse_table_plugin.garbage_collect(datalog.sparse_table.get_plugin(this, mem), mut mem, sp)
+    }
+    if memory.above_high_watermark(mut mem, sp) {
+        {
+            if get_verbosity_level(mem) >= 1 {
+                if is_threaded(mut mem) {
+                    {
+                        verbose_lock()
+                        let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_Ran_out_of_memory_while_filling_t_7220, mut mem), datalog.sparse_table.get_size_estimate_rows(this, mem), mut mem, sp), S_rows_6b5b, mut mem), datalog.sparse_table.get_size_estimate_bytes(this, mem), mut mem, sp), S_bytes_dd15, mut mem)
+                        verbose_unlock()
+                    }
+                } else {
+                    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_Ran_out_of_memory_while_filling_t_7220, mut mem), datalog.sparse_table.get_size_estimate_rows(this, mem), mut mem, sp), S_rows_6b5b, mut mem), datalog.sparse_table.get_size_estimate_bytes(this, mem), mut mem, sp), S_bytes_dd15, mut mem)
+                }
+            }
+        }
+        let e1 = rt.exception(out_of_memory_error.sizeof, 597, F_out_of_memory_error.dtor, mut mem)
+        out_of_memory_error.ctor(e1, mut mem)
+        fail Ex { v: e1 }
+    }
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.self_agnostic_join_project(t1_: u64, t2_: u64, joined_col_cnt: u32, t1_joined_cols: u64, t2_joined_cols: u64, removed_cols: u64, tables_swapped: bool, result: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 80
+    let _va = fp
+    datalog.verbose_action.ctor(_va, S_join_project_c5cf, 1, mut mem[..], fp)
+    defer datalog.verbose_action.dtor(_va, mut mem[..], fp)
+    let t1_entry_size: u32 = mem.u32(t1_, datalog.sparse_table.m_fact_size)
+    let t2_entry_size: u32 = mem.u32(t2_, datalog.sparse_table.m_fact_size)
+    let t1idx: u64 = 0
+    let t1end: u64 = datalog.entry_storage.after_last_offset(t1_ + datalog.sparse_table.m_data, mem)
+    if joined_col_cnt == 0 {
+        let t2idx: u64 = 0
+        let t2end: u64 = datalog.entry_storage.after_last_offset(t2_ + datalog.sparse_table.m_data, mem)
+        while t1idx != t1end {
+            t2idx = 0
+            while t2idx != t2end {
+                datalog.entry_storage.ensure_reserve(result + datalog.sparse_table.m_data, mut mem[..], fp)?
+                datalog.sparse_table.garbage_collect(result, mut mem[..], fp)?
+                let res_reserve: u64 = datalog.entry_storage.get_reserve_ptr(result + datalog.sparse_table.m_data, mem)
+                let t1ptr: u64 = datalog.sparse_table.get_at_offset(t1_, t1idx, mem)
+                let t2ptr: u64 = datalog.sparse_table.get_at_offset(t2_, t2idx, mem)
+                if tables_swapped {
+                    datalog.sparse_table.concatenate_rows(t2_ + datalog.sparse_table.m_column_layout, t1_ + datalog.sparse_table.m_column_layout, result + datalog.sparse_table.m_column_layout, t2ptr, t1ptr, res_reserve, removed_cols, mut mem[..], fp)
+                } else {
+                    datalog.sparse_table.concatenate_rows(t1_ + datalog.sparse_table.m_column_layout, t2_ + datalog.sparse_table.m_column_layout, result + datalog.sparse_table.m_column_layout, t1ptr, t2ptr, res_reserve, removed_cols, mut mem[..], fp)
+                }
+                let _ = datalog.sparse_table.add_reserve_content(result, mut mem[..], fp)
+                t2idx += t2_entry_size.to_u64()
+            }
+            t1idx += t1_entry_size.to_u64()
+        }
+        return
+    }
+    let t1_key = fp + 16
+    svector_unsigned_long.ctor(t1_key, mut mem[..], fp)
+    defer svector_unsigned_long.dtor(t1_key, mut mem[..], fp)
+    vector_unsigned_long_false.resize(t1_key, joined_col_cnt, mut mem[..], fp)
+    let t2_indexer: u64 = datalog.sparse_table.get_key_indexer(t2_, joined_col_cnt, t2_joined_cols, mut mem[..], fp)?
+    let key_modified: bool = true
+    let t2_offsets = fp + 24
+    datalog.sparse_table.key_indexer.query_result.ctor(t2_offsets, mut mem[..])
+    while t1idx != t1end {
+        {
+            let i: u32 = 0
+            while i < joined_col_cnt {
+                let val: u64 = datalog.sparse_table.column_layout.get(t1_ + datalog.sparse_table.m_column_layout, datalog.sparse_table.get_at_offset(t1_, t1idx, mem), mem.u32(t1_joined_cols + i.to_u64() * 4), mut mem[..], fp)
+                if mem.u64(vector_unsigned_long_false.op_index_unsigned_int(t1_key, i, mem)) != val {
+                    mem.set_u64(vector_unsigned_long_false.op_index_unsigned_int(t1_key, i, mem), 0, val)
+                    key_modified = true
+                }
+                i += 1
+            }
+        }
+        if key_modified {
+            datalog.sparse_table.key_indexer.get_matching_offsets.v(fp + 48, t2_indexer, t1_key, mut mem[..], fp)?
+            mem.copy_object(t2_offsets, fp + 48, datalog.sparse_table.key_indexer.query_result.sizeof)
+            key_modified = false
+        }
+        if datalog.sparse_table.key_indexer.query_result.empty(t2_offsets, mem) {
+            t1idx += t1_entry_size.to_u64()
+            continue
+        }
+        let t2ofs_it: u64 = datalog.sparse_table.key_indexer.query_result.begin(t2_offsets, mem)
+        let t2ofs_end: u64 = datalog.sparse_table.key_indexer.query_result.end(t2_offsets, mem)
+        while t2ofs_it != t2ofs_end {
+            let t2ofs: u64 = mem.u64(t2ofs_it)
+            datalog.entry_storage.ensure_reserve(result + datalog.sparse_table.m_data, mut mem[..], fp)?
+            datalog.sparse_table.garbage_collect(result, mut mem[..], fp)?
+            let res_reserve: u64 = datalog.entry_storage.get_reserve_ptr(result + datalog.sparse_table.m_data, mem)
+            let t1ptr: u64 = datalog.sparse_table.get_at_offset(t1_, t1idx, mem)
+            let t2ptr: u64 = datalog.sparse_table.get_at_offset(t2_, t2ofs, mem)
+            if tables_swapped {
+                datalog.sparse_table.concatenate_rows(t2_ + datalog.sparse_table.m_column_layout, t1_ + datalog.sparse_table.m_column_layout, result + datalog.sparse_table.m_column_layout, t2ptr, t1ptr, res_reserve, removed_cols, mut mem[..], fp)
+            } else {
+                datalog.sparse_table.concatenate_rows(t1_ + datalog.sparse_table.m_column_layout, t2_ + datalog.sparse_table.m_column_layout, result + datalog.sparse_table.m_column_layout, t1ptr, t2ptr, res_reserve, removed_cols, mut mem[..], fp)
+            }
+            let _ = datalog.sparse_table.add_reserve_content(result, mut mem[..], fp)
+            t2ofs_it += 8
+        }
+        t1idx += t1_entry_size.to_u64()
+    }
+}
+
+// -----------------------------------
+// sparse_table_plugin
+// -----------------------------------
+@overflow(wrap) pub fn datalog.sparse_table_plugin.ctor(this: u64, manager: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    symbol.ctor_char_p(fp, S_sparse_d7fc, mut mem[..], fp)
+    mem.set_u64(fp, 8, mem.u64(fp))
+    datalog.table_plugin.ctor(this, fp + 8, manager, mut mem[..])
+    mem.set_u64(this, 0, T_datalog.sparse_table_plugin + 16)
+    mem.zero(fp, datalog.table_signature.hash.sizeof)
+    mem.zero(fp + 1, datalog.table_signature.eq.sizeof)
+    map_table_signature_ptr_vector_sparse_table_p_hash_eq.ctor(this + datalog.sparse_table_plugin.m_pool, fp, fp + 1, mut mem[..], fp)
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_datalog.sparse_table_plugin + 16)
+    defer datalog.table_plugin.dtor(this, mut mem)
+    defer map_table_signature_ptr_vector_sparse_table_p_hash_eq.dtor(this + datalog.sparse_table_plugin.m_pool, mut mem, sp)
+    datalog.sparse_table_plugin.reset(this, mut mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table_plugin.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    datalog.sparse_table_plugin.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table_plugin.get_table_base_r(t: u64, mut mem: [u8]) -> u64 needs { Os } {
+    return rt.dyn_ref(t, 702, mut mem)
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table_plugin.get_table_base_r_2(t: u64, mut mem: [u8]) -> u64 needs { Os } {
+    return rt.dyn_ref(t, 702, mut mem)
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table_plugin.get_table_base_p(t: u64, mem: [u8]) -> u64 {
+    return rt.dyn_cast(t, 702, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table_plugin.get_table_base_p_2(t: u64, mem: [u8]) -> u64 {
+    return rt.dyn_cast(t, 702, mem)
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.reset(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let it = fp
+    core_hashtable_default_map_entry_table_signature_ptr_vector_sparse_table_p_table2map_default_58550704.st(it, table2map_default_map_entry_table_signature_ptr_vector_sparse_table_p_hash_eq.begin(this + datalog.sparse_table_plugin.m_pool, mut mem[..], fp), mut mem)
+    let end: core_hashtable_default_map_entry_table_signature_ptr_vector_sparse_table_p_table2map_default_58550704 = table2map_default_map_entry_table_signature_ptr_vector_sparse_table_p_hash_eq.end(this + datalog.sparse_table_plugin.m_pool, mut mem[..], fp)
+    while core_hashtable_default_map_entry_table_signature_ptr_vector_sparse_table_p_table2map_default_58550704.op_ne(core_hashtable_default_map_entry_table_signature_ptr_vector_sparse_table_p_table2map_default_58550704.ld(it, mem), end) {
+        let vect: u64 = mem.u64(core_hashtable_default_map_entry_table_signature_ptr_vector_sparse_table_p_table2map_default_58550704.op_arrow(it, mem), _key_data_table_signature_ptr_vector_sparse_table_p.m_value)
+        let vit: u64 = vector_sparse_table_p_false.begin(vect, mem)
+        let vend: u64 = vector_sparse_table_p_false.end(vect, mem)
+        while vit != vend {
+            datalog.tr_infrastructure_table_traits.base_ancestor.destroy(mem.u64(vit), mut mem[..], fp) // calling deallocate() would only put the table back into the pool
+            vit += 8
+        }
+        dealloc_ptr_vector_sparse_table(vect, mut mem[..], fp)
+        let _ = core_hashtable_default_map_entry_table_signature_ptr_vector_sparse_table_p_table2map_default_58550704.op_inc(it, mut mem[..])
+    }
+    table2map_default_map_entry_table_signature_ptr_vector_sparse_table_p_hash_eq.reset(this + datalog.sparse_table_plugin.m_pool, mut mem[..], fp)
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.garbage_collect(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    {
+        if get_verbosity_level(mem) >= 2 {
+            if is_threaded(mut mem) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_long_long(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_garbage_collecting_dfaa, mut mem), memory.get_allocation_size(mut mem, sp), mut mem, sp), S_bytes_down_to_b276, mut mem)
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_long_long(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_garbage_collecting_dfaa, mut mem), memory.get_allocation_size(mut mem, sp), mut mem, sp), S_bytes_down_to_b276, mut mem)
+            }
+        }
+    }
+    datalog.sparse_table_plugin.reset(this, mut mem, sp)
+    {
+        if get_verbosity_level(mem) >= 2 {
+            if is_threaded(mut mem) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_long_long(verbose_stream(mem), memory.get_allocation_size(mut mem, sp), mut mem, sp), S_bytes_dd15, mut mem)
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_long_long(verbose_stream(mem), memory.get_allocation_size(mut mem, sp), mut mem, sp), S_bytes_dd15, mut mem)
+            }
+        }
+    }
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.recycle(this: u64, t: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let _va = fp
+    datalog.verbose_action.ctor(_va, S_recycle_3925, 2, mut mem[..], fp)
+    defer datalog.verbose_action.dtor(_va, mut mem[..], fp)
+    let sig: u64 = datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(t)
+    datalog.sparse_table.reset(t, mut mem[..], fp)?
+    mem.set_u64(fp, 16, 0)
+    let vect: u64 = table2map_default_map_entry_table_signature_ptr_vector_sparse_table_p_hash_eq.insert_if_not_there(this + datalog.sparse_table_plugin.m_pool, sig, fp + 16, mut mem[..], fp)
+    if mem.u64(vect) == 0 {
+        let t1: u64 = memory.allocate(8, mut mem[..], fp)
+        mem.zero(t1, ptr_vector_sparse_table.sizeof)
+        ptr_vector_sparse_table.ctor(t1, mut mem[..], fp)
+        mem.set_u64(vect, 0, t1)
+    }
+    {
+        if get_verbosity_level(mem) >= 12 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_Recycle_1705, mut mem[..]), datalog.sparse_table.get_size_estimate_bytes(t, mem), mut mem[..], fp), S_x_5f27, mut mem[..])
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_Recycle_1705, mut mem[..]), datalog.sparse_table.get_size_estimate_bytes(t, mem), mut mem[..], fp), S_x_5f27, mut mem[..])
+            }
+        }
+    }
+    let t2: u64 = mem.u64(vect)
+    mem.set_u64(fp, 24, t)
+    let _ = vector_sparse_table_p_false.push_back(t2, fp + 24, mut mem[..], fp)
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.mk_empty(this: u64, s: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let vect = fp
+    if !table2map_default_map_entry_table_signature_ptr_vector_sparse_table_p_hash_eq.find(this + datalog.sparse_table_plugin.m_pool, s, vect, mut mem[..], fp) || vector_sparse_table_p_false.empty(mem.u64(vect), mem) {
+        let t1: u64 = memory.allocate(184, mut mem[..], fp)
+        datalog.sparse_table.ctor_sparse_table_plugin_r_table_signature_r_unsigned_int(t1, this, s, 0, mut mem[..], fp)?
+        return t1
+    }
+    let res: u64 = mem.u64(vector_sparse_table_p_false.back(mem.u64(vect), mem))
+    vector_sparse_table_p_false.pop_back(mem.u64(vect), mut mem[..])
+    return res
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.mk_clone(this: u64, t: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let res: u64 = datalog.sparse_table_plugin.get_table_base_p_2(datalog.sparse_table_plugin.mk_empty(this, datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(t), mut mem, sp)?, mem)
+    let _ = datalog.entry_storage.op_assign(res + datalog.sparse_table.m_data, t + datalog.sparse_table.m_data, mut mem, sp)
+    return res
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.join_involves_functional(s1_: u64, s2_: u64, col_cnt: u32, cols1: u64, cols2: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    let fp = sp - 80
+    if col_cnt == 0 {
+        return false
+    }
+    mem.zero(fp + 8, counter.sizeof)
+    counter.ctor(fp + 8, mut mem[..], fp)
+    defer counter.dtor(fp + 8, mut mem[..], fp)
+    counter.get_max_positive(fp, counter.count_unsigned_int_unsigned_int_p_int(fp + 8, col_cnt, cols1, 1, mut mem[..], fp), mut mem[..], fp)
+    mem.set_i32(fp, 32, 0)
+    let c1 = false
+    defer { if c1 { counter.dtor(fp + 48, mut mem[..], fp) } }
+    return cxx.optional_unsigned_int.value_or_int(fp, fp + 32, mem) >= datalog.table_signature.first_functional(s1_, mem) || ({ mem.zero(fp + 48, counter.sizeof); counter.ctor(fp + 48, mut mem[..], fp); c1 = true; counter.get_max_positive(fp + 36, counter.count_unsigned_int_unsigned_int_p_int(fp + 48, col_cnt, cols2, 1, mut mem[..], fp), mut mem[..], fp); mem.set_i32(fp, 72, 0); cxx.optional_unsigned_int.value_or_int(fp + 36, fp + 72, mem) >= datalog.table_signature.first_functional(s2_, mem) })
+}
+
+// class datalog.sparse_table_plugin.join_project_fn
+pub const datalog.sparse_table_plugin.join_project_fn.sizeof: u64 = 48
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table_plugin.join_project_fn.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_datalog.sparse_table_plugin.join_project_fn + 16)
+    defer datalog.tr_infrastructure_table_traits.convenient_join_project_fn.dtor(this, mut mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table_plugin.join_project_fn.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    datalog.sparse_table_plugin.join_project_fn.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+@inline @overflow(wrap) pub fn datalog.sparse_table_plugin.join_project_fn.ctor(this: u64, t1_sig: u64, t2_sig: u64, col_cnt: u32, cols1: u64, cols2: u64, removed_col_cnt: u32, removed_cols: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    datalog.tr_infrastructure_table_traits.convenient_join_project_fn.ctor(this, t1_sig, t2_sig, col_cnt, cols1, cols2, removed_col_cnt, removed_cols, mut mem, fp)
+    mem.set_u64(this, 0, T_datalog.sparse_table_plugin.join_project_fn + 16)
+    mem.set_u32(fp, 0, 4294967295)
+    let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + datalog.tr_infrastructure_table_traits.convenient_join_project_fn.m_removed_cols, fp, mut mem, fp)
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.join_project_fn.op_call(this: u64, tb1_: u64, tb2_: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let t1_: u64 = datalog.sparse_table_plugin.get_table_base_r(tb1_, mut mem)
+    let t2_: u64 = datalog.sparse_table_plugin.get_table_base_r(tb2_, mut mem)
+    let plugin: u64 = datalog.sparse_table.get_plugin(t1_, mem)
+    let res: u64 = datalog.sparse_table_plugin.get_table_base_p_2(datalog.sparse_table_plugin.mk_empty(plugin, datalog.tr_infrastructure_table_traits.convenient_join_project_fn.get_result_signature(this), mut mem, sp)?, mem)
+    // If we join with some intersection, want to iterate over the smaller table and
+    // do indexing into the bigger one. If we simply do a product, we want the bigger
+    // one to be at the outer iteration (then the small one will hopefully fit into
+    // the cache)
+    if bool_i32(datalog.sparse_table.row_count(t1_, mem) > datalog.sparse_table.row_count(t2_, mem)) == bool_i32(!vector_unsigned_int_false.empty(this + datalog.tr_infrastructure_table_traits.convenient_join_project_fn.m_cols1, mem)) {
+        datalog.sparse_table.self_agnostic_join_project(t2_, t1_, vector_unsigned_int_false.size(this + datalog.tr_infrastructure_table_traits.convenient_join_project_fn.m_cols1, mem), vector_unsigned_int_false.data(this + datalog.tr_infrastructure_table_traits.convenient_join_project_fn.m_cols2, mem), vector_unsigned_int_false.data(this + datalog.tr_infrastructure_table_traits.convenient_join_project_fn.m_cols1, mem), vector_unsigned_int_false.data(this + datalog.tr_infrastructure_table_traits.convenient_join_project_fn.m_removed_cols, mem), true, res, mut mem, sp)?
+    } else {
+        datalog.sparse_table.self_agnostic_join_project(t1_, t2_, vector_unsigned_int_false.size(this + datalog.tr_infrastructure_table_traits.convenient_join_project_fn.m_cols1, mem), vector_unsigned_int_false.data(this + datalog.tr_infrastructure_table_traits.convenient_join_project_fn.m_cols1, mem), vector_unsigned_int_false.data(this + datalog.tr_infrastructure_table_traits.convenient_join_project_fn.m_cols2, mem), vector_unsigned_int_false.data(this + datalog.tr_infrastructure_table_traits.convenient_join_project_fn.m_removed_cols, mem), false, res, mut mem, sp)?
+    }
+    return res
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.mk_join_fn(this: u64, t1_: u64, t2_: u64, col_cnt: u32, cols1: u64, cols2: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let sig1: u64 = datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(t1_)
+    let sig2: u64 = datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(t2_)
+    if datalog.tr_infrastructure_table_traits.base_ancestor.get_kind(t1_, mem) != datalog.tr_infrastructure_table_traits.plugin_object.get_kind(this, mem) || datalog.tr_infrastructure_table_traits.base_ancestor.get_kind(t2_, mem) != datalog.tr_infrastructure_table_traits.plugin_object.get_kind(this, mem) || datalog.sparse_table_plugin.join_involves_functional(sig1, sig2, col_cnt, cols1, cols2, mut mem, sp) {
+        // We also don't allow indexes on functional columns (and they are needed for joins)
+        return 0
+    }
+    return datalog.sparse_table_plugin.mk_join_project_fn(this, t1_, t2_, col_cnt, cols1, cols2, 0, 0, mut mem, sp)
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.mk_join_project_fn(this: u64, t1_: u64, t2_: u64, col_cnt: u32, cols1: u64, cols2: u64, removed_col_cnt: u32, removed_cols: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let sig1: u64 = datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(t1_)
+    let sig2: u64 = datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(t2_)
+    if datalog.tr_infrastructure_table_traits.base_ancestor.get_kind(t1_, mem) != datalog.tr_infrastructure_table_traits.plugin_object.get_kind(this, mem) || datalog.tr_infrastructure_table_traits.base_ancestor.get_kind(t2_, mem) != datalog.tr_infrastructure_table_traits.plugin_object.get_kind(this, mem) || removed_col_cnt == vector_unsigned_long_false.size(datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(t1_), mem) + vector_unsigned_long_false.size(datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(t2_), mem) || datalog.sparse_table_plugin.join_involves_functional(sig1, sig2, col_cnt, cols1, cols2, mut mem, sp) {
+        // We don't allow sparse tables with zero signatures (and project on all columns leads to such)
+        // We also don't allow indexes on functional columns.
+        return 0
+    }
+    let t1: u64 = memory.allocate(48, mut mem, sp)
+    datalog.sparse_table_plugin.join_project_fn.ctor(t1, datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(t1_), datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(t2_), col_cnt, cols1, cols2, removed_col_cnt, removed_cols, mut mem, sp)
+    return t1
+}
+
+// class datalog.sparse_table_plugin.union_fn
+pub const datalog.sparse_table_plugin.union_fn.sizeof: u64 = 8
+@inline @overflow(wrap) pub fn datalog.sparse_table_plugin.union_fn.ctor(this: u64, mut mem: [u8]) {
+    datalog.tr_infrastructure_table_traits.union_fn.ctor(this, mut mem)
+    mem.set_u64(this, 0, T_datalog.sparse_table_plugin.union_fn + 16)
+}
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table_plugin.union_fn.dtor(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, 0, T_datalog.sparse_table_plugin.union_fn + 16)
+    defer datalog.tr_infrastructure_table_traits.union_fn.dtor(this, mut mem)
+}
+@inline @overflow(wrap) pub fn datalog.sparse_table_plugin.union_fn.delete_(this: u64, mut mem: [u8]) {
+    datalog.sparse_table_plugin.union_fn.dtor(this, mut mem)
+    c.free(this, mut mem)
+}
+
+@inline @overflow(wrap) pub fn datalog.sparse_table_plugin.union_fn.op_call(this: u64, tgt0: u64, src0: u64, delta0: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let _va = fp
+    datalog.verbose_action.ctor(_va, S_union_ff0a, 11, mut mem[..], fp)
+    defer datalog.verbose_action.dtor(_va, mut mem[..], fp)
+    let tgt: u64 = datalog.sparse_table_plugin.get_table_base_r_2(tgt0, mut mem[..])
+    let src: u64 = datalog.sparse_table_plugin.get_table_base_r(src0, mut mem[..])
+    let delta: u64 = datalog.sparse_table_plugin.get_table_base_p_2(delta0, mem)
+    let fact_size: u32 = mem.u32(tgt, datalog.sparse_table.m_fact_size)
+    let ptr: u64 = datalog.entry_storage.begin_c(src + datalog.sparse_table.m_data, mem)
+    let after_last: u64 = datalog.entry_storage.after_last(src + datalog.sparse_table.m_data, mem)
+    while ptr < after_last {
+        if datalog.sparse_table.add_fact_char_p(tgt, ptr, mut mem[..], fp)? && delta != 0 {
+            let _ = datalog.sparse_table.add_fact_char_p(delta, ptr, mut mem[..], fp)?
+        }
+        ptr += fact_size.to_u64()
+    }
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.mk_union_fn(this: u64, tgt: u64, src: u64, delta: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    if datalog.tr_infrastructure_table_traits.base_ancestor.get_kind(tgt, mem) != datalog.tr_infrastructure_table_traits.plugin_object.get_kind(this, mem) || datalog.tr_infrastructure_table_traits.base_ancestor.get_kind(src, mem) != datalog.tr_infrastructure_table_traits.plugin_object.get_kind(this, mem) || delta != 0 && datalog.tr_infrastructure_table_traits.base_ancestor.get_kind(delta, mem) != datalog.tr_infrastructure_table_traits.plugin_object.get_kind(this, mem) || datalog.table_signature.op_ne(datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(tgt), datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(src), mem) || delta != 0 && datalog.table_signature.op_ne(datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(delta), datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(tgt), mem) {
+        return 0
+    }
+    let t1: u64 = memory.allocate(8, mut mem, sp)
+    mem.zero(t1, datalog.sparse_table_plugin.union_fn.sizeof)
+    datalog.sparse_table_plugin.union_fn.ctor(t1, mut mem)
+    return t1
+}
+
+// class datalog.sparse_table_plugin.project_fn
+pub const datalog.sparse_table_plugin.project_fn.sizeof: u64 = 48
+pub const datalog.sparse_table_plugin.project_fn.m_inp_col_cnt: u64 = 32  // u32
+pub const datalog.sparse_table_plugin.project_fn.m_removed_col_cnt: u64 = 36  // u32
+pub const datalog.sparse_table_plugin.project_fn.m_result_col_cnt: u64 = 40  // u32
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table_plugin.project_fn.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_datalog.sparse_table_plugin.project_fn + 16)
+    defer datalog.tr_infrastructure_table_traits.convenient_project_fn.dtor(this, mut mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table_plugin.project_fn.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    datalog.sparse_table_plugin.project_fn.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+@inline @overflow(wrap) pub fn datalog.sparse_table_plugin.project_fn.ctor(this: u64, orig_sig: u64, removed_col_cnt: u32, removed_cols: u64, mut mem: [u8], sp: u64) needs { Os } {
+    datalog.tr_infrastructure_table_traits.convenient_project_fn.ctor(this, orig_sig, removed_col_cnt, removed_cols, mut mem[..], sp)
+    mem.set_u64(this, 0, T_datalog.sparse_table_plugin.project_fn + 16)
+    mem.set_u32(this, datalog.sparse_table_plugin.project_fn.m_inp_col_cnt, vector_unsigned_long_false.size(orig_sig, mem))
+    mem.set_u32(this, datalog.sparse_table_plugin.project_fn.m_removed_col_cnt, removed_col_cnt)
+    mem.set_u32(this, datalog.sparse_table_plugin.project_fn.m_result_col_cnt, vector_unsigned_long_false.size(orig_sig, mem) - removed_col_cnt)
+}
+
+@inline @overflow(wrap) pub fn datalog.sparse_table_plugin.project_fn.transform_row(this: u64, src: u64, tgt: u64, src_layout: u64, tgt_layout: u64, mut mem: [u8], sp: u64) {
+    let r_idx: u32 = 0
+    let tgt_i: u32 = 0
+    {
+        let i: u32 = 0
+        while i < mem.u32(this, datalog.sparse_table_plugin.project_fn.m_inp_col_cnt) {
+            if r_idx != mem.u32(this, datalog.sparse_table_plugin.project_fn.m_removed_col_cnt) && i == mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + datalog.tr_infrastructure_table_traits.convenient_project_fn.m_removed_cols, r_idx, mem)) {
+                r_idx += 1
+                i += 1
+                continue
+            }
+            datalog.sparse_table.column_layout.set(tgt_layout, tgt, tgt_i, datalog.sparse_table.column_layout.get(src_layout, src, i, mut mem[..], sp), mut mem[..], sp)
+            tgt_i += 1
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.project_fn.op_call(this: u64, tb: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let _va = fp
+    datalog.verbose_action.ctor(_va, S_project_ad2f, 11, mut mem[..], fp)
+    defer datalog.verbose_action.dtor(_va, mut mem[..], fp)
+    let t: u64 = datalog.sparse_table_plugin.get_table_base_r(tb, mut mem[..])
+    let t_fact_size: u32 = mem.u32(t, datalog.sparse_table.m_fact_size)
+    let plugin: u64 = datalog.sparse_table.get_plugin(t, mem)
+    let res: u64 = datalog.sparse_table_plugin.get_table_base_p_2(datalog.sparse_table_plugin.mk_empty(plugin, datalog.tr_infrastructure_table_traits.convenient_transformer_fn.get_result_signature(this), mut mem[..], fp)?, mem)
+    let src_layout: u64 = t + datalog.sparse_table.m_column_layout
+    let tgt_layout: u64 = res + datalog.sparse_table.m_column_layout
+    let t_ptr: u64 = datalog.entry_storage.begin_c(t + datalog.sparse_table.m_data, mem)
+    let t_end: u64 = datalog.entry_storage.after_last(t + datalog.sparse_table.m_data, mem)
+    while t_ptr != t_end {
+        datalog.entry_storage.ensure_reserve(res + datalog.sparse_table.m_data, mut mem[..], fp)?
+        let res_ptr: u64 = datalog.entry_storage.get_reserve_ptr(res + datalog.sparse_table.m_data, mem)
+        datalog.sparse_table_plugin.project_fn.transform_row(this, t_ptr, res_ptr, src_layout, tgt_layout, mut mem[..], fp)
+        let _ = datalog.entry_storage.insert_reserve_content(res + datalog.sparse_table.m_data, mut mem[..], fp)
+        t_ptr += t_fact_size.to_u64()
+    }
+    return res
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.mk_project_fn(this: u64, t: u64, col_cnt: u32, removed_cols: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    if col_cnt == vector_unsigned_long_false.size(datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(t), mem) {
+        return 0
+    }
+    let t1: u64 = memory.allocate(48, mut mem, sp)
+    datalog.sparse_table_plugin.project_fn.ctor(t1, datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(t), col_cnt, removed_cols, mut mem, sp)
+    return t1
+}
+
+// class datalog.sparse_table_plugin.select_equal_and_project_fn
+pub const datalog.sparse_table_plugin.select_equal_and_project_fn.sizeof: u64 = 40
+pub const datalog.sparse_table_plugin.select_equal_and_project_fn.m_col: u64 = 24  // u32
+pub const datalog.sparse_table_plugin.select_equal_and_project_fn.m_key: u64 = 32  // sparse_table::key_value
+@inline @overflow(wrap) pub fn datalog.sparse_table_plugin.select_equal_and_project_fn.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_datalog.sparse_table_plugin.select_equal_and_project_fn + 16)
+    defer datalog.tr_infrastructure_table_traits.convenient_transformer_fn.dtor(this, mut mem, sp)
+    defer svector_unsigned_long.dtor(this + datalog.sparse_table_plugin.select_equal_and_project_fn.m_key, mut mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table_plugin.select_equal_and_project_fn.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    datalog.sparse_table_plugin.select_equal_and_project_fn.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+@inline @overflow(wrap) pub fn datalog.sparse_table_plugin.select_equal_and_project_fn.ctor(this: u64, orig_sig: u64, val: u64, col0: u32, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let col = fp
+    mem.set_u32(col, 0, col0)
+    datalog.tr_infrastructure_table_traits.convenient_transformer_fn.ctor(this, mut mem[..], fp)
+    mem.set_u64(this, 0, T_datalog.sparse_table_plugin.select_equal_and_project_fn + 16)
+    mem.set_u32(this, datalog.sparse_table_plugin.select_equal_and_project_fn.m_col, mem.u32(col))
+    svector_unsigned_long.ctor(this + datalog.sparse_table_plugin.select_equal_and_project_fn.m_key, mut mem[..], fp)
+    datalog.table_signature.from_project(orig_sig, 1, col, datalog.tr_infrastructure_table_traits.convenient_transformer_fn.get_result_signature(this), mut mem[..], fp)
+    mem.set_u64(fp, 8, val)
+    let _ = vector_unsigned_long_false.push_back_unsigned_long_r(this + datalog.sparse_table_plugin.select_equal_and_project_fn.m_key, fp + 8, mut mem[..], fp)
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.select_equal_and_project_fn.op_call(this: u64, tb: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let _va = fp
+    datalog.verbose_action.ctor(_va, S_select_equal_and_project_e46c, 11, mut mem[..], fp)
+    defer datalog.verbose_action.dtor(_va, mut mem[..], fp)
+    let t: u64 = datalog.sparse_table_plugin.get_table_base_r(tb, mut mem[..])
+    let plugin: u64 = datalog.sparse_table.get_plugin(t, mem)
+    let res: u64 = datalog.sparse_table_plugin.get_table_base_p_2(datalog.sparse_table_plugin.mk_empty(plugin, datalog.tr_infrastructure_table_traits.convenient_transformer_fn.get_result_signature(this), mut mem[..], fp)?, mem)
+    let t_layout: u64 = t + datalog.sparse_table.m_column_layout
+    let res_layout: u64 = res + datalog.sparse_table.m_column_layout
+    let t_cols: u32 = vector_column_info_false.size(t_layout, mem)
+    let indexer: u64 = datalog.sparse_table.get_key_indexer(t, 1, this + datalog.sparse_table_plugin.select_equal_and_project_fn.m_col, mut mem[..], fp)?
+    let t_offsets = fp + 16
+    datalog.sparse_table.key_indexer.get_matching_offsets.v(t_offsets, indexer, this + datalog.sparse_table_plugin.select_equal_and_project_fn.m_key, mut mem[..], fp)?
+    if datalog.sparse_table.key_indexer.query_result.empty(t_offsets, mem) {
+        // no matches
+        return res
+    }
+    let ofs_it: u64 = datalog.sparse_table.key_indexer.query_result.begin(t_offsets, mem)
+    let ofs_end: u64 = datalog.sparse_table.key_indexer.query_result.end(t_offsets, mem)
+    while ofs_it != ofs_end {
+        let t_ofs: u64 = mem.u64(ofs_it)
+        let t_ptr: u64 = datalog.sparse_table.get_at_offset(t, t_ofs, mem)
+        datalog.entry_storage.ensure_reserve(res + datalog.sparse_table.m_data, mut mem[..], fp)?
+        let res_reserve: u64 = datalog.entry_storage.get_reserve_ptr(res + datalog.sparse_table.m_data, mem)
+        let res_i: u32 = 0
+        {
+            let i: u32 = 0
+            while i < t_cols {
+                if i == mem.u32(this, datalog.sparse_table_plugin.select_equal_and_project_fn.m_col) {
+                    i += 1
+                    continue
+                }
+                let t1: u32 = res_i
+                res_i = t1 + 1
+                datalog.sparse_table.column_layout.set(res_layout, res_reserve, t1, datalog.sparse_table.column_layout.get(t_layout, t_ptr, i, mut mem[..], fp), mut mem[..], fp)
+                i += 1
+            }
+        }
+        let _ = datalog.sparse_table.add_reserve_content(res, mut mem[..], fp)
+        ofs_it += 8
+    }
+    return res
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.mk_select_equal_and_project_fn(this: u64, t: u64, value: u64, col: u32, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    if datalog.tr_infrastructure_table_traits.base_ancestor.get_kind(t, mem) != datalog.tr_infrastructure_table_traits.plugin_object.get_kind(this, mem) || vector_unsigned_long_false.size(datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(t), mem) == 1 || col >= datalog.table_signature.first_functional(datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(t), mem) {
+        // We don't allow sparse tables with zero signatures (and project on a single
+        // column table produces one).
+        // We also don't allow indexes on functional columns. And our implementation of
+        // select_equal_and_project uses index on \c col.
+        return 0
+    }
+    let t1: u64 = memory.allocate(40, mut mem, sp)
+    datalog.sparse_table_plugin.select_equal_and_project_fn.ctor(t1, datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(t), mem.u64(value), col, mut mem, sp)
+    return t1
+}
+
+// class datalog.sparse_table_plugin.rename_fn
+pub const datalog.sparse_table_plugin.rename_fn.sizeof: u64 = 40
+pub const datalog.sparse_table_plugin.rename_fn.m_out_of_cycle: u64 = 32  // unsigned_vector
+@inline @overflow(wrap) pub fn datalog.sparse_table_plugin.rename_fn.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_datalog.sparse_table_plugin.rename_fn + 16)
+    defer datalog.tr_infrastructure_table_traits.convenient_rename_fn.dtor(this, mut mem, sp)
+    defer svector_unsigned_int.dtor(this + datalog.sparse_table_plugin.rename_fn.m_out_of_cycle, mut mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table_plugin.rename_fn.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    datalog.sparse_table_plugin.rename_fn.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+@inline @overflow(wrap) pub fn datalog.sparse_table_plugin.rename_fn.ctor(this: u64, orig_sig: u64, permutation_cycle_len: u32, permutation_cycle: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    datalog.tr_infrastructure_table_traits.convenient_rename_fn.ctor(this, orig_sig, permutation_cycle_len, permutation_cycle, mut mem[..], fp)
+    mem.set_u64(this, 0, T_datalog.sparse_table_plugin.rename_fn + 16)
+    svector_unsigned_int.ctor(this + datalog.sparse_table_plugin.rename_fn.m_out_of_cycle, mut mem[..], fp)
+    let cycle_cols = fp
+    uint_set.ctor(cycle_cols, mut mem[..], fp)
+    defer uint_set.dtor(cycle_cols, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < permutation_cycle_len {
+            uint_set.insert(cycle_cols, mem.u32(permutation_cycle + i.to_u64() * 4), mut mem[..], fp)
+            i += 1
+        }
+    }
+    {
+        let i: u32 = 0
+        while i < vector_unsigned_long_false.size(orig_sig, mem) {
+            if !uint_set.contains(cycle_cols, i, mem) {
+                mem.set_u32(fp, 8, i)
+                let _ = vector_unsigned_int_false.push_back_unsigned_int_r(this + datalog.sparse_table_plugin.rename_fn.m_out_of_cycle, fp + 8, mut mem[..], fp)
+            }
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.rename_fn.transform_row(this: u64, src: u64, tgt: u64, src_layout: u64, tgt_layout: u64, mut mem: [u8], sp: u64) {
+    {
+        let i: u32 = 1
+        while i < vector_unsigned_int_false.size(this + datalog.tr_infrastructure_table_traits.convenient_rename_fn.m_cycle, mem) {
+            datalog.sparse_table.column_layout.set(tgt_layout, tgt, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(this + datalog.tr_infrastructure_table_traits.convenient_rename_fn.m_cycle, i - 1, mem)), datalog.sparse_table.column_layout.get(src_layout, src, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(this + datalog.tr_infrastructure_table_traits.convenient_rename_fn.m_cycle, i, mem)), mut mem[..], sp), mut mem[..], sp)
+            i += 1
+        }
+    }
+    datalog.sparse_table.column_layout.set(tgt_layout, tgt, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(this + datalog.tr_infrastructure_table_traits.convenient_rename_fn.m_cycle, vector_unsigned_int_false.size(this + datalog.tr_infrastructure_table_traits.convenient_rename_fn.m_cycle, mem) - 1, mem)), datalog.sparse_table.column_layout.get(src_layout, src, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(this + datalog.tr_infrastructure_table_traits.convenient_rename_fn.m_cycle, 0, mem)), mut mem[..], sp), mut mem[..], sp)
+    let it: u64 = vector_unsigned_int_false.begin(this + datalog.sparse_table_plugin.rename_fn.m_out_of_cycle, mem)
+    let end: u64 = vector_unsigned_int_false.end(this + datalog.sparse_table_plugin.rename_fn.m_out_of_cycle, mem)
+    while it != end {
+        let col: u32 = mem.u32(it)
+        datalog.sparse_table.column_layout.set(tgt_layout, tgt, col, datalog.sparse_table.column_layout.get(src_layout, src, col, mut mem[..], sp), mut mem[..], sp)
+        it += 4
+    }
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.rename_fn.op_call(this: u64, tb: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let _va = fp
+    datalog.verbose_action.ctor(_va, S_rename_c25c, 11, mut mem[..], fp)
+    defer datalog.verbose_action.dtor(_va, mut mem[..], fp)
+    let t: u64 = datalog.sparse_table_plugin.get_table_base_r(tb, mut mem[..])
+    let t_fact_size: u32 = mem.u32(t, datalog.sparse_table.m_fact_size)
+    let plugin: u64 = datalog.sparse_table.get_plugin(t, mem)
+    let res: u64 = datalog.sparse_table_plugin.get_table_base_p_2(datalog.sparse_table_plugin.mk_empty(plugin, datalog.tr_infrastructure_table_traits.convenient_transformer_fn.get_result_signature(this), mut mem[..], fp)?, mem)
+    let res_fact_size: u64 = mem.u32(res, datalog.sparse_table.m_fact_size).to_u64()
+    let res_data_size: u64 = res_fact_size * datalog.sparse_table.row_count(t, mem).to_u64()
+    if res_fact_size != 0 && res_data_size / res_fact_size != datalog.sparse_table.row_count(t, mem).to_u64() {
+        {
+            let e1 = rt.exception(default_exception.sizeof, 15, F_default_exception.dtor, mut mem[..])
+            cxx.string.ctor_char_p(fp + 16, S_multiplication_overflow_93f2, mut mem[..])
+            defer cxx.string.dtor(fp + 16, mut mem[..])
+            default_exception.ctor_std.string_r(e1, fp + 16, mut mem[..])
+            fail Ex { v: e1 }
+        }
+    }
+    datalog.entry_storage.resize_data(res + datalog.sparse_table.m_data, res_data_size, mut mem[..], fp)?
+    // here we can separate data creating and insertion into hashmap, since we know
+    // that no row will become duplicate
+    // create the data
+    let t_ptr: u64 = datalog.entry_storage.begin_c(t + datalog.sparse_table.m_data, mem)
+    let res_ptr: u64 = datalog.entry_storage.begin(res + datalog.sparse_table.m_data, mem)
+    let res_end: u64 = res_ptr + res_data_size
+    while res_ptr != res_end {
+        datalog.sparse_table_plugin.rename_fn.transform_row(this, t_ptr, res_ptr, t + datalog.sparse_table.m_column_layout, res + datalog.sparse_table.m_column_layout, mut mem[..], fp)
+        t_ptr += t_fact_size.to_u64()
+        res_ptr += res_fact_size
+    }
+    // and insert them into the hash-map
+    {
+        let i: u64 = 0
+        while i != res_data_size {
+            if !datalog.entry_storage.insert_offset(res + datalog.sparse_table.m_data, i, mut mem[..], fp) {
+                {
+                    rt.notify_assertion_violation(S_muz_rel_dl_sparse_table_cpp_5ebb, 1103, S_UNEXPECTED_CODE_WAS_REACHED_cda4, mem)
+                    rt.invoke_exit_action(114, mem)
+                }
+                fatal_error(0, mut mem[..], fp)?
+                c.exit(0, mut mem[..], fp)
+            }
+            i += res_fact_size
+        }
+    }
+    return res
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.mk_rename_fn(this: u64, t: u64, permutation_cycle_len: u32, permutation_cycle: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    if datalog.tr_infrastructure_table_traits.base_ancestor.get_kind(t, mem) != datalog.tr_infrastructure_table_traits.plugin_object.get_kind(this, mem) {
+        return 0
+    }
+    let t1: u64 = memory.allocate(40, mut mem, sp)
+    datalog.sparse_table_plugin.rename_fn.ctor(t1, datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(t), permutation_cycle_len, permutation_cycle, mut mem, sp)
+    return t1
+}
+
+// class datalog.sparse_table_plugin.negation_filter_fn
+pub const datalog.sparse_table_plugin.negation_filter_fn.sizeof: u64 = 64
+pub const datalog.sparse_table_plugin.negation_filter_fn.m_joining_neg_non_functional: u64 = 48  // bool
+pub const datalog.sparse_table_plugin.negation_filter_fn.m_intersection_content: u64 = 56  // idx_set
+@inline @overflow(wrap) pub fn datalog.sparse_table_plugin.negation_filter_fn.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_datalog.sparse_table_plugin.negation_filter_fn + 16)
+    defer datalog.tr_infrastructure_table_traits.convenient_negation_filter_fn.dtor(this, mut mem, sp)
+    defer uint_set.dtor(this + datalog.sparse_table_plugin.negation_filter_fn.m_intersection_content, mut mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table_plugin.negation_filter_fn.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    datalog.sparse_table_plugin.negation_filter_fn.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+//           Used by \c collect_intersection_offsets function.
+//           If tgt_is_first is false, contains the same items as \c res.
+@inline @overflow(wrap) pub fn datalog.sparse_table_plugin.negation_filter_fn.ctor(this: u64, tgt: u64, neg: u64, joined_col_cnt: u32, t_cols: u64, negated_cols: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 48
+    datalog.tr_infrastructure_table_traits.convenient_negation_filter_fn.ctor(this, tgt, neg, joined_col_cnt, t_cols, negated_cols, mut mem[..], fp)
+    mem.set_u64(this, 0, T_datalog.sparse_table_plugin.negation_filter_fn + 16)
+    uint_set.ctor(this + datalog.sparse_table_plugin.negation_filter_fn.m_intersection_content, mut mem[..], fp)
+    let neg_first_func: u32 = datalog.table_signature.first_functional(datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(neg), mem)
+    let ctr = fp
+    counter.ctor(ctr, mut mem[..], fp)
+    defer counter.dtor(ctr, mut mem[..], fp)
+    let _ = counter.count_unsigned_vector_r_int(ctr, this + datalog.tr_infrastructure_table_traits.convenient_negation_filter_fn.m_cols2, 1, mut mem[..], fp)
+    { let v = counter.get_max_counter_value(ctr, mut mem[..], fp) == 1 && counter.get_positive_count(ctr, mut mem[..], fp) == neg_first_func && (neg_first_func == 0 || ({ counter.get_max_positive(fp + 24, ctr, mut mem[..], fp); mem.set_i32(fp, 32, 0); cxx.optional_unsigned_int.value_or_int(fp + 24, fp + 32, mem) == neg_first_func - 1 })); mem.set_bool(this, datalog.sparse_table_plugin.negation_filter_fn.m_joining_neg_non_functional, v) }
+}
+
+//           Collect offsets of rows in \c t1 or \c t2 (depends on whether \c tgt_is_first is true or false)
+//           that have a match in the other table into \c res. Offsets in \c res are in ascending order.
+@overflow(wrap) pub fn datalog.sparse_table_plugin.negation_filter_fn.collect_intersection_offsets(this: u64, t1_: u64, t2_: u64, tgt_is_first: bool, res: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 64
+    uint_set.reset(this + datalog.sparse_table_plugin.negation_filter_fn.m_intersection_content, mut mem[..])
+    let joined_col_cnt: u32 = vector_unsigned_int_false.size(this + datalog.tr_infrastructure_table_traits.convenient_negation_filter_fn.m_cols1, mem)
+    let t1_entry_size: u32 = datalog.entry_storage.entry_size(t1_ + datalog.sparse_table.m_data, mem)
+    let cols1: u64 = if tgt_is_first { vector_unsigned_int_false.data(this + datalog.tr_infrastructure_table_traits.convenient_negation_filter_fn.m_cols1, mem) } else { vector_unsigned_int_false.data(this + datalog.tr_infrastructure_table_traits.convenient_negation_filter_fn.m_cols2, mem) }
+    let cols2: u64 = if tgt_is_first { vector_unsigned_int_false.data(this + datalog.tr_infrastructure_table_traits.convenient_negation_filter_fn.m_cols2, mem) } else { vector_unsigned_int_false.data(this + datalog.tr_infrastructure_table_traits.convenient_negation_filter_fn.m_cols1, mem) }
+    let t1_key = fp
+    svector_unsigned_long.ctor(t1_key, mut mem[..], fp)
+    defer svector_unsigned_long.dtor(t1_key, mut mem[..], fp)
+    vector_unsigned_long_false.resize(t1_key, joined_col_cnt, mut mem[..], fp)
+    let t2_indexer: u64 = datalog.sparse_table.get_key_indexer(t2_, joined_col_cnt, cols2, mut mem[..], fp)?
+    let key_modified: bool = true
+    let t2_offsets = fp + 8
+    datalog.sparse_table.key_indexer.query_result.ctor(t2_offsets, mut mem[..])
+    let t1_after_last: u64 = datalog.entry_storage.after_last_offset(t1_ + datalog.sparse_table.m_data, mem)
+    {
+        let t1_ofs: u64 = 0
+        while t1_ofs < t1_after_last {
+            {
+                let i: u32 = 0
+                while i < joined_col_cnt {
+                    let val: u64 = datalog.sparse_table.get_cell(t1_, t1_ofs, mem.u32(cols1 + i.to_u64() * 4), mut mem[..], fp)
+                    if mem.u64(vector_unsigned_long_false.op_index_unsigned_int(t1_key, i, mem)) != val {
+                        mem.set_u64(vector_unsigned_long_false.op_index_unsigned_int(t1_key, i, mem), 0, val)
+                        key_modified = true
+                    }
+                    i += 1
+                }
+            }
+            if key_modified {
+                datalog.sparse_table.key_indexer.get_matching_offsets.v(fp + 32, t2_indexer, t1_key, mut mem[..], fp)?
+                mem.copy_object(t2_offsets, fp + 32, datalog.sparse_table.key_indexer.query_result.sizeof)
+                key_modified = false
+            }
+            if datalog.sparse_table.key_indexer.query_result.empty(t2_offsets, mem) {
+                t1_ofs += t1_entry_size.to_u64()
+                continue
+            }
+            if tgt_is_first {
+                mem.set_u64(fp, 32, t1_ofs)
+                let _ = vector_unsigned_long_false.push_back_unsigned_long_r(res, fp + 32, mut mem[..], fp)
+            } else {
+                let it: u64 = datalog.sparse_table.key_indexer.query_result.begin(t2_offsets, mem)
+                let end: u64 = datalog.sparse_table.key_indexer.query_result.end(t2_offsets, mem)
+                while it != end {
+                    let ofs: u64 = mem.u64(it)
+                    let offs2: u32 = ofs.to_u32()
+                    if ofs != offs2.to_u64() {
+                        {
+                            let e1 = rt.exception(default_exception.sizeof, 15, F_default_exception.dtor, mut mem[..])
+                            cxx.string.ctor_char_p(fp + 32, S_Z3_cannot_perform_negation_with_e_02f3, mut mem[..])
+                            defer cxx.string.dtor(fp + 32, mut mem[..])
+                            default_exception.ctor_std.string_r(e1, fp + 32, mut mem[..])
+                            fail Ex { v: e1 }
+                        }
+                    }
+                    if !uint_set.contains(this + datalog.sparse_table_plugin.negation_filter_fn.m_intersection_content, offs2, mem) {
+                        uint_set.insert(this + datalog.sparse_table_plugin.negation_filter_fn.m_intersection_content, offs2, mut mem[..], fp)
+                        mem.set_u64(fp, 32, ofs)
+                        let _ = vector_unsigned_long_false.push_back_unsigned_long_r(res, fp + 32, mut mem[..], fp)
+                    }
+                    it += 8
+                }
+            }
+            t1_ofs += t1_entry_size.to_u64()
+        }
+    }
+    if !tgt_is_first {
+        // in this case \c res now may be in arbitrary order
+        cxx.sort_unsigned_long_p(vector_unsigned_long_false.begin(res, mem), vector_unsigned_long_false.end(res, mem), mut mem[..], fp)
+    }
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.negation_filter_fn.op_call(this: u64, tgt0: u64, neg0: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let tgt: u64 = datalog.sparse_table_plugin.get_table_base_r_2(tgt0, mut mem[..])
+    let neg: u64 = datalog.sparse_table_plugin.get_table_base_r(neg0, mut mem[..])
+    let _va = fp
+    datalog.verbose_action.ctor(_va, S_filter_by_negation_1ed1, 11, mut mem[..], fp)
+    defer datalog.verbose_action.dtor(_va, mut mem[..], fp)
+    if vector_unsigned_int_false.empty(this + datalog.tr_infrastructure_table_traits.convenient_negation_filter_fn.m_cols1, mem) {
+        if !datalog.sparse_table.empty(neg, mem) {
+            datalog.sparse_table.reset(tgt, mut mem[..], fp)?
+        }
+        return
+    }
+    let to_remove = fp + 16
+    svector_unsigned_long.ctor(to_remove, mut mem[..], fp)
+    defer svector_unsigned_long.dtor(to_remove, mut mem[..], fp) // offsets here are in increasing order
+    // We don't do just the simple tgt.row_count()>neg.row_count() because the swapped case is
+    // more expensive. The constant 4 is, however, just my guess what the ratio might be.
+    if datalog.sparse_table.row_count(tgt, mem) / 4 > datalog.sparse_table.row_count(neg, mem) {
+        datalog.sparse_table_plugin.negation_filter_fn.collect_intersection_offsets(this, neg, tgt, false, to_remove, mut mem[..], fp)?
+    } else {
+        datalog.sparse_table_plugin.negation_filter_fn.collect_intersection_offsets(this, tgt, neg, true, to_remove, mut mem[..], fp)?
+    }
+    // the largest offsets are at the end, so we can remove them one by one
+    while !vector_unsigned_long_false.empty(to_remove, mem) {
+        let removed_ofs: u64 = mem.u64(vector_unsigned_long_false.back(to_remove, mem))
+        vector_unsigned_long_false.pop_back(to_remove, mut mem[..])
+        datalog.entry_storage.remove_offset(tgt + datalog.sparse_table.m_data, removed_ofs, mut mem[..], fp)?
+    }
+    datalog.sparse_table.reset_indexes(tgt, mut mem[..], fp)
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.mk_filter_by_negation_fn(this: u64, t: u64, negated_obj: u64, joined_col_cnt: u32, t_cols: u64, negated_cols: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    if !datalog.tr_infrastructure_table_traits.plugin_object.check_kind(this, t, mem) || !datalog.tr_infrastructure_table_traits.plugin_object.check_kind(this, negated_obj, mem) || datalog.sparse_table_plugin.join_involves_functional(datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(t), datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(negated_obj), joined_col_cnt, t_cols, negated_cols, mut mem, sp) {
+        return 0
+    }
+    let t1: u64 = memory.allocate(64, mut mem, sp)
+    datalog.sparse_table_plugin.negation_filter_fn.ctor(t1, t, negated_obj, joined_col_cnt, t_cols, negated_cols, mut mem, sp)
+    return t1
+}
+
+//           T \ (S1 Join S2)
+//
+//           t_cols    - columns from T
+//           s_cols    - columns from (S1 Join S2) that are equated
+//           src1_cols - columns from S1 equated with columns from S2
+//           src2_cols - columns from S2 equated with columns from S1
+//
+//           t1_cols    - columns from T that map into S1
+//           s1_cols    - matching columns from s_cols for t1_cols
+//           t2s1_cols  - columns from T that map into S2, and columns from src1 that join src2
+//           s2_cols    - matching columns from t2s1_cols
+//
+//           columns from s2 that are equal to a column from s1 that is in s_cols:
+//
+//           - ...
+// class datalog.sparse_table_plugin.negated_join_fn
+pub const datalog.sparse_table_plugin.negated_join_fn.sizeof: u64 = 48
+pub const datalog.sparse_table_plugin.negated_join_fn.m_t1_cols: u64 = 8  // unsigned_vector
+pub const datalog.sparse_table_plugin.negated_join_fn.m_s1_cols: u64 = 16  // unsigned_vector
+pub const datalog.sparse_table_plugin.negated_join_fn.m_t2_cols: u64 = 24  // unsigned_vector
+pub const datalog.sparse_table_plugin.negated_join_fn.m_s2_cols: u64 = 32  // unsigned_vector
+pub const datalog.sparse_table_plugin.negated_join_fn.m_src1_cols: u64 = 40  // unsigned_vector
+@inline @overflow(wrap) pub fn datalog.sparse_table_plugin.negated_join_fn.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_datalog.sparse_table_plugin.negated_join_fn + 16)
+    defer datalog.tr_infrastructure_table_traits.intersection_join_filter_fn.dtor(this, mut mem)
+    defer svector_unsigned_int.dtor(this + datalog.sparse_table_plugin.negated_join_fn.m_t1_cols, mut mem, sp)
+    defer svector_unsigned_int.dtor(this + datalog.sparse_table_plugin.negated_join_fn.m_s1_cols, mut mem, sp)
+    defer svector_unsigned_int.dtor(this + datalog.sparse_table_plugin.negated_join_fn.m_t2_cols, mut mem, sp)
+    defer svector_unsigned_int.dtor(this + datalog.sparse_table_plugin.negated_join_fn.m_s2_cols, mut mem, sp)
+    defer svector_unsigned_int.dtor(this + datalog.sparse_table_plugin.negated_join_fn.m_src1_cols, mut mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table_plugin.negated_join_fn.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    datalog.sparse_table_plugin.negated_join_fn.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.negated_join_fn.ctor(this: u64, src1: u64, t_cols: u64, src_cols: u64, src1_cols: u64, src2_cols: u64, mut mem: [u8], sp: u64) needs { Os } {
+    datalog.tr_infrastructure_table_traits.intersection_join_filter_fn.ctor(this, mut mem[..])
+    mem.set_u64(this, 0, T_datalog.sparse_table_plugin.negated_join_fn + 16)
+    svector_unsigned_int.ctor(this + datalog.sparse_table_plugin.negated_join_fn.m_t1_cols, mut mem[..], sp)
+    svector_unsigned_int.ctor(this + datalog.sparse_table_plugin.negated_join_fn.m_s1_cols, mut mem[..], sp)
+    svector_unsigned_int.ctor(this + datalog.sparse_table_plugin.negated_join_fn.m_t2_cols, mut mem[..], sp)
+    svector_unsigned_int.ctor(this + datalog.sparse_table_plugin.negated_join_fn.m_s2_cols, mut mem[..], sp)
+    svector_unsigned_int.ctor_svector_unsigned_int_r(this + datalog.sparse_table_plugin.negated_join_fn.m_src1_cols, src1_cols, mut mem[..], sp)
+    // split t_cols and src_cols according to src1, and src2
+    let src1_size: u32 = vector_unsigned_long_false.size(datalog.tr_infrastructure_table_traits.base_ancestor.get_signature(src1), mem)
+    {
+        let i: u32 = 0
+        while i < vector_unsigned_int_false.size(t_cols, mem) {
+            if mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(src_cols, i, mem)) < src1_size {
+                let _ = vector_unsigned_int_false.push_back_unsigned_int_r(this + datalog.sparse_table_plugin.negated_join_fn.m_t1_cols, vector_unsigned_int_false.op_index_unsigned_int_c(t_cols, i, mem), mut mem[..], sp)
+                let _ = vector_unsigned_int_false.push_back_unsigned_int_r(this + datalog.sparse_table_plugin.negated_join_fn.m_s1_cols, vector_unsigned_int_false.op_index_unsigned_int_c(src_cols, i, mem), mut mem[..], sp)
+            } else {
+                let _ = vector_unsigned_int_false.push_back_unsigned_int_r(this + datalog.sparse_table_plugin.negated_join_fn.m_t2_cols, vector_unsigned_int_false.op_index_unsigned_int_c(t_cols, i, mem), mut mem[..], sp)
+                let _ = vector_unsigned_int_false.push_back_unsigned_int_r(this + datalog.sparse_table_plugin.negated_join_fn.m_s2_cols, vector_unsigned_int_false.op_index_unsigned_int_c(src_cols, i, mem), mut mem[..], sp)
+            }
+            i += 1
+        }
+    }
+    vector_unsigned_int_false.append_vector_unsigned_int_false_r(this + datalog.sparse_table_plugin.negated_join_fn.m_s2_cols, src2_cols, mut mem[..], sp)
+}
+
+@inline @overflow(wrap) pub fn datalog.sparse_table_plugin.negated_join_fn.op_call(this: u64, _t: u64, _s1: u64, _s2: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let _va = fp
+    datalog.verbose_action.ctor(_va, S_negated_join_7c30, 11, mut mem[..], fp)
+    defer datalog.verbose_action.dtor(_va, mut mem[..], fp)
+    let t: u64 = datalog.sparse_table_plugin.get_table_base_r_2(_t, mut mem[..])
+    let to_remove = fp + 16
+    svector_unsigned_long.ctor(to_remove, mut mem[..], fp)
+    defer svector_unsigned_long.dtor(to_remove, mut mem[..], fp)
+    datalog.sparse_table_plugin.negated_join_fn.collect_to_remove(this, t, datalog.sparse_table_plugin.get_table_base_r(_s1, mut mem[..]), datalog.sparse_table_plugin.get_table_base_r(_s2, mut mem[..]), to_remove, mut mem[..], fp)?
+    {
+        let i: u32 = 0
+        while i < vector_unsigned_long_false.size(to_remove, mem) {
+            datalog.entry_storage.remove_offset(t + datalog.sparse_table.m_data, mem.u64(vector_unsigned_long_false.op_index_unsigned_int(to_remove, i, mem)), mut mem[..], fp)?
+            i += 1
+        }
+    }
+    datalog.sparse_table.reset_indexes(t, mut mem[..], fp)
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.negated_join_fn.collect_to_remove(this: u64, t: u64, s1_: u64, s2_: u64, to_remove: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 96
+    let s1_key = fp
+    svector_unsigned_long.ctor(s1_key, mut mem[..], fp)
+    defer svector_unsigned_long.dtor(s1_key, mut mem[..], fp)
+    let s2_key = fp + 8
+    svector_unsigned_long.ctor(s2_key, mut mem[..], fp)
+    defer svector_unsigned_long.dtor(s2_key, mut mem[..], fp)
+    vector_unsigned_long_false.resize(s1_key, vector_unsigned_int_false.size(this + datalog.sparse_table_plugin.negated_join_fn.m_s1_cols, mem), mut mem[..], fp)
+    vector_unsigned_long_false.resize(s2_key, vector_unsigned_int_false.size(this + datalog.sparse_table_plugin.negated_join_fn.m_s2_cols, mem), mut mem[..], fp)
+    let s1_indexer: u64 = datalog.sparse_table.get_key_indexer(s1_, vector_unsigned_int_false.size(this + datalog.sparse_table_plugin.negated_join_fn.m_s1_cols, mem), vector_unsigned_int_false.data(this + datalog.sparse_table_plugin.negated_join_fn.m_s1_cols, mem), mut mem[..], fp)?
+    let s2_indexer: u64 = datalog.sparse_table.get_key_indexer(s2_, vector_unsigned_int_false.size(this + datalog.sparse_table_plugin.negated_join_fn.m_s2_cols, mem), vector_unsigned_int_false.data(this + datalog.sparse_table_plugin.negated_join_fn.m_s2_cols, mem), mut mem[..], fp)?
+    let t_after_last: u64 = datalog.entry_storage.after_last_offset(t + datalog.sparse_table.m_data, mem)
+    let s1_offsets = fp + 16
+    datalog.sparse_table.key_indexer.query_result.ctor(s1_offsets, mut mem[..])
+    let s2_offsets = fp + 40
+    datalog.sparse_table.key_indexer.query_result.ctor(s2_offsets, mut mem[..])
+    let t_entry_size: u32 = datalog.entry_storage.entry_size(t + datalog.sparse_table.m_data, mem)
+    {
+        let t_ofs: u64 = 0
+        while t_ofs < t_after_last {
+            if datalog.sparse_table_plugin.negated_join_fn.update_key_key_value_r_unsigned_int_sparse_table_f075110b(this, s1_key, 0, t, t_ofs, this + datalog.sparse_table_plugin.negated_join_fn.m_t1_cols, mut mem[..], fp) {
+                datalog.sparse_table.key_indexer.get_matching_offsets.v(fp + 64, s1_indexer, s1_key, mut mem[..], fp)?
+                mem.copy_object(s1_offsets, fp + 64, datalog.sparse_table.key_indexer.query_result.sizeof)
+            }
+            let it: u64 = datalog.sparse_table.key_indexer.query_result.begin(s1_offsets, mem)
+            let end: u64 = datalog.sparse_table.key_indexer.query_result.end(s1_offsets, mem)
+            while it != end {
+                let s1_ofs: u64 = mem.u64(it)
+                let upd1: bool = datalog.sparse_table_plugin.negated_join_fn.update_key_key_value_r_unsigned_int_sparse_table_f075110b(this, s2_key, 0, t, t_ofs, this + datalog.sparse_table_plugin.negated_join_fn.m_t2_cols, mut mem[..], fp)
+                let upd2: bool = datalog.sparse_table_plugin.negated_join_fn.update_key_key_value_r_unsigned_int_sparse_table_f075110b(this, s2_key, vector_unsigned_int_false.size(this + datalog.sparse_table_plugin.negated_join_fn.m_t2_cols, mem), s1_, s1_ofs, this + datalog.sparse_table_plugin.negated_join_fn.m_src1_cols, mut mem[..], fp)
+                if upd1 || upd2 {
+                    datalog.sparse_table.key_indexer.get_matching_offsets.v(fp + 64, s2_indexer, s2_key, mut mem[..], fp)?
+                    mem.copy_object(s2_offsets, fp + 64, datalog.sparse_table.key_indexer.query_result.sizeof)
+                }
+                if !datalog.sparse_table.key_indexer.query_result.empty(s2_offsets, mem) {
+                    mem.set_u64(fp, 64, t_ofs)
+                    let _ = vector_unsigned_long_false.push_back_unsigned_long_r(to_remove, fp + 64, mut mem[..], fp)
+                    break
+                }
+                it += 8
+            }
+            t_ofs += t_entry_size.to_u64()
+        }
+    }
+}
+
+@inline @overflow(wrap) pub fn datalog.sparse_table_plugin.negated_join_fn.update_key_key_value_r_unsigned_int_sparse_table_f075110b(this: u64, key: u64, key_offset: u32, t: u64, ofs: u64, cols: u64, mut mem: [u8], sp: u64) -> bool {
+    let modified: bool = false
+    let sz: u32 = vector_unsigned_int_false.size(cols, mem)
+    {
+        let i: u32 = 0
+        while i < sz {
+            let val: u64 = datalog.sparse_table.get_cell(t, ofs, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(cols, i, mem)), mut mem[..], sp)
+            modified = datalog.sparse_table_plugin.negated_join_fn.update_key_table_element_r_table_element(this, vector_unsigned_long_false.op_index_unsigned_int(key, i + key_offset, mem), val, mut mem[..]) || modified
+            i += 1
+        }
+    }
+    return modified
+}
+
+@inline(always) @overflow(wrap) pub fn datalog.sparse_table_plugin.negated_join_fn.update_key_table_element_r_table_element(this: u64, tgt: u64, src: u64, mut mem: [u8]) -> bool {
+    if mem.u64(tgt) == src {
+        return false
+    } else {
+        mem.set_u64(tgt, 0, src)
+        return true
+    }
+}
+
+@overflow(wrap) pub fn datalog.sparse_table_plugin.mk_filter_by_negated_join_fn(this: u64, t: u64, src1: u64, src2: u64, t_cols: u64, src_cols: u64, src1_cols: u64, src2_cols: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    if datalog.tr_infrastructure_table_traits.plugin_object.check_kind(this, t, mem) && datalog.tr_infrastructure_table_traits.plugin_object.check_kind(this, src1, mem) && datalog.tr_infrastructure_table_traits.plugin_object.check_kind(this, src2, mem) {
+        let t1: u64 = memory.allocate(48, mut mem, sp)
+        datalog.sparse_table_plugin.negated_join_fn.ctor(t1, src1, t_cols, src_cols, src1_cols, src2_cols, mut mem, sp)
+        return t1
+    } else {
+        return 0
+    }
+}
+
+@overflow(wrap) pub fn datalog.sparse_table.get_size_estimate_bytes(this: u64, mem: [u8]) -> u32 {
+    let sz: u32 = 0
+    let t1: u32 = datalog.entry_storage.get_size_estimate_bytes(this + datalog.sparse_table.m_data, mem)
+    sz += t1
+    let t2: u32 = table2map_default_map_entry_svector_unsigned_int_key_indexer_p_svector_hash_proc_unsigned_ha_690670ef.capacity(this + datalog.sparse_table.m_key_indexes, mem) * 8
+    sz += t2 // TBD
+    return sz
+}

@@ -1,0 +1,360 @@
+namespace z3
+
+// Translated from util/tbv.cpp
+
+// ++
+// Copyright (c) 2014 Microsoft Corporation
+//
+// Module Name:
+//
+//    tbv.cpp
+//
+// Abstract:
+//
+//    ternary bit-vector utilities.
+//
+// Author:
+//
+//    Nikolaj Bjorner (nbjorner) 2014-09-15
+//
+// Revision History:
+//
+//
+// --
+pub const s_debug_alloc: u64 = 420296  // bool
+
+@inline(always) @overflow(wrap) pub fn tbv_manager.debug_alloc(mut mem: [u8]) {
+    mem.set_bool(s_debug_alloc, 0, true)
+}
+
+@overflow(wrap) pub fn tbv_manager.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer fixed_bit_vector_manager.dtor(this + tbv_manager.m, mut mem, sp)
+    defer ptr_vector_tbv.dtor(this + tbv_manager.allocated_tbvs, mut mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn tbv_manager.reset(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    fixed_bit_vector_manager.reset(this + tbv_manager.m, mut mem, sp)
+}
+
+@overflow(wrap) pub fn tbv_manager.allocate(this: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let r: u64 = fixed_bit_vector_manager.allocate(this + tbv_manager.m, mut mem, sp)
+    let _ = fixed_bit_vector_manager.reset_fixed_bit_vector_r_c(this + tbv_manager.m, r, mut mem)
+    return r
+}
+
+@overflow(wrap) pub fn tbv_manager.allocate1(this: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let v: u64 = tbv_manager.allocate(this, mut mem, sp)
+    let _ = tbv_manager.fill1(this, v, mut mem)
+    return v
+}
+
+@overflow(wrap) pub fn tbv_manager.allocate0(this: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let v: u64 = tbv_manager.allocate(this, mut mem, sp)
+    let _ = tbv_manager.fill0(this, v, mut mem)
+    return v
+}
+
+@overflow(wrap) pub fn tbv_manager.allocateX(this: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let v: u64 = tbv_manager.allocate(this, mut mem, sp)
+    let _ = tbv_manager.fillX(this, v, mut mem)
+    return v
+}
+
+@overflow(wrap) pub fn tbv_manager.allocate_tbv_r(this: u64, bv: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let r: u64 = tbv_manager.allocate(this, mut mem, sp)
+    tbv_manager.copy_(this, r, bv, mut mem)
+    return r
+}
+
+@overflow(wrap) pub fn tbv_manager.allocate_uint64_t(this: u64, val: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let fp = sp - 16
+    let v: u64 = tbv_manager.allocate0(this, mut mem[..], fp)
+    {
+        mem.set_u32(fp, 0, 64)
+        mem.set_u32(fp, 4, tbv_manager.num_tbits(this, mem))
+        let bit: u32 = mem.u32(cxx.min_unsigned_int(fp, fp + 4, mem))
+        while ({ let t1: u32 = bit; bit = t1 - 1; t1 > 0 }) {
+            if val & 1 << bit.to_u64() != 0 {
+                tbv_manager.set_tbv_r_unsigned_int_tbit(this, v, bit, BIT_1, mut mem[..])
+            } else {
+                tbv_manager.set_tbv_r_unsigned_int_tbit(this, v, bit, BIT_0, mut mem[..])
+            }
+        }
+    }
+    return v
+}
+
+@overflow(wrap) pub fn tbv_manager.allocate_uint64_t_unsigned_int_unsigned_int(this: u64, val: u64, hi: u32, lo: u32, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let v: u64 = tbv_manager.allocateX(this, mut mem, sp)
+    tbv_manager.set_tbv_r_uint64_t_unsigned_int_unsigned_int(this, v, val, hi, lo, mut mem)
+    return v
+}
+
+@overflow(wrap) pub fn tbv_manager.allocate_tbv_r_unsigned_int_p(this: u64, bv: u64, permutation: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let r: u64 = tbv_manager.allocate(this, mut mem[..], sp)
+    let sz: u32 = tbv_manager.num_tbits(this, mem)
+    {
+        let i: u32 = 0
+        while i < sz {
+            tbv_manager.set_tbv_r_unsigned_int_tbit(this, r, mem.u32(permutation + i.to_u64() * 4), tbv.op_index(bv, i, mem), mut mem[..])
+            i += 1
+        }
+    }
+    return r
+}
+
+@overflow(wrap) pub fn tbv_manager.allocate_char_p(this: u64, bv: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let bv: u64 = bv
+    let result: u64 = tbv_manager.allocateX(this, mut mem[..], sp)
+    let i: u32 = 0
+    let sz: u32 = tbv_manager.num_tbits(this, mem)
+    while mem.i8(bv) != 0 && i < sz {
+        if mem.i8(bv).to_i32() == 48 {
+            let t1: u32 = i
+            i = t1 + 1
+            tbv_manager.set_tbv_r_unsigned_int_tbit(this, result, t1, BIT_0, mut mem[..])
+        } else if mem.i8(bv).to_i32() == 49 {
+            let t2: u32 = i
+            i = t2 + 1
+            tbv_manager.set_tbv_r_unsigned_int_tbit(this, result, t2, BIT_1, mut mem[..])
+        } else if mem.i8(bv).to_i32() == 42 {
+            i += 1
+        } else if mem.i8(bv).to_i32() == 120 {
+            i += 1
+        } else if i == 0 && (mem.i8(bv).to_i32() == 32 || mem.i8(bv).to_i32() == 9) {
+        } else {
+            break
+        }
+        bv += 1
+    }
+    return result
+}
+
+@overflow(wrap) pub fn tbv_manager.project(this: u64, to_delete: u64, src: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let r: u64 = tbv_manager.allocate(this, mut mem, sp)
+    let i: u32 = 0
+    let j: u32 = 0
+    let n: u32 = bit_vector.size(to_delete, mem)
+    i = 0
+    j = 0
+    while i < n {
+        if !bit_vector.get(to_delete, i, mem) {
+            tbv_manager.set_tbv_r_unsigned_int_tbit(this, r, j, tbv.op_index(src, i, mem), mut mem)
+            j += 1
+        }
+        i += 1
+    }
+    return r
+}
+
+@overflow(wrap) pub fn tbv_manager.set_tbv_r_unsigned_int_tbit(this: u64, dst: u64, index_: u32, value: u32, mut mem: [u8]) {
+    fixed_bit_vector_manager.set(this + tbv_manager.m, dst, 2 * index_, value.to_i32() & 2 != 0, mut mem)
+    fixed_bit_vector_manager.set(this + tbv_manager.m, dst, 2 * index_ + 1, value.to_i32() & 1 != 0, mut mem)
+}
+
+@overflow(wrap) pub fn tbv_manager.set_tbv_r_uint64_t_unsigned_int_unsigned_int(this: u64, dst: u64, val: u64, hi: u32, lo: u32, mut mem: [u8]) {
+    {
+        let i: u32 = 0
+        while i < hi - lo + 1 {
+            tbv_manager.set_tbv_r_unsigned_int_tbit(this, dst, lo + i, if val & 1 << i.to_u64() != 0 { BIT_1 } else { BIT_0 }, mut mem)
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn tbv_manager.set_tbv_r_rational_r_unsigned_int_unsigned_int(this: u64, dst: u64, r: u64, hi: u32, lo: u32, mut mem: [u8]) {
+    if rational.is_uint64(r, mem) {
+        tbv_manager.set_tbv_r_uint64_t_unsigned_int_unsigned_int(this, dst, rational.get_uint64(r, mem), hi, lo, mut mem)
+        return
+    }
+    {
+        let i: u32 = 0
+        while i < hi - lo + 1 {
+            tbv_manager.set_tbv_r_unsigned_int_tbit(this, dst, lo + i, if rational.get_bit(r, i, mem) { BIT_1 } else { BIT_0 }, mut mem)
+            i += 1
+        }
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn tbv_manager.set_tbv_r_tbv_r_unsigned_int_unsigned_int(this: u64, dst: u64, other: u64, hi: u32, lo: u32, mut mem: [u8]) {
+    fixed_bit_vector.set_fixed_bit_vector_r_unsigned_int_unsigned_int(dst, other, 2 * hi + 1, 2 * lo, mut mem)
+}
+
+@overflow(wrap) pub fn tbv_manager.allocate_rational_r(this: u64, r: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 64
+    if rational.is_uint64(r, mem) {
+        return tbv_manager.allocate_uint64_t(this, rational.get_uint64(r, mem), mut mem, fp)
+    }
+    let v: u64 = tbv_manager.allocate0(this, mut mem, fp)
+    {
+        let bit: u32 = tbv_manager.num_tbits(this, mem)
+        while bit > 0 {
+            bit -= 1
+            let c1: bool = { rational.power_of_two(fp + 32, bit, mut mem, fp)?; defer rational.dtor(fp + 32, mut mem, fp); bitwise_and(fp, r, fp + 32, mut mem, fp)?; defer rational.dtor(fp, mut mem, fp); rational.is_zero(fp, mem) }
+            if c1 {
+                tbv_manager.set_tbv_r_unsigned_int_tbit(this, v, bit, BIT_0, mut mem)
+            } else {
+                tbv_manager.set_tbv_r_unsigned_int_tbit(this, v, bit, BIT_1, mut mem)
+            }
+        }
+    }
+    return v
+}
+
+@overflow(wrap) pub fn tbv_manager.deallocate(this: u64, bv: u64, mut mem: [u8], sp: u64) needs { Os } {
+    fixed_bit_vector_manager.deallocate(this + tbv_manager.m, bv, mut mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn tbv_manager.copy_(this: u64, dst: u64, src: u64, mut mem: [u8]) {
+    fixed_bit_vector_manager.copy_(this + tbv_manager.m, dst, src, mut mem)
+}
+
+@inline(always) @overflow(wrap) pub fn tbv_manager.fill0(this: u64, bv: u64, mut mem: [u8]) -> u64 {
+    // 10101010 = 2 + 8 + 32 + 128
+    let _ = c.memset(bv + fixed_bit_vector.m_data, 170, fixed_bit_vector_manager.num_bytes(this + tbv_manager.m, mem).to_u64(), mut mem)
+    return bv
+}
+
+@inline(always) @overflow(wrap) pub fn tbv_manager.fill1(this: u64, bv: u64, mut mem: [u8]) -> u64 {
+    // 01010101 = 1 + 4 + 16 + 64
+    let _ = c.memset(bv + fixed_bit_vector.m_data, 85, fixed_bit_vector_manager.num_bytes(this + tbv_manager.m, mem).to_u64(), mut mem)
+    return bv
+}
+
+@overflow(wrap) pub fn tbv_manager.fillX(this: u64, bv: u64, mut mem: [u8]) -> u64 {
+    let _ = fixed_bit_vector_manager.fill1(this + tbv_manager.m, bv, mut mem)
+    return bv
+}
+
+@inline(always) @overflow(wrap) pub fn tbv_manager.set_or(this: u64, dst: u64, src: u64, mut mem: [u8]) -> u64 {
+    let _ = fixed_bit_vector_manager.set_or(this + tbv_manager.m, dst, src, mut mem)
+    return dst
+}
+
+@inline(always) @overflow(wrap) pub fn tbv_manager.set_and(this: u64, dst: u64, src: u64, mut mem: [u8]) -> bool {
+    let _ = fixed_bit_vector_manager.set_and(this + tbv_manager.m, dst, src, mut mem)
+    return tbv_manager.is_well_formed(this, dst, mem)
+}
+
+@overflow(wrap) pub fn tbv_manager.is_well_formed(this: u64, dst: u64, mem: [u8]) -> bool {
+    let nw: u32 = fixed_bit_vector_manager.num_words_c(this + tbv_manager.m, mem)
+    let w: u32 = 0
+    {
+        let i: u32 = 0
+        while i + 1 < nw {
+            w = fixed_bit_vector.get_word(dst, i, mem)
+            w = w | w << 1 | 1431655765
+            if w != 4294967295 {
+                return false
+            }
+            i += 1
+        }
+    }
+    if nw > 0 {
+        w = fixed_bit_vector_manager.last_word(this + tbv_manager.m, dst, mem)
+        w = w | w << 1 | 1431655765 | ~fixed_bit_vector_manager.get_mask(this + tbv_manager.m, mem)
+        if w != 4294967295 {
+            return false
+        }
+    }
+    return true
+}
+
+@overflow(wrap) pub fn tbv_manager.complement(this: u64, src: u64, result: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let r: u64 = 0
+    let n: u32 = tbv_manager.num_tbits(this, mem)
+    {
+        let i: u32 = 0
+        while i < n {
+            match tbv.get(src, i, mem) {
+                BIT_0 => {
+                    r = tbv_manager.allocate_tbv_r(this, src, mut mem[..], fp)
+                    tbv_manager.set_tbv_r_unsigned_int_tbit(this, r, i, BIT_1, mut mem[..])
+                    mem.set_u64(fp, 0, r)
+                    let _ = vector_tbv_p_false.push_back(result, fp, mut mem[..], fp)
+                }
+                BIT_1 => {
+                    r = tbv_manager.allocate_tbv_r(this, src, mut mem[..], fp)
+                    tbv_manager.set_tbv_r_unsigned_int_tbit(this, r, i, BIT_0, mut mem[..])
+                    mem.set_u64(fp, 0, r)
+                    let _ = vector_tbv_p_false.push_back(result, fp, mut mem[..], fp)
+                }
+                _ => {
+                }
+            }
+            i += 1
+        }
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn tbv_manager.equals(this: u64, a: u64, b: u64, mem: [u8]) -> bool {
+    return fixed_bit_vector_manager.equals(this + tbv_manager.m, a, b, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn tbv_manager.hash(this: u64, src: u64, mut mem: [u8], sp: u64) -> u32 {
+    return fixed_bit_vector_manager.hash(this + tbv_manager.m, src, mut mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn tbv_manager.contains_tbv_r_tbv_r_c(this: u64, a: u64, b: u64, mem: [u8]) -> bool {
+    return fixed_bit_vector_manager.contains(this + tbv_manager.m, a, b, mem)
+}
+
+@overflow(wrap) pub fn tbv_manager.contains_tbv_r_unsigned_vector_r_tbv_r_unsigned_vector_r_c(this: u64, a: u64, colsa: u64, b: u64, colsb: u64, mem: [u8]) -> bool {
+    {
+        let i: u32 = 0
+        while i < vector_unsigned_int_false.size(colsa, mem) {
+            let bit_a: u32 = tbv.op_index(a, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(colsa, i, mem)), mem)
+            if bit_a.to_i32() == BIT_x.to_i32() {
+                i += 1
+                continue
+            }
+            if bit_a.to_i32() != tbv.op_index(b, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(colsb, i, mem)), mem).to_i32() {
+                return false
+            }
+            i += 1
+        }
+    }
+    return true
+}
+
+@overflow(wrap) pub fn tbv_manager.intersect(this: u64, a: u64, b: u64, result: u64, mut mem: [u8]) -> bool {
+    tbv_manager.copy_(this, result, a, mut mem)
+    return tbv_manager.set_and(this, result, b, mut mem)
+}
+
+@overflow(wrap) pub fn tbv_manager.display_std.ostream_r_tbv_r_unsigned_int_unsigned_int_c(this: u64, out: u64, b: u64, hi: u32, lo: u32, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    {
+        let i: u32 = hi + 1
+        while ({ let t1: u32 = i; i = t1 - 1; t1 > lo }) {
+            match tbv.get(b, i, mem) {
+                BIT_0 => {
+                    let _ = cxx.op_shl_ostream_r_char(out, '0', mut mem, sp)
+                }
+                BIT_1 => {
+                    let _ = cxx.op_shl_ostream_r_char(out, '1', mut mem, sp)
+                }
+                BIT_x => {
+                    let _ = cxx.op_shl_ostream_r_char(out, 'x', mut mem, sp)
+                }
+                BIT_z => {
+                    let _ = cxx.op_shl_ostream_r_char(out, 'z', mut mem, sp)
+                }
+                _ => {
+                    {
+                        rt.notify_assertion_violation(S_util_tbv_cpp_6636, 289, S_UNEXPECTED_CODE_WAS_REACHED_cda4, mem)
+                        rt.invoke_exit_action(114, mem)
+                    }
+                }
+            }
+        }
+    }
+    return out
+}
+
+@overflow(wrap) pub fn tbv_manager.display_std.ostream_r_tbv_r_c(this: u64, out: u64, b: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    if tbv_manager.num_tbits(this, mem) == 0 {
+        return cxx.op_shl_ostream_r_char_p(out, S_x_56f7, mut mem)
+    }
+    return tbv_manager.display_std.ostream_r_tbv_r_unsigned_int_unsigned_int_c(this, out, b, tbv_manager.num_tbits(this, mem) - 1, 0, mut mem, sp)
+}

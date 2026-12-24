@@ -1,0 +1,1198 @@
+namespace z3
+
+// Translated from ast/sls/sat_ddfw.cpp
+
+// ++
+//  Copyright (c) 2019 Microsoft Corporation
+//
+//  Module Name:
+//
+//    sat_ddfw.cpp
+//
+//  Abstract:
+//
+//    DDFW Local search module for clauses
+//
+//  Author:
+//
+//    Nikolaj Bjorner, Marijn Heule 2019-4-23
+//
+//  Notes:
+//
+//     http://www.ict.griffith.edu.au/~johnt/publications/CP2006raouf.pdf
+//
+//
+//  Todo:
+//  - rephase strategy
+//  - experiment with backoff schemes for restarts
+//  - parallel sync
+//  --
+@overflow(wrap) pub fn sat.ddfw.check(this: u64, sz: u32, assumptions: u64, mut mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    sat.ddfw.init(this, sz, assumptions, mut mem, sp)
+    if scoped_ptr_local_search_plugin.to_bool(this + sat.ddfw.m_plugin, mem) {
+        sat.ddfw.check_with_plugin(this, mut mem, sp)
+    } else {
+        sat.ddfw.check_without_plugin(this, mut mem, sp)?
+    }
+    sat.ddfw.remove_assumptions(this, mut mem, sp)
+    sat.ddfw.log(this, mut mem, sp)
+    return if mem.u32(this, sat.ddfw.m_min_sz) == 0 && reslimit.inc(this + sat.ddfw.m_limit, mut mem, sp) { mem.i32(this, sat.ddfw.m_last_result) } else { l_undef }
+}
+
+@overflow(wrap) pub fn sat.ddfw.check_without_plugin(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    while reslimit.inc(this + sat.ddfw.m_limit, mut mem[..], sp) && mem.u32(this, sat.ddfw.m_min_sz) > 0 {
+        if sat.ddfw.should_reinit_weights(this, mem) {
+            sat.ddfw.do_reinit_weights(this, mut mem[..], sp)
+        } else if sat.ddfw.do_flip(this, mut mem[..], sp) {
+        } else if sat.ddfw.should_restart(this, mem) {
+            sat.ddfw.do_restart(this, mut mem[..], sp)
+        } else if cxx.function_bool.to_bool(this + sat.ddfw.m_parallel_sync, mem) && cxx.function_bool.op_call(this + sat.ddfw.m_parallel_sync, mut mem[..], sp)? {
+        } else {
+            sat.ddfw.shift_weights(this, mut mem[..], sp)
+        }
+    }
+}
+
+@overflow(wrap) pub fn sat.ddfw.check_with_plugin(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let steps: u32 = 0
+    if mem.u32(this, sat.ddfw.m_min_sz) <= indexed_uint_set.size(this + sat.ddfw.m_unsat, mem) {
+        sat.ddfw.save_best_values(this, mut mem[..], sp)
+    }
+    {
+        while mem.u32(this, sat.ddfw.m_min_sz) > 0 && reslimit.inc(this + sat.ddfw.m_limit, mut mem[..], sp) {
+            if sat.ddfw.should_reinit_weights(this, mem) {
+                sat.ddfw.do_reinit_weights(this, mut mem[..], sp)
+            } else if steps % 5000 == 0 {
+                sat.ddfw.shift_weights(this, mut mem[..], sp)
+                sat.local_search_plugin.on_rescale.v(scoped_ptr_local_search_plugin.op_arrow(this + sat.ddfw.m_plugin, mem), mem)
+            } else if sat.ddfw.should_restart(this, mem) {
+                sat.ddfw.do_restart(this, mut mem[..], sp)
+                sat.local_search_plugin.on_restart.v(scoped_ptr_local_search_plugin.op_arrow(this + sat.ddfw.m_plugin, mem), mem)
+            } else if sat.ddfw.do_flip(this, mut mem[..], sp) {
+            } else {
+                sat.ddfw.shift_weights(this, mut mem[..], sp)
+                sat.local_search_plugin.on_rescale.v(scoped_ptr_local_search_plugin.op_arrow(this + sat.ddfw.m_plugin, mem), mem)
+            }
+            // verbose_stream() << "steps: " << steps << " min_sz: " << m_min_sz << " unsat: " << m_unsat.size() << "\n";
+            steps += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn sat.ddfw.log(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let sec: f64 = stopwatch.get_current_seconds(this + sat.ddfw.m_stopwatch, mut mem[..], sp)
+    let kflips_per_sec: f64 = if sec > 0.0 { (mem.u64(this, sat.ddfw.m_flips) - mem.u64(this, sat.ddfw.m_last_flips)).to_f64() / (1.0e03 * sec) } else { 0.0f64 }
+    let t1: u32 = mem.u32(this, sat.ddfw.m_logs)
+    mem.set_u32(this, sat.ddfw.m_logs, t1 + 1)
+    if t1 % 30 == 0 {
+        {
+            if get_verbosity_level(mem) >= 2 {
+                if is_threaded(mut mem[..]) {
+                    {
+                        verbose_lock()
+                        let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_sat_ddfw_unsat_models_kflips_sec_a500, mut mem[..])
+                        let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_x_0339, mut mem[..])
+                        verbose_unlock()
+                    }
+                } else {
+                    let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_sat_ddfw_unsat_models_kflips_sec_a500, mut mem[..])
+                    let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_x_0339, mut mem[..])
+                }
+            }
+        }
+    }
+    {
+        if get_verbosity_level(mem) >= 2 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    let _ = cxx.ostream.op_shl_unsigned_long(cxx.op_shl_ostream_r_stla_width(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_stla_width(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_stla_width(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_stla_width(cxx.ostream.op_shl_unsigned_long(cxx.op_shl_ostream_r_stla_width(cxx.ostream.op_shl_double(cxx.op_shl_ostream_r_stla_precision(cxx.ostream.op_shl_ios_base_r__p_ios_base_r(cxx.op_shl_ostream_r_stla_width(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_stla_width(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_stla_width(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_sat_ddfw_edb4, mut mem[..]), cxx.setw(7), mut mem[..]), mem.u32(this, sat.ddfw.m_min_sz), mut mem[..], sp), cxx.setw(7), mut mem[..]), table2map_default_map_entry_unsigned_int_unsigned_int_u_hash_u_eq.size(this + sat.ddfw.m_models, mem), mut mem[..], sp), cxx.setw(11), mut mem[..]), F_cxx.fixed, mut mem[..]), cxx.setprecision(4), mut mem[..]), kflips_per_sec, mut mem[..], sp), cxx.setw(10), mut mem[..]), mem.u64(this, sat.ddfw.m_flips), mut mem[..], sp), cxx.setw(10), mut mem[..]), mem.u32(this, sat.ddfw.m_restart_count), mut mem[..], sp), cxx.setw(11), mut mem[..]), mem.u32(this, sat.ddfw.m_reinit_count), mut mem[..], sp), cxx.setw(13), mut mem[..]), indexed_uint_set.size(this + sat.ddfw.m_unsat_vars, mem), mut mem[..], sp), cxx.setw(9), mut mem[..]), mem.u64(this, sat.ddfw.m_shifts), mut mem[..], sp)
+                    let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_x_0339, mut mem[..])
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.ostream.op_shl_unsigned_long(cxx.op_shl_ostream_r_stla_width(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_stla_width(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_stla_width(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_stla_width(cxx.ostream.op_shl_unsigned_long(cxx.op_shl_ostream_r_stla_width(cxx.ostream.op_shl_double(cxx.op_shl_ostream_r_stla_precision(cxx.ostream.op_shl_ios_base_r__p_ios_base_r(cxx.op_shl_ostream_r_stla_width(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_stla_width(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_stla_width(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_sat_ddfw_edb4, mut mem[..]), cxx.setw(7), mut mem[..]), mem.u32(this, sat.ddfw.m_min_sz), mut mem[..], sp), cxx.setw(7), mut mem[..]), table2map_default_map_entry_unsigned_int_unsigned_int_u_hash_u_eq.size(this + sat.ddfw.m_models, mem), mut mem[..], sp), cxx.setw(11), mut mem[..]), F_cxx.fixed, mut mem[..]), cxx.setprecision(4), mut mem[..]), kflips_per_sec, mut mem[..], sp), cxx.setw(10), mut mem[..]), mem.u64(this, sat.ddfw.m_flips), mut mem[..], sp), cxx.setw(10), mut mem[..]), mem.u32(this, sat.ddfw.m_restart_count), mut mem[..], sp), cxx.setw(11), mut mem[..]), mem.u32(this, sat.ddfw.m_reinit_count), mut mem[..], sp), cxx.setw(13), mut mem[..]), indexed_uint_set.size(this + sat.ddfw.m_unsat_vars, mem), mut mem[..], sp), cxx.setw(9), mut mem[..]), mem.u64(this, sat.ddfw.m_shifts), mut mem[..], sp)
+                let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_x_0339, mut mem[..])
+            }
+        }
+    }
+    stopwatch.start(this + sat.ddfw.m_stopwatch, mut mem[..], sp)
+    mem.set_u64(this, sat.ddfw.m_last_flips, mem.u64(this, sat.ddfw.m_flips))
+}
+
+@overflow(wrap) pub fn sat.ddfw.external_flip(this: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } {
+    let fp = sp - 32
+    let _in_external_flip = fp
+    mem.set_bool(fp, 16, true)
+    flet_bool.ctor(_in_external_flip, this + sat.ddfw.m_in_external_flip, fp + 16, mut mem[..])
+    defer flet_bool.dtor(_in_external_flip, mut mem[..])
+    let reward = fp + 16
+    mem.set_f64(reward, 0, 0.0)
+    let v: u32 = sat.ddfw.pick_var(this, reward, mut mem[..])
+    if sat.ddfw.apply_flip(this, v, mem.f64(reward), mut mem[..], fp) {
+        return v
+    }
+    sat.ddfw.shift_weights(this, mut mem[..], fp)
+    return sat.null_bool_var
+}
+
+@overflow(wrap) pub fn sat.ddfw.do_flip(this: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    let fp = sp - 16
+    let reward = fp
+    mem.set_f64(reward, 0, 0.0)
+    let v: u32 = sat.ddfw.pick_var(this, reward, mut mem)
+    // verbose_stream() << "flip " << v << " " << reward << "\n";
+    return sat.ddfw.apply_flip(this, v, mem.f64(reward), mut mem, fp)
+}
+
+@overflow(wrap) pub fn sat.ddfw.apply_flip(this: u64, v: u32, reward: f64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    if v == sat.null_bool_var {
+        return false
+    }
+    if (reward > 0.0 || reward == 0.0 && ({ let t1: u32 = mem.u32(this, sat.ddfw.m_rand); let t2: u32 = random_gen.op_call_unsigned_int(mut t1, 100); mem.set_u32(this, sat.ddfw.m_rand, t1); t2 <= mem.u32(this, sat.ddfw.m_config + sat.ddfw.config.m_use_reward_zero_pct) })) {
+        sat.ddfw.flip(this, v, mut mem[..], sp)
+        if indexed_uint_set.size(this + sat.ddfw.m_unsat, mem) <= mem.u32(this, sat.ddfw.m_min_sz) {
+            sat.ddfw.save_best_values(this, mut mem[..], sp)
+        }
+        return true
+    }
+    return false
+}
+
+@overflow(wrap) pub fn sat.ddfw.pick_var(this: u64, r: u64, mut mem: [u8]) -> u32 needs { Os } {
+    let sum_pos: f64 = 0.0
+    let n: u32 = 1
+    let v0_: u32 = sat.null_bool_var
+    {
+        let __range1: u64 = this + sat.ddfw.m_unsat_vars
+        let __begin1: u64 = indexed_uint_set.begin(__range1, mem)
+        let __end1: u64 = indexed_uint_set.end(__range1, mem)
+        while __begin1 != __end1 {
+            let v: u32 = mem.u32(__begin1)
+            mem.set_f64(r, 0, sat.ddfw.reward(this, v, mem))
+            if mem.bool(this, sat.ddfw.m_in_external_flip) && sat.local_search_plugin.is_external.v(scoped_ptr_local_search_plugin.op_arrow(this + sat.ddfw.m_plugin, mem), v, mem) {
+            } else if mem.f64(r) > 0.0 {
+                sum_pos += sat.ddfw.score(mem.f64(r))
+            } else if (mem.f64(r) == 0.0 && sum_pos == 0.0 && ({ let t1: u32 = mem.u32(this, sat.ddfw.m_rand); let t2: i32 = random_gen.op_call(mut t1); mem.set_u32(this, sat.ddfw.m_rand, t1); let t3: u32 = n; n = t3 + 1; t2.to_u32() % t3 == 0 })) {
+                v0_ = v
+            }
+            __begin1 += 4
+        }
+    }
+    if sum_pos > 0.0 {
+        let t4: u32 = mem.u32(this, sat.ddfw.m_rand)
+        let t5: i32 = random_gen.op_call(mut t4)
+        mem.set_u32(this, sat.ddfw.m_rand, t4)
+        let lim_pos: f64 = t5.to_f64() / (1.0 + random_gen.max_value().to_f64()) * sum_pos
+        {
+            let __range2: u64 = this + sat.ddfw.m_unsat_vars
+            let __begin2: u64 = indexed_uint_set.begin(__range2, mem)
+            let __end2: u64 = indexed_uint_set.end(__range2, mem)
+            while __begin2 != __end2 {
+                let v: u32 = mem.u32(__begin2)
+                mem.set_f64(r, 0, sat.ddfw.reward(this, v, mem))
+                if mem.bool(this, sat.ddfw.m_in_external_flip) && sat.local_search_plugin.is_external.v(scoped_ptr_local_search_plugin.op_arrow(this + sat.ddfw.m_plugin, mem), v, mem) {
+                    __begin2 += 4
+                    continue
+                }
+                if mem.f64(r) > 0.0 {
+                    lim_pos -= sat.ddfw.score(mem.f64(r))
+                    if lim_pos <= 0.0 {
+                        return v
+                    }
+                }
+                __begin2 += 4
+            }
+        }
+    }
+    mem.set_f64(r, 0, 0.0)
+    if v0_ != sat.null_bool_var {
+        return v0_
+    }
+    if indexed_uint_set.empty(this + sat.ddfw.m_unsat_vars, mem) {
+        return sat.null_bool_var
+    }
+    if mem.bool(this, sat.ddfw.m_in_external_flip) {
+        return sat.null_bool_var
+    }
+    let t6: u32 = mem.u32(this, sat.ddfw.m_rand)
+    let t7: u32 = random_gen.op_call_unsigned_int(mut t6, indexed_uint_set.size(this + sat.ddfw.m_unsat_vars, mem))
+    mem.set_u32(this, sat.ddfw.m_rand, t6)
+    return indexed_uint_set.elem_at(this + sat.ddfw.m_unsat_vars, t7, mem)
+}
+
+@overflow(wrap) pub fn sat.ddfw.add(this: u64, n: u32, c_: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 32
+    let idx: u32 = vector_clause_info.size(this + sat.ddfw.m_clauses, mem)
+    {
+        sat.clause_info.ctor_unsigned_int_literal_p_double(fp, n, c_, mem.u32(this, sat.ddfw.m_config + sat.ddfw.config.m_init_clause_weight).to_f64(), mut mem[..], fp)
+        defer sat.clause_info.dtor(fp, mut mem[..], fp)
+        let _ = vector_clause_info.push_back(this + sat.ddfw.m_clauses, fp, mut mem[..], fp)
+    }
+    if n > 2 {
+        mem.set_u32(this, sat.ddfw.m_num_non_binary_clauses, mem.u32(this, sat.ddfw.m_num_non_binary_clauses) + 1)
+    }
+    {
+        let __range1: u64 = vector_clause_info.back(this + sat.ddfw.m_clauses, mem) + sat.clause_info.m_clause
+        let __begin1: u64 = vector_literal_false.begin(__range1, mem)
+        let __end1: u64 = vector_literal_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let lit: u32 = mem.u32(__begin1)
+            vector_svector_unsigned_int.reserve(this + sat.ddfw.m_use_list, 2 * (sat.literal.var(lit) + 1), mut mem[..], fp)
+            vector_var_info_false.reserve(this + sat.ddfw.m_vars, sat.literal.var(lit) + 1, mut mem[..], fp)
+            let t1: u64 = vector_svector_unsigned_int.op_index_unsigned_int(this + sat.ddfw.m_use_list, sat.literal.index(lit), mem)
+            mem.set_u32(fp, 0, idx)
+            let _ = vector_unsigned_int_false.push_back_unsigned_int_r(t1, fp, mut mem[..], fp)
+            __begin1 += sat.literal.sizeof
+        }
+    }
+}
+
+@overflow(wrap) pub fn sat.ddfw.add_var(this: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } {
+    let v: u32 = vector_var_info_false.size(this + sat.ddfw.m_vars, mem)
+    vector_var_info_false.reserve(this + sat.ddfw.m_vars, v + 1, mut mem, sp)
+    return v
+}
+
+@inline(always) @overflow(wrap) pub fn sat.ddfw.reserve_vars(this: u64, n: u32, mut mem: [u8], sp: u64) needs { Os } {
+    vector_var_info_false.reserve(this + sat.ddfw.m_vars, n, mut mem, sp)
+}
+
+// Remove the last clause that was added
+@overflow(wrap) pub fn sat.ddfw.del(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let info: u64 = vector_clause_info.back(this + sat.ddfw.m_clauses, mem)
+    {
+        let __range1: u64 = info + sat.clause_info.m_clause
+        let __begin1: u64 = vector_literal_false.begin(__range1, mem)
+        let __end1: u64 = vector_literal_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let lit: u32 = mem.u32(__begin1)
+            vector_unsigned_int_false.pop_back(vector_svector_unsigned_int.op_index_unsigned_int(this + sat.ddfw.m_use_list, sat.literal.index(lit), mem), mut mem[..])
+            __begin1 += sat.literal.sizeof
+        }
+    }
+    vector_clause_info.pop_back(this + sat.ddfw.m_clauses, mut mem[..], sp)
+    if indexed_uint_set.contains(this + sat.ddfw.m_unsat, vector_clause_info.size(this + sat.ddfw.m_clauses, mem), mem) {
+        indexed_uint_set.remove(this + sat.ddfw.m_unsat, vector_clause_info.size(this + sat.ddfw.m_clauses, mem), mut mem[..])
+    }
+}
+
+@overflow(wrap) pub fn sat.ddfw.add_assumptions(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    {
+        let i: u32 = 0
+        while i < vector_literal_false.size(this + sat.ddfw.m_assumptions, mem) {
+            sat.ddfw.add(this, 1, vector_literal_false.data(this + sat.ddfw.m_assumptions, mem) + i.to_u64() * sat.literal.sizeof, mut mem, sp)
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn sat.ddfw.remove_assumptions(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    if vector_literal_false.empty(this + sat.ddfw.m_assumptions, mem) {
+        return
+    }
+    {
+        let i: u32 = 0
+        while i < vector_literal_false.size(this + sat.ddfw.m_assumptions, mem) {
+            sat.ddfw.del(this, mut mem, sp)
+            i += 1
+        }
+    }
+    sat.ddfw.init(this, 0, 0, mut mem, sp)
+}
+
+@overflow(wrap) pub fn sat.ddfw.init(this: u64, sz: u32, assumptions: u64, mut mem: [u8], sp: u64) needs { Os } {
+    if sz == 0 && mem.bool(this, sat.ddfw.m_initialized) {
+        stopwatch.start(this + sat.ddfw.m_stopwatch, mut mem[..], sp)
+        return
+    }
+    vector_literal_false.reset(this + sat.ddfw.m_assumptions, mut mem[..])
+    vector_literal_false.append_unsigned_int_sat.literal_p(this + sat.ddfw.m_assumptions, sz, assumptions, mut mem[..], sp)
+    sat.ddfw.add_assumptions(this, mut mem[..], sp)
+    {
+        let v: u32 = 0
+        while v < sat.ddfw.num_vars(this, mem) {
+            let t1: u32 = mem.u32(this, sat.ddfw.m_rand)
+            let t2: i32 = random_gen.op_call(mut t1)
+            mem.set_u32(this, sat.ddfw.m_rand, t1)
+            mem.set_bool(sat.ddfw.value_bool_var(this, v, mem), 0, t2 % 2 == 0) // m_use_list[lit.index()].size() >= m_use_list[nlit.index()].size();
+            mem.set_u64(vector_var_info_false.op_index_unsigned_int(this + sat.ddfw.m_vars, v, mem), sat.ddfw.var_info.m_timestamp, 0)
+            v += 1
+        }
+    }
+    if !sat.ddfw.flatten_use_list(this, mut mem[..], sp) {
+        sat.ddfw.init_clause_data(this, mut mem[..], sp)
+    }
+    mem.set_u32(this, sat.ddfw.m_reinit_count, 0)
+    mem.set_u64(this, sat.ddfw.m_reinit_next, mem.u32(this, sat.ddfw.m_config + sat.ddfw.config.m_reinit_base).to_u64())
+    mem.set_u32(this, sat.ddfw.m_restart_count, 0)
+    mem.set_u64(this, sat.ddfw.m_restart_next, mem.u32(this, sat.ddfw.m_config + sat.ddfw.config.m_restart_base).to_u64())
+    mem.set_u32(this, sat.ddfw.m_min_sz, vector_clause_info.size(this + sat.ddfw.m_clauses, mem))
+    mem.set_u64(this, sat.ddfw.m_flips, 0)
+    mem.set_u64(this, sat.ddfw.m_last_flips, 0)
+    mem.set_u64(this, sat.ddfw.m_shifts, 0)
+    stopwatch.start(this + sat.ddfw.m_stopwatch, mut mem[..], sp)
+    if sz == 0 {
+        mem.set_bool(this, sat.ddfw.m_initialized, true)
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn sat.ddfw.reinit(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    sat.ddfw.add_assumptions(this, mut mem, sp)
+    let _ = sat.ddfw.flatten_use_list(this, mut mem, sp)
+}
+
+@overflow(wrap) pub fn sat.ddfw.flatten_use_list(this: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    let fp = sp - 16
+    if sat.ddfw.num_vars(this, mem) == mem.u32(this, sat.ddfw.m_use_list_vars) && vector_clause_info.size(this + sat.ddfw.m_clauses, mem) == mem.u32(this, sat.ddfw.m_use_list_clauses) {
+        return false
+    }
+    mem.set_u32(this, sat.ddfw.m_use_list_vars, sat.ddfw.num_vars(this, mem))
+    mem.set_u32(this, sat.ddfw.m_use_list_clauses, vector_clause_info.size(this + sat.ddfw.m_clauses, mem))
+    vector_unsigned_int_false.reset(this + sat.ddfw.m_use_list_index, mut mem[..])
+    vector_unsigned_int_false.reset(this + sat.ddfw.m_flat_use_list, mut mem[..])
+    vector_svector_unsigned_int.reserve(this + sat.ddfw.m_use_list, 2 * sat.ddfw.num_vars(this, mem), mut mem[..], fp)
+    {
+        let __range1: u64 = this + sat.ddfw.m_use_list
+        let __begin1: u64 = vector_svector_unsigned_int.begin(__range1, mem)
+        let __end1: u64 = vector_svector_unsigned_int.end(__range1, mem)
+        while __begin1 != __end1 {
+            let ul: u64 = __begin1
+            mem.set_u32(fp, 0, vector_unsigned_int_false.size(this + sat.ddfw.m_flat_use_list, mem))
+            let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + sat.ddfw.m_use_list_index, fp, mut mem[..], fp)
+            vector_unsigned_int_false.append_vector_unsigned_int_false_r(this + sat.ddfw.m_flat_use_list, ul, mut mem[..], fp)
+            __begin1 += svector_unsigned_int.sizeof
+        }
+    }
+    mem.set_u32(fp, 0, vector_unsigned_int_false.size(this + sat.ddfw.m_flat_use_list, mem))
+    let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + sat.ddfw.m_use_list_index, fp, mut mem[..], fp)
+    sat.ddfw.init_clause_data(this, mut mem[..], fp)
+    return true
+}
+
+@overflow(wrap) pub fn sat.ddfw.external_flip_bool_var(this: u64, v: u32, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 32
+    let _external_flip = fp
+    mem.set_bool(fp, 16, true)
+    flet_bool.ctor(_external_flip, this + sat.ddfw.m_in_external_flip, fp + 16, mut mem)
+    defer flet_bool.dtor(_external_flip, mut mem)
+    sat.ddfw.flip(this, v, mut mem, fp)
+}
+
+@overflow(wrap) pub fn sat.ddfw.flip(this: u64, v: u32, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    mem.set_u64(this, sat.ddfw.m_flips, mem.u64(this, sat.ddfw.m_flips) + 1)
+    let t1: u64 = mem.u64(this, sat.ddfw.m_flips)
+    mem.set_u64(vector_var_info_false.op_index_unsigned_int(this + sat.ddfw.m_vars, v, mem), sat.ddfw.var_info.m_timestamp, t1)
+    let _ = reslimit.inc(this + sat.ddfw.m_limit, mut mem[..], fp)
+    let lit: u32 = sat.literal.ctor_bool_var_bool(v, !mem.bool(sat.ddfw.value_bool_var(this, v, mem)))
+    let nlit: u32 = sat.op_compl(lit)
+    {
+        ptr_iterator_unsigned_int.st(fp, sat.ddfw.use_list(this, lit, mut mem[..], fp), mut mem)
+        let __range1: u64 = fp
+        let __begin1: u64 = ptr_iterator_unsigned_int.begin(ptr_iterator_unsigned_int.ld(__range1, mem))
+        let __end1: u64 = ptr_iterator_unsigned_int.end(ptr_iterator_unsigned_int.ld(__range1, mem))
+        while __begin1 != __end1 {
+            let cls_idx: u32 = mem.u32(__begin1)
+            let ci: u64 = vector_clause_info.op_index_unsigned_int(this + sat.ddfw.m_clauses, cls_idx, mem)
+            sat.clause_info.del(ci, lit, mut mem[..])
+            let w: f64 = mem.f64(ci, sat.clause_info.m_weight)
+            // cls becomes false: flip any variable in clause to receive reward w
+            match mem.u32(ci, sat.clause_info.m_num_trues) {
+                0 => {
+                    {
+                        indexed_uint_set.insert_fresh(this + sat.ddfw.m_unsat, cls_idx, mut mem[..], fp)
+                        let c_: u64 = sat.ddfw.get_clause(this, cls_idx, mem)
+                        {
+                            let __range4: u64 = c_
+                            let __begin4: u64 = vector_literal_false.begin_c(__range4, mem)
+                            let __end4: u64 = vector_literal_false.end_c(__range4, mem)
+                            while __begin4 != __end4 {
+                                let l: u32 = mem.u32(__begin4)
+                                sat.ddfw.inc_reward(this, l, w, mut mem[..])
+                                sat.ddfw.inc_make(this, l, mut mem[..], fp)
+                                __begin4 += sat.literal.sizeof
+                            }
+                        }
+                        sat.ddfw.inc_reward(this, lit, w, mut mem[..])
+                    }
+                }
+                1 => {
+                    sat.ddfw.dec_reward(this, sat.to_literal(mem.u32(ci, sat.clause_info.m_trues)), w, mut mem[..])
+                }
+                _ => {
+                }
+            }
+            __begin1 += 4
+        }
+    }
+    {
+        ptr_iterator_unsigned_int.st(fp, sat.ddfw.use_list(this, nlit, mut mem[..], fp), mut mem)
+        let __range1: u64 = fp
+        let __begin1: u64 = ptr_iterator_unsigned_int.begin(ptr_iterator_unsigned_int.ld(__range1, mem))
+        let __end1: u64 = ptr_iterator_unsigned_int.end(ptr_iterator_unsigned_int.ld(__range1, mem))
+        while __begin1 != __end1 {
+            let cls_idx: u32 = mem.u32(__begin1)
+            let ci: u64 = vector_clause_info.op_index_unsigned_int(this + sat.ddfw.m_clauses, cls_idx, mem)
+            let w: f64 = mem.f64(ci, sat.clause_info.m_weight)
+            // the clause used to have a single true (pivot) literal, now it has two.
+            // Then the previous pivot is no longer penalized for flipping.
+            match mem.u32(ci, sat.clause_info.m_num_trues) {
+                0 => {
+                    {
+                        indexed_uint_set.remove(this + sat.ddfw.m_unsat, cls_idx, mut mem[..])
+                        let c_: u64 = sat.ddfw.get_clause(this, cls_idx, mem)
+                        {
+                            let __range4: u64 = c_
+                            let __begin4: u64 = vector_literal_false.begin_c(__range4, mem)
+                            let __end4: u64 = vector_literal_false.end_c(__range4, mem)
+                            while __begin4 != __end4 {
+                                let l: u32 = mem.u32(__begin4)
+                                sat.ddfw.dec_reward(this, l, w, mut mem[..])
+                                sat.ddfw.dec_make(this, l, mut mem[..])
+                                __begin4 += sat.literal.sizeof
+                            }
+                        }
+                        sat.ddfw.dec_reward(this, nlit, w, mut mem[..])
+                    }
+                }
+                1 => {
+                    sat.ddfw.inc_reward(this, sat.to_literal(mem.u32(ci, sat.clause_info.m_trues)), w, mut mem[..])
+                }
+                _ => {
+                }
+            }
+            sat.clause_info.add(ci, nlit, mut mem[..])
+            __begin1 += 4
+        }
+    }
+    let t2: bool = !mem.bool(sat.ddfw.value_bool_var(this, v, mem))
+    mem.set_bool(sat.ddfw.value_bool_var(this, v, mem), 0, t2)
+    sat.ddfw.update_reward_avg(this, v, mut mem[..])
+}
+
+@inline(always) @overflow(wrap) pub fn sat.ddfw.should_reinit_weights(this: u64, mem: [u8]) -> bool {
+    return mem.u64(this, sat.ddfw.m_flips) >= mem.u64(this, sat.ddfw.m_reinit_next)
+}
+
+@overflow(wrap) pub fn sat.ddfw.do_reinit_weights(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    sat.ddfw.log(this, mut mem[..], sp)
+    if mem.u32(this, sat.ddfw.m_reinit_count) % 2 == 0 {
+        {
+            let __range2: u64 = this + sat.ddfw.m_clauses
+            let __begin2: u64 = vector_clause_info.begin(__range2, mem)
+            let __end2: u64 = vector_clause_info.end(__range2, mem)
+            while __begin2 != __end2 {
+                let ci: u64 = __begin2
+                mem.set_f64(ci, sat.clause_info.m_weight, mem.f64(ci, sat.clause_info.m_weight) + 1.0)
+                __begin2 += sat.clause_info.sizeof
+            }
+        }
+    } else {
+        {
+            let __range2: u64 = this + sat.ddfw.m_clauses
+            let __begin2: u64 = vector_clause_info.begin(__range2, mem)
+            let __end2: u64 = vector_clause_info.end(__range2, mem)
+            while __begin2 != __end2 {
+                let ci: u64 = __begin2
+                if sat.clause_info.is_true(ci, mem) {
+                    mem.set_f64(ci, sat.clause_info.m_weight, mem.u32(this, sat.ddfw.m_config + sat.ddfw.config.m_init_clause_weight).to_f64())
+                } else {
+                    mem.set_f64(ci, sat.clause_info.m_weight, (mem.u32(this, sat.ddfw.m_config + sat.ddfw.config.m_init_clause_weight) + 1).to_f64())
+                }
+                __begin2 += sat.clause_info.sizeof
+            }
+        }
+    }
+    sat.ddfw.init_clause_data(this, mut mem[..], sp)
+    mem.set_u32(this, sat.ddfw.m_reinit_count, mem.u32(this, sat.ddfw.m_reinit_count) + 1)
+    mem.set_u64(this, sat.ddfw.m_reinit_next, mem.u64(this, sat.ddfw.m_reinit_next) + (mem.u32(this, sat.ddfw.m_reinit_count) * mem.u32(this, sat.ddfw.m_config + sat.ddfw.config.m_reinit_base)).to_u64())
+}
+
+@overflow(wrap) pub fn sat.ddfw.init_clause_data(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    {
+        let v: u32 = 0
+        while v < sat.ddfw.num_vars(this, mem) {
+            mem.set_u32(sat.ddfw.make_count(this, v, mem), 0, 0)
+            mem.set_f64(vector_var_info_false.op_index_unsigned_int(this + sat.ddfw.m_vars, v, mem), sat.ddfw.var_info.m_reward, 0.0)
+            v += 1
+        }
+    }
+    indexed_uint_set.reset(this + sat.ddfw.m_unsat_vars, mut mem[..])
+    mem.set_u32(this, sat.ddfw.m_num_external_in_unsat_vars, 0)
+    indexed_uint_set.reset(this + sat.ddfw.m_unsat, mut mem[..])
+    let sz: u32 = vector_clause_info.size(this + sat.ddfw.m_clauses, mem)
+    {
+        let i: u32 = 0
+        while i < sz {
+            let ci: u64 = vector_clause_info.op_index_unsigned_int(this + sat.ddfw.m_clauses, i, mem)
+            let c_: u64 = sat.ddfw.get_clause(this, i, mem)
+            mem.set_u32(ci, sat.clause_info.m_trues, 0)
+            mem.set_u32(ci, sat.clause_info.m_num_trues, 0)
+            {
+                let __range2: u64 = c_
+                let __begin2: u64 = vector_literal_false.begin_c(__range2, mem)
+                let __end2: u64 = vector_literal_false.end_c(__range2, mem)
+                while __begin2 != __end2 {
+                    let lit: u32 = mem.u32(__begin2)
+                    if sat.ddfw.is_true(this, lit, mem) {
+                        sat.clause_info.add(ci, lit, mut mem[..])
+                    }
+                    __begin2 += sat.literal.sizeof
+                }
+            }
+            match mem.u32(ci, sat.clause_info.m_num_trues) {
+                0 => {
+                    {
+                        let __range3: u64 = c_
+                        let __begin3: u64 = vector_literal_false.begin_c(__range3, mem)
+                        let __end3: u64 = vector_literal_false.end_c(__range3, mem)
+                        while __begin3 != __end3 {
+                            let lit: u32 = mem.u32(__begin3)
+                            sat.ddfw.inc_reward(this, lit, mem.f64(ci, sat.clause_info.m_weight), mut mem[..])
+                            sat.ddfw.inc_make(this, lit, mut mem[..], sp)
+                            __begin3 += sat.literal.sizeof
+                        }
+                    }
+                    indexed_uint_set.insert_fresh(this + sat.ddfw.m_unsat, i, mut mem[..], sp)
+                }
+                1 => {
+                    sat.ddfw.dec_reward(this, sat.to_literal(mem.u32(ci, sat.clause_info.m_trues)), mem.f64(ci, sat.clause_info.m_weight), mut mem[..])
+                }
+                _ => {
+                }
+            }
+            i += 1
+        }
+    }
+    if indexed_uint_set.size(this + sat.ddfw.m_unsat, mem) < mem.u32(this, sat.ddfw.m_min_sz) {
+        sat.ddfw.save_best_values(this, mut mem[..], sp)
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn sat.ddfw.should_restart(this: u64, mem: [u8]) -> bool {
+    return mem.u64(this, sat.ddfw.m_flips) >= mem.u64(this, sat.ddfw.m_restart_next)
+}
+
+@overflow(wrap) pub fn sat.ddfw.do_restart(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    sat.ddfw.reinit_values(this, mut mem[..])
+    sat.ddfw.init_clause_data(this, mut mem[..], sp)
+    let t1: u32 = mem.u32(this, sat.ddfw.m_config + sat.ddfw.config.m_restart_base)
+    mem.set_u32(this, sat.ddfw.m_restart_count, mem.u32(this, sat.ddfw.m_restart_count) + 1)
+    let t2: u64 = (t1 * get_luby(mem.u32(this, sat.ddfw.m_restart_count))).to_u64()
+    mem.set_u64(this, sat.ddfw.m_restart_next, mem.u64(this, sat.ddfw.m_restart_next) + t2)
+}
+
+//       \brief the higher the bias, the lower the probability to deviate from the value of the bias
+//       during a restart.
+//        bias  = 0 -> flip truth value with 50%
+//       |bias| = 1 -> toss coin with 25% probability
+//       |bias| = 2 -> toss coin with 12.5% probability
+//       etc
+@overflow(wrap) pub fn sat.ddfw.reinit_values(this: u64, mut mem: [u8]) {
+    {
+        let i: u32 = 0
+        while i < sat.ddfw.num_vars(this, mem) {
+            let b: i32 = mem.i32(sat.ddfw.bias(this, i, mem))
+            let t1: u32 = mem.u32(this, sat.ddfw.m_rand)
+            let t2: i32 = random_gen.op_call(mut t1)
+            mem.set_u32(this, sat.ddfw.m_rand, t1)
+            if 0 == t2 % (1 + c.abs(b)) {
+                let t3: u32 = mem.u32(this, sat.ddfw.m_rand)
+                let t4: i32 = random_gen.op_call(mut t3)
+                mem.set_u32(this, sat.ddfw.m_rand, t3)
+                mem.set_bool(sat.ddfw.value_bool_var(this, i, mem), 0, t4 % 2 == 0)
+            } else {
+                let t5: bool = mem.i32(sat.ddfw.bias(this, i, mem)) > 0
+                mem.set_bool(sat.ddfw.value_bool_var(this, i, mem), 0, t5)
+            }
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn sat.ddfw.save_priorities(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    vector_double_false.reset(this + sat.ddfw.m_probs, mut mem[..])
+    {
+        let v: u32 = 0
+        while v < sat.ddfw.num_vars(this, mem) {
+            mem.set_f64(fp, 0, -ema.to_double(vector_var_info_false.op_index_unsigned_int(this + sat.ddfw.m_vars, v, mem) + sat.ddfw.var_info.m_reward_avg, mem))
+            let _ = vector_double_false.push_back(this + sat.ddfw.m_probs, fp, mut mem[..], fp)
+            v += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn sat.ddfw.save_model(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    vector_lbool_false.reserve_unsigned_int(this + sat.ddfw.m_model, sat.ddfw.num_vars(this, mem), mut mem[..], sp)
+    {
+        let i: u32 = 0
+        while i < sat.ddfw.num_vars(this, mem) {
+            let t1: i32 = to_lbool(mem.bool(sat.ddfw.value_bool_var(this, i, mem)))
+            mem.set_i32(vector_lbool_false.op_index_unsigned_int(this + sat.ddfw.m_model, i, mem), 0, t1)
+            i += 1
+        }
+    }
+    sat.ddfw.save_priorities(this, mut mem[..], sp)
+    if (scoped_ptr_local_search_plugin.to_bool(this + sat.ddfw.m_plugin, mem) && !mem.bool(this, sat.ddfw.m_in_external_flip) && mem.u32(this, sat.ddfw.m_restart_count) == 0 && ({ let t2: u32 = mem.u32(this, sat.ddfw.m_model_save_count); mem.set_u32(this, sat.ddfw.m_model_save_count, t2 + 1); t2 % 10 == 0 })) {
+        sat.local_search_plugin.on_restart.v(scoped_ptr_local_search_plugin.op_arrow(this + sat.ddfw.m_plugin, mem), mem) // import values if there are any updated ones.
+    }
+    if scoped_ptr_local_search_plugin.to_bool(this + sat.ddfw.m_plugin, mem) && !mem.bool(this, sat.ddfw.m_in_external_flip) {
+        mem.set_i32(this, sat.ddfw.m_last_result, sat.local_search_plugin.on_save_model.v(scoped_ptr_local_search_plugin.op_arrow(this + sat.ddfw.m_plugin, mem), mem))
+    }
+}
+
+@overflow(wrap) pub fn sat.ddfw.save_best_values(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 48
+    if mem.bool(this, sat.ddfw.m_save_best_values) {
+        return
+    }
+    if scoped_ptr_local_search_plugin.to_bool(this + sat.ddfw.m_plugin, mem) && !indexed_uint_set.empty(this + sat.ddfw.m_unsat, mem) {
+        return
+    }
+    let _save_best_values = fp
+    mem.set_bool(fp, 16, true)
+    flet_bool.ctor(_save_best_values, this + sat.ddfw.m_save_best_values, fp + 16, mut mem[..])
+    defer flet_bool.dtor(_save_best_values, mut mem[..])
+    let do_save_model: bool = (indexed_uint_set.size(this + sat.ddfw.m_unsat, mem) < mem.u32(this, sat.ddfw.m_min_sz) || indexed_uint_set.empty(this + sat.ddfw.m_unsat, mem)) && (indexed_uint_set.size(this + sat.ddfw.m_unsat, mem) < 50 || mem.u32(this, sat.ddfw.m_min_sz) * 10 > indexed_uint_set.size(this + sat.ddfw.m_unsat, mem) * 11)
+    if do_save_model {
+        sat.ddfw.save_model(this, mut mem[..], fp)
+    }
+    if indexed_uint_set.size(this + sat.ddfw.m_unsat, mem) < mem.u32(this, sat.ddfw.m_min_sz) {
+        table2map_default_map_entry_unsigned_int_unsigned_int_u_hash_u_eq.reset(this + sat.ddfw.m_models, mut mem[..], fp)
+        mem.set_u32(this, sat.ddfw.m_min_sz, indexed_uint_set.size(this + sat.ddfw.m_unsat, mem))
+    }
+    let h: u32 = sat.ddfw.value_hash(this, mem)
+    let occs = fp + 16
+    mem.set_u32(occs, 0, 0)
+    mem.set_u32(fp, 20, h)
+    let contains: bool = table2map_default_map_entry_unsigned_int_unsigned_int_u_hash_u_eq.find_key_r_value_r_c(this + sat.ddfw.m_models, fp + 20, occs, mut mem[..], fp)
+    if !contains {
+        {
+            let v: u32 = 0
+            while v < sat.ddfw.num_vars(this, mem) {
+                let t1: i32 = if mem.bool(sat.ddfw.value_bool_var(this, v, mem)) { 1i32 } else { (-1i32) }
+                let t2: u64 = sat.ddfw.bias(this, v, mem)
+                mem.set_i32(t2, 0, mem.i32(t2) + t1)
+                v += 1
+            }
+        }
+        if table2map_default_map_entry_unsigned_int_unsigned_int_u_hash_u_eq.size(this + sat.ddfw.m_models, mem) > mem.u32(this, sat.ddfw.m_config + sat.ddfw.config.m_max_num_models) {
+            core_hashtable_default_map_entry_unsigned_int_unsigned_int_table2map_default_map_entry_unsig_182ae4fe.st(fp + 24, table2map_default_map_entry_unsigned_int_unsigned_int_u_hash_u_eq.begin(this + sat.ddfw.m_models, mut mem[..], fp), mut mem)
+            table2map_default_map_entry_unsigned_int_unsigned_int_u_hash_u_eq.erase(this + sat.ddfw.m_models, core_hashtable_default_map_entry_unsigned_int_unsigned_int_table2map_default_map_entry_unsig_182ae4fe.op_arrow(fp + 24, mem) + _key_data_unsigned_int_unsigned_int.m_key, mut mem[..], fp)
+        }
+    }
+    mem.set_u32(fp, 20, h)
+    mem.set_u32(fp, 24, mem.u32(occs) + 1)
+    table2map_default_map_entry_unsigned_int_unsigned_int_u_hash_u_eq.insert_key_r_value_r_2(this + sat.ddfw.m_models, fp + 20, fp + 24, mut mem[..], fp)
+    if mem.u32(occs) > 100 {
+        mem.set_u64(this, sat.ddfw.m_restart_next, mem.u64(this, sat.ddfw.m_flips))
+        mem.set_u32(fp, 20, h)
+        table2map_default_map_entry_unsigned_int_unsigned_int_u_hash_u_eq.erase(this + sat.ddfw.m_models, fp + 20, mut mem[..], fp)
+    }
+}
+
+@overflow(wrap) pub fn sat.ddfw.value_hash(this: u64, mem: [u8]) -> u32 {
+    let s0_: u32 = 0
+    let s1_: u32 = 0
+    {
+        let __range1: u64 = this + sat.ddfw.m_vars
+        let __begin1: u64 = vector_var_info_false.begin(__range1, mem)
+        let __end1: u64 = vector_var_info_false.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let vi: u64 = __begin1
+            s0_ += bool_u32(mem.bool(vi, sat.ddfw.var_info.m_value))
+            s1_ += s0_
+            __begin1 += sat.ddfw.var_info.sizeof
+        }
+    }
+    return s1_
+}
+
+//       \brief Filter on whether to select a satisfied clause
+//       1. with some probability prefer higher weight to lesser weight.
+//       2. take into account number of trues ?
+//       3. select multiple clauses instead of just one per clause in unsat.
+@inline @overflow(wrap) pub fn sat.ddfw.select_clause(this: u64, max_weight: f64, cn: u64, n: u64, mut mem: [u8]) -> bool {
+    if mem.u32(cn, sat.clause_info.m_num_trues) == 0 || mem.f64(cn, sat.clause_info.m_weight) + 1.0e-05 < max_weight {
+        return false
+    }
+    if mem.f64(cn, sat.clause_info.m_weight) > max_weight {
+        mem.set_u32(n, 0, 2)
+        return true
+    }
+    let t1: u32 = mem.u32(this, sat.ddfw.m_rand)
+    let t2: i32 = random_gen.op_call(mut t1)
+    mem.set_u32(this, sat.ddfw.m_rand, t1)
+    let t3: u32 = mem.u32(n)
+    mem.set_u32(n, 0, t3 + 1)
+    return t2.to_u32() % t3 == 0
+}
+
+@overflow(wrap) pub fn sat.ddfw.select_max_same_sign(this: u64, cf_idx: u32, mut mem: [u8], sp: u64) -> u32 needs { Os } {
+    let fp = sp - 32
+    let ci: u64 = vector_clause_info.op_index_unsigned_int(this + sat.ddfw.m_clauses, cf_idx, mem)
+    let cl: u32 = 4294967295 // clause pointer to same sign, max weight satisfied clause.
+    let c_: u64 = ci + sat.clause_info.m_clause
+    let max_weight: f64 = mem.u32(this, sat.ddfw.m_init_weight).to_f64()
+    let n = fp
+    mem.set_u32(n, 0, 1)
+    {
+        let __range1: u64 = c_
+        let __begin1: u64 = vector_literal_false.begin_c(__range1, mem)
+        let __end1: u64 = vector_literal_false.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            {
+                let lit: u32 = mem.u32(__begin1)
+                {
+                    ptr_iterator_unsigned_int.st(fp + 8, sat.ddfw.use_list(this, lit, mut mem[..], fp), mut mem)
+                    let __range2: u64 = fp + 8
+                    let __begin2: u64 = ptr_iterator_unsigned_int.begin(ptr_iterator_unsigned_int.ld(__range2, mem))
+                    let __end2: u64 = ptr_iterator_unsigned_int.end(ptr_iterator_unsigned_int.ld(__range2, mem))
+                    while __begin2 != __end2 {
+                        let cn_idx: u32 = mem.u32(__begin2)
+                        let cn: u64 = vector_clause_info.op_index_unsigned_int(this + sat.ddfw.m_clauses, cn_idx, mem)
+                        if sat.ddfw.select_clause(this, max_weight, cn, n, mut mem[..]) {
+                            cl = cn_idx
+                            max_weight = mem.f64(cn, sat.clause_info.m_weight)
+                        }
+                        __begin2 += 4
+                    }
+                }
+            }
+            __begin1 += sat.literal.sizeof
+        }
+    }
+    return cl
+}
+
+@inline @overflow(wrap) pub fn sat.ddfw.transfer_weight(this: u64, from_: u32, to: u32, w: f64, mut mem: [u8]) {
+    let cf: u64 = vector_clause_info.op_index_unsigned_int(this + sat.ddfw.m_clauses, to, mem)
+    let cn: u64 = vector_clause_info.op_index_unsigned_int(this + sat.ddfw.m_clauses, from_, mem)
+    if mem.f64(cn, sat.clause_info.m_weight) < w {
+        return
+    }
+    mem.set_f64(cf, sat.clause_info.m_weight, mem.f64(cf, sat.clause_info.m_weight) + w)
+    mem.set_f64(cn, sat.clause_info.m_weight, mem.f64(cn, sat.clause_info.m_weight) - w)
+    {
+        let __range1: u64 = sat.ddfw.get_clause(this, to, mem)
+        let __begin1: u64 = vector_literal_false.begin_c(__range1, mem)
+        let __end1: u64 = vector_literal_false.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let lit: u32 = mem.u32(__begin1)
+            sat.ddfw.inc_reward(this, lit, w, mut mem[..])
+            __begin1 += sat.literal.sizeof
+        }
+    }
+    if mem.u32(cn, sat.clause_info.m_num_trues) == 1 {
+        sat.ddfw.inc_reward(this, sat.to_literal(mem.u32(cn, sat.clause_info.m_trues)), w, mut mem[..])
+    }
+}
+
+@overflow(wrap) pub fn sat.ddfw.select_random_true_clause(this: u64, mut mem: [u8]) -> u32 {
+    let num_clauses: u32 = vector_clause_info.size(this + sat.ddfw.m_clauses, mem)
+    {
+        let i: u32 = 0
+        while i < num_clauses {
+            let t1: u32 = mem.u32(this, sat.ddfw.m_rand)
+            let t2: u32 = random_gen.next_uint32(mut t1)
+            mem.set_u32(this, sat.ddfw.m_rand, t1)
+            let idx: u32 = t2 % num_clauses
+            let cn: u64 = vector_clause_info.op_index_unsigned_int(this + sat.ddfw.m_clauses, idx, mem)
+            if sat.clause_info.is_true(cn, mem) && mem.f64(cn, sat.clause_info.m_weight) >= mem.u32(this, sat.ddfw.m_init_weight).to_f64() {
+                return idx
+            }
+            i += 1
+        }
+    }
+    let n: u32 = 0
+    let idx: u32 = 4294967295
+    {
+        let i: u32 = 0
+        while i < num_clauses {
+            let cn: u64 = vector_clause_info.op_index_unsigned_int(this + sat.ddfw.m_clauses, i, mem)
+            if (sat.clause_info.is_true(cn, mem) && mem.f64(cn, sat.clause_info.m_weight) >= mem.u32(this, sat.ddfw.m_init_weight).to_f64() && ({ let t3: u32 = mem.u32(this, sat.ddfw.m_rand); let t4: i32 = random_gen.op_call(mut t3); mem.set_u32(this, sat.ddfw.m_rand, t3); n += 1; t4.to_u32() % n == 0 })) {
+                idx = i
+            }
+            i += 1
+        }
+    }
+    return idx
+}
+
+// 1% chance to disregard neighbor
+@inline(always) @overflow(wrap) pub fn sat.ddfw.disregard_neighbor() -> bool {
+    return false // rand() % 1000 == 0;
+}
+
+@inline(always) @overflow(wrap) pub fn sat.ddfw.calculate_transfer_weight(this: u64, w: f64, mem: [u8]) -> f64 {
+    return (if w > mem.u32(this, sat.ddfw.m_init_weight).to_f64() { mem.u32(this, sat.ddfw.m_init_weight) } else { 1u32 }).to_f64()
+}
+
+@overflow(wrap) pub fn sat.ddfw.shift_weights(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, sat.ddfw.m_shifts, mem.u64(this, sat.ddfw.m_shifts) + 1)
+    let shifted: bool = false
+    let _ = sat.ddfw.flatten_use_list(this, mut mem[..], sp)
+    {
+        let __range1: u64 = this + sat.ddfw.m_unsat
+        let __begin1: u64 = indexed_uint_set.begin(__range1, mem)
+        let __end1: u64 = indexed_uint_set.end(__range1, mem)
+        while __begin1 != __end1 {
+            let to_idx: u32 = mem.u32(__begin1)
+            let from_idx: u32 = sat.ddfw.select_max_same_sign(this, to_idx, mut mem[..], sp)
+            if from_idx == 4294967295 || sat.ddfw.disregard_neighbor() {
+                from_idx = sat.ddfw.select_random_true_clause(this, mut mem[..])
+            }
+            if from_idx == 4294967295 {
+                __begin1 += 4
+                continue
+            }
+            shifted = true
+            let cn: u64 = vector_clause_info.op_index_unsigned_int(this + sat.ddfw.m_clauses, from_idx, mem)
+            let w: f64 = sat.ddfw.calculate_transfer_weight(this, mem.f64(cn, sat.clause_info.m_weight), mem)
+            sat.ddfw.transfer_weight(this, from_idx, to_idx, w, mut mem[..])
+            __begin1 += 4
+        }
+    }
+    // verbose_stream() << m_shifts << " " << m_flips << " " << shifted << "\n";
+    if !shifted && mem.u64(this, sat.ddfw.m_restart_next) > mem.u64(this, sat.ddfw.m_flips) {
+        mem.set_u64(this, sat.ddfw.m_restart_next, mem.u64(this, sat.ddfw.m_flips) + (mem.u64(this, sat.ddfw.m_restart_next) - mem.u64(this, sat.ddfw.m_flips)) / 2)
+    }
+    // DEBUG_CODE(invariant(););
+}
+
+// apply unit propagation.
+@overflow(wrap) pub fn sat.ddfw.simplify(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 64
+    let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_simplify_423b, mut mem[..])
+    let units = fp
+    svector_literal.ctor(units, mut mem[..], fp)
+    defer svector_literal.dtor(units, mut mem[..], fp)
+    let unit_set = fp + 8
+    uint_set.ctor(unit_set, mut mem[..], fp)
+    defer uint_set.dtor(unit_set, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < vector_clause_info.size(this + sat.ddfw.m_clauses, mem) {
+            let ci: u64 = vector_clause_info.op_index_unsigned_int(this + sat.ddfw.m_clauses, i, mem)
+            if vector_literal_false.size(ci + sat.clause_info.m_clause, mem) != 1 {
+                i += 1
+                continue
+            }
+            let lit: u32 = mem.u32(vector_literal_false.op_index_unsigned_int(ci + sat.clause_info.m_clause, 0, mem))
+            mem.set_u32(fp, 16, lit)
+            let _ = vector_literal_false.push_back_sat.literal_r(units, fp + 16, mut mem[..], fp)
+            uint_set.insert(unit_set, sat.literal.index(lit), mut mem[..], fp)
+            vector_unsigned_int_false.reset(vector_svector_unsigned_int.op_index_unsigned_int(this + sat.ddfw.m_use_list, sat.literal.index(lit), mem), mut mem[..])
+            let t1: u64 = vector_svector_unsigned_int.op_index_unsigned_int(this + sat.ddfw.m_use_list, sat.literal.index(lit), mem)
+            mem.set_u32(fp, 16, i)
+            let _ = vector_unsigned_int_false.push_back_unsigned_int_r(t1, fp + 16, mut mem[..], fp)
+            i += 1
+        }
+    }
+    let is_unit = fp + 16
+    mem.set_u64(is_unit, sat.ddfw.simplify.lambda595._1, unit_set)
+    let new_clause = fp + 24
+    svector_literal.ctor(new_clause, mut mem[..], fp)
+    defer svector_literal.dtor(new_clause, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < vector_literal_false.size(units, mem) {
+            {
+                let lit: u32 = mem.u32(vector_literal_false.op_index_unsigned_int(units, i, mem))
+                {
+                    mem.set_u32(fp, 32, sat.op_compl(lit))
+                    let __range2: u64 = vector_svector_unsigned_int.op_index_unsigned_int(this + sat.ddfw.m_use_list, sat.literal.index(mem.u32(fp, 32)), mem)
+                    let __begin2: u64 = vector_unsigned_int_false.begin(__range2, mem)
+                    let __end2: u64 = vector_unsigned_int_false.end(__range2, mem)
+                    while __begin2 != __end2 {
+                        let cidx: u32 = mem.u32(__begin2)
+                        let ci: u64 = vector_clause_info.op_index_unsigned_int(this + sat.ddfw.m_clauses, cidx, mem)
+                        if vector_literal_false.size(ci + sat.clause_info.m_clause, mem) == 1 {
+                            __begin2 += 4
+                            continue
+                        }
+                        vector_literal_false.reset(new_clause, mut mem[..])
+                        {
+                            let __range3: u64 = ci
+                            let __begin3: u64 = sat.clause_info.begin(__range3, mem)
+                            let __end3: u64 = sat.clause_info.end(__range3, mem)
+                            while __begin3 != __end3 {
+                                let l: u32 = mem.u32(__begin3)
+                                if !sat.ddfw.simplify.lambda595.op_call(is_unit, sat.op_compl(l), mem) {
+                                    mem.set_u32(fp, 36, l)
+                                    let _ = vector_literal_false.push_back_sat.literal_r(new_clause, fp + 36, mut mem[..], fp)
+                                }
+                                __begin3 += sat.literal.sizeof
+                            }
+                        }
+                        if vector_literal_false.size(new_clause, mem) == 1 {
+                            let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_literal_vector_r(cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_clause_info_r(cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_sat.literal(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_new_unit_2c89, mut mem[..]), lit, mut mem[..], fp), S_x_5f70, mut mem[..]), ci, mut mem[..], fp), S_x_28e2, mut mem[..]), new_clause, mut mem[..], fp), S_x_5f27, mut mem[..])
+                        }
+                        {
+                            sat.clause_info.ctor_unsigned_int_literal_p_double(fp + 40, vector_literal_false.size(new_clause, mem), vector_literal_false.data(new_clause, mem), mem.u32(this, sat.ddfw.m_config + sat.ddfw.config.m_init_clause_weight).to_f64(), mut mem[..], fp)
+                            defer sat.clause_info.dtor(fp + 40, mut mem[..], fp)
+                            let _ = sat.clause_info.op_assign(vector_clause_info.op_index_unsigned_int(this + sat.ddfw.m_clauses, cidx, mem), fp + 40, mut mem[..], fp)
+                        }
+                        if vector_literal_false.size(new_clause, mem) == 1 {
+                            let _ = vector_literal_false.push_back_sat.literal_r(units, vector_literal_false.op_index_unsigned_int(new_clause, 0, mem), mut mem[..], fp)
+                            uint_set.insert(unit_set, sat.literal.index(mem.u32(vector_literal_false.op_index_unsigned_int(new_clause, 0, mem))), mut mem[..], fp)
+                        }
+                        __begin2 += 4
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+    {
+        let __range1: u64 = units
+        let __begin1: u64 = vector_literal_false.begin(__range1, mem)
+        let __end1: u64 = vector_literal_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let unit: u32 = mem.u32(__begin1)
+            mem.set_u32(fp, 32, sat.op_compl(unit))
+            vector_unsigned_int_false.reset(vector_svector_unsigned_int.op_index_unsigned_int(this + sat.ddfw.m_use_list, sat.literal.index(mem.u32(fp, 32)), mem), mut mem[..])
+            __begin1 += sat.literal.sizeof
+        }
+    }
+}
+
+// class sat.ddfw.simplify.lambda595
+pub const sat.ddfw.simplify.lambda595.sizeof: u64 = 8
+pub const sat.ddfw.simplify.lambda595._1: u64 = 0  // u64
+@inline(always) @overflow(wrap) pub fn sat.ddfw.simplify.lambda595.op_call(this: u64, lit: u32, mem: [u8]) -> bool {
+    return uint_set.contains(mem.u64(this, sat.ddfw.simplify.lambda595._1), sat.literal.index(lit), mem)
+}
+
+@overflow(wrap) pub fn sat.ddfw.try_rotate(this: u64, v: u32, rotated: u64, budget: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    let fp = sp - 16
+    if tracked_uint_set.contains(this + sat.ddfw.m_rotate_tabu, v, mem) {
+        return false
+    }
+    if mem.u32(budget) == 0 {
+        return false
+    }
+    mem.set_u32(budget, 0, mem.u32(budget) - 1)
+    tracked_uint_set.insert(rotated, v, mut mem[..], fp)
+    tracked_uint_set.insert(this + sat.ddfw.m_rotate_tabu, v, mut mem[..], fp)
+    sat.ddfw.flip(this, v, mut mem[..], fp)
+    match indexed_uint_set.size(this + sat.ddfw.m_unsat, mem) {
+        0 => {
+            tracked_uint_set.reset(this + sat.ddfw.m_rotate_tabu, mut mem[..])
+            vector_unsigned_int_false.reset(this + sat.ddfw.m_new_tabu_vars, mut mem[..])
+            return true
+        }
+        1 => {
+            {
+                let __range2: u64 = this + sat.ddfw.m_unsat
+                let __begin2: u64 = indexed_uint_set.begin(__range2, mem)
+                let __end2: u64 = indexed_uint_set.end(__range2, mem)
+                while __begin2 != __end2 {
+                    let cl: u32 = mem.u32(__begin2)
+                    let sz: u32 = vector_unsigned_int_false.size(this + sat.ddfw.m_new_tabu_vars, mem)
+                    {
+                        let __range3: u64 = sat.ddfw.get_clause(this, cl, mem)
+                        let __begin3: u64 = vector_literal_false.begin_c(__range3, mem)
+                        let __end3: u64 = vector_literal_false.end_c(__range3, mem)
+                        while __begin3 != __end3 {
+                            let lit: u32 = mem.u32(__begin3)
+                            if tracked_uint_set.contains(this + sat.ddfw.m_rotate_tabu, sat.literal.var(lit), mem) {
+                                __begin3 += sat.literal.sizeof
+                                continue
+                            }
+                            if sat.ddfw.try_rotate(this, sat.literal.var(lit), rotated, budget, mut mem[..], fp) {
+                                return true
+                            }
+                            tracked_uint_set.insert(this + sat.ddfw.m_rotate_tabu, sat.literal.var(lit), mut mem[..], fp)
+                            mem.set_u32(fp, 0, sat.literal.var(lit))
+                            let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + sat.ddfw.m_new_tabu_vars, fp, mut mem[..], fp)
+                            __begin3 += sat.literal.sizeof
+                        }
+                    }
+                    while vector_unsigned_int_false.size(this + sat.ddfw.m_new_tabu_vars, mem) > sz {
+                        tracked_uint_set.remove(this + sat.ddfw.m_rotate_tabu, mem.u32(vector_unsigned_int_false.back(this + sat.ddfw.m_new_tabu_vars, mem)), mut mem[..])
+                        vector_unsigned_int_false.pop_back(this + sat.ddfw.m_new_tabu_vars, mut mem[..])
+                    }
+                    __begin2 += 4
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    tracked_uint_set.remove(rotated, v, mut mem[..])
+    tracked_uint_set.remove(this + sat.ddfw.m_rotate_tabu, v, mut mem[..])
+    sat.ddfw.flip(this, v, mut mem[..], fp)
+    return false
+}
+
+@overflow(wrap) pub fn sat.ddfw.display(this: u64, out: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let num_cls: u32 = vector_clause_info.size(this + sat.ddfw.m_clauses, mem)
+    {
+        let i: u32 = 0
+        while i < num_cls {
+            let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_literal_vector_r(out, sat.ddfw.get_clause(this, i, mem), mut mem[..], sp), S_nt_d8a5, mut mem[..])
+            let ci: u64 = vector_clause_info.op_index_unsigned_int_c(this + sat.ddfw.m_clauses, i, mem)
+            let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_double(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(out, mem.u32(ci, sat.clause_info.m_num_trues), mut mem[..], sp), S_w_57cd, mut mem[..]), mem.f64(ci, sat.clause_info.m_weight), mut mem[..], sp), S_x_5f27, mut mem[..])
+            i += 1
+        }
+    }
+    {
+        let v: u32 = 0
+        while v < sat.ddfw.num_vars(this, mem) {
+            let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_double(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(out, if sat.ddfw.is_true(this, sat.literal.ctor_bool_var_bool(v, false), mem) { S_x_3771 } else { S_x_5f3f }, mut mem[..]), v, mut mem[..], sp), S_rw_dba7, mut mem[..]), sat.ddfw.reward(this, v, mem), mut mem[..], sp), S_x_5f27, mut mem[..])
+            v += 1
+        }
+    }
+    let _ = cxx.op_shl_ostream_r_char_p(out, S_unsat_vars_e856, mut mem[..])
+    {
+        let __range1: u64 = this + sat.ddfw.m_unsat_vars
+        let __begin1: u64 = indexed_uint_set.begin(__range1, mem)
+        let __end1: u64 = indexed_uint_set.end(__range1, mem)
+        while __begin1 != __end1 {
+            let v: u32 = mem.u32(__begin1)
+            let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(out, v, mut mem[..], sp), S_x_5f70, mut mem[..])
+            __begin1 += 4
+        }
+    }
+    let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f27, mut mem[..])
+    return out
+}
+
+@overflow(wrap) pub fn sat.ddfw.invariant(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    // every variable in unsat vars is in a false clause.
+    {
+        let __range1: u64 = this + sat.ddfw.m_unsat_vars
+        let __begin1: u64 = indexed_uint_set.begin(__range1, mem)
+        let __end1: u64 = indexed_uint_set.end(__range1, mem)
+        while __begin1 != __end1 {
+            let v: u32 = mem.u32(__begin1)
+            let found: bool = false
+            {
+                let __range2: u64 = this + sat.ddfw.m_unsat
+                let __begin2: u64 = indexed_uint_set.begin(__range2, mem)
+                let __end2: u64 = indexed_uint_set.end(__range2, mem)
+                while __begin2 != __end2 {
+                    let cl: u32 = mem.u32(__begin2)
+                    {
+                        let __range3: u64 = sat.ddfw.get_clause(this, cl, mem)
+                        let __begin3: u64 = vector_literal_false.begin_c(__range3, mem)
+                        let __end3: u64 = vector_literal_false.end_c(__range3, mem)
+                        while __begin3 != __end3 {
+                            let lit: u32 = mem.u32(__begin3)
+                            if sat.literal.var(lit) == v {
+                                found = true
+                                break
+                            }
+                            __begin3 += sat.literal.sizeof
+                        }
+                    }
+                    if found {
+                        break
+                    }
+                    __begin2 += 4
+                }
+            }
+            if !found {
+                if get_verbosity_level(mem) >= 0 {
+                    if is_threaded(mut mem[..]) {
+                        {
+                            verbose_lock()
+                            let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_unsat_var_not_found_3eb6, mut mem[..]), v, mut mem[..], fp), S_x_5f27, mut mem[..])
+                            verbose_unlock()
+                        }
+                    } else {
+                        let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_unsat_var_not_found_3eb6, mut mem[..]), v, mut mem[..], fp), S_x_5f27, mut mem[..])
+                    }
+                }
+            }
+            if !found {
+                rt.notify_assertion_violation(S_ast_sls_sat_ddfw_cpp_ab81, 690, S_Failed_to_verify_found_25a3, mem)
+                rt.invoke_exit_action(114, mem)
+            }
+            __begin1 += 4
+        }
+    }
+    {
+        let v: u32 = 0
+        while v < sat.ddfw.num_vars(this, mem) {
+            {
+                let v_reward: f64 = 0.0
+                let lit: u32 = sat.literal.ctor_bool_var_bool(v, !mem.bool(sat.ddfw.value_bool_var(this, v, mem)))
+                {
+                    let __range2: u64 = vector_svector_unsigned_int.op_index_unsigned_int(this + sat.ddfw.m_use_list, sat.literal.index(lit), mem)
+                    let __begin2: u64 = vector_unsigned_int_false.begin(__range2, mem)
+                    let __end2: u64 = vector_unsigned_int_false.end(__range2, mem)
+                    while __begin2 != __end2 {
+                        let j: u32 = mem.u32(__begin2)
+                        let ci: u64 = vector_clause_info.op_index_unsigned_int(this + sat.ddfw.m_clauses, j, mem)
+                        if mem.u32(ci, sat.clause_info.m_num_trues) == 1 {
+                            v_reward -= mem.f64(ci, sat.clause_info.m_weight)
+                        }
+                        __begin2 += 4
+                    }
+                }
+                {
+                    mem.set_u32(fp, 0, sat.op_compl(lit))
+                    let __range2: u64 = vector_svector_unsigned_int.op_index_unsigned_int(this + sat.ddfw.m_use_list, sat.literal.index(mem.u32(fp)), mem)
+                    let __begin2: u64 = vector_unsigned_int_false.begin(__range2, mem)
+                    let __end2: u64 = vector_unsigned_int_false.end(__range2, mem)
+                    while __begin2 != __end2 {
+                        let j: u32 = mem.u32(__begin2)
+                        let ci: u64 = vector_clause_info.op_index_unsigned_int(this + sat.ddfw.m_clauses, j, mem)
+                        if mem.u32(ci, sat.clause_info.m_num_trues) == 0 {
+                            v_reward += mem.f64(ci, sat.clause_info.m_weight)
+                        }
+                        __begin2 += 4
+                    }
+                }
+                {
+                    if get_verbosity_level(mem) >= 0 {
+                        if is_threaded(mut mem[..]) {
+                            {
+                                verbose_lock()
+                                if v_reward != sat.ddfw.reward(this, v, mem) {
+                                    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_double(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_double(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(verbose_stream(mem), v, mut mem[..], fp), S_x_5f70, mut mem[..]), v_reward, mut mem[..], fp), S_x_5f70, mut mem[..]), sat.ddfw.reward(this, v, mem), mut mem[..], fp), S_x_5f27, mut mem[..])
+                                }
+                                verbose_unlock()
+                            }
+                        } else if v_reward != sat.ddfw.reward(this, v, mem) {
+                            let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_double(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_double(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(verbose_stream(mem), v, mut mem[..], fp), S_x_5f70, mut mem[..]), v_reward, mut mem[..], fp), S_x_5f70, mut mem[..]), sat.ddfw.reward(this, v, mem), mut mem[..], fp), S_x_5f27, mut mem[..])
+                        }
+                    }
+                }
+                // SASSERT(reward(v) == v_reward);
+            }
+            v += 1
+        }
+    }
+    // every variable in a false clause is in unsat vars
+}
+
+@overflow(wrap) pub fn sat.ddfw.updt_params(this: u64, _p: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let p = fp
+    sat_params.ctor(p, _p, mut mem[..], fp)
+    defer sat_params.dtor(p, mut mem[..], fp)
+    { let v = sat_params.ddfw_init_clause_weight(p, mut mem[..], fp); mem.set_u32(this, sat.ddfw.m_config + sat.ddfw.config.m_init_clause_weight, v) }
+    { let v = sat_params.ddfw_use_reward_pct(p, mut mem[..], fp); mem.set_u32(this, sat.ddfw.m_config + sat.ddfw.config.m_use_reward_zero_pct, v) }
+    { let v = sat_params.ddfw_reinit_base(p, mut mem[..], fp); mem.set_u32(this, sat.ddfw.m_config + sat.ddfw.config.m_reinit_base, v) }
+    { let v = sat_params.ddfw_restart_base(p, mut mem[..], fp); mem.set_u32(this, sat.ddfw.m_config + sat.ddfw.config.m_restart_base, v) }
+}
+
+@overflow(wrap) pub fn sat.ddfw.collect_statistics(this: u64, st: u64, mut mem: [u8], sp: u64) needs { Os } {
+    statistics.update_char_p_double(st, S_sls_ddfw_flips_3ef1, mem.u64(this, sat.ddfw.m_flips).to_f64(), mut mem[..], sp)
+    statistics.update_char_p_unsigned_int(st, S_sls_ddfw_restarts_3ada, mem.u32(this, sat.ddfw.m_restart_count), mut mem[..], sp)
+    statistics.update_char_p_unsigned_int(st, S_sls_ddfw_reinits_7e8d, mem.u32(this, sat.ddfw.m_reinit_count), mut mem[..], sp)
+    statistics.update_char_p_double(st, S_sls_ddfw_shifts_8628, mem.u64(this, sat.ddfw.m_shifts).to_f64(), mut mem[..], sp)
+}
+
+@inline(always) @overflow(wrap) pub fn sat.ddfw.reset_statistics(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, sat.ddfw.m_flips, 0)
+    mem.set_u32(this, sat.ddfw.m_restart_count, 0)
+    mem.set_u32(this, sat.ddfw.m_reinit_count, 0)
+    mem.set_u64(this, sat.ddfw.m_shifts, 0)
+}

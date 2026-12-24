@@ -1,0 +1,674 @@
+namespace z3
+
+// Translated from tactic/arith/nla2bv_tactic.cpp
+
+// ++
+// Copyright (c) 2011 Microsoft Corporation
+//
+// Module Name:
+//
+//    nla2bv_tactic.cpp
+//
+// Abstract:
+//
+//    Convert quantified NIA problems to bounded bit-vector arithmetic problems.
+//
+// Author:
+//
+//    Nikolaj (nbjorner) 2011-05-3
+//
+// Notes:
+//    Ported to tactic framework on 2012-02-28
+//    The original file was called qfnla2bv.cpp
+//
+// --
+//
+// 1. for each variable, determine bounds (s.t., non-negative variables
+//    have unsigned bit-vectors).
+//
+// 2. replace uninterpreted variables of sort int by
+//    expressions of the form +- bv2int(b) +- k
+//    where k is a slack.
+//
+// 3. simplify resulting assertion set to reduce occurrences of bv2int.
+//
+// class nla2bv_tactic
+pub const nla2bv_tactic.sizeof: u64 = 32
+pub const nla2bv_tactic.m_params: u64 = 16  // params_ref
+pub const nla2bv_tactic.m_imp: u64 = 24  // u64
+@inline @overflow(wrap) pub fn nla2bv_tactic.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_nla2bv_tactic + 16)
+    defer tactic.dtor(this, mut mem)
+    defer params_ref.dtor(this + nla2bv_tactic.m_params, mut mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn nla2bv_tactic.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    nla2bv_tactic.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+// class nla2bv_tactic.imp
+pub const nla2bv_tactic.imp.sizeof: u64 = 624
+pub const nla2bv_tactic.imp.m_manager: u64 = 0  // u64
+pub const nla2bv_tactic.imp.m_is_sat_preserving: u64 = 8  // bool
+pub const nla2bv_tactic.imp.m_arith: u64 = 16  // arith_util
+pub const nla2bv_tactic.imp.m_bv: u64 = 32  // bv_util
+pub const nla2bv_tactic.imp.m_bv2real: u64 = 48  // bv2real_util
+pub const nla2bv_tactic.imp.m_bv2int_ctx: u64 = 312  // bv2int_rewriter_ctx
+pub const nla2bv_tactic.imp.m_bounds: u64 = 376  // bound_manager
+pub const nla2bv_tactic.imp.m_subst: u64 = 504  // expr_substitution
+pub const nla2bv_tactic.imp.m_vars: u64 = 560  // func_decl_ref_vector
+pub const nla2bv_tactic.imp.m_defs: u64 = 576  // expr_ref_vector
+pub const nla2bv_tactic.imp.m_trail: u64 = 592  // expr_ref_vector
+pub const nla2bv_tactic.imp.m_num_bits: u64 = 608  // u32
+pub const nla2bv_tactic.imp.m_default_bv_size: u64 = 612  // u32
+pub const nla2bv_tactic.imp.m_fmc: u64 = 616  // generic_model_converter_ref
+@inline @overflow(wrap) pub fn nla2bv_tactic.imp.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer bv2real_util.dtor(this + nla2bv_tactic.imp.m_bv2real, mut mem, sp)
+    defer bv2int_rewriter_ctx.dtor(this + nla2bv_tactic.imp.m_bv2int_ctx, mut mem, sp)
+    defer bound_manager.dtor(this + nla2bv_tactic.imp.m_bounds, mut mem, sp)
+    defer expr_substitution.dtor(this + nla2bv_tactic.imp.m_subst, mut mem, sp)
+    defer ref_vector_func_decl_ast_manager.dtor(this + nla2bv_tactic.imp.m_vars, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + nla2bv_tactic.imp.m_defs, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + nla2bv_tactic.imp.m_trail, mut mem, sp)
+    defer ref_generic_model_converter.dtor(this + nla2bv_tactic.imp.m_fmc, mut mem, sp)
+}
+
+@overflow(wrap) pub fn nla2bv_tactic.imp.ctor(this: u64, m: u64, p: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 64
+    mem.set_u64(this, nla2bv_tactic.imp.m_manager, m)
+    mem.set_bool(this, nla2bv_tactic.imp.m_is_sat_preserving, true)
+    arith_util.ctor(this + nla2bv_tactic.imp.m_arith, m, mut mem[..])
+    bv_util.ctor(this + nla2bv_tactic.imp.m_bv, m, mut mem[..], fp)
+    {
+        rational.ctor_unsigned_int(fp, params_ref.get_uint_char_p_unsigned_int_c(p, S_nla2bv_root_babc, 2, mut mem[..], fp), mut mem[..], fp)
+        defer rational.dtor(fp, mut mem[..], fp)
+        rational.ctor_unsigned_int(fp + 32, params_ref.get_uint_char_p_unsigned_int_c(p, S_nla2bv_divisor_e84d, 2, mut mem[..], fp), mut mem[..], fp)
+        defer rational.dtor(fp + 32, mut mem[..], fp)
+        bv2real_util.ctor(this + nla2bv_tactic.imp.m_bv2real, m, fp, fp + 32, params_ref.get_uint_char_p_unsigned_int_c(p, S_nla2bv_max_bv_size_4059, 4294967295, mut mem[..], fp), mut mem[..], fp)?
+    }
+    errdefer bv2real_util.dtor(this + nla2bv_tactic.imp.m_bv2real, mut mem[..], fp)
+    bv2int_rewriter_ctx.ctor(this + nla2bv_tactic.imp.m_bv2int_ctx, m, p, params_ref.get_uint_char_p_unsigned_int_c(p, S_nla2bv_max_bv_size_4059, 4294967295, mut mem[..], fp), mut mem[..], fp)
+    errdefer bv2int_rewriter_ctx.dtor(this + nla2bv_tactic.imp.m_bv2int_ctx, mut mem[..], fp)
+    bound_manager.ctor(this + nla2bv_tactic.imp.m_bounds, m, mut mem[..], fp)
+    errdefer bound_manager.dtor(this + nla2bv_tactic.imp.m_bounds, mut mem[..], fp)
+    expr_substitution.ctor_ast_manager_r(this + nla2bv_tactic.imp.m_subst, m, mut mem[..], fp)
+    errdefer expr_substitution.dtor(this + nla2bv_tactic.imp.m_subst, mut mem[..], fp)
+    ref_vector_func_decl_ast_manager.ctor_ast_manager_r(this + nla2bv_tactic.imp.m_vars, m, mut mem[..], fp)
+    errdefer ref_vector_func_decl_ast_manager.dtor(this + nla2bv_tactic.imp.m_vars, mut mem[..], fp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + nla2bv_tactic.imp.m_defs, m, mut mem[..], fp)
+    errdefer ref_vector_expr_ast_manager.dtor(this + nla2bv_tactic.imp.m_defs, mut mem[..], fp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + nla2bv_tactic.imp.m_trail, m, mut mem[..], fp)
+    errdefer ref_vector_expr_ast_manager.dtor(this + nla2bv_tactic.imp.m_trail, mut mem[..], fp)
+    ref_generic_model_converter.ctor_generic_model_converter_p(this + nla2bv_tactic.imp.m_fmc, 0, mut mem[..])
+    errdefer ref_generic_model_converter.dtor(this + nla2bv_tactic.imp.m_fmc, mut mem[..], fp)
+    { let v = params_ref.get_uint_char_p_unsigned_int_c(p, S_nla2bv_bv_size_3d6c, 4, mut mem[..], fp); mem.set_u32(this, nla2bv_tactic.imp.m_num_bits, v) }
+    mem.set_u32(this, nla2bv_tactic.imp.m_default_bv_size, mem.u32(this, nla2bv_tactic.imp.m_num_bits))
+}
+
+@inline(always) @overflow(wrap) pub fn nla2bv_tactic.imp.updt_params(this: u64, p: u64) {
+}
+
+@overflow(wrap) pub fn nla2bv_tactic.imp.op_call(this: u64, g: u64, mc: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let report = fp
+    tactic_report.ctor(report, S_nla_bv_8cbc, g, mut mem[..], fp)
+    defer tactic_report.dtor(report, mut mem[..], fp)
+    let t1: u64 = memory.allocate(80, mut mem[..], fp)
+    generic_model_converter.ctor(t1, mem.u64(this, nla2bv_tactic.imp.m_manager), S_nla2bv_ae4b, mut mem[..], fp)
+    let _ = ref_generic_model_converter.op_assign(this + nla2bv_tactic.imp.m_fmc, t1, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < goal.size(g, mem) {
+            bound_manager.op_call(this + nla2bv_tactic.imp.m_bounds, goal.form(g, i, mut mem[..], fp), goal.dep(g, i, mut mem[..], fp), goal.pr(g, i, mut mem[..], fp), mut mem[..], fp)?
+            i += 1
+        }
+    }
+    nla2bv_tactic.imp.collect_power2(this, g, mut mem[..], fp)?
+    match nla2bv_tactic.imp.collect_vars(this, g, mut mem[..], fp)?.to_i32() {
+        0 => {
+        }
+        1 => {
+            {
+                let e2 = rt.exception(tactic_exception.sizeof, 26, F_tactic_exception.dtor, mut mem[..])
+                cxx.string.ctor_char_p(fp + 8, S_goal_is_not_in_the_fragment_suppo_693b, mut mem[..])
+                defer cxx.string.dtor(fp + 8, mut mem[..])
+                tactic_exception.ctor_std.string_r(e2, fp + 8, mut mem[..])
+                fail Ex { v: e2 }
+            }
+        }
+        2 => {
+            return
+        }
+        _ => {}
+    }
+    nla2bv_tactic.imp.substitute_vars(this, g, mut mem[..], fp)?
+    nla2bv_tactic.imp.reduce_bv2int(this, g, mut mem[..], fp)?
+    nla2bv_tactic.imp.reduce_bv2real(this, g, mut mem[..], fp)?
+    let _ = ref_model_converter.op_assign_model_converter_p(mc, ref_generic_model_converter.get(this + nla2bv_tactic.imp.m_fmc, mem), mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_func_decl_ref_manager_wrapper_func_decl_ast_manager.size(this + nla2bv_tactic.imp.m_vars, mem) {
+            generic_model_converter.add_func_decl_p_expr_p(ref_generic_model_converter.op_arrow(this + nla2bv_tactic.imp.m_fmc, mem), ref_vector_core_func_decl_ref_manager_wrapper_func_decl_ast_manager.get(this + nla2bv_tactic.imp.m_vars, i, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(this + nla2bv_tactic.imp.m_defs, i, mem), mut mem[..], fp)
+            i += 1
+        }
+    }
+    {
+        let i: u32 = 0
+        while i < bv2real_util.num_aux_decls(this + nla2bv_tactic.imp.m_bv2real, mem) {
+            generic_model_converter.hide_func_decl_p(ref_generic_model_converter.op_arrow(this + nla2bv_tactic.imp.m_fmc, mem), bv2real_util.get_aux_decl(this + nla2bv_tactic.imp.m_bv2real, i, mem), mut mem[..], fp)
+            i += 1
+        }
+    }
+    {
+        if get_verbosity_level(mem) >= 10 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_bool(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_nla_bv_sat_preserving_85f5, mut mem[..]), mem.bool(this, nla2bv_tactic.imp.m_is_sat_preserving), mut mem[..], fp), S_x_0339, mut mem[..])
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_bool(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_nla_bv_sat_preserving_85f5, mut mem[..]), mem.bool(this, nla2bv_tactic.imp.m_is_sat_preserving), mut mem[..], fp), S_x_0339, mut mem[..])
+            }
+        }
+    }
+    goal.inc_depth(g, mut mem[..])
+    if !mem.bool(nla2bv_tactic.imp.is_sat_preserving(this)) {
+        goal.updt_prec(g, goal.UNDER, mut mem[..])
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn nla2bv_tactic.imp.is_sat_preserving(this: u64) -> u64 {
+    return this + nla2bv_tactic.imp.m_is_sat_preserving
+}
+
+@inline(always) @overflow(wrap) pub fn nla2bv_tactic.imp.set_satisfiability_preserving(this: u64, f: bool, mut mem: [u8]) {
+    mem.set_bool(this, nla2bv_tactic.imp.m_is_sat_preserving, f)
+}
+
+@overflow(wrap) pub fn nla2bv_tactic.imp.collect_power2(this: u64, g: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    bv2int_rewriter_ctx.collect_power2(this + nla2bv_tactic.imp.m_bv2int_ctx, g, mut mem[..], fp)?
+    let p2_: u64 = bv2int_rewriter_ctx.power2(this + nla2bv_tactic.imp.m_bv2int_ctx)
+    if obj_map_expr_expr_p.empty(p2_, mem) {
+        return
+    }
+    {
+        let __range2: u64 = p2_
+        let __begin2 = fp
+        core_hashtable_obj_map_expr_obj_map_entry_obj_hash_obj_map_expr_key_data_default_eq_obj_map__3920dc2a.st(__begin2, obj_map_expr_expr_p.begin(__range2, mut mem[..], fp), mut mem)
+        let __end2: core_hashtable_obj_map_expr_obj_map_entry_obj_hash_obj_map_expr_key_data_default_eq_obj_map__3920dc2a = obj_map_expr_expr_p.end(__range2, mut mem[..], fp)
+        while core_hashtable_obj_map_expr_obj_map_entry_obj_hash_obj_map_expr_key_data_default_eq_obj_map__3920dc2a.op_ne(core_hashtable_obj_map_expr_obj_map_entry_obj_hash_obj_map_expr_key_data_default_eq_obj_map__3920dc2a.ld(__begin2, mem), __end2) {
+            let kv: u64 = core_hashtable_obj_map_expr_obj_map_entry_obj_hash_obj_map_expr_key_data_default_eq_obj_map__3920dc2a.op_deref(__begin2, mem)
+            let v: u64 = mem.u64(kv, obj_map_expr_expr_p.key_data.m_value)
+            let num_bits: u32 = bv_util.get_bv_size_expr_p_c(this + nla2bv_tactic.imp.m_bv, v, mut mem[..])
+            let w: u64 = bv_util.mk_ubv2int(this + nla2bv_tactic.imp.m_bv, bv_util.mk_bv_shl(this + nla2bv_tactic.imp.m_bv, bv_util.mk_numeral_uint64_t_unsigned_int_c(this + nla2bv_tactic.imp.m_bv, 1, num_bits, mut mem[..], fp)?, v, mut mem[..], fp)?, mut mem[..], fp)?
+            let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + nla2bv_tactic.imp.m_trail, w, mut mem[..], fp)
+            expr_substitution.insert_expr_p_expr_p_proof_p_expr_dependency_p(this + nla2bv_tactic.imp.m_subst, mem.u64(kv, obj_map_expr_expr_p.key_data.m_key), w, 0, 0, mut mem[..], fp)
+            let _ = core_hashtable_obj_map_expr_obj_map_entry_obj_hash_obj_map_expr_key_data_default_eq_obj_map__3920dc2a.op_inc(__begin2, mut mem[..])
+        }
+    }
+    // eliminate the variables that are power of two.
+    nla2bv_tactic.imp.substitute_vars(this, g, mut mem[..], fp)?
+    expr_substitution.reset(this + nla2bv_tactic.imp.m_subst, mut mem[..], fp)
+}
+
+// eliminate bv2int from formula
+@inline @overflow(wrap) pub fn nla2bv_tactic.imp.reduce_bv2int(this: u64, g: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 608
+    let reduce = fp
+    bv2int_rewriter_star.ctor(reduce, mem.u64(this, nla2bv_tactic.imp.m_manager), this + nla2bv_tactic.imp.m_bv2int_ctx, mut mem[..], fp)
+    defer bv2int_rewriter_star.dtor(reduce, mut mem[..], fp)
+    let r = fp + 584
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(r, mem.u64(this, nla2bv_tactic.imp.m_manager), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(r, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < goal.size(g, mem) {
+            rewriter_tpl_bv2int_rewriter_cfg.op_call_expr_p_expr_ref_r(reduce, goal.form(g, i, mut mem[..], fp), r, mut mem[..], fp)?
+            goal.update(g, i, obj_ref_expr_ast_manager.to_expr_p(r, mem), 0, 0, mut mem[..], fp)?
+            i += 1
+        }
+    }
+    nla2bv_tactic.imp.assert_side_conditions(this, g, bv2int_rewriter_ctx.num_side_conditions(this + nla2bv_tactic.imp.m_bv2int_ctx, mem), bv2int_rewriter_ctx.side_conditions(this + nla2bv_tactic.imp.m_bv2int_ctx, mem), mut mem[..], fp)?
+}
+
+// eliminate bv2real from formula
+@overflow(wrap) pub fn nla2bv_tactic.imp.reduce_bv2real(this: u64, g: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 640
+    let reduce = fp
+    bv2real_rewriter_star.ctor(reduce, mem.u64(this, nla2bv_tactic.imp.m_manager), this + nla2bv_tactic.imp.m_bv2real, mut mem[..], fp)
+    defer bv2real_rewriter_star.dtor(reduce, mut mem[..], fp)
+    let r = fp + 584
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(r, mem.u64(this, nla2bv_tactic.imp.m_manager), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(r, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < goal.size(g, mem) {
+            rewriter_tpl_bv2real_rewriter_cfg.op_call_expr_p_expr_ref_r(reduce, goal.form(g, i, mut mem[..], fp), r, mut mem[..], fp)?
+            if bv2real_util.contains_bv2real(this + nla2bv_tactic.imp.m_bv2real, obj_ref_expr_ast_manager.to_expr_p(r, mem), mut mem[..], fp)? {
+                {
+                    let e1 = rt.exception(tactic_exception.sizeof, 26, F_tactic_exception.dtor, mut mem[..])
+                    cxx.string.ctor_char_p(fp + 600, S_nla2bv_could_not_eliminate_reals_b882, mut mem[..])
+                    defer cxx.string.dtor(fp + 600, mut mem[..])
+                    tactic_exception.ctor_std.string_r(e1, fp + 600, mut mem[..])
+                    fail Ex { v: e1 }
+                }
+            }
+            goal.update(g, i, obj_ref_expr_ast_manager.to_expr_p(r, mem), 0, 0, mut mem[..], fp)?
+            i += 1
+        }
+    }
+    nla2bv_tactic.imp.assert_side_conditions(this, g, bv2real_util.num_side_conditions(this + nla2bv_tactic.imp.m_bv2real, mem), bv2real_util.side_conditions(this + nla2bv_tactic.imp.m_bv2real, mem), mut mem[..], fp)?
+}
+
+@inline @overflow(wrap) pub fn nla2bv_tactic.imp.assert_side_conditions(this: u64, g: u64, sz: u32, conditions: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    {
+        let i: u32 = 0
+        while i < sz {
+            goal.assert_expr_expr_p(g, mem.u64(conditions + i.to_u64() * 8), mut mem[..], sp)?
+            nla2bv_tactic.imp.set_satisfiability_preserving(this, false, mut mem[..])
+            i += 1
+        }
+    }
+}
+
+// substitute variables by bit-vectors
+@inline @overflow(wrap) pub fn nla2bv_tactic.imp.substitute_vars(this: u64, g: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let er = fp
+    scoped_ptr_expr_replacer.ctor(er, mk_default_expr_replacer(mem.u64(this, nla2bv_tactic.imp.m_manager), false, mut mem[..], fp), mut mem[..])
+    defer scoped_ptr_expr_replacer.dtor(er, mut mem[..], fp)
+    expr_replacer.set_substitution.v(scoped_ptr_expr_replacer.op_arrow(er, mem), this + nla2bv_tactic.imp.m_subst, mut mem[..], fp)
+    let r = fp + 8
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(r, mem.u64(this, nla2bv_tactic.imp.m_manager), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(r, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < goal.size(g, mem) {
+            expr_replacer.op_call_expr_p_expr_ref_r(scoped_ptr_expr_replacer.op_deref(er, mem), goal.form(g, i, mut mem[..], fp), r, mut mem[..], fp)?
+            goal.update(g, i, obj_ref_expr_ast_manager.to_expr_p(r, mem), 0, 0, mut mem[..], fp)?
+            i += 1
+        }
+    }
+}
+
+// -----------------
+// collect uninterpreted variables in problem.
+// create a substitution from the variables to
+// bit-vector terms.
+@inline @overflow(wrap) pub fn nla2bv_tactic.imp.add_var(this: u64, n: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if arith_recognizers.is_int_expr_p_c(this + nla2bv_tactic.imp.m_arith, n, mem) {
+        nla2bv_tactic.imp.add_int_var(this, n, mut mem, sp)?
+    } else {
+        nla2bv_tactic.imp.add_real_var(this, n, mut mem, sp)?
+    }
+}
+
+@overflow(wrap) pub fn nla2bv_tactic.imp.add_int_var(this: u64, n: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 288
+    let s_bv = fp
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(s_bv, mem.u64(this, nla2bv_tactic.imp.m_manager), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(s_bv, mut mem[..], fp)
+    let bv_sort = fp + 16
+    obj_ref_sort_ast_manager.ctor_ast_manager_r(bv_sort, mem.u64(this, nla2bv_tactic.imp.m_manager), mut mem[..])
+    defer obj_ref_sort_ast_manager.dtor(bv_sort, mut mem[..], fp)
+    let low = fp + 32
+    cxx.optional_rational.ctor(low, mut mem[..], fp)
+    defer cxx.optional_rational.dtor(low, mut mem[..], fp)
+    let up = fp + 72
+    cxx.optional_rational.ctor(up, mut mem[..], fp)
+    defer cxx.optional_rational.dtor(up, mut mem[..], fp)
+    let tmp = fp + 112
+    rational.ctor(tmp, mut mem[..])
+    defer rational.dtor(tmp, mut mem[..], fp)
+    let is_strict = fp + 144
+    if bound_manager.has_lower_expr_p_numeral_r_bool_r_c(this + nla2bv_tactic.imp.m_bounds, n, tmp, is_strict, mut mem[..], fp) {
+        let _ = cxx.optional_rational.op_assign_rational_r(low, tmp, mut mem[..], fp)
+    }
+    if bound_manager.has_upper_expr_p_numeral_r_bool_r_c(this + nla2bv_tactic.imp.m_bounds, n, tmp, is_strict, mut mem[..], fp) {
+        let _ = cxx.optional_rational.op_assign_rational_r(up, tmp, mut mem[..], fp)
+    }
+    //
+    // [low .. up]
+    // num_bits = log2(1 + |up - low|) or m_num_bits
+    //
+    let num_bits: u32 = mem.u32(this, nla2bv_tactic.imp.m_num_bits)
+    if cxx.optional_rational.to_bool(up, mem) && cxx.optional_rational.to_bool(low, mem) {
+        {
+            op_sub_rational_r_rational_r(fp + 216, cxx.optional_rational.op_deref(up), cxx.optional_rational.op_deref(low), mut mem[..], fp)?
+            defer rational.dtor(fp + 216, mut mem[..], fp)
+            abs_rational_r(fp + 184, fp + 216, mut mem[..], fp)
+            defer rational.dtor(fp + 184, mut mem[..], fp)
+            rational.ctor_int(fp + 248, 1, mut mem[..], fp)
+            defer rational.dtor(fp + 248, mut mem[..], fp)
+            op_add_rational_r_rational_r(fp + 152, fp + 184, fp + 248, mut mem[..], fp)?
+            defer rational.dtor(fp + 152, mut mem[..], fp)
+            num_bits = nla2bv_tactic.imp.log2(this, fp + 152, mut mem[..], fp)?
+        }
+    } else {
+        nla2bv_tactic.imp.set_satisfiability_preserving(this, false, mut mem[..])
+    }
+    let _ = obj_ref_sort_ast_manager.op_assign_sort_p(bv_sort, bv_util.mk_sort(this + nla2bv_tactic.imp.m_bv, num_bits, mut mem[..], fp)?, mut mem[..], fp)
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(s_bv, ast_manager.mk_fresh_const_symbol_r_sort_p_bool(mem.u64(this, nla2bv_tactic.imp.m_manager), decl.get_name(app.get_decl(n, mem)), obj_ref_sort_ast_manager.to_sort_p(bv_sort, mem), true, mut mem[..], fp)?, mut mem[..], fp)
+    generic_model_converter.hide_expr_p(ref_generic_model_converter.op_arrow(this + nla2bv_tactic.imp.m_fmc, mem), obj_ref_expr_ast_manager.to_expr_p(s_bv, mem), mut mem[..], fp)
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(s_bv, bv_util.mk_ubv2int(this + nla2bv_tactic.imp.m_bv, obj_ref_expr_ast_manager.to_expr_p(s_bv, mem), mut mem[..], fp)?, mut mem[..], fp)
+    if cxx.optional_rational.to_bool(low, mem) {
+        if !rational.is_zero(cxx.optional_rational.op_deref(low), mem) {
+            //    low <= s_bv
+            // ~>
+            //    replace s_bv by s_bv + low
+            //    add 'low' to model for n.
+            //
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(s_bv, arith_util.mk_add_expr_p_expr_p_c(this + nla2bv_tactic.imp.m_arith, obj_ref_expr_ast_manager.to_expr_p(s_bv, mem), arith_util.mk_numeral_rational_r_bool_c(this + nla2bv_tactic.imp.m_arith, cxx.optional_rational.op_deref(low), true, mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)
+        }
+    } else if cxx.optional_rational.to_bool(up, mem) {
+        //   s_bv <= up
+        // ~>
+        //   replace s_bv by up - s_bv
+        //
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(s_bv, arith_util.mk_sub(this + nla2bv_tactic.imp.m_arith, arith_util.mk_numeral_rational_r_bool_c(this + nla2bv_tactic.imp.m_arith, cxx.optional_rational.op_deref(up), true, mut mem[..], fp)?, obj_ref_expr_ast_manager.to_expr_p(s_bv, mem), mut mem[..], fp)?, mut mem[..], fp)
+    } else {
+        {
+            let t1: u64 = obj_ref_expr_ast_manager.to_expr_p(s_bv, mem)
+            rational.power_of_two(fp + 152, num_bits - 1, mut mem[..], fp)?
+            defer rational.dtor(fp + 152, mut mem[..], fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(s_bv, arith_util.mk_sub(this + nla2bv_tactic.imp.m_arith, t1, arith_util.mk_numeral_rational_r_bool_c(this + nla2bv_tactic.imp.m_arith, fp + 152, true, mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)
+        }
+    }
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + nla2bv_tactic.imp.m_trail, obj_ref_expr_ast_manager.to_expr_p(s_bv, mem), mut mem[..], fp)
+    expr_substitution.insert_expr_p_expr_p_proof_p_expr_dependency_p(this + nla2bv_tactic.imp.m_subst, n, obj_ref_expr_ast_manager.to_expr_p(s_bv, mem), 0, 0, mut mem[..], fp)
+    let _ = ref_vector_core_func_decl_ref_manager_wrapper_func_decl_ast_manager.push_back(this + nla2bv_tactic.imp.m_vars, app.get_decl(n, mem), mut mem[..], fp)
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + nla2bv_tactic.imp.m_defs, obj_ref_expr_ast_manager.to_expr_p(s_bv, mem), mut mem[..], fp)
+}
+
+@overflow(wrap) pub fn nla2bv_tactic.imp.add_real_var(this: u64, n: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 112
+    let s_bv = fp
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(s_bv, mem.u64(this, nla2bv_tactic.imp.m_manager), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(s_bv, mut mem[..], fp)
+    let s_bvr = fp + 16
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(s_bvr, mem.u64(this, nla2bv_tactic.imp.m_manager), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(s_bvr, mut mem[..], fp)
+    let s = fp + 32
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(s, mem.u64(this, nla2bv_tactic.imp.m_manager), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(s, mut mem[..], fp)
+    let t = fp + 48
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(t, mem.u64(this, nla2bv_tactic.imp.m_manager), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(t, mut mem[..], fp)
+    let bv_sort = fp + 64
+    obj_ref_sort_ast_manager.ctor_ast_manager_r(bv_sort, mem.u64(this, nla2bv_tactic.imp.m_manager), mut mem[..])
+    defer obj_ref_sort_ast_manager.dtor(bv_sort, mut mem[..], fp)
+    let _ = obj_ref_sort_ast_manager.op_assign_sort_p(bv_sort, bv_util.mk_sort(this + nla2bv_tactic.imp.m_bv, mem.u32(this, nla2bv_tactic.imp.m_num_bits), mut mem[..], fp)?, mut mem[..], fp)
+    nla2bv_tactic.imp.set_satisfiability_preserving(this, false, mut mem[..])
+    let name = fp + 80
+    symbol.str_(name, decl.get_name(app.get_decl(n, mem)), mut mem[..], fp)
+    defer cxx.string.dtor(name, mut mem[..])
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(s, ast_manager.mk_fresh_const_std.string_r_sort_p_bool(mem.u64(this, nla2bv_tactic.imp.m_manager), name, obj_ref_sort_ast_manager.to_sort_p(bv_sort, mem), true, mut mem[..], fp)?, mut mem[..], fp)
+    let _ = cxx.string.op_add_assign_char_p(name, S_r_4526, mut mem[..])
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(t, ast_manager.mk_fresh_const_std.string_r_sort_p_bool(mem.u64(this, nla2bv_tactic.imp.m_manager), name, obj_ref_sort_ast_manager.to_sort_p(bv_sort, mem), true, mut mem[..], fp)?, mut mem[..], fp)
+    generic_model_converter.hide_expr_p(ref_generic_model_converter.op_arrow(this + nla2bv_tactic.imp.m_fmc, mem), obj_ref_expr_ast_manager.to_expr_p(s, mem), mut mem[..], fp)
+    generic_model_converter.hide_expr_p(ref_generic_model_converter.op_arrow(this + nla2bv_tactic.imp.m_fmc, mem), obj_ref_expr_ast_manager.to_expr_p(t, mem), mut mem[..], fp)
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(s_bv, bv2real_util.mk_bv2real_expr_p_expr_p(this + nla2bv_tactic.imp.m_bv2real, obj_ref_expr_ast_manager.to_expr_p(s, mem), obj_ref_expr_ast_manager.to_expr_p(t, mem), mut mem[..], fp)?, mut mem[..], fp)
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + nla2bv_tactic.imp.m_trail, obj_ref_expr_ast_manager.to_expr_p(s_bv, mem), mut mem[..], fp)
+    expr_substitution.insert_expr_p_expr_p_proof_p_expr_dependency_p(this + nla2bv_tactic.imp.m_subst, n, obj_ref_expr_ast_manager.to_expr_p(s_bv, mem), 0, 0, mut mem[..], fp)
+    let _ = ref_vector_core_func_decl_ref_manager_wrapper_func_decl_ast_manager.push_back(this + nla2bv_tactic.imp.m_vars, app.get_decl(n, mem), mut mem[..], fp)
+    // use version without bv2real function.
+    bv2real_util.mk_bv2real_reduced_expr_p_expr_p_expr_ref_r(this + nla2bv_tactic.imp.m_bv2real, obj_ref_expr_ast_manager.to_expr_p(s, mem), obj_ref_expr_ast_manager.to_expr_p(t, mem), s_bvr, mut mem[..], fp)?
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + nla2bv_tactic.imp.m_defs, obj_ref_expr_ast_manager.to_expr_p(s_bvr, mem), mut mem[..], fp)
+}
+
+// update number of bits based on the largest constant used.
+@inline @overflow(wrap) pub fn nla2bv_tactic.imp.update_num_bits(this: u64, n: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 80
+    let is_int = fp
+    let nm = fp + 8
+    rational.ctor(nm, mut mem[..])
+    defer rational.dtor(nm, mut mem[..], fp)
+    if arith_util.is_numeral_expr_p_rational_r_bool_r_c(this + nla2bv_tactic.imp.m_arith, n, nm, is_int, mut mem[..], fp)? && mem.bool(is_int) {
+        {
+            abs_rational_r(fp + 40, nm, mut mem[..], fp)
+            defer rational.dtor(fp + 40, mut mem[..], fp)
+            let _ = rational.op_assign_rational_r(nm, fp + 40, mut mem[..])
+        }
+        let l: u32 = nla2bv_tactic.imp.log2(this, nm, mut mem[..], fp)?
+        if mem.u32(this, nla2bv_tactic.imp.m_num_bits) <= l {
+            mem.set_u32(this, nla2bv_tactic.imp.m_num_bits, l + 1)
+        }
+    }
+}
+
+@inline @overflow(wrap) pub fn nla2bv_tactic.imp.log2(this: u64, n: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 64
+    let pow = fp
+    rational.ctor_int(pow, 1, mut mem, fp)
+    defer rational.dtor(pow, mut mem, fp)
+    let two = fp + 32
+    rational.ctor_int(two, 2, mut mem, fp)
+    defer rational.dtor(two, mut mem, fp)
+    let sz: u32 = 0
+    while op_lt_rational_r_rational_r(pow, n, mut mem, fp) {
+        sz += 1
+        let _ = rational.op_mul_assign_rational_r(pow, two, mut mem, fp)?
+    }
+    if sz == 0 {
+        sz = 1
+    }
+    return sz
+}
+
+// class nla2bv_tactic.imp.get_uninterp_proc
+pub const nla2bv_tactic.imp.get_uninterp_proc.sizeof: u64 = 104
+pub const nla2bv_tactic.imp.get_uninterp_proc.m_imp: u64 = 0  // u64
+pub const nla2bv_tactic.imp.get_uninterp_proc.a: u64 = 8  // u64
+pub const nla2bv_tactic.imp.get_uninterp_proc.m: u64 = 16  // u64
+pub const nla2bv_tactic.imp.get_uninterp_proc.pb: u64 = 24  // pb_util
+pub const nla2bv_tactic.imp.get_uninterp_proc.m_vars: u64 = 88  // ptr_vector<app>
+pub const nla2bv_tactic.imp.get_uninterp_proc.m_no_arith: u64 = 96  // bool
+pub const nla2bv_tactic.imp.get_uninterp_proc.m_in_supported_fragment: u64 = 97  // bool
+@inline @overflow(wrap) pub fn nla2bv_tactic.imp.get_uninterp_proc.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer pb_util.dtor(this + nla2bv_tactic.imp.get_uninterp_proc.pb, mut mem, sp)
+    defer ptr_vector_app.dtor(this + nla2bv_tactic.imp.get_uninterp_proc.m_vars, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn nla2bv_tactic.imp.get_uninterp_proc.ctor(this: u64, s: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, nla2bv_tactic.imp.get_uninterp_proc.m_imp, s)
+    mem.set_u64(this, nla2bv_tactic.imp.get_uninterp_proc.a, s + nla2bv_tactic.imp.m_arith)
+    mem.set_u64(this, nla2bv_tactic.imp.get_uninterp_proc.m, arith_util.get_manager(mem.u64(this, nla2bv_tactic.imp.get_uninterp_proc.a), mem))
+    pb_util.ctor(this + nla2bv_tactic.imp.get_uninterp_proc.pb, mem.u64(this, nla2bv_tactic.imp.get_uninterp_proc.m), mut mem[..], sp)
+    ptr_vector_app.ctor(this + nla2bv_tactic.imp.get_uninterp_proc.m_vars, mut mem[..], sp)
+    mem.set_bool(this, nla2bv_tactic.imp.get_uninterp_proc.m_no_arith, true)
+    mem.set_bool(this, nla2bv_tactic.imp.get_uninterp_proc.m_in_supported_fragment, true)
+}
+
+@inline(always) @overflow(wrap) pub fn nla2bv_tactic.imp.get_uninterp_proc.vars(this: u64) -> u64 {
+    return this + nla2bv_tactic.imp.get_uninterp_proc.m_vars
+}
+
+@inline(always) @overflow(wrap) pub fn nla2bv_tactic.imp.get_uninterp_proc.no_arith(this: u64, mem: [u8]) -> bool {
+    return mem.bool(this, nla2bv_tactic.imp.get_uninterp_proc.m_no_arith)
+}
+
+@inline(always) @overflow(wrap) pub fn nla2bv_tactic.imp.get_uninterp_proc.op_call_var_p(this: u64, n: u64, mut mem: [u8]) {
+    mem.set_bool(this, nla2bv_tactic.imp.get_uninterp_proc.m_in_supported_fragment, false)
+}
+
+@overflow(wrap) pub fn nla2bv_tactic.imp.get_uninterp_proc.op_call_app_p(this: u64, n: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if arith_recognizers.is_int_expr_p_c(mem.u64(this, nla2bv_tactic.imp.get_uninterp_proc.a), n, mem) && is_uninterp_const(n, mem) {
+        mem.set_u64(fp, 0, n)
+        let _ = vector_app_p_false.push_back_app_p_r(this + nla2bv_tactic.imp.get_uninterp_proc.m_vars, fp, mut mem[..], fp)
+    } else if arith_recognizers.is_real_expr_p_c(mem.u64(this, nla2bv_tactic.imp.get_uninterp_proc.a), n, mem) && is_uninterp_const(n, mem) {
+        mem.set_u64(fp, 0, n)
+        let _ = vector_app_p_false.push_back_app_p_r(this + nla2bv_tactic.imp.get_uninterp_proc.m_vars, fp, mut mem[..], fp)
+    } else if ast_manager.is_bool_expr_p_c(mem.u64(this, nla2bv_tactic.imp.get_uninterp_proc.m), n, mem) && is_uninterp_const(n, mem) {
+    } else if ast_manager.is_bool_expr_p_c(mem.u64(this, nla2bv_tactic.imp.get_uninterp_proc.m), n, mem) && decl.get_family_id(app.get_decl(n, mem), mem) == pb_util.get_family_id(this + nla2bv_tactic.imp.get_uninterp_proc.pb, mem) {
+    } else if arith_recognizers.is_mul_expr_p_c(mem.u64(this, nla2bv_tactic.imp.get_uninterp_proc.a), n, mem) || arith_recognizers.is_add_expr_p_c(mem.u64(this, nla2bv_tactic.imp.get_uninterp_proc.a), n, mem) || arith_recognizers.is_sub_expr_p_c(mem.u64(this, nla2bv_tactic.imp.get_uninterp_proc.a), n, mem) || arith_recognizers.is_le_expr_p_c(mem.u64(this, nla2bv_tactic.imp.get_uninterp_proc.a), n, mem) || arith_recognizers.is_lt_expr_p_c(mem.u64(this, nla2bv_tactic.imp.get_uninterp_proc.a), n, mem) || arith_recognizers.is_ge_expr_p_c(mem.u64(this, nla2bv_tactic.imp.get_uninterp_proc.a), n, mem) || arith_recognizers.is_gt_expr_p_c(mem.u64(this, nla2bv_tactic.imp.get_uninterp_proc.a), n, mem) || arith_util.is_numeral_expr_p_c(mem.u64(this, nla2bv_tactic.imp.get_uninterp_proc.a), n, mem) || arith_recognizers.is_uminus_expr_p_c(mem.u64(this, nla2bv_tactic.imp.get_uninterp_proc.a), n, mem) || bv2real_util.is_pos_le(mem.u64(this, nla2bv_tactic.imp.get_uninterp_proc.m_imp) + nla2bv_tactic.imp.m_bv2real, n, mem) || bv2real_util.is_pos_lt(mem.u64(this, nla2bv_tactic.imp.get_uninterp_proc.m_imp) + nla2bv_tactic.imp.m_bv2real, n, mem) {
+        mem.set_bool(this, nla2bv_tactic.imp.get_uninterp_proc.m_no_arith, false)
+    } else if app.get_family_id(n, mem) != ast_manager.get_basic_family_id() {
+        mem.set_bool(this, nla2bv_tactic.imp.get_uninterp_proc.m_in_supported_fragment, false)
+    }
+    nla2bv_tactic.imp.update_num_bits(mem.u64(this, nla2bv_tactic.imp.get_uninterp_proc.m_imp), n, mut mem[..], fp)?
+}
+
+@inline(always) @overflow(wrap) pub fn nla2bv_tactic.imp.get_uninterp_proc.op_call_quantifier_p(this: u64, q: u64, mut mem: [u8]) {
+    mem.set_bool(this, nla2bv_tactic.imp.get_uninterp_proc.m_in_supported_fragment, false)
+}
+
+@inline(always) @overflow(wrap) pub fn nla2bv_tactic.imp.get_uninterp_proc.is_supported(this: u64, mem: [u8]) -> bool {
+    return mem.bool(this, nla2bv_tactic.imp.get_uninterp_proc.m_in_supported_fragment)
+}
+
+pub const nla2bv_tactic.imp.has_num: u32 = 0
+
+pub const nla2bv_tactic.imp.not_supported: u32 = 1
+
+pub const nla2bv_tactic.imp.is_bool: u32 = 2
+
+@inline @overflow(wrap) pub fn nla2bv_tactic.imp.collect_vars(this: u64, g: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 112
+    let fe_var = fp
+    nla2bv_tactic.imp.get_uninterp_proc.ctor(fe_var, this, mut mem[..], fp)
+    defer nla2bv_tactic.imp.get_uninterp_proc.dtor(fe_var, mut mem[..], fp)
+    for_each_expr_at_get_uninterp_proc(fe_var, g, mut mem[..], fp)?
+    {
+        let i: u32 = 0
+        while i < vector_app_p_false.size(nla2bv_tactic.imp.get_uninterp_proc.vars(fe_var), mem) {
+            nla2bv_tactic.imp.add_var(this, mem.u64(vector_app_p_false.op_index_unsigned_int_c(nla2bv_tactic.imp.get_uninterp_proc.vars(fe_var), i, mem)), mut mem[..], fp)?
+            i += 1
+        }
+    }
+    if !nla2bv_tactic.imp.get_uninterp_proc.is_supported(fe_var, mem) {
+        return nla2bv_tactic.imp.not_supported
+    }
+    if vector_app_p_false.empty(nla2bv_tactic.imp.get_uninterp_proc.vars(fe_var), mem) && nla2bv_tactic.imp.get_uninterp_proc.no_arith(fe_var, mem) {
+        return nla2bv_tactic.imp.is_bool
+    }
+    return nla2bv_tactic.imp.has_num
+}
+
+// class nla2bv_tactic.imp.count_mul_proc
+@derive(Copy, Eq) pub struct nla2bv_tactic.imp.count_mul_proc { pub m_imp: u64, pub m_count: u32 }
+@inline(always) @overflow(wrap) pub fn nla2bv_tactic.imp.count_mul_proc.ld(a: u64, mem: [u8]) -> nla2bv_tactic.imp.count_mul_proc { nla2bv_tactic.imp.count_mul_proc { m_imp: mem.u64(a), m_count: mem.u32(a, 8) } }
+@inline(always) @overflow(wrap) pub fn nla2bv_tactic.imp.count_mul_proc.st(a: u64, v: nla2bv_tactic.imp.count_mul_proc, mut mem: [u8]) { mem.set_u64(a, 0, v.m_imp); mem.set_u32(a, 8, v.m_count) }
+pub const nla2bv_tactic.imp.count_mul_proc.zero: nla2bv_tactic.imp.count_mul_proc = nla2bv_tactic.imp.count_mul_proc { m_imp: 0, m_count: 0 }
+pub const nla2bv_tactic.imp.count_mul_proc.sizeof: u64 = 16
+pub const nla2bv_tactic.imp.count_mul_proc.m_imp: u64 = 0  // u64
+pub const nla2bv_tactic.imp.count_mul_proc.m_count: u64 = 8  // u32
+
+@inline(always) @overflow(wrap) pub fn nla2bv_tactic.imp.count_mul_proc.ctor(this: u64, s: u64, mut mem: [u8]) {
+    mem.set_u64(this, nla2bv_tactic.imp.count_mul_proc.m_imp, s)
+    mem.set_u32(this, nla2bv_tactic.imp.count_mul_proc.m_count, 0)
+}
+
+@inline(always) @overflow(wrap) pub fn nla2bv_tactic.imp.count_mul_proc.count(this: nla2bv_tactic.imp.count_mul_proc) -> u32 {
+    return this.m_count
+}
+
+@inline(always) @overflow(wrap) pub fn nla2bv_tactic.imp.count_mul_proc.op_call_var_p(this: nla2bv_tactic.imp.count_mul_proc, n: u64) {
+}
+
+@inline @overflow(wrap) pub fn nla2bv_tactic.imp.count_mul_proc.op_call_app_p(this: u64, n: u64, mut mem: [u8]) {
+    if arith_recognizers.is_mul_expr_p_c(mem.u64(this, nla2bv_tactic.imp.count_mul_proc.m_imp) + nla2bv_tactic.imp.m_arith, n, mem) {
+        let t1: u32 = app.get_num_args(n, mem) - 1
+        mem.set_u32(this, nla2bv_tactic.imp.count_mul_proc.m_count, mem.u32(this, nla2bv_tactic.imp.count_mul_proc.m_count) + t1)
+    }
+    if bv_recognizers.is_bv_mul_expr_p_c(mem.u64(this, nla2bv_tactic.imp.count_mul_proc.m_imp) + nla2bv_tactic.imp.m_bv, n, mem) {
+        let num_vars: u32 = 0
+        {
+            let j: u32 = 0
+            while j < app.get_num_args(n, mem) {
+                if !bv_recognizers.is_numeral_expr_p_c(mem.u64(this, nla2bv_tactic.imp.count_mul_proc.m_imp) + nla2bv_tactic.imp.m_bv, app.get_arg(n, j, mem), mem) {
+                    num_vars += 1
+                }
+                j += 1
+            }
+        }
+        if num_vars > 1 {
+            mem.set_u32(this, nla2bv_tactic.imp.count_mul_proc.m_count, mem.u32(this, nla2bv_tactic.imp.count_mul_proc.m_count) + (num_vars - 1))
+        }
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn nla2bv_tactic.imp.count_mul_proc.op_call_quantifier_p(this: nla2bv_tactic.imp.count_mul_proc, q: u64) {
+}
+
+@inline @overflow(wrap) pub fn nla2bv_tactic.imp.count_mul(this: u64, g: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } {
+    let fp = sp - 16
+    let c_ = fp
+    nla2bv_tactic.imp.count_mul_proc.ctor(c_, this, mut mem)
+    for_each_expr_at_count_mul_proc(c_, g, mut mem, fp)
+    return nla2bv_tactic.imp.count_mul_proc.count(nla2bv_tactic.imp.count_mul_proc.ld(c_, mem))
+}
+
+// struct nla2bv_tactic.scoped_set_imp
+pub const nla2bv_tactic.scoped_set_imp.sizeof: u64 = 8
+pub const nla2bv_tactic.scoped_set_imp.m_owner: u64 = 0  // u64
+
+@inline(always) @overflow(wrap) pub fn nla2bv_tactic.scoped_set_imp.ctor(this: u64, o: u64, i: u64, mut mem: [u8]) {
+    mem.set_u64(this, nla2bv_tactic.scoped_set_imp.m_owner, o)
+    mem.set_u64(mem.u64(this, nla2bv_tactic.scoped_set_imp.m_owner), nla2bv_tactic.m_imp, i)
+}
+
+@inline(always) @overflow(wrap) pub fn nla2bv_tactic.scoped_set_imp.dtor(this: u64, mut mem: [u8]) {
+    mem.set_u64(mem.u64(this, nla2bv_tactic.scoped_set_imp.m_owner), nla2bv_tactic.m_imp, 0)
+}
+
+@inline @overflow(wrap) pub fn nla2bv_tactic.ctor(this: u64, p: u64, mut mem: [u8], sp: u64) needs { Os } {
+    tactic.ctor(this, mut mem)
+    mem.set_u64(this, 0, T_nla2bv_tactic + 16)
+    params_ref.ctor_params_ref_r(this + nla2bv_tactic.m_params, p, mut mem, sp)
+    mem.set_u64(this, nla2bv_tactic.m_imp, 0)
+}
+
+@inline @overflow(wrap) pub fn nla2bv_tactic.translate(this: u64, m: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let t1: u64 = memory.allocate(32, mut mem, sp)
+    nla2bv_tactic.ctor(t1, this + nla2bv_tactic.m_params, mut mem, sp)
+    return t1
+}
+
+@inline(always) @overflow(wrap) pub fn nla2bv_tactic.name(this: u64) -> u64 {
+    return S_nla2bv_ae4b
+}
+
+@inline(always) @overflow(wrap) pub fn nla2bv_tactic.updt_params(this: u64, p: u64, mut mem: [u8], sp: u64) needs { Os } {
+    params_ref.append(this + nla2bv_tactic.m_params, p, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn nla2bv_tactic.collect_param_descrs(this: u64, r: u64, mut mem: [u8], sp: u64) needs { Os } {
+    param_descrs.insert_char_p_param_kind_char_p_char_p_char_p(r, S_nla2bv_max_bv_size_4059, CPK_UINT, S_default_inf_maximum_bit_vector_si_f07d, 0, 0, mut mem, sp)
+    param_descrs.insert_char_p_param_kind_char_p_char_p_char_p(r, S_nla2bv_bv_size_3d6c, CPK_UINT, S_default_bit_vector_size_used_by_n_6b37, S_4_5ec7, 0, mut mem, sp)
+    param_descrs.insert_char_p_param_kind_char_p_char_p_char_p(r, S_nla2bv_root_babc, CPK_UINT, S_nla2bv_tactic_encodes_reals_into_c581, S_2_5ec8, 0, mut mem, sp)
+    param_descrs.insert_char_p_param_kind_char_p_char_p_char_p(r, S_nla2bv_divisor_e84d, CPK_UINT, S_nla2bv_tactic_parameter_4651, S_2_5ec8, 0, mut mem, sp)
+}
+
+//       \brief Modify a goal to use bounded bit-vector
+//       arithmetic in place of non-linear integer arithmetic.
+//       \return false if transformation is not possible.
+@inline @overflow(wrap) pub fn nla2bv_tactic.op_call(this: u64, g: u64, result: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 640
+    fail_if_proof_generation(S_nla2bv_ae4b, g, mut mem, fp)?
+    fail_if_unsat_core_generation(S_nla2bv_ae4b, g, mut mem, fp)?
+    ref_buffer_core_goal_ref_unmanaged_wrapper_goal.reset(result, mut mem, fp)
+    let proc = fp
+    nla2bv_tactic.imp.ctor(proc, goal.m(ref_goal.op_arrow(g, mem), mem), this + nla2bv_tactic.m_params, mut mem, fp)?
+    defer nla2bv_tactic.imp.dtor(proc, mut mem, fp)
+    let setter = fp + 624
+    nla2bv_tactic.scoped_set_imp.ctor(setter, this, proc, mut mem)
+    defer nla2bv_tactic.scoped_set_imp.dtor(setter, mut mem)
+    let mc = fp + 632
+    ref_model_converter.ctor(mc, mut mem)
+    defer ref_model_converter.dtor(mc, mut mem, fp)
+    nla2bv_tactic.imp.op_call(proc, ref_goal.get(g, mem), mc, mut mem, fp)?
+    goal.add_model_converter_p(ref_goal.op_arrow(g, mem), ref_model_converter.get(mc, mem), mut mem, fp)
+    ref_buffer_core_goal_ref_unmanaged_wrapper_goal.push_back(result, ref_goal.get(g, mem), mut mem, fp)
+}
+
+@inline(always) @overflow(wrap) pub fn nla2bv_tactic.cleanup(this: u64) {
+}
+
+@overflow(wrap) pub fn mk_nla2bv_tactic(m: u64, p: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let t1: u64 = memory.allocate(32, mut mem, sp)
+    nla2bv_tactic.ctor(t1, p, mut mem, sp)
+    return t1
+}

@@ -1,0 +1,1175 @@
+namespace z3
+
+// Translated from ast/rewriter/bv_bounds.cpp
+
+// ++
+// Copyright (c) 2016 Microsoft Corporation
+//
+// Module Name:
+//
+//  bv_bounds.cpp
+//
+// Abstract:
+//
+//
+// Author:
+//
+// Mikolas Janota (MikolasJanota)
+//
+// Revision History:
+// --
+@overflow(wrap) pub fn bv_bounds.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer obj_map_app_rational.dtor(this + bv_bounds.m_unsigned_lowers, mut mem, sp)
+    defer obj_map_app_rational.dtor(this + bv_bounds.m_unsigned_uppers, mut mem, sp)
+    defer obj_map_app_vector_pair_rational_rational_p.dtor(this + bv_bounds.m_negative_intervals, mut mem, sp)
+    defer obj_map_app_rational.dtor(this + bv_bounds.m_singletons, mut mem, sp)
+    bv_bounds.reset(this, mut mem, sp)
+}
+
+@overflow(wrap) pub fn bv_bounds.record(this: u64, v: u64, lo: u64, hi: u64, negated: bool, nis: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 128
+    let negated: bool = negated
+    let bv_sz: u32 = bv_util.get_bv_size_expr_p_c(this + bv_bounds.m_bv_util, v, mut mem)
+    let one: u64 = rational.one()
+    let vmax = fp
+    rational.ctor(vmax, mut mem)
+    defer rational.dtor(vmax, mut mem, fp)
+    let vmin = fp + 32
+    rational.ctor(vmin, mut mem)
+    defer rational.dtor(vmin, mut mem, fp)
+    let has_upper: bool = obj_map_app_rational.find(this + bv_bounds.m_unsigned_uppers, v, vmax, mut mem, fp)
+    let has_lower: bool = obj_map_app_rational.find(this + bv_bounds.m_unsigned_lowers, v, vmin, mut mem, fp)
+    if !has_lower {
+        let _ = rational.op_assign_rational_r_2(vmin, rational.zero(), mut mem, fp)
+    }
+    if !has_upper {
+        {
+            rational.power_of_two(fp + 96, bv_sz, mut mem, fp)?
+            defer rational.dtor(fp + 96, mut mem, fp)
+            op_sub_rational_r_rational_r(fp + 64, fp + 96, one, mut mem, fp)?
+            defer rational.dtor(fp + 64, mut mem, fp)
+            let _ = rational.op_assign_rational_r(vmax, fp + 64, mut mem)
+        }
+    }
+    let lo_min: bool = op_le_rational_r_rational_r(lo, vmin, mut mem, fp)
+    let hi_max: bool = op_ge_rational_r_rational_r(hi, vmax, mut mem, fp)
+    if negated {
+        if lo_min && hi_max {
+            return bv_bounds.UNSAT
+        }
+        if op_gt_rational_r_rational_r(lo, vmax, mut mem, fp) {
+            return bv_bounds.CONVERTED
+        }
+        if op_lt_rational_r_rational_r(hi, vmin, mut mem, fp) {
+            return bv_bounds.CONVERTED
+        }
+        if lo_min {
+            negated = false
+            {
+                op_add_rational_r_rational_r(fp + 64, hi, one, mut mem, fp)?
+                defer rational.dtor(fp + 64, mut mem, fp)
+                let _ = rational.op_assign_rational_r(lo, fp + 64, mut mem)
+            }
+            let _ = rational.op_assign_rational_r_2(hi, vmax, mut mem, fp)
+            lo_min = op_le_rational_r_rational_r(lo, vmin, mut mem, fp)
+            hi_max = true
+        } else if hi_max {
+            negated = false
+            {
+                op_sub_rational_r_rational_r(fp + 64, lo, one, mut mem, fp)?
+                defer rational.dtor(fp + 64, mut mem, fp)
+                let _ = rational.op_assign_rational_r(hi, fp + 64, mut mem)
+            }
+            let _ = rational.op_assign_rational_r_2(lo, vmin, mut mem, fp)
+            hi_max = op_ge_rational_r_rational_r(hi, vmax, mut mem, fp)
+            lo_min = true
+        }
+    }
+    if lo_min {
+        let _ = rational.op_assign_rational_r_2(lo, vmin, mut mem, fp)
+    }
+    if hi_max {
+        let _ = rational.op_assign_rational_r_2(hi, vmax, mut mem, fp)
+    }
+    if op_gt_rational_r_rational_r(lo, hi, mut mem, fp) {
+        return if negated { bv_bounds.CONVERTED } else { bv_bounds.UNSAT }
+    }
+    if lo_min && hi_max {
+        return if negated { bv_bounds.UNSAT } else { bv_bounds.CONVERTED }
+    }
+    vector_ninterval.resize(nis, vector_ninterval.size(nis, mem) + 1, mut mem, fp)
+    mem.set_u64(vector_ninterval.back(nis, mem), bv_bounds.ninterval.v, v)
+    let _ = rational.op_assign_rational_r_2(vector_ninterval.back(nis, mem) + bv_bounds.ninterval.lo, lo, mut mem, fp)
+    let _ = rational.op_assign_rational_r_2(vector_ninterval.back(nis, mem) + bv_bounds.ninterval.hi, hi, mut mem, fp)
+    mem.set_bool(vector_ninterval.back(nis, mem), bv_bounds.ninterval.negated, negated)
+    return bv_bounds.CONVERTED
+}
+
+@overflow(wrap) pub fn bv_bounds.is_uleq(this: u64, e: u64, v: u64, c_: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    let fp = sp - 128
+    // To detect the following rewrite from bv_rewriter:
+    //   m().mk_and(
+    //   m().mk_eq(m_mk_extract(bv_sz - 1, first_non_zero + 1, a), m_util.mk_numeral(numeral(0), bv_sz - first_non_zero - 1)),
+    //   m_util.mk_ule(m_mk_extract(first_non_zero, 0, a), m_mk_extract(first_non_zero, 0, b)));
+    let eq = fp
+    let eql = fp + 8
+    let eqr = fp + 16
+    let ule = fp + 24
+    let ulel = fp + 32
+    let uler = fp + 40
+    let eqr_val = fp + 48
+    rational.ctor(eqr_val, mut mem[..])
+    defer rational.dtor(eqr_val, mut mem[..], fp)
+    let uleqr_val = fp + 80
+    rational.ctor(uleqr_val, mut mem[..])
+    defer rational.dtor(uleqr_val, mut mem[..], fp)
+    let eqr_sz = fp + 112
+    let uleqr_sz = fp + 116
+    if !ast_manager.is_and_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, bv_bounds.m_m), e, eq, ule, mut mem[..]) {
+        return false
+    }
+    if !ast_manager.is_eq_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, bv_bounds.m_m), mem.u64(eq), eql, eqr, mut mem[..]) {
+        return false
+    }
+    if !bv_recognizers.is_bv_ule_expr_p_expr_p_r_expr_p_r_c(this + bv_bounds.m_bv_util, mem.u64(ule), ulel, uler, mut mem[..]) {
+        return false
+    }
+    if !bv_recognizers.is_extract_expr_p_c(this + bv_bounds.m_bv_util, mem.u64(eql), mem) {
+        return false
+    }
+    let eql0: u64 = app.get_arg(to_app_ast_p(mem.u64(eql)), 0, mem)
+    let eql0_sz: u32 = bv_util.get_bv_size_expr_p_c(this + bv_bounds.m_bv_util, eql0, mut mem[..])
+    if bv_recognizers.get_extract_high_expr_p_c(this + bv_bounds.m_bv_util, mem.u64(eql), mut mem[..]) != eql0_sz - 1 {
+        return false
+    }
+    if !bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(eqr), eqr_val, eqr_sz, mut mem[..], fp) {
+        return false
+    }
+    if !rational.is_zero(eqr_val, mem) {
+        return false
+    }
+    if !bv_recognizers.is_extract_expr_p_c(this + bv_bounds.m_bv_util, mem.u64(ulel), mem) {
+        return false
+    }
+    let ulel0: u64 = app.get_arg(to_app_ast_p(mem.u64(ulel)), 0, mem)
+    if ulel0 != eql0 {
+        return false
+    }
+    if bv_recognizers.get_extract_high_expr_p_c(this + bv_bounds.m_bv_util, mem.u64(ulel), mut mem[..]) + 1 != bv_recognizers.get_extract_low_expr_p_c(this + bv_bounds.m_bv_util, mem.u64(eql), mut mem[..]) {
+        return false
+    }
+    if bv_recognizers.get_extract_low_expr_p_c(this + bv_bounds.m_bv_util, mem.u64(ulel), mut mem[..]) != 0 {
+        return false
+    }
+    if !bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(uler), uleqr_val, uleqr_sz, mut mem[..], fp) {
+        return false
+    }
+    mem.set_u64(v, 0, ulel0)
+    let _ = rational.op_assign_rational_r_2(c_, uleqr_val, mut mem[..], fp)
+    return true
+}
+
+@overflow(wrap) pub fn bv_bounds.convert(this: u64, e: u64, nis: u64, negated: bool, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 320
+    let e: u64 = e
+    let negated: bool = negated
+    if ast_manager.is_not_expr_p_c(mem.u64(this, bv_bounds.m_m), e, mem) {
+        negated = !negated
+        e = app.get_arg(to_app_ast_p(e), 0, mem)
+    }
+    let lhs = fp
+    let rhs = fp + 8
+    let val = fp + 16
+    rational.ctor(val, mut mem[..])
+    defer rational.dtor(val, mut mem[..], fp)
+    let val1 = fp + 48
+    rational.ctor(val1, mut mem[..])
+    defer rational.dtor(val1, mut mem[..], fp)
+    let bv_sz1 = fp + 80
+    if false {
+        if ast_manager.is_eq_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, bv_bounds.m_m), e, lhs, rhs, mut mem[..]) && bv_bounds.to_bound(this, mem.u64(lhs), mem) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(rhs), val, bv_sz1, mut mem[..], fp) {
+            let t1: u64 = to_app_ast_p(mem.u64(lhs))
+            rational.ctor_rational_r(fp + 88, val, mut mem[..], fp)
+            defer rational.dtor(fp + 88, mut mem[..], fp)
+            rational.ctor_rational_r(fp + 120, val, mut mem[..], fp)
+            defer rational.dtor(fp + 120, mut mem[..], fp)
+            return bv_bounds.record(this, t1, fp + 88, fp + 120, negated, nis, mut mem[..], fp)?
+        }
+        if ast_manager.is_eq_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, bv_bounds.m_m), e, lhs, rhs, mut mem[..]) && bv_bounds.to_bound(this, mem.u64(rhs), mem) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(lhs), val, bv_sz1, mut mem[..], fp) {
+            let t2: u64 = to_app_ast_p(mem.u64(rhs))
+            rational.ctor_rational_r(fp + 88, val, mut mem[..], fp)
+            defer rational.dtor(fp + 88, mut mem[..], fp)
+            rational.ctor_rational_r(fp + 120, val, mut mem[..], fp)
+            defer rational.dtor(fp + 120, mut mem[..], fp)
+            return bv_bounds.record(this, t2, fp + 88, fp + 120, negated, nis, mut mem[..], fp)?
+        }
+    }
+    if bv_bounds.is_uleq(this, e, lhs, val, mut mem[..], fp) && bv_bounds.to_bound(this, mem.u64(lhs), mem) {
+        let t3: u64 = to_app_ast_p(mem.u64(lhs))
+        rational.ctor_rational_r(fp + 88, rational.zero(), mut mem[..], fp)
+        defer rational.dtor(fp + 88, mut mem[..], fp)
+        rational.ctor_rational_r(fp + 120, val, mut mem[..], fp)
+        defer rational.dtor(fp + 120, mut mem[..], fp)
+        return bv_bounds.record(this, t3, fp + 88, fp + 120, negated, nis, mut mem[..], fp)?
+    }
+    if true {
+        let rhs_val = fp + 88
+        rational.ctor(rhs_val, mut mem[..])
+        defer rational.dtor(rhs_val, mut mem[..], fp)
+        let rhs_sz = fp + 120
+        if ast_manager.is_eq_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, bv_bounds.m_m), e, lhs, rhs, mut mem[..]) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(rhs), rhs_val, rhs_sz, mut mem[..], fp) && rational.is_zero(rhs_val, mem) && bv_recognizers.is_extract_expr_p_c(this + bv_bounds.m_bv_util, mem.u64(lhs), mem) {
+            let lhs0: u64 = app.get_arg(to_app_ast_p(mem.u64(lhs)), 0, mem)
+            let lhs0_sz: u32 = bv_util.get_bv_size_expr_p_c(this + bv_bounds.m_bv_util, lhs0, mut mem[..])
+            if bv_recognizers.get_extract_high_expr_p_c(this + bv_bounds.m_bv_util, mem.u64(lhs), mut mem[..]) + 1 == lhs0_sz {
+                let u = fp + 128
+                {
+                    rational.power_of_two(fp + 160, bv_recognizers.get_extract_low_expr_p_c(this + bv_bounds.m_bv_util, mem.u64(lhs), mut mem[..]), mut mem[..], fp)?
+                    defer rational.dtor(fp + 160, mut mem[..], fp)
+                    op_sub_rational_r_rational_r(u, fp + 160, rational.one(), mut mem[..], fp)?
+                }
+                defer rational.dtor(u, mut mem[..], fp)
+                let t4: u64 = to_app_ast_p(lhs0)
+                rational.ctor_rational_r(fp + 160, rational.zero(), mut mem[..], fp)
+                defer rational.dtor(fp + 160, mut mem[..], fp)
+                rational.ctor_rational_r(fp + 192, u, mut mem[..], fp)
+                defer rational.dtor(fp + 192, mut mem[..], fp)
+                return bv_bounds.record(this, t4, fp + 160, fp + 192, negated, nis, mut mem[..], fp)?
+            }
+        }
+    }
+    if bv_recognizers.is_bv_ule_expr_p_expr_p_r_expr_p_r_c(this + bv_bounds.m_bv_util, e, lhs, rhs, mut mem[..]) {
+        let bv_sz = fp + 84
+        { let v = bv_util.get_bv_size_expr_p_c(this + bv_bounds.m_bv_util, mem.u64(lhs), mut mem[..]); mem.set_u32(bv_sz, 0, v) }
+        // unsigned inequality with one variable and a constant
+        if bv_bounds.to_bound(this, mem.u64(lhs), mem) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(rhs), val, bv_sz, mut mem[..], fp) {
+            // v <= val
+            let t5: u64 = to_app_ast_p(mem.u64(lhs))
+            rational.ctor_rational_r(fp + 88, rational.zero(), mut mem[..], fp)
+            defer rational.dtor(fp + 88, mut mem[..], fp)
+            rational.ctor_rational_r(fp + 120, val, mut mem[..], fp)
+            defer rational.dtor(fp + 120, mut mem[..], fp)
+            return bv_bounds.record(this, t5, fp + 88, fp + 120, negated, nis, mut mem[..], fp)?
+        }
+        if bv_bounds.to_bound(this, mem.u64(rhs), mem) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(lhs), val, bv_sz, mut mem[..], fp) {
+            // val <= v
+            let t6: u64 = to_app_ast_p(mem.u64(rhs))
+            rational.ctor_rational_r(fp + 88, val, mut mem[..], fp)
+            defer rational.dtor(fp + 88, mut mem[..], fp)
+            rational.power_of_two(fp + 152, mem.u32(bv_sz), mut mem[..], fp)?
+            defer rational.dtor(fp + 152, mut mem[..], fp)
+            op_sub_rational_r_rational_r(fp + 120, fp + 152, rational.one(), mut mem[..], fp)?
+            defer rational.dtor(fp + 120, mut mem[..], fp)
+            return bv_bounds.record(this, t6, fp + 88, fp + 120, negated, nis, mut mem[..], fp)?
+        }
+        // unsigned inequality with one variable, constant, and addition
+        let t1_ = fp + 88
+        let t2_ = fp + 96
+        if bv_recognizers.is_bv_add_expr_p_expr_p_r_expr_p_r_c(this + bv_bounds.m_bv_util, mem.u64(lhs), t1_, t2_, mut mem[..]) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(t1_), val, bv_sz, mut mem[..], fp) && bv_bounds.to_bound(this, mem.u64(t2_), mem) && mem.u64(t2_) == mem.u64(rhs) {
+            // val + v <= v
+            if rational.is_zero(val, mem) {
+                return if negated { bv_bounds.UNSAT } else { bv_bounds.CONVERTED }
+            }
+            let mod = fp + 104
+            rational.power_of_two(mod, mem.u32(bv_sz), mut mem[..], fp)?
+            defer rational.dtor(mod, mut mem[..], fp)
+            let t7: u64 = to_app_ast_p(mem.u64(rhs))
+            op_sub_rational_r_rational_r(fp + 136, mod, val, mut mem[..], fp)?
+            defer rational.dtor(fp + 136, mut mem[..], fp)
+            op_sub_rational_r_rational_r(fp + 168, mod, rational.one(), mut mem[..], fp)?
+            defer rational.dtor(fp + 168, mut mem[..], fp)
+            return bv_bounds.record(this, t7, fp + 136, fp + 168, negated, nis, mut mem[..], fp)?
+        }
+        if bv_recognizers.is_bv_add_expr_p_expr_p_r_expr_p_r_c(this + bv_bounds.m_bv_util, mem.u64(rhs), t1_, t2_, mut mem[..]) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(t1_), val, bv_sz, mut mem[..], fp) && bv_bounds.to_bound(this, mem.u64(t2_), mem) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(lhs), val1, bv_sz1, mut mem[..], fp) {
+            // val1 <= val + v
+            let mod = fp + 104
+            rational.power_of_two(mod, mem.u32(bv_sz), mut mem[..], fp)?
+            defer rational.dtor(mod, mut mem[..], fp)
+            if rational.is_zero(val1, mem) {
+                return if negated { bv_bounds.UNSAT } else { bv_bounds.CONVERTED }
+            }
+            if op_lt_rational_r_rational_r(val1, val, mut mem[..], fp) {
+                let nl = fp + 136
+                op_sub_rational_r_rational_r(nl, mod, val, mut mem[..], fp)?
+                defer rational.dtor(nl, mut mem[..], fp)
+                let nh = fp + 168
+                {
+                    op_add_rational_r_rational_r(fp + 232, mod, val1, mut mem[..], fp)?
+                    defer rational.dtor(fp + 232, mut mem[..], fp)
+                    op_sub_rational_r_rational_r(fp + 200, fp + 232, val, mut mem[..], fp)?
+                    defer rational.dtor(fp + 200, mut mem[..], fp)
+                    op_sub_rational_r_rational_r(nh, fp + 200, rational.one(), mut mem[..], fp)?
+                }
+                defer rational.dtor(nh, mut mem[..], fp)
+                let c9 = false
+                defer { if c9 { rational.dtor(fp + 200, mut mem[..], fp) } }
+                let c10 = false
+                defer { if c10 { rational.dtor(fp + 232, mut mem[..], fp) } }
+                return if op_le_rational_r_rational_r(nl, nh, mut mem[..], fp) { let t8: u64 = to_app_ast_p(mem.u64(t2_)); rational.ctor_rational_r(fp + 200, nl, mut mem[..], fp); c9 = true; rational.ctor_rational_r(fp + 232, nh, mut mem[..], fp); c10 = true; bv_bounds.record(this, t8, fp + 200, fp + 232, !negated, nis, mut mem[..], fp)? } else { if negated { bv_bounds.UNSAT } else { bv_bounds.CONVERTED } }
+            } else {
+                let l = fp + 136
+                op_sub_rational_r_rational_r(l, val1, val, mut mem[..], fp)?
+                defer rational.dtor(l, mut mem[..], fp)
+                let h = fp + 168
+                {
+                    op_sub_rational_r_rational_r(fp + 200, mod, val, mut mem[..], fp)?
+                    defer rational.dtor(fp + 200, mut mem[..], fp)
+                    op_sub_rational_r_rational_r(h, fp + 200, rational.one(), mut mem[..], fp)?
+                }
+                defer rational.dtor(h, mut mem[..], fp)
+                let c12 = false
+                defer { if c12 { rational.dtor(fp + 200, mut mem[..], fp) } }
+                let c13 = false
+                defer { if c13 { rational.dtor(fp + 232, mut mem[..], fp) } }
+                return if op_le_rational_r_rational_r(l, h, mut mem[..], fp) { let t11: u64 = to_app_ast_p(mem.u64(t2_)); rational.ctor_rational_r(fp + 200, l, mut mem[..], fp); c12 = true; rational.ctor_rational_r(fp + 232, h, mut mem[..], fp); c13 = true; bv_bounds.record(this, t11, fp + 200, fp + 232, negated, nis, mut mem[..], fp)? } else { if negated { bv_bounds.CONVERTED } else { bv_bounds.UNSAT } }
+            }
+        }
+        if bv_recognizers.is_bv_add_expr_p_expr_p_r_expr_p_r_c(this + bv_bounds.m_bv_util, mem.u64(lhs), t1_, t2_, mut mem[..]) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(t1_), val, bv_sz, mut mem[..], fp) && bv_bounds.to_bound(this, mem.u64(t2_), mem) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(rhs), val1, bv_sz1, mut mem[..], fp) {
+            // val + v <= val1
+            if !rational.is_pos(val, mem) || !rational.is_pos(val1, mem) {
+                return bv_bounds.UNDEF
+            }
+            let mod = fp + 104
+            rational.power_of_two(mod, mem.u32(bv_sz), mut mem[..], fp)?
+            defer rational.dtor(mod, mut mem[..], fp)
+            if op_le_rational_r_rational_r(val, val1, mut mem[..], fp) {
+                let nl = fp + 136
+                {
+                    op_sub_rational_r_rational_r(fp + 168, val1, val, mut mem[..], fp)?
+                    defer rational.dtor(fp + 168, mut mem[..], fp)
+                    op_add_rational_r_rational_r(nl, fp + 168, rational.one(), mut mem[..], fp)?
+                }
+                defer rational.dtor(nl, mut mem[..], fp)
+                let nh = fp + 168
+                {
+                    op_sub_rational_r_rational_r(fp + 200, mod, val, mut mem[..], fp)?
+                    defer rational.dtor(fp + 200, mut mem[..], fp)
+                    op_sub_rational_r_rational_r(nh, fp + 200, rational.one(), mut mem[..], fp)?
+                }
+                defer rational.dtor(nh, mut mem[..], fp)
+                let c15 = false
+                defer { if c15 { rational.dtor(fp + 200, mut mem[..], fp) } }
+                let c16 = false
+                defer { if c16 { rational.dtor(fp + 232, mut mem[..], fp) } }
+                return if op_le_rational_r_rational_r(nl, nh, mut mem[..], fp) { let t14: u64 = to_app_ast_p(mem.u64(t2_)); rational.ctor_rational_r(fp + 200, nl, mut mem[..], fp); c15 = true; rational.ctor_rational_r(fp + 232, nh, mut mem[..], fp); c16 = true; bv_bounds.record(this, t14, fp + 200, fp + 232, !negated, nis, mut mem[..], fp)? } else { if negated { bv_bounds.UNSAT } else { bv_bounds.CONVERTED } }
+            } else {
+                let l = fp + 136
+                op_sub_rational_r_rational_r(l, mod, val, mut mem[..], fp)?
+                defer rational.dtor(l, mut mem[..], fp)
+                let h = fp + 168
+                op_add_rational_r_rational_r(h, l, val1, mut mem[..], fp)?
+                defer rational.dtor(h, mut mem[..], fp)
+                let t17: u64 = to_app_ast_p(mem.u64(t2_))
+                rational.ctor_rational_r(fp + 200, l, mut mem[..], fp)
+                defer rational.dtor(fp + 200, mut mem[..], fp)
+                rational.ctor_rational_r(fp + 232, h, mut mem[..], fp)
+                defer rational.dtor(fp + 232, mut mem[..], fp)
+                return bv_bounds.record(this, t17, fp + 200, fp + 232, negated, nis, mut mem[..], fp)?
+            }
+        }
+        // v + c1 <= v + c2
+        let v1_ = fp + 104
+        mem.set_u64(v1_, 0, 0)
+        let v2_ = fp + 112
+        mem.set_u64(v2_, 0, 0)
+        let val1 = fp + 120
+        rational.ctor(val1, mut mem[..])
+        defer rational.dtor(val1, mut mem[..], fp)
+        let val2 = fp + 152
+        rational.ctor(val2, mut mem[..])
+        defer rational.dtor(val2, mut mem[..], fp)
+        if bv_bounds.is_constant_add(this, mem.u32(bv_sz), mem.u64(lhs), v1_, val1, mut mem[..], fp) && bv_bounds.is_constant_add(this, mem.u32(bv_sz), mem.u64(rhs), v2_, val2, mut mem[..], fp) && mem.u64(v1_) == mem.u64(v2_) {
+            if op_eq_rational_r_rational_r(val1, val2, mut mem[..], fp) {
+                return if negated { bv_bounds.UNSAT } else { bv_bounds.CONVERTED }
+            }
+            let mod = fp + 184
+            rational.power_of_two(mod, mem.u32(bv_sz), mut mem[..], fp)?
+            defer rational.dtor(mod, mut mem[..], fp)
+            if op_lt_rational_r_rational_r(val1, val2, mut mem[..], fp) {
+                let t18: u64 = mem.u64(v1_)
+                op_sub_rational_r_rational_r(fp + 216, mod, val2, mut mem[..], fp)?
+                defer rational.dtor(fp + 216, mut mem[..], fp)
+                op_sub_rational_r_rational_r(fp + 280, mod, val1, mut mem[..], fp)?
+                defer rational.dtor(fp + 280, mut mem[..], fp)
+                op_sub_rational_r_rational_r(fp + 248, fp + 280, rational.one(), mut mem[..], fp)?
+                defer rational.dtor(fp + 248, mut mem[..], fp)
+                return bv_bounds.record(this, t18, fp + 216, fp + 248, !negated, nis, mut mem[..], fp)?
+            } else {
+                let t19: u64 = mem.u64(v1_)
+                op_sub_rational_r_rational_r(fp + 216, mod, val1, mut mem[..], fp)?
+                defer rational.dtor(fp + 216, mut mem[..], fp)
+                op_sub_rational_r_rational_r(fp + 280, mod, val2, mut mem[..], fp)?
+                defer rational.dtor(fp + 280, mut mem[..], fp)
+                op_sub_rational_r_rational_r(fp + 248, fp + 280, rational.one(), mut mem[..], fp)?
+                defer rational.dtor(fp + 248, mut mem[..], fp)
+                return bv_bounds.record(this, t19, fp + 216, fp + 248, negated, nis, mut mem[..], fp)?
+            }
+        }
+    }
+    if bv_recognizers.is_bv_sle_expr_p_expr_p_r_expr_p_r_c(this + bv_bounds.m_bv_util, e, lhs, rhs, mut mem[..]) {
+        let bv_sz = fp + 84
+        { let v = bv_util.get_bv_size_expr_p_c(this + bv_bounds.m_bv_util, mem.u64(lhs), mut mem[..]); mem.set_u32(bv_sz, 0, v) }
+        // signed inequality with one variable and a constant
+        if bv_bounds.to_bound(this, mem.u64(lhs), mem) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(rhs), val, bv_sz, mut mem[..], fp) {
+            // v <= val
+            {
+                bv_recognizers.norm(fp + 88, this + bv_bounds.m_bv_util, val, mem.u32(bv_sz), true, mut mem[..], fp)?
+                defer rational.dtor(fp + 88, mut mem[..], fp)
+                let _ = rational.op_assign_rational_r(val, fp + 88, mut mem[..])
+            }
+            let t20: u64 = to_app_ast_p(mem.u64(lhs))
+            rational.power_of_two(fp + 120, mem.u32(bv_sz) - 1, mut mem[..], fp)?
+            defer rational.dtor(fp + 120, mut mem[..], fp)
+            op_neg_rational_r(fp + 88, fp + 120, mut mem[..], fp)
+            defer rational.dtor(fp + 88, mut mem[..], fp)
+            return bv_bounds.convert_signed(this, t20, fp + 88, val, negated, nis, mut mem[..], fp)?
+        }
+        if bv_bounds.to_bound(this, mem.u64(rhs), mem) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(lhs), val, bv_sz, mut mem[..], fp) {
+            // val <= v
+            {
+                bv_recognizers.norm(fp + 88, this + bv_bounds.m_bv_util, val, mem.u32(bv_sz), true, mut mem[..], fp)?
+                defer rational.dtor(fp + 88, mut mem[..], fp)
+                let _ = rational.op_assign_rational_r(val, fp + 88, mut mem[..])
+            }
+            let t21: u64 = to_app_ast_p(mem.u64(rhs))
+            rational.power_of_two(fp + 120, mem.u32(bv_sz) - 1, mut mem[..], fp)?
+            defer rational.dtor(fp + 120, mut mem[..], fp)
+            op_sub_rational_r_rational_r(fp + 88, fp + 120, rational.one(), mut mem[..], fp)?
+            defer rational.dtor(fp + 88, mut mem[..], fp)
+            return bv_bounds.convert_signed(this, t21, val, fp + 88, negated, nis, mut mem[..], fp)?
+        }
+    }
+    return bv_bounds.UNDEF
+}
+
+@overflow(wrap) pub fn bv_bounds.reset(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    {
+        let __range1: u64 = this + bv_bounds.m_negative_intervals
+        let __begin1 = fp
+        core_hashtable_obj_map_app_vector_pair_rational_obj_map_entry_obj_hash_obj_map_app_vector_pa_e532f530.st(__begin1, obj_map_app_vector_pair_rational_rational_p.begin(__range1, mut mem[..], fp), mut mem)
+        let __end1: core_hashtable_obj_map_app_vector_pair_rational_obj_map_entry_obj_hash_obj_map_app_vector_pa_e532f530 = obj_map_app_vector_pair_rational_rational_p.end(__range1, mut mem[..], fp)
+        while core_hashtable_obj_map_app_vector_pair_rational_obj_map_entry_obj_hash_obj_map_app_vector_pa_e532f530.op_ne(core_hashtable_obj_map_app_vector_pair_rational_obj_map_entry_obj_hash_obj_map_app_vector_pa_e532f530.ld(__begin1, mem), __end1) {
+            let d1_: u64 = core_hashtable_obj_map_app_vector_pair_rational_obj_map_entry_obj_hash_obj_map_app_vector_pa_e532f530.op_deref(__begin1, mem)
+            dealloc_vector_pair_rational_rational(mem.u64(d1_, obj_map_app_vector_pair_rational_rational_p.key_data.m_value), mut mem[..], fp)
+            let _ = core_hashtable_obj_map_app_vector_pair_rational_obj_map_entry_obj_hash_obj_map_app_vector_pa_e532f530.op_inc(__begin1, mut mem[..])
+        }
+    }
+}
+
+@overflow(wrap) pub fn bv_bounds.rewrite(this: u64, limit: u32, f: u64, num: u32, args: u64, result: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 176
+    if !ast_manager.is_bool_sort_p_c(mem.u64(this, bv_bounds.m_m), func_decl.get_range(f, mem), mem) {
+        return BR_FAILED
+    }
+    let k: i32 = decl.get_decl_kind(f, mem)
+    if k != OP_OR.to_i32() && k != OP_AND.to_i32() || num > limit {
+        return BR_FAILED
+    }
+    let negated: bool = k == OP_OR.to_i32()
+    let nis = fp
+    vector_ninterval.ctor(nis, mut mem[..])
+    defer vector_ninterval.dtor(nis, mut mem[..], fp)
+    let lengths = fp + 8
+    vector_unsigned_int.ctor(lengths, mut mem[..])
+    defer vector_unsigned_int.dtor(lengths, mut mem[..], fp)
+    let ignore = fp + 16
+    vector_bool.ctor(ignore, mut mem[..])
+    defer vector_bool.dtor(ignore, mut mem[..], fp)
+    let nis_head: u32 = 0
+    {
+        let i: u32 = 0
+        while i < num && mem.bool(this, bv_bounds.m_okay) {
+            let curr: u64 = mem.u64(args + i.to_u64() * 8)
+            let cr: u32 = bv_bounds.convert(this, curr, nis, negated, mut mem[..], fp)?
+            mem.set_bool(fp, 24, cr.to_i32() == bv_bounds.UNDEF.to_i32())
+            let _ = vector_bool.push_back_bool_r_2(ignore, fp + 24, mut mem[..], fp)
+            match cr.to_i32() {
+                2 => {
+                    i += 1
+                    continue
+                }
+                1 => {
+                    mem.set_bool(this, bv_bounds.m_okay, false)
+                }
+                0 => {
+                    {
+                        {
+                            let i: u32 = nis_head
+                            while i < vector_ninterval.size(nis, mem) {
+                                let ni: u64 = vector_ninterval.op_index(nis, i, mem)
+                                { let v = mem.bool(this, bv_bounds.m_okay) && bv_bounds.add_bound_unsigned(this, mem.u64(ni, bv_bounds.ninterval.v), ni + bv_bounds.ninterval.lo, ni + bv_bounds.ninterval.hi, mem.bool(ni, bv_bounds.ninterval.negated), mut mem[..], fp)?; mem.set_bool(this, bv_bounds.m_okay, v) }
+                                i += 1
+                            }
+                        }
+                        mem.set_u32(fp, 24, vector_ninterval.size(nis, mem))
+                        let _ = vector_unsigned_int.push_back_unsigned_int_r_2(lengths, fp + 24, mut mem[..], fp)
+                        nis_head = vector_ninterval.size(nis, mem)
+                    }
+                }
+                _ => {}
+            }
+            i += 1
+        }
+    }
+    if !mem.bool(this, bv_bounds.m_okay) || !bv_bounds.is_sat(this, mut mem[..], fp)? {
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, if negated { ast_manager.mk_true(mem.u64(this, bv_bounds.m_m), mem) } else { ast_manager.mk_false(mem.u64(this, bv_bounds.m_m), mem) }, mut mem[..], fp)
+        return BR_DONE
+    }
+    nis_head = 0
+    let count: u32 = 0
+    let nargs = fp + 24
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(nargs, mem.u64(this, bv_bounds.m_m), mut mem[..], fp)
+    defer ref_vector_expr_ast_manager.dtor(nargs, mut mem[..], fp)
+    let has_singls: bool = false
+    {
+        let i: u32 = 0
+        let go1 = true
+        while {
+            if go1 {
+                go1 = false
+            } else {
+                i += 1
+            }
+            i < num && mem.bool(this, bv_bounds.m_okay)
+        } {
+            if mem.bool(vector_bool.op_index(ignore, i, mem)) {
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(nargs, mem.u64(args + i.to_u64() * 8), mut mem[..], fp)
+                continue
+            }
+            let redundant: bool = nis_head == mem.u32(vector_unsigned_int.op_index_unsigned_int(lengths, count, mem))
+            let is_singl: bool = false
+            if nis_head < mem.u32(vector_unsigned_int.op_index_unsigned_int(lengths, count, mem)) {
+                let v: u64 = mem.u64(vector_ninterval.op_index(nis, nis_head, mem), bv_bounds.ninterval.v)
+                let th = fp + 40
+                rational.ctor(th, mut mem[..])
+                defer rational.dtor(th, mut mem[..], fp)
+                let tl = fp + 72
+                rational.ctor(tl, mut mem[..])
+                defer rational.dtor(tl, mut mem[..], fp)
+                let bv_sz: u32 = bv_util.get_bv_size_expr_p_c(this + bv_bounds.m_bv_util, v, mut mem[..])
+                let has_upper: bool = obj_map_app_rational.find(this + bv_bounds.m_unsigned_uppers, v, th, mut mem[..], fp)
+                let has_lower: bool = obj_map_app_rational.find(this + bv_bounds.m_unsigned_lowers, v, tl, mut mem[..], fp)
+                let one: u64 = rational.one()
+                if !has_lower {
+                    let _ = rational.op_assign_rational_r_2(tl, rational.zero(), mut mem[..], fp)
+                }
+                if !has_upper {
+                    {
+                        rational.power_of_two(fp + 136, bv_sz, mut mem[..], fp)?
+                        defer rational.dtor(fp + 136, mut mem[..], fp)
+                        op_sub_rational_r_rational_r(fp + 104, fp + 136, one, mut mem[..], fp)?
+                        defer rational.dtor(fp + 104, mut mem[..], fp)
+                        let _ = rational.op_assign_rational_r(th, fp + 104, mut mem[..])
+                    }
+                }
+                is_singl = op_eq_rational_r_rational_r(tl, th, mut mem[..], fp)
+                nis_head = mem.u32(vector_unsigned_int.op_index_unsigned_int(lengths, count, mem))
+            }
+            if !redundant && !is_singl {
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(nargs, mem.u64(args + i.to_u64() * 8), mut mem[..], fp)
+            }
+            has_singls = bool_i32(has_singls) | bool_i32(is_singl) != 0
+            count += 1
+        }
+    }
+    if ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(nargs, mem) == num && !has_singls {
+        return BR_FAILED
+    }
+    let eq = fp + 40
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(eq, mem.u64(this, bv_bounds.m_m), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(eq, mut mem[..], fp)
+    {
+        let __range1: u64 = this + bv_bounds.m_singletons
+        let __begin1 = fp + 56
+        core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_f17b0053.st(__begin1, obj_map_app_rational.begin(__range1, mut mem[..], fp), mut mem)
+        let __end1: core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_f17b0053 = obj_map_app_rational.end(__range1, mut mem[..], fp)
+        while core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_f17b0053.op_ne(core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_f17b0053.ld(__begin1, mem), __end1) {
+            let d2_: u64 = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_f17b0053.op_deref(__begin1, mem)
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(eq, ast_manager.mk_eq(mem.u64(this, bv_bounds.m_m), mem.u64(d2_, obj_map_app_rational.key_data.m_key), bv_util.mk_numeral_rational_r_sort_p_c(bv_bounds.bvu(this), d2_ + obj_map_app_rational.key_data.m_value, func_decl.get_range(app.get_decl(mem.u64(d2_, obj_map_app_rational.key_data.m_key), mem), mem), mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)
+            if negated {
+                let _ = obj_ref_expr_ast_manager.op_assign_expr_p(eq, ast_manager.mk_not(mem.u64(this, bv_bounds.m_m), obj_ref_expr_ast_manager.to_expr_p(eq, mem), mut mem[..], fp)?, mut mem[..], fp)
+            }
+            let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(nargs, obj_ref_expr_ast_manager.to_expr_p(eq, mem), mut mem[..], fp)
+            let _ = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_f17b0053.op_inc(__begin1, mut mem[..])
+        }
+    }
+    match ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(nargs, mem) {
+        0 => {
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, if negated { ast_manager.mk_false(mem.u64(this, bv_bounds.m_m), mem) } else { ast_manager.mk_true(mem.u64(this, bv_bounds.m_m), mem) }, mut mem[..], fp)
+            return BR_DONE
+        }
+        1 => {
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(nargs, 0, mem), mut mem[..], fp)
+            return BR_DONE
+        }
+        _ => {
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, if negated { ast_manager.mk_or_ref_vector_expr_ast_manager_r(mem.u64(this, bv_bounds.m_m), nargs, mut mem[..], fp)? } else { ast_manager.mk_and_ref_vector_expr_ast_manager_r(mem.u64(this, bv_bounds.m_m), nargs, mut mem[..], fp)? }, mut mem[..], fp)
+            return BR_DONE
+        }
+    }
+    return 0
+}
+
+@overflow(wrap) pub fn bv_bounds.add_constraint(this: u64, e: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 320
+    let e: u64 = e
+    if !mem.bool(this, bv_bounds.m_okay) {
+        return false
+    }
+    let negated: bool = false
+    if ast_manager.is_not_expr_p_c(mem.u64(this, bv_bounds.m_m), e, mem) {
+        negated = true
+        e = app.get_arg(to_app_ast_p(e), 0, mem)
+    }
+    let lhs = fp
+    let rhs = fp + 8
+    let val = fp + 16
+    rational.ctor(val, mut mem[..])
+    defer rational.dtor(val, mut mem[..], fp)
+    let val1 = fp + 48
+    rational.ctor(val1, mut mem[..])
+    defer rational.dtor(val1, mut mem[..], fp)
+    let bv_sz1 = fp + 80
+    if false {
+        if ast_manager.is_eq_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, bv_bounds.m_m), e, lhs, rhs, mut mem[..]) && bv_bounds.to_bound(this, mem.u64(lhs), mem) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(rhs), val, bv_sz1, mut mem[..], fp) {
+            return bv_bounds.add_bound_unsigned(this, to_app_ast_p(mem.u64(lhs)), val, val, negated, mut mem[..], fp)?
+        }
+        if ast_manager.is_eq_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, bv_bounds.m_m), e, lhs, rhs, mut mem[..]) && bv_bounds.to_bound(this, mem.u64(rhs), mem) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(lhs), val, bv_sz1, mut mem[..], fp) {
+            return bv_bounds.add_bound_unsigned(this, to_app_ast_p(mem.u64(rhs)), val, val, negated, mut mem[..], fp)?
+        }
+    }
+    if bv_recognizers.is_bv_ule_expr_p_expr_p_r_expr_p_r_c(this + bv_bounds.m_bv_util, e, lhs, rhs, mut mem[..]) {
+        let bv_sz = fp + 84
+        { let v = bv_util.get_bv_size_expr_p_c(this + bv_bounds.m_bv_util, mem.u64(lhs), mut mem[..]); mem.set_u32(bv_sz, 0, v) }
+        // unsigned inequality with one variable and a constant
+        if bv_bounds.to_bound(this, mem.u64(lhs), mem) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(rhs), val, bv_sz, mut mem[..], fp) {
+            // v <= val
+            return bv_bounds.add_bound_unsigned(this, to_app_ast_p(mem.u64(lhs)), rational.zero(), val, negated, mut mem[..], fp)?
+        }
+        if bv_bounds.to_bound(this, mem.u64(rhs), mem) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(lhs), val, bv_sz, mut mem[..], fp) {
+            // val <= v
+            let t1: u64 = to_app_ast_p(mem.u64(rhs))
+            rational.power_of_two(fp + 120, mem.u32(bv_sz), mut mem[..], fp)?
+            defer rational.dtor(fp + 120, mut mem[..], fp)
+            op_sub_rational_r_rational_r(fp + 88, fp + 120, rational.one(), mut mem[..], fp)?
+            defer rational.dtor(fp + 88, mut mem[..], fp)
+            return bv_bounds.add_bound_unsigned(this, t1, val, fp + 88, negated, mut mem[..], fp)?
+        }
+        // unsigned inequality with one variable, constant, and addition
+        let t1_ = fp + 88
+        let t2_ = fp + 96
+        if bv_recognizers.is_bv_add_expr_p_expr_p_r_expr_p_r_c(this + bv_bounds.m_bv_util, mem.u64(lhs), t1_, t2_, mut mem[..]) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(t1_), val, bv_sz, mut mem[..], fp) && bv_bounds.to_bound(this, mem.u64(t2_), mem) && mem.u64(t2_) == mem.u64(rhs) {
+            // val + v <= v
+            if !rational.is_pos(val, mem) {
+                return mem.bool(this, bv_bounds.m_okay)
+            }
+            let mod = fp + 104
+            rational.power_of_two(mod, mem.u32(bv_sz), mut mem[..], fp)?
+            defer rational.dtor(mod, mut mem[..], fp)
+            let t2: u64 = to_app_ast_p(mem.u64(rhs))
+            op_sub_rational_r_rational_r(fp + 136, mod, val, mut mem[..], fp)?
+            defer rational.dtor(fp + 136, mut mem[..], fp)
+            op_sub_rational_r_rational_r(fp + 168, mod, rational.one(), mut mem[..], fp)?
+            defer rational.dtor(fp + 168, mut mem[..], fp)
+            return bv_bounds.add_bound_unsigned(this, t2, fp + 136, fp + 168, negated, mut mem[..], fp)?
+        }
+        if bv_recognizers.is_bv_add_expr_p_expr_p_r_expr_p_r_c(this + bv_bounds.m_bv_util, mem.u64(rhs), t1_, t2_, mut mem[..]) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(t1_), val, bv_sz, mut mem[..], fp) && bv_bounds.to_bound(this, mem.u64(t2_), mem) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(lhs), val1, bv_sz1, mut mem[..], fp) {
+            // val1 <= val + v
+            if !rational.is_pos(val, mem) || !rational.is_pos(val1, mem) {
+                return mem.bool(this, bv_bounds.m_okay)
+            }
+            let mod = fp + 104
+            rational.power_of_two(mod, mem.u32(bv_sz), mut mem[..], fp)?
+            defer rational.dtor(mod, mut mem[..], fp)
+            if op_lt_rational_r_rational_r(val1, val, mut mem[..], fp) {
+                let nl = fp + 136
+                op_sub_rational_r_rational_r(nl, mod, val, mut mem[..], fp)?
+                defer rational.dtor(nl, mut mem[..], fp)
+                let nh = fp + 168
+                {
+                    op_add_rational_r_rational_r(fp + 232, mod, val1, mut mem[..], fp)?
+                    defer rational.dtor(fp + 232, mut mem[..], fp)
+                    op_sub_rational_r_rational_r(fp + 200, fp + 232, val, mut mem[..], fp)?
+                    defer rational.dtor(fp + 200, mut mem[..], fp)
+                    op_sub_rational_r_rational_r(nh, fp + 200, rational.one(), mut mem[..], fp)?
+                }
+                defer rational.dtor(nh, mut mem[..], fp)
+                return if op_le_rational_r_rational_r(nl, nh, mut mem[..], fp) { bv_bounds.add_bound_unsigned(this, to_app_ast_p(mem.u64(t2_)), nl, nh, !negated, mut mem[..], fp)? } else { mem.bool(this, bv_bounds.m_okay) }
+            } else {
+                let l = fp + 136
+                op_sub_rational_r_rational_r(l, val1, val, mut mem[..], fp)?
+                defer rational.dtor(l, mut mem[..], fp)
+                let h = fp + 168
+                {
+                    op_sub_rational_r_rational_r(fp + 200, mod, val, mut mem[..], fp)?
+                    defer rational.dtor(fp + 200, mut mem[..], fp)
+                    op_sub_rational_r_rational_r(h, fp + 200, rational.one(), mut mem[..], fp)?
+                }
+                defer rational.dtor(h, mut mem[..], fp)
+                return if op_le_rational_r_rational_r(l, h, mut mem[..], fp) { bv_bounds.add_bound_unsigned(this, to_app_ast_p(mem.u64(t2_)), l, h, negated, mut mem[..], fp)? } else { mem.bool(this, bv_bounds.m_okay) }
+            }
+        }
+        if bv_recognizers.is_bv_add_expr_p_expr_p_r_expr_p_r_c(this + bv_bounds.m_bv_util, mem.u64(lhs), t1_, t2_, mut mem[..]) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(t1_), val, bv_sz, mut mem[..], fp) && bv_bounds.to_bound(this, mem.u64(t2_), mem) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(rhs), val1, bv_sz1, mut mem[..], fp) {
+            // val + v <= val1
+            if !rational.is_pos(val, mem) || !rational.is_pos(val1, mem) {
+                return mem.bool(this, bv_bounds.m_okay)
+            }
+            let mod = fp + 104
+            rational.power_of_two(mod, mem.u32(bv_sz), mut mem[..], fp)?
+            defer rational.dtor(mod, mut mem[..], fp)
+            if op_le_rational_r_rational_r(val, val1, mut mem[..], fp) {
+                let nl = fp + 136
+                {
+                    op_sub_rational_r_rational_r(fp + 168, val1, val, mut mem[..], fp)?
+                    defer rational.dtor(fp + 168, mut mem[..], fp)
+                    op_add_rational_r_rational_r(nl, fp + 168, rational.one(), mut mem[..], fp)?
+                }
+                defer rational.dtor(nl, mut mem[..], fp)
+                let nh = fp + 168
+                {
+                    op_sub_rational_r_rational_r(fp + 200, mod, val, mut mem[..], fp)?
+                    defer rational.dtor(fp + 200, mut mem[..], fp)
+                    op_sub_rational_r_rational_r(nh, fp + 200, rational.one(), mut mem[..], fp)?
+                }
+                defer rational.dtor(nh, mut mem[..], fp)
+                return if op_le_rational_r_rational_r(nl, nh, mut mem[..], fp) { bv_bounds.add_bound_unsigned(this, to_app_ast_p(mem.u64(t2_)), nl, nh, !negated, mut mem[..], fp)? } else { mem.bool(this, bv_bounds.m_okay) }
+            } else {
+                let l = fp + 136
+                op_sub_rational_r_rational_r(l, mod, val, mut mem[..], fp)?
+                defer rational.dtor(l, mut mem[..], fp)
+                let h = fp + 168
+                op_add_rational_r_rational_r(h, l, val1, mut mem[..], fp)?
+                defer rational.dtor(h, mut mem[..], fp)
+                return bv_bounds.add_bound_unsigned(this, to_app_ast_p(mem.u64(t2_)), l, h, negated, mut mem[..], fp)?
+            }
+        }
+        // v + c1 <= v + c2
+        let v1_ = fp + 104
+        mem.set_u64(v1_, 0, 0)
+        let v2_ = fp + 112
+        mem.set_u64(v2_, 0, 0)
+        let val1 = fp + 120
+        rational.ctor(val1, mut mem[..])
+        defer rational.dtor(val1, mut mem[..], fp)
+        let val2 = fp + 152
+        rational.ctor(val2, mut mem[..])
+        defer rational.dtor(val2, mut mem[..], fp)
+        if bv_bounds.is_constant_add(this, mem.u32(bv_sz), mem.u64(lhs), v1_, val1, mut mem[..], fp) && bv_bounds.is_constant_add(this, mem.u32(bv_sz), mem.u64(rhs), v2_, val2, mut mem[..], fp) && mem.u64(v1_) == mem.u64(v2_) {
+            if op_eq_rational_r_rational_r(val1, val2, mut mem[..], fp) {
+                return mem.bool(this, bv_bounds.m_okay)
+            }
+            let mod = fp + 184
+            rational.power_of_two(mod, mem.u32(bv_sz), mut mem[..], fp)?
+            defer rational.dtor(mod, mut mem[..], fp)
+            if op_lt_rational_r_rational_r(val1, val2, mut mem[..], fp) {
+                let t3: u64 = mem.u64(v1_)
+                op_sub_rational_r_rational_r(fp + 216, mod, val2, mut mem[..], fp)?
+                defer rational.dtor(fp + 216, mut mem[..], fp)
+                op_sub_rational_r_rational_r(fp + 280, mod, val1, mut mem[..], fp)?
+                defer rational.dtor(fp + 280, mut mem[..], fp)
+                op_sub_rational_r_rational_r(fp + 248, fp + 280, rational.one(), mut mem[..], fp)?
+                defer rational.dtor(fp + 248, mut mem[..], fp)
+                return bv_bounds.add_bound_unsigned(this, t3, fp + 216, fp + 248, !negated, mut mem[..], fp)?
+            } else {
+                let t4: u64 = mem.u64(v1_)
+                op_sub_rational_r_rational_r(fp + 216, mod, val1, mut mem[..], fp)?
+                defer rational.dtor(fp + 216, mut mem[..], fp)
+                op_sub_rational_r_rational_r(fp + 280, mod, val2, mut mem[..], fp)?
+                defer rational.dtor(fp + 280, mut mem[..], fp)
+                op_sub_rational_r_rational_r(fp + 248, fp + 280, rational.one(), mut mem[..], fp)?
+                defer rational.dtor(fp + 248, mut mem[..], fp)
+                return bv_bounds.add_bound_unsigned(this, t4, fp + 216, fp + 248, negated, mut mem[..], fp)?
+            }
+        }
+    }
+    if bv_recognizers.is_bv_sle_expr_p_expr_p_r_expr_p_r_c(this + bv_bounds.m_bv_util, e, lhs, rhs, mut mem[..]) {
+        let bv_sz = fp + 84
+        { let v = bv_util.get_bv_size_expr_p_c(this + bv_bounds.m_bv_util, mem.u64(lhs), mut mem[..]); mem.set_u32(bv_sz, 0, v) }
+        // signed inequality with one variable and a constant
+        if bv_bounds.to_bound(this, mem.u64(lhs), mem) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(rhs), val, bv_sz, mut mem[..], fp) {
+            // v <= val
+            {
+                bv_recognizers.norm(fp + 88, this + bv_bounds.m_bv_util, val, mem.u32(bv_sz), true, mut mem[..], fp)?
+                defer rational.dtor(fp + 88, mut mem[..], fp)
+                let _ = rational.op_assign_rational_r(val, fp + 88, mut mem[..])
+            }
+            let t5: u64 = to_app_ast_p(mem.u64(lhs))
+            rational.power_of_two(fp + 120, mem.u32(bv_sz) - 1, mut mem[..], fp)?
+            defer rational.dtor(fp + 120, mut mem[..], fp)
+            op_neg_rational_r(fp + 88, fp + 120, mut mem[..], fp)
+            defer rational.dtor(fp + 88, mut mem[..], fp)
+            return bv_bounds.add_bound_signed(this, t5, fp + 88, val, negated, mut mem[..], fp)?
+        }
+        if bv_bounds.to_bound(this, mem.u64(rhs), mem) && bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bv_bounds.m_bv_util, mem.u64(lhs), val, bv_sz, mut mem[..], fp) {
+            // val <= v
+            {
+                bv_recognizers.norm(fp + 88, this + bv_bounds.m_bv_util, val, mem.u32(bv_sz), true, mut mem[..], fp)?
+                defer rational.dtor(fp + 88, mut mem[..], fp)
+                let _ = rational.op_assign_rational_r(val, fp + 88, mut mem[..])
+            }
+            let t6: u64 = to_app_ast_p(mem.u64(rhs))
+            rational.power_of_two(fp + 120, mem.u32(bv_sz) - 1, mut mem[..], fp)?
+            defer rational.dtor(fp + 120, mut mem[..], fp)
+            op_sub_rational_r_rational_r(fp + 88, fp + 120, rational.one(), mut mem[..], fp)?
+            defer rational.dtor(fp + 88, mut mem[..], fp)
+            return bv_bounds.add_bound_signed(this, t6, val, fp + 88, negated, mut mem[..], fp)?
+        }
+    }
+    return mem.bool(this, bv_bounds.m_okay)
+}
+
+@overflow(wrap) pub fn bv_bounds.add_bound_unsigned(this: u64, v: u64, a: u64, b: u64, negate: bool, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 64
+    let bv_sz: u32 = bv_util.get_bv_size_expr_p_c(this + bv_bounds.m_bv_util, v, mut mem[..])
+    let zero: u64 = rational.zero()
+    let one: u64 = rational.one()
+    let a_min: bool = op_eq_rational_r_rational_r(a, zero, mut mem[..], fp)
+    let b_max: bool = { rational.power_of_two(fp + 32, bv_sz, mut mem[..], fp)?; defer rational.dtor(fp + 32, mut mem[..], fp); op_sub_rational_r_rational_r(fp, fp + 32, one, mut mem[..], fp)?; defer rational.dtor(fp, mut mem[..], fp); op_eq_rational_r_rational_r(b, fp, mut mem[..], fp) }
+    if negate {
+        if a_min && b_max {
+            mem.set_bool(this, bv_bounds.m_okay, false)
+            return mem.bool(this, bv_bounds.m_okay)
+        }
+        if a_min {
+            op_add_rational_r_rational_r(fp, b, one, mut mem[..], fp)?
+            defer rational.dtor(fp, mut mem[..], fp)
+            return bv_bounds.bound_lo(this, v, fp, mut mem[..], fp)
+        }
+        if b_max {
+            op_sub_rational_r_rational_r(fp, a, one, mut mem[..], fp)?
+            defer rational.dtor(fp, mut mem[..], fp)
+            return bv_bounds.bound_up(this, v, fp, mut mem[..], fp)
+        }
+        return bv_bounds.add_neg_bound(this, v, a, b, mut mem[..], fp)
+    } else {
+        if !a_min {
+            let t1: i32 = bool_i32(bv_bounds.bound_lo(this, v, a, mut mem[..], fp))
+            mem.set_bool(this, bv_bounds.m_okay, bool_i32(mem.bool(this, bv_bounds.m_okay)) & t1 != 0)
+        }
+        if !b_max {
+            let t2: i32 = bool_i32(bv_bounds.bound_up(this, v, b, mut mem[..], fp))
+            mem.set_bool(this, bv_bounds.m_okay, bool_i32(mem.bool(this, bv_bounds.m_okay)) & t2 != 0)
+        }
+        return mem.bool(this, bv_bounds.m_okay)
+    }
+}
+
+@overflow(wrap) pub fn bv_bounds.convert_signed(this: u64, v: u64, a: u64, b: u64, negate: bool, nis: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 160
+    let bv_sz: u32 = bv_util.get_bv_size_expr_p_c(this + bv_bounds.m_bv_util, v, mut mem)
+    let zero: u64 = rational.zero()
+    let one: u64 = rational.one()
+    let a_neg: bool = op_lt_rational_r_rational_r(a, zero, mut mem, fp)
+    let b_neg: bool = op_lt_rational_r_rational_r(b, zero, mut mem, fp)
+    if !a_neg && !b_neg {
+        rational.ctor_rational_r(fp, a, mut mem, fp)
+        defer rational.dtor(fp, mut mem, fp)
+        rational.ctor_rational_r(fp + 32, b, mut mem, fp)
+        defer rational.dtor(fp + 32, mut mem, fp)
+        return bv_bounds.record(this, v, fp, fp + 32, negate, nis, mut mem, fp)?
+    }
+    let mod = fp
+    rational.power_of_two(mod, bv_sz, mut mem, fp)?
+    defer rational.dtor(mod, mut mem, fp)
+    if a_neg && b_neg {
+        op_add_rational_r_rational_r(fp + 32, mod, a, mut mem, fp)?
+        defer rational.dtor(fp + 32, mut mem, fp)
+        op_add_rational_r_rational_r(fp + 64, mod, b, mut mem, fp)?
+        defer rational.dtor(fp + 64, mut mem, fp)
+        return bv_bounds.record(this, v, fp + 32, fp + 64, negate, nis, mut mem, fp)?
+    }
+    if negate {
+        let r1_: u32 = { op_add_rational_r_rational_r(fp + 32, mod, a, mut mem, fp)?; defer rational.dtor(fp + 32, mut mem, fp); op_sub_rational_r_rational_r(fp + 64, mod, one, mut mem, fp)?; defer rational.dtor(fp + 64, mut mem, fp); bv_bounds.record(this, v, fp + 32, fp + 64, true, nis, mut mem, fp)? }
+        let r2_: u32 = { rational.ctor_rational_r(fp + 32, zero, mut mem, fp); defer rational.dtor(fp + 32, mut mem, fp); rational.ctor_rational_r(fp + 64, b, mut mem, fp); defer rational.dtor(fp + 64, mut mem, fp); bv_bounds.record(this, v, fp + 32, fp + 64, true, nis, mut mem, fp)? }
+        return if r1_.to_i32() == bv_bounds.UNSAT.to_i32() || r2_.to_i32() == bv_bounds.UNSAT.to_i32() { bv_bounds.UNSAT } else { bv_bounds.CONVERTED }
+    } else {
+        let l = fp + 32
+        op_add_rational_r_rational_r(l, b, one, mut mem, fp)?
+        defer rational.dtor(l, mut mem, fp)
+        let u = fp + 64
+        {
+            op_add_rational_r_rational_r(fp + 96, mod, a, mut mem, fp)?
+            defer rational.dtor(fp + 96, mut mem, fp)
+            op_sub_rational_r_rational_r(u, fp + 96, one, mut mem, fp)?
+        }
+        defer rational.dtor(u, mut mem, fp)
+        let c1 = false
+        defer { if c1 { rational.dtor(fp + 96, mut mem, fp) } }
+        let c2 = false
+        defer { if c2 { rational.dtor(fp + 128, mut mem, fp) } }
+        return if op_le_rational_r_rational_r(l, u, mut mem, fp) { rational.ctor_rational_r(fp + 96, l, mut mem, fp); c1 = true; rational.ctor_rational_r(fp + 128, u, mut mem, fp); c2 = true; bv_bounds.record(this, v, fp + 96, fp + 128, true, nis, mut mem, fp)? } else { bv_bounds.CONVERTED }
+    }
+}
+
+@overflow(wrap) pub fn bv_bounds.add_bound_signed(this: u64, v: u64, a: u64, b: u64, negate: bool, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 128
+    let bv_sz: u32 = bv_util.get_bv_size_expr_p_c(this + bv_bounds.m_bv_util, v, mut mem)
+    let zero: u64 = rational.zero()
+    let one: u64 = rational.one()
+    let a_neg: bool = op_lt_rational_r_rational_r(a, zero, mut mem, fp)
+    let b_neg: bool = op_lt_rational_r_rational_r(b, zero, mut mem, fp)
+    if !a_neg && !b_neg {
+        return bv_bounds.add_bound_unsigned(this, v, a, b, negate, mut mem, fp)?
+    }
+    let mod = fp
+    rational.power_of_two(mod, bv_sz, mut mem, fp)?
+    defer rational.dtor(mod, mut mem, fp)
+    if a_neg && b_neg {
+        op_add_rational_r_rational_r(fp + 32, mod, a, mut mem, fp)?
+        defer rational.dtor(fp + 32, mut mem, fp)
+        op_add_rational_r_rational_r(fp + 64, mod, b, mut mem, fp)?
+        defer rational.dtor(fp + 64, mut mem, fp)
+        return bv_bounds.add_bound_unsigned(this, v, fp + 32, fp + 64, negate, mut mem, fp)?
+    }
+    if negate {
+        op_add_rational_r_rational_r(fp + 32, mod, a, mut mem, fp)?
+        defer rational.dtor(fp + 32, mut mem, fp)
+        op_sub_rational_r_rational_r(fp + 64, mod, one, mut mem, fp)?
+        defer rational.dtor(fp + 64, mut mem, fp)
+        return bv_bounds.add_bound_unsigned(this, v, fp + 32, fp + 64, true, mut mem, fp)? && bv_bounds.add_bound_unsigned(this, v, zero, b, true, mut mem, fp)?
+    } else {
+        let l = fp + 32
+        op_add_rational_r_rational_r(l, b, one, mut mem, fp)?
+        defer rational.dtor(l, mut mem, fp)
+        let u = fp + 64
+        {
+            op_add_rational_r_rational_r(fp + 96, mod, a, mut mem, fp)?
+            defer rational.dtor(fp + 96, mut mem, fp)
+            op_sub_rational_r_rational_r(u, fp + 96, one, mut mem, fp)?
+        }
+        defer rational.dtor(u, mut mem, fp)
+        return if op_le_rational_r_rational_r(l, u, mut mem, fp) { bv_bounds.add_bound_unsigned(this, v, l, u, true, mut mem, fp)? } else { mem.bool(this, bv_bounds.m_okay) }
+    }
+}
+
+@overflow(wrap) pub fn bv_bounds.bound_lo(this: u64, v: u64, l: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    // l <= v
+    let value: u64 = obj_map_app_rational.insert_if_not_there(this + bv_bounds.m_unsigned_lowers, v, l, mut mem, sp)
+    if !op_lt_rational_r_rational_r(value, l, mut mem, sp) {
+        return mem.bool(this, bv_bounds.m_okay)
+    }
+    // improve bound
+    let _ = rational.op_assign_rational_r_2(value, l, mut mem, sp)
+    return mem.bool(this, bv_bounds.m_okay)
+}
+
+@overflow(wrap) pub fn bv_bounds.bound_up(this: u64, v: u64, u: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    // v <= u
+    let value: u64 = obj_map_app_rational.insert_if_not_there(this + bv_bounds.m_unsigned_uppers, v, u, mut mem, sp)
+    if !op_lt_rational_r_rational_r(u, value, mut mem, sp) {
+        return mem.bool(this, bv_bounds.m_okay)
+    }
+    // improve bound
+    let _ = rational.op_assign_rational_r_2(value, u, mut mem, sp)
+    return mem.bool(this, bv_bounds.m_okay)
+}
+
+@inline @overflow(wrap) pub fn bv_bounds.add_neg_bound(this: u64, v: u64, a: u64, b: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    let fp = sp - 80
+    let negative_interval = fp
+    cxx.pair_rational_rational.ctor_rational_r_rational_r(negative_interval, a, b, mut mem[..], fp)
+    defer cxx.pair_rational_rational.dtor(negative_interval, mut mem[..], fp)
+    let e: u64 = obj_map_app_vector_pair_rational_rational_p.find_core(this + bv_bounds.m_negative_intervals, v, mut mem[..], fp)
+    let ivs: u64 = 0
+    if e == 0 {
+        let t1: u64 = memory.allocate(8, mut mem[..], fp)
+        mem.zero(t1, vector_pair_rational_rational.sizeof)
+        vector_pair_rational_rational.ctor(t1, mut mem[..])
+        ivs = t1
+        mem.set_u64(fp, 64, ivs)
+        obj_map_app_vector_pair_rational_rational_p.insert(this + bv_bounds.m_negative_intervals, v, fp + 64, mut mem[..], fp)
+    } else {
+        ivs = mem.u64(obj_map_app_vector_pair_rational_rational_p.key_data.get_value(obj_map_app_vector_pair_rational_rational_p.obj_map_entry.get_data(e)))
+    }
+    let _ = vector_pair_rational_rational.push_back(ivs, negative_interval, mut mem[..], fp)
+    return mem.bool(this, bv_bounds.m_okay)
+}
+
+@overflow(wrap) pub fn bv_bounds.is_sat(this: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 48
+    if !mem.bool(this, bv_bounds.m_okay) {
+        return false
+    }
+    let seen = fp
+    obj_hashtable_app.ctor(seen, 8, mut mem[..], fp)
+    defer obj_hashtable_app.dtor(seen, mut mem[..], fp)
+    let dummy = fp + 24
+    {
+        let __range1: u64 = this + bv_bounds.m_unsigned_lowers
+        let __begin1 = fp + 32
+        core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_f17b0053.st(__begin1, obj_map_app_rational.begin(__range1, mut mem[..], fp), mut mem)
+        let __end1: core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_f17b0053 = obj_map_app_rational.end(__range1, mut mem[..], fp)
+        while core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_f17b0053.op_ne(core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_f17b0053.ld(__begin1, mem), __end1) {
+            let d1_: u64 = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_f17b0053.op_deref(__begin1, mem)
+            if !core_hashtable_obj_hash_entry_app_obj_ptr_hash_app_ptr_eq_app.insert_if_not_there_core_data_r_entry_p_r_2(seen, d1_ + obj_map_app_rational.key_data.m_key, dummy, mut mem[..], fp) {
+                let _ = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_f17b0053.op_inc(__begin1, mut mem[..])
+                continue
+            }
+            if !bv_bounds.is_sat_app_p(this, mem.u64(d1_, obj_map_app_rational.key_data.m_key), mut mem[..], fp)? {
+                return false
+            }
+            let _ = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_f17b0053.op_inc(__begin1, mut mem[..])
+        }
+    }
+    {
+        let __range1: u64 = this + bv_bounds.m_unsigned_uppers
+        let __begin1 = fp + 32
+        core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_f17b0053.st(__begin1, obj_map_app_rational.begin(__range1, mut mem[..], fp), mut mem)
+        let __end1: core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_f17b0053 = obj_map_app_rational.end(__range1, mut mem[..], fp)
+        while core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_f17b0053.op_ne(core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_f17b0053.ld(__begin1, mem), __end1) {
+            let d2_: u64 = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_f17b0053.op_deref(__begin1, mem)
+            if !core_hashtable_obj_hash_entry_app_obj_ptr_hash_app_ptr_eq_app.insert_if_not_there_core_data_r_entry_p_r_2(seen, d2_ + obj_map_app_rational.key_data.m_key, dummy, mut mem[..], fp) {
+                let _ = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_f17b0053.op_inc(__begin1, mut mem[..])
+                continue
+            }
+            if !bv_bounds.is_sat_app_p(this, mem.u64(d2_, obj_map_app_rational.key_data.m_key), mut mem[..], fp)? {
+                return false
+            }
+            let _ = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_f17b0053.op_inc(__begin1, mut mem[..])
+        }
+    }
+    {
+        let __range1: u64 = this + bv_bounds.m_negative_intervals
+        let __begin1 = fp + 32
+        core_hashtable_obj_map_app_vector_pair_rational_obj_map_entry_obj_hash_obj_map_app_vector_pa_e532f530.st(__begin1, obj_map_app_vector_pair_rational_rational_p.begin(__range1, mut mem[..], fp), mut mem)
+        let __end1: core_hashtable_obj_map_app_vector_pair_rational_obj_map_entry_obj_hash_obj_map_app_vector_pa_e532f530 = obj_map_app_vector_pair_rational_rational_p.end(__range1, mut mem[..], fp)
+        while core_hashtable_obj_map_app_vector_pair_rational_obj_map_entry_obj_hash_obj_map_app_vector_pa_e532f530.op_ne(core_hashtable_obj_map_app_vector_pair_rational_obj_map_entry_obj_hash_obj_map_app_vector_pa_e532f530.ld(__begin1, mem), __end1) {
+            let d3_: u64 = core_hashtable_obj_map_app_vector_pair_rational_obj_map_entry_obj_hash_obj_map_app_vector_pa_e532f530.op_deref(__begin1, mem)
+            if !core_hashtable_obj_hash_entry_app_obj_ptr_hash_app_ptr_eq_app.insert_if_not_there_core_data_r_entry_p_r_2(seen, d3_ + obj_map_app_vector_pair_rational_rational_p.key_data.m_key, dummy, mut mem[..], fp) {
+                let _ = core_hashtable_obj_map_app_vector_pair_rational_obj_map_entry_obj_hash_obj_map_app_vector_pa_e532f530.op_inc(__begin1, mut mem[..])
+                continue
+            }
+            if !bv_bounds.is_sat_app_p(this, mem.u64(d3_, obj_map_app_vector_pair_rational_rational_p.key_data.m_key), mut mem[..], fp)? {
+                return false
+            }
+            let _ = core_hashtable_obj_map_app_vector_pair_rational_obj_map_entry_obj_hash_obj_map_app_vector_pa_e532f530.op_inc(__begin1, mut mem[..])
+        }
+    }
+    return true
+}
+
+@inline(always) @overflow(wrap) pub fn interval_comp_t.op_call(this: u64, i: u64, j: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    return op_lt_rational_r_rational_r(i + cxx.pair_rational_rational.first, j + cxx.pair_rational_rational.first, mut mem, sp)
+}
+
+pub const interval_comp: u64 = 407056  // struct interval_comp_t
+
+@inline(always) @overflow(wrap) pub fn bv_bounds.record_singleton(this: u64, v: u64, singleton_value: u64, mut mem: [u8], sp: u64) needs { Os } {
+    obj_map_app_rational.insert(this + bv_bounds.m_singletons, v, singleton_value, mut mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn bv_bounds.is_sat_app_p(this: u64, v: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let rv: bool = bv_bounds.is_sat_core(this, v, mut mem, sp)?
+    return rv
+}
+
+@overflow(wrap) pub fn bv_bounds.is_sat_core(this: u64, v: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 272
+    if !mem.bool(this, bv_bounds.m_okay) {
+        return false
+    }
+    let bv_sz: u32 = bv_util.get_bv_size_expr_p_c(this + bv_bounds.m_bv_util, v, mut mem[..])
+    let lower = fp
+    rational.ctor(lower, mut mem[..])
+    defer rational.dtor(lower, mut mem[..], fp)
+    let upper = fp + 32
+    rational.ctor(upper, mut mem[..])
+    defer rational.dtor(upper, mut mem[..], fp)
+    let has_upper: bool = obj_map_app_rational.find(this + bv_bounds.m_unsigned_uppers, v, upper, mut mem[..], fp)
+    let has_lower: bool = obj_map_app_rational.find(this + bv_bounds.m_unsigned_lowers, v, lower, mut mem[..], fp)
+    if has_upper && has_lower && op_gt_rational_r_rational_r(lower, upper, mut mem[..], fp) {
+        return false
+    }
+    let one: u64 = rational.one()
+    if !has_lower {
+        let _ = rational.op_assign_rational_r_2(lower, rational.zero(), mut mem[..], fp)
+    }
+    if !has_upper {
+        {
+            rational.power_of_two(fp + 96, bv_sz, mut mem[..], fp)?
+            defer rational.dtor(fp + 96, mut mem[..], fp)
+            op_sub_rational_r_rational_r(fp + 64, fp + 96, one, mut mem[..], fp)?
+            defer rational.dtor(fp + 64, mut mem[..], fp)
+            let _ = rational.op_assign_rational_r(upper, fp + 64, mut mem[..])
+        }
+    }
+    let negative_intervals = fp + 64
+    mem.set_u64(negative_intervals, 0, 0)
+    let has_neg_intervals: bool = obj_map_app_vector_pair_rational_rational_p.find(this + bv_bounds.m_negative_intervals, v, negative_intervals, mut mem[..], fp)
+    let is_sat: bool = false
+    let new_lo = fp + 72
+    rational.ctor_rational_r(new_lo, lower, mut mem[..], fp)
+    defer rational.dtor(new_lo, mut mem[..], fp)
+    let new_hi = fp + 104
+    op_sub_rational_r_rational_r(new_hi, lower, one, mut mem[..], fp)?
+    defer rational.dtor(new_hi, mut mem[..], fp)
+    let ptr = fp + 136
+    rational.ctor_rational_r(ptr, lower, mut mem[..], fp)
+    defer rational.dtor(ptr, mut mem[..], fp)
+    if has_neg_intervals {
+        cxx.sort_pair_rational_rational_p_interval_comp_t(vector_pair_rational_rational.begin(mem.u64(negative_intervals), mem), vector_pair_rational_rational.end(mem.u64(negative_intervals), mem), fp + 168, mut mem[..], fp)
+        let e: u64 = vector_pair_rational_rational.end(mem.u64(negative_intervals), mem)
+        {
+            let i: u64 = vector_pair_rational_rational.begin(mem.u64(negative_intervals), mem)
+            let go1 = true
+            while {
+                if go1 {
+                    go1 = false
+                } else {
+                    i += cxx.pair_rational_rational.sizeof
+                }
+                i != e
+            } {
+                let negative_lower = fp + 168
+                rational.ctor_rational_r(negative_lower, i + cxx.pair_rational_rational.first, mut mem[..], fp)
+                defer rational.dtor(negative_lower, mut mem[..], fp)
+                let negative_upper = fp + 200
+                rational.ctor_rational_r(negative_upper, i + cxx.pair_rational_rational.second, mut mem[..], fp)
+                defer rational.dtor(negative_upper, mut mem[..], fp)
+                if op_gt_rational_r_rational_r(ptr, negative_upper, mut mem[..], fp) {
+                    continue
+                }
+                if op_lt_rational_r_rational_r(ptr, negative_lower, mut mem[..], fp) {
+                    if !is_sat {
+                        let _ = rational.op_assign_rational_r_2(new_lo, ptr, mut mem[..], fp)
+                    }
+                    {
+                        op_sub_rational_r_rational_r(fp + 232, negative_lower, one, mut mem[..], fp)?
+                        defer rational.dtor(fp + 232, mut mem[..], fp)
+                        let _ = rational.op_assign_rational_r(new_hi, fp + 232, mut mem[..])
+                    }
+                    if op_gt_rational_r_rational_r(new_hi, upper, mut mem[..], fp) {
+                        let _ = rational.op_assign_rational_r_2(new_hi, upper, mut mem[..], fp)
+                    }
+                    is_sat = true
+                }
+                {
+                    op_add_rational_r_rational_r(fp + 232, negative_upper, one, mut mem[..], fp)?
+                    defer rational.dtor(fp + 232, mut mem[..], fp)
+                    let _ = rational.op_assign_rational_r(ptr, fp + 232, mut mem[..])
+                }
+                if op_gt_rational_r_rational_r(ptr, upper, mut mem[..], fp) {
+                    break
+                }
+            }
+        }
+    }
+    if op_le_rational_r_rational_r(ptr, upper, mut mem[..], fp) {
+        if !is_sat {
+            let _ = rational.op_assign_rational_r_2(new_lo, ptr, mut mem[..], fp)
+        }
+        let _ = rational.op_assign_rational_r_2(new_hi, upper, mut mem[..], fp)
+        is_sat = true
+    }
+    if op_lt_rational_r_rational_r(new_hi, upper, mut mem[..], fp) {
+        let _ = bv_bounds.bound_up(this, v, new_hi, mut mem[..], fp)
+    }
+    if op_gt_rational_r_rational_r(new_lo, lower, mut mem[..], fp) {
+        let _ = bv_bounds.bound_lo(this, v, new_lo, mut mem[..], fp)
+    }
+    let is_singleton: bool = is_sat && op_eq_rational_r_rational_r(new_hi, new_lo, mut mem[..], fp)
+    if is_singleton {
+        bv_bounds.record_singleton(this, v, new_lo, mut mem[..], fp)
+    }
+    return is_sat
+}

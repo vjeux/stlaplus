@@ -1,0 +1,2201 @@
+namespace z3
+
+// Translated from qe/mbp/mbp_arrays.cpp
+
+// ++
+// Copyright (c) 2015 Microsoft Corporation
+//
+// Module Name:
+//
+//    mbp_arrays.cpp
+//
+// Abstract:
+//
+//    Model based projection for arrays
+//
+// Author:
+//
+//    Nikolaj Bjorner (nbjorner) 2015-06-13
+//
+// Revision History:
+//
+// --
+@overflow(wrap) pub fn mbp.is_eq(xs: u64, ys: u64, mem: [u8]) -> bool {
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(xs, mem) {
+            if ref_vector_expr_ast_manager.op_index_unsigned_int_c(xs, i, mem) != ref_vector_expr_ast_manager.op_index_unsigned_int_c(ys, i, mem) {
+                return false
+            }
+            i += 1
+        }
+    }
+    return true
+}
+
+@overflow(wrap) pub fn mbp.mk_eq(ret: u64, xs: u64, ys: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let m: u64 = ref_vector_expr_ast_manager.get_manager(xs, mem)
+    let eqs = fp
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(eqs, m, mut mem, fp)
+    defer ref_vector_expr_ast_manager.dtor(eqs, mut mem, fp)
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(xs, mem) {
+            let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(eqs, ast_manager.mk_eq(m, ref_vector_expr_ast_manager.op_index_unsigned_int_c(xs, i, mem), ref_vector_expr_ast_manager.op_index_unsigned_int_c(ys, i, mem), mut mem, fp)?, mut mem, fp)
+            i += 1
+        }
+    }
+    mk_and_expr_ref_vector_r(ret, eqs, mut mem, fp)?
+    return
+}
+
+//  1. Extract all equalities (store (store .. (store x i1 v1) i2 v2) .. ) = ...
+//     where x appears and the equalities do not evaluate to false in the current model.
+//  2. Track them as partial equivalence relations.
+//  3. Sort them according to nesting depth.
+//  4. Solve for x by potentially introducing fresh variables.
+//     Thus, (store x i v) = y, then
+//     x = (store y i w), (select y i) = v, where w is fresh and evaluates to (select x i).
+//     Generally, equalities are tracked as x =_idxs y, where x, y are equal up to idxs.
+// class mbp.array_project_eqs_util
+pub const mbp.array_project_eqs_util.sizeof: u64 = 448
+pub const mbp.array_project_eqs_util.m: u64 = 0  // u64
+pub const mbp.array_project_eqs_util.m_arr_u: u64 = 8  // array_util
+pub const mbp.array_project_eqs_util.M: u64 = 24  // model_ref
+pub const mbp.array_project_eqs_util.m_mev: u64 = 32  // u64
+pub const mbp.array_project_eqs_util.m_v: u64 = 40  // app_ref
+pub const mbp.array_project_eqs_util.m_has_stores_v: u64 = 56  // ast_mark
+pub const mbp.array_project_eqs_util.m_subst_term_v: u64 = 112  // expr_ref
+pub const mbp.array_project_eqs_util.m_true_sub_v: u64 = 128  // expr_safe_replace
+pub const mbp.array_project_eqs_util.m_false_sub_v: u64 = 264  // expr_safe_replace
+pub const mbp.array_project_eqs_util.m_aux_lits_v: u64 = 400  // expr_ref_vector
+pub const mbp.array_project_eqs_util.m_idx_lits_v: u64 = 416  // expr_ref_vector
+pub const mbp.array_project_eqs_util.m_aux_vars: u64 = 432  // app_ref_vector
+@inline @overflow(wrap) pub fn mbp.array_project_eqs_util.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer ref_model.dtor(this + mbp.array_project_eqs_util.M, mut mem, sp)
+    defer obj_ref_app_ast_manager.dtor(this + mbp.array_project_eqs_util.m_v, mut mem, sp)
+    defer ast_mark.dtor(this + mbp.array_project_eqs_util.m_has_stores_v, mut mem, sp)
+    defer obj_ref_expr_ast_manager.dtor(this + mbp.array_project_eqs_util.m_subst_term_v, mut mem, sp)
+    defer expr_safe_replace.dtor(this + mbp.array_project_eqs_util.m_true_sub_v, mut mem, sp)
+    defer expr_safe_replace.dtor(this + mbp.array_project_eqs_util.m_false_sub_v, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + mbp.array_project_eqs_util.m_aux_lits_v, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + mbp.array_project_eqs_util.m_idx_lits_v, mut mem, sp)
+    defer ref_vector_app_ast_manager.dtor(this + mbp.array_project_eqs_util.m_aux_vars, mut mem, sp)
+}
+
+// array var to eliminate
+// has stores for m_v
+// subst term for m_v
+// subst for true equalities
+// subst for false equalities
+@inline @overflow(wrap) pub fn mbp.array_project_eqs_util.reset_v(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let _ = obj_ref_app_ast_manager.op_assign_app_p(this + mbp.array_project_eqs_util.m_v, 0, mut mem, sp)
+    ast_mark.reset(this + mbp.array_project_eqs_util.m_has_stores_v, mut mem)
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(this + mbp.array_project_eqs_util.m_subst_term_v, 0, mut mem, sp)
+    expr_safe_replace.reset(this + mbp.array_project_eqs_util.m_true_sub_v, mut mem, sp)
+    expr_safe_replace.reset(this + mbp.array_project_eqs_util.m_false_sub_v, mut mem, sp)
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reset(this + mbp.array_project_eqs_util.m_aux_lits_v, mut mem, sp)
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reset(this + mbp.array_project_eqs_util.m_idx_lits_v, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_eqs_util.reset(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let _ = ref_model.op_assign_model_p(this + mbp.array_project_eqs_util.M, 0, mut mem, sp)
+    mem.set_u64(this, mbp.array_project_eqs_util.m_mev, 0)
+    mbp.array_project_eqs_util.reset_v(this, mut mem, sp)
+    ref_vector_core_app_ref_manager_wrapper_app_ast_manager.reset(this + mbp.array_project_eqs_util.m_aux_vars, mut mem, sp)
+}
+
+// find all array equalities on m_v or containing stores on/of m_v
+//
+// also mark terms containing stores on/of m_v
+@overflow(wrap) pub fn mbp.array_project_eqs_util.find_arr_eqs(this: u64, fml: u64, eqs: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 80
+    if !is_app(obj_ref_expr_ast_manager.to_expr_p(fml, mem), mem) {
+        return
+    }
+    let done = fp
+    ast_mark.ctor(done, mut mem[..], fp)
+    defer ast_mark.dtor(done, mut mem[..], fp)
+    let todo = fp + 56
+    ptr_vector_app.ctor(todo, mut mem[..], fp)
+    defer ptr_vector_app.dtor(todo, mut mem[..], fp)
+    mem.set_u64(fp, 64, to_app_ast_p(obj_ref_expr_ast_manager.to_expr_p(fml, mem)))
+    let _ = vector_app_p_false.push_back_app_p_r_2(todo, fp + 64, mut mem[..], fp)
+    while !vector_app_p_false.empty(todo, mem) {
+        let a: u64 = mem.u64(vector_app_p_false.back(todo, mem))
+        if ast_mark.is_marked(done, a, mem) {
+            vector_app_p_false.pop_back(todo, mut mem[..])
+            continue
+        }
+        let all_done: bool = true
+        let args_have_stores: bool = false
+        {
+            let __range3: u64 = a
+            let __begin3: u64 = app.begin(__range3)
+            let __end3: u64 = app.end(__range3, mem)
+            while __begin3 != __end3 {
+                let arg: u64 = mem.u64(__begin3)
+                if !is_app(arg, mem) {
+                    __begin3 += 8
+                    continue
+                }
+                if !ast_mark.is_marked(done, arg, mem) {
+                    all_done = false
+                    mem.set_u64(fp, 64, to_app_ast_p(arg))
+                    let _ = vector_app_p_false.push_back_app_p_r_2(todo, fp + 64, mut mem[..], fp)
+                } else if !args_have_stores && ast_mark.is_marked(this + mbp.array_project_eqs_util.m_has_stores_v, arg, mem) {
+                    args_have_stores = true
+                }
+                __begin3 += 8
+            }
+        }
+        if !all_done {
+            continue
+        }
+        vector_app_p_false.pop_back(todo, mut mem[..])
+        // mark if a has stores
+        if !array_recognizers.is_select_expr_p_c(this + mbp.array_project_eqs_util.m_arr_u, a, mem) && args_have_stores || array_recognizers.is_store(this + mbp.array_project_eqs_util.m_arr_u, a, mem) && app.get_arg(a, 0, mem) == obj_ref_app_ast_manager.to_app_p(this + mbp.array_project_eqs_util.m_v, mem) {
+            ast_mark.mark(this + mbp.array_project_eqs_util.m_has_stores_v, a, true, mut mem[..], fp)
+        }
+        // check if a is a relevant array equality
+        let a0_ = fp + 64
+        mem.set_u64(a0_, 0, 0)
+        let a1_ = fp + 72
+        mem.set_u64(a1_, 0, 0)
+        if ast_manager.is_eq_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, mbp.array_project_eqs_util.m), a, a0_, a1_, mut mem[..]) {
+            if mem.u64(a0_) == obj_ref_app_ast_manager.to_app_p(this + mbp.array_project_eqs_util.m_v, mem) || mem.u64(a1_) == obj_ref_app_ast_manager.to_app_p(this + mbp.array_project_eqs_util.m_v, mem) || array_recognizers.is_array_expr_p_c(this + mbp.array_project_eqs_util.m_arr_u, mem.u64(a0_), mem) && ast_mark.is_marked(this + mbp.array_project_eqs_util.m_has_stores_v, a, mem) {
+                let _ = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.push_back(eqs, a, mut mem[..], fp)
+            }
+        }
+        // else, we can check for disequalities and handle them using extensionality,
+        // but it's not necessary
+        ast_mark.mark(done, a, true, mut mem[..], fp)
+    }
+}
+
+// factor out select terms on m_v using fresh consts
+@overflow(wrap) pub fn mbp.array_project_eqs_util.factor_selects(this: u64, fml: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 208
+    let sel_cache = fp
+    expr_map.ctor_ast_manager_r(sel_cache, mem.u64(this, mbp.array_project_eqs_util.m), mut mem[..], fp)
+    defer expr_map.dtor(sel_cache, mut mem[..], fp)
+    let done = fp + 64
+    ast_mark.ctor(done, mut mem[..], fp)
+    defer ast_mark.dtor(done, mut mem[..], fp)
+    let todo = fp + 120
+    ptr_vector_app.ctor(todo, mut mem[..], fp)
+    defer ptr_vector_app.dtor(todo, mut mem[..], fp)
+    let pinned = fp + 128
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(pinned, mem.u64(this, mbp.array_project_eqs_util.m), mut mem[..], fp)
+    defer ref_vector_expr_ast_manager.dtor(pinned, mut mem[..], fp) // to ensure a reference
+    mem.set_u64(fp, 144, obj_ref_app_ast_manager.to_app_p(fml, mem))
+    let _ = vector_app_p_false.push_back_app_p_r_2(todo, fp + 144, mut mem[..], fp)
+    while !vector_app_p_false.empty(todo, mem) {
+        let a: u64 = mem.u64(vector_app_p_false.back(todo, mem))
+        if ast_mark.is_marked(done, a, mem) {
+            vector_app_p_false.pop_back(todo, mut mem[..])
+            continue
+        }
+        let args = fp + 144
+        ref_vector_expr_ast_manager.ctor_ast_manager_r(args, mem.u64(this, mbp.array_project_eqs_util.m), mut mem[..], fp)
+        defer ref_vector_expr_ast_manager.dtor(args, mut mem[..], fp)
+        let all_done: bool = true
+        {
+            let __range3: u64 = a
+            let __begin3: u64 = app.begin(__range3)
+            let __end3: u64 = app.end(__range3, mem)
+            while __begin3 != __end3 {
+                let arg: u64 = mem.u64(__begin3)
+                if !is_app(arg, mem) {
+                    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(args, arg, mut mem[..], fp)
+                } else if !ast_mark.is_marked(done, arg, mem) {
+                    all_done = false
+                    mem.set_u64(fp, 160, to_app_ast_p(arg))
+                    let _ = vector_app_p_false.push_back_app_p_r_2(todo, fp + 160, mut mem[..], fp)
+                } else if all_done {
+                    // all done so far..
+                    let arg_new = fp + 160
+                    mem.set_u64(arg_new, 0, 0)
+                    let pr = fp + 168
+                    expr_map.get(sel_cache, arg, arg_new, pr, mut mem[..], fp)
+                    if !(mem.u64(arg_new) != 0) {
+                        mem.set_u64(arg_new, 0, arg)
+                    }
+                    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(args, mem.u64(arg_new), mut mem[..], fp)
+                }
+                __begin3 += 8
+            }
+        }
+        if !all_done {
+            continue
+        }
+        vector_app_p_false.pop_back(todo, mut mem[..])
+        let a_new = fp + 160
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(a_new, ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(mem.u64(this, mbp.array_project_eqs_util.m), app.get_decl(a, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(args, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(args, mem), mut mem[..], fp)?, mem.u64(this, mbp.array_project_eqs_util.m), mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(a_new, mut mem[..], fp)
+        // if a_new is select on m_v, introduce new constant
+        if array_recognizers.is_select_expr_p_c(this + mbp.array_project_eqs_util.m_arr_u, a, mem) && (ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(args, 0, mem) == obj_ref_app_ast_manager.to_app_p(this + mbp.array_project_eqs_util.m_v, mem) || ast_mark.is_marked(this + mbp.array_project_eqs_util.m_has_stores_v, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(args, 0, mem), mem)) {
+            let val_sort: u64 = get_array_range(expr.get_sort(obj_ref_app_ast_manager.op_arrow(this + mbp.array_project_eqs_util.m_v, mem), mem), mut mem[..])
+            let val_const = fp + 176
+            obj_ref_app_ast_manager.ctor_app_p_ast_manager_r(val_const, ast_manager.mk_fresh_const_char_p_sort_p_bool(mem.u64(this, mbp.array_project_eqs_util.m), S_sel_d1b3, val_sort, true, mut mem[..], fp)?, mem.u64(this, mbp.array_project_eqs_util.m), mut mem[..])
+            defer obj_ref_app_ast_manager.dtor(val_const, mut mem[..], fp)
+            let _ = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.push_back(this + mbp.array_project_eqs_util.m_aux_vars, obj_ref_app_ast_manager.to_app_p(val_const, mem), mut mem[..], fp)
+            // extend M to include val_const
+            let val = fp + 192
+            model_evaluator.op_call_expr_p(val, mem.u64(this, mbp.array_project_eqs_util.m_mev), obj_ref_expr_ast_manager.to_expr_p(a_new, mem), mut mem[..], fp)?
+            defer obj_ref_expr_ast_manager.dtor(val, mut mem[..], fp)
+            model_core.register_decl_func_decl_p_expr_p(ref_model.op_arrow(this + mbp.array_project_eqs_util.M, mem), app.get_decl(obj_ref_app_ast_manager.op_arrow(val_const, mem), mem), obj_ref_expr_ast_manager.to_expr_p(val, mem), mut mem[..], fp)?
+            // add equality
+            let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + mbp.array_project_eqs_util.m_aux_lits_v, ast_manager.mk_eq(mem.u64(this, mbp.array_project_eqs_util.m), obj_ref_app_ast_manager.to_app_p(val_const, mem), obj_ref_expr_ast_manager.to_expr_p(a_new, mem), mut mem[..], fp)?, mut mem[..], fp)
+            // replace select by const
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(a_new, obj_ref_app_ast_manager.to_app_p(val_const, mem), mut mem[..], fp)
+        }
+        if a != obj_ref_expr_ast_manager.to_expr_p(a_new, mem) {
+            expr_map.insert(sel_cache, a, obj_ref_expr_ast_manager.to_expr_p(a_new, mem), 0, mut mem[..], fp)
+            let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(pinned, obj_ref_expr_ast_manager.to_expr_p(a_new, mem), mut mem[..], fp)
+        }
+        ast_mark.mark(done, a, true, mut mem[..], fp)
+    }
+    let res = fp + 144
+    mem.set_u64(res, 0, 0)
+    let pr = fp + 152
+    expr_map.get(sel_cache, obj_ref_app_ast_manager.to_app_p(fml, mem), res, pr, mut mem[..], fp)
+    if mem.u64(res) != 0 {
+        let _ = obj_ref_app_ast_manager.op_assign_app_p(fml, to_app_ast_p(mem.u64(res)), mut mem[..], fp)
+    }
+}
+
+// convert partial equality expression p_exp to an equality by
+// recursively adding stores on diff indices
+//
+// add stores on lhs or rhs depending on whether stores_on_rhs is false/true
+@overflow(wrap) pub fn mbp.array_project_eqs_util.convert_peq_to_eq(this: u64, p_exp: u64, eq: u64, stores_on_rhs: bool, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 224
+    let p = fp
+    peq.ctor_app_p_ast_manager_r(p, to_app_ast_p(p_exp), mem.u64(this, mbp.array_project_eqs_util.m), mut mem[..], fp)
+    defer peq.dtor(p, mut mem[..], fp)
+    let diff_val_consts = fp + 120
+    ref_vector_app_ast_manager.ctor_ast_manager_r(diff_val_consts, mem.u64(this, mbp.array_project_eqs_util.m), mut mem[..], fp)
+    defer ref_vector_app_ast_manager.dtor(diff_val_consts, mut mem[..], fp)
+    {
+        peq.mk_eq(fp + 136, p, diff_val_consts, stores_on_rhs, mut mem[..], fp)?
+        defer obj_ref_app_ast_manager.dtor(fp + 136, mut mem[..], fp)
+        let _ = obj_ref_app_ast_manager.op_assign_obj_ref_app_ast_manager_r_2(eq, fp + 136, mut mem[..], fp)
+    }
+    ref_vector_core_app_ref_manager_wrapper_app_ast_manager.append_ref_vector_core_app_ref_manag_418a35fc(this + mbp.array_project_eqs_util.m_aux_vars, diff_val_consts, mut mem[..], fp)
+    // extend M to include diff_val_consts
+    let I = fp + 136
+    vector_ref_vector_expr_ast_manager.ctor(I, mut mem[..])
+    defer vector_ref_vector_expr_ast_manager.dtor(I, mut mem[..], fp)
+    let arr = fp + 144
+    peq.lhs(arr, p, mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(arr, mut mem[..], fp)
+    peq.get_diff_indices(p, I, mut mem[..], fp)
+    let val = fp + 160
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(val, mem.u64(this, mbp.array_project_eqs_util.m), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(val, mut mem[..], fp)
+    let num_diff: u32 = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.size(diff_val_consts, mem)
+    {
+        let i: u32 = 0
+        while i < num_diff {
+            {
+                // mk val term
+                let sel_args = fp + 176
+                ptr_vector_expr.ctor(sel_args, mut mem[..], fp)
+                defer ptr_vector_expr.dtor(sel_args, mut mem[..], fp)
+                mem.set_u64(fp, 184, obj_ref_expr_ast_manager.to_expr_p(arr, mem))
+                let _ = vector_expr_p_false.push_back_expr_p_r_2(sel_args, fp + 184, mut mem[..], fp)
+                vector_expr_p_false.append_unsigned_int_expr_p_p(sel_args, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(vector_ref_vector_expr_ast_manager.op_index_unsigned_int(I, i, mem), mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(vector_ref_vector_expr_ast_manager.op_index_unsigned_int(I, i, mem), mem), mut mem[..], fp)
+                let val_term = fp + 184
+                obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(val_term, array_util.mk_select_ptr_vector_expr_r_c(this + mbp.array_project_eqs_util.m_arr_u, sel_args, mut mem[..], fp)?, mem.u64(this, mbp.array_project_eqs_util.m), mut mem[..])
+                defer obj_ref_expr_ast_manager.dtor(val_term, mut mem[..], fp)
+                // evaluate and assign to ith diff_val_const
+                {
+                    model_evaluator.op_call_expr_p(fp + 200, mem.u64(this, mbp.array_project_eqs_util.m_mev), obj_ref_expr_ast_manager.to_expr_p(val_term, mem), mut mem[..], fp)?
+                    defer obj_ref_expr_ast_manager.dtor(fp + 200, mut mem[..], fp)
+                    let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(val, fp + 200, mut mem[..], fp)
+                }
+                model_core.register_decl_func_decl_p_expr_p(ref_model.op_arrow(this + mbp.array_project_eqs_util.M, mem), app.get_decl(ref_vector_core_app_ref_manager_wrapper_app_ast_manager.get(diff_val_consts, i, mem), mem), obj_ref_expr_ast_manager.to_expr_p(val, mem), mut mem[..], fp)?
+            }
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn mbp.array_project_eqs_util.find_subst_term(this: u64, eq: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 272
+    let empty = fp
+    vector_ref_vector_expr_ast_manager.ctor(empty, mut mem[..])
+    defer vector_ref_vector_expr_ast_manager.dtor(empty, mut mem[..], fp)
+    let p_exp = fp + 8
+    mk_peq(p_exp, app.get_arg(eq, 0, mem), app.get_arg(eq, 1, mem), empty, mem.u64(this, mbp.array_project_eqs_util.m), mut mem[..], fp)?
+    defer obj_ref_app_ast_manager.dtor(p_exp, mut mem[..], fp)
+    let subst_eq_found: bool = false
+    loop {
+        let p = fp + 24
+        peq.ctor_app_p_ast_manager_r(p, obj_ref_app_ast_manager.to_app_p(p_exp, mem), mem.u64(this, mbp.array_project_eqs_util.m), mut mem[..], fp)
+        defer peq.dtor(p, mut mem[..], fp)
+        let lhs = fp + 144
+        peq.lhs(lhs, p, mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(lhs, mut mem[..], fp)
+        let rhs = fp + 160
+        peq.rhs(rhs, p, mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(rhs, mut mem[..], fp)
+        if !ast_mark.is_marked(this + mbp.array_project_eqs_util.m_has_stores_v, obj_ref_expr_ast_manager.to_expr_p(lhs, mem), mem) {
+            cxx.swap_obj_ref_expr_ast_manager(lhs, rhs, mut mem[..], fp)
+        }
+        if ast_mark.is_marked(this + mbp.array_project_eqs_util.m_has_stores_v, obj_ref_expr_ast_manager.to_expr_p(lhs, mem), mem) && array_recognizers.is_store(this + mbp.array_project_eqs_util.m_arr_u, obj_ref_expr_ast_manager.to_expr_p(lhs, mem), mem) {
+            // project using the equivalence:
+            //
+            //  (store(arr0,idx,x) ==I arr1) <->
+            //
+            //  (idx \in I => (arr0 ==I arr1)) /\
+            //  (idx \not\in I => (arr0 ==I+idx arr1) /\ (arr1[idx] == x)))
+            let I = fp + 176
+            vector_ref_vector_expr_ast_manager.ctor(I, mut mem[..])
+            defer vector_ref_vector_expr_ast_manager.dtor(I, mut mem[..], fp)
+            let idxs = fp + 184
+            ref_vector_expr_ast_manager.ctor_ast_manager_r(idxs, mem.u64(this, mbp.array_project_eqs_util.m), mut mem[..], fp)
+            defer ref_vector_expr_ast_manager.dtor(idxs, mut mem[..], fp)
+            peq.get_diff_indices(p, I, mut mem[..], fp)
+            let a_lhs: u64 = to_app_ast_p(obj_ref_expr_ast_manager.to_expr_p(lhs, mem))
+            let arr0: u64 = app.get_arg(a_lhs, 0, mem)
+            ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.append_unsigned_int_expr_p_p(idxs, app.get_num_args(a_lhs, mem) - 2, app.get_args(a_lhs) + 8, mut mem[..], fp)
+            let x: u64 = app.get_arg(a_lhs, 2, mem)
+            let arr1: u64 = obj_ref_expr_ast_manager.to_expr_p(rhs, mem)
+            // check if (idx \in I) in M
+            let idx_in_I: bool = false
+            let idx_diseq = fp + 200
+            ref_vector_expr_ast_manager.ctor_ast_manager_r(idx_diseq, mem.u64(this, mbp.array_project_eqs_util.m), mut mem[..], fp)
+            defer ref_vector_expr_ast_manager.dtor(idx_diseq, mut mem[..], fp)
+            if !vector_ref_vector_expr_ast_manager.empty(I, mem) {
+                let vals = fp + 216
+                model_evaluator.op_call_expr_ref_vector_r(vals, mem.u64(this, mbp.array_project_eqs_util.m_mev), idxs, mut mem[..], fp)?
+                defer ref_vector_expr_ast_manager.dtor(vals, mut mem[..], fp)
+                {
+                    let i: u32 = 0
+                    while i < vector_ref_vector_expr_ast_manager.size(I, mem) && !idx_in_I {
+                        {
+                            if mbp.is_eq(idxs, vector_ref_vector_expr_ast_manager.get(I, i, mem), mem) {
+                                idx_in_I = true
+                            } else {
+                                let idx_eq = fp + 232
+                                mbp.mk_eq(idx_eq, idxs, vector_ref_vector_expr_ast_manager.op_index_unsigned_int(I, i, mem), mut mem[..], fp)?
+                                defer obj_ref_expr_ast_manager.dtor(idx_eq, mut mem[..], fp)
+                                let vals1 = fp + 248
+                                model_evaluator.op_call_expr_ref_vector_r(vals1, mem.u64(this, mbp.array_project_eqs_util.m_mev), vector_ref_vector_expr_ast_manager.op_index_unsigned_int(I, i, mem), mut mem[..], fp)?
+                                defer ref_vector_expr_ast_manager.dtor(vals1, mut mem[..], fp)
+                                if mbp.is_eq(vals, vals1, mem) {
+                                    idx_in_I = true
+                                    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + mbp.array_project_eqs_util.m_idx_lits_v, obj_ref_expr_ast_manager.to_expr_p(idx_eq, mem), mut mem[..], fp)
+                                } else {
+                                    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(idx_diseq, ast_manager.mk_not(mem.u64(this, mbp.array_project_eqs_util.m), obj_ref_expr_ast_manager.to_expr_p(idx_eq, mem), mut mem[..], fp)?, mut mem[..], fp)
+                                }
+                            }
+                        }
+                        i += 1
+                    }
+                }
+            }
+            if idx_in_I {
+                // arr0 ==I arr1
+                {
+                    mk_peq(fp + 216, arr0, arr1, I, mem.u64(this, mbp.array_project_eqs_util.m), mut mem[..], fp)?
+                    defer obj_ref_app_ast_manager.dtor(fp + 216, mut mem[..], fp)
+                    let _ = obj_ref_app_ast_manager.op_assign_obj_ref_app_ast_manager_r_2(p_exp, fp + 216, mut mem[..], fp)
+                }
+            } else {
+                ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.append_ref_vector_core_expr_ref_ma_3ad3c2ae(this + mbp.array_project_eqs_util.m_idx_lits_v, idx_diseq, mut mem[..], fp)
+                // arr0 ==I+idx arr1
+                let _ = vector_ref_vector_expr_ast_manager.push_back_ref_vector_expr_ast_manager_r(I, idxs, mut mem[..], fp)
+                {
+                    mk_peq(fp + 216, arr0, arr1, I, mem.u64(this, mbp.array_project_eqs_util.m), mut mem[..], fp)?
+                    defer obj_ref_app_ast_manager.dtor(fp + 216, mut mem[..], fp)
+                    let _ = obj_ref_app_ast_manager.op_assign_obj_ref_app_ast_manager_r_2(p_exp, fp + 216, mut mem[..], fp)
+                }
+                // arr1[idx] == x
+                let sel_args = fp + 216
+                ptr_vector_expr.ctor(sel_args, mut mem[..], fp)
+                defer ptr_vector_expr.dtor(sel_args, mut mem[..], fp)
+                mem.set_u64(fp, 224, arr1)
+                let _ = vector_expr_p_false.push_back_expr_p_r(sel_args, fp + 224, mut mem[..], fp)
+                vector_expr_p_false.append_unsigned_int_expr_p_p(sel_args, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(idxs, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(idxs, mem), mut mem[..], fp)
+                let arr1_idx = fp + 224
+                obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(arr1_idx, array_util.mk_select_ptr_vector_expr_r_c(this + mbp.array_project_eqs_util.m_arr_u, sel_args, mut mem[..], fp)?, mem.u64(this, mbp.array_project_eqs_util.m), mut mem[..])
+                defer obj_ref_expr_ast_manager.dtor(arr1_idx, mut mem[..], fp)
+                let eq = fp + 240
+                obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(eq, ast_manager.mk_eq(mem.u64(this, mbp.array_project_eqs_util.m), obj_ref_expr_ast_manager.to_expr_p(arr1_idx, mem), x, mut mem[..], fp)?, mem.u64(this, mbp.array_project_eqs_util.m), mut mem[..])
+                defer obj_ref_expr_ast_manager.dtor(eq, mut mem[..], fp)
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + mbp.array_project_eqs_util.m_aux_lits_v, obj_ref_expr_ast_manager.to_expr_p(eq, mem), mut mem[..], fp)
+            }
+        } else if op_eq_expr_ast_manager(lhs, rhs, mem) {
+            // trivial peq (a ==I a)
+            break
+        } else if op_eq_expr_app_ast_manager(lhs, this + mbp.array_project_eqs_util.m_v, mem) || op_eq_expr_app_ast_manager(rhs, this + mbp.array_project_eqs_util.m_v, mem) {
+            subst_eq_found = true
+            break
+        } else {
+            {
+                rt.notify_assertion_violation(S_qe_mbp_mbp_arrays_cpp_ae78, 344, S_UNEXPECTED_CODE_WAS_REACHED_cda4, mem)
+                rt.invoke_exit_action(114, mem)
+            }
+        }
+    }
+    // factor out select terms on m_v from p_exp using fresh constants
+    if subst_eq_found {
+        mbp.array_project_eqs_util.factor_selects(this, p_exp, mut mem[..], fp)?
+        // find subst_term
+        let stores_on_rhs: bool = true
+        let a: u64 = to_app_ast_p(obj_ref_app_ast_manager.to_app_p(p_exp, mem))
+        if app.get_arg(a, 1, mem) == obj_ref_app_ast_manager.to_app_p(this + mbp.array_project_eqs_util.m_v, mem) {
+            stores_on_rhs = false
+        }
+        let eq = fp + 24
+        obj_ref_app_ast_manager.ctor_ast_manager_r(eq, mem.u64(this, mbp.array_project_eqs_util.m), mut mem[..])
+        defer obj_ref_app_ast_manager.dtor(eq, mut mem[..], fp)
+        mbp.array_project_eqs_util.convert_peq_to_eq(this, obj_ref_app_ast_manager.to_app_p(p_exp, mem), eq, stores_on_rhs, mut mem[..], fp)?
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(this + mbp.array_project_eqs_util.m_subst_term_v, app.get_arg(obj_ref_app_ast_manager.op_arrow(eq, mem), 1, mem), mut mem[..], fp)
+    }
+}
+
+// compute nesting depths of stores on m_v in true_eqs, as follows:
+// 0 if m_v appears on both sides of equality
+// 1 if equality is (m_v=t)
+// 2 if equality is (store(m_v,i,v)=t)
+// ...
+@overflow(wrap) pub fn mbp.array_project_eqs_util.get_nesting_depth(this: u64, eq: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } {
+    let fp = sp - 16
+    let lhs = fp
+    mem.set_u64(lhs, 0, 0)
+    let rhs = fp + 8
+    mem.set_u64(rhs, 0, 0)
+    if !ast_manager.is_eq_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, mbp.array_project_eqs_util.m), eq, lhs, rhs, mut mem[..]) {
+        rt.notify_assertion_violation(S_qe_mbp_mbp_arrays_cpp_ae78, 386, S_Failed_to_verify_m_is_eq_eq_lhs_r_0d2f, mem)
+        rt.invoke_exit_action(114, mem)
+    }
+    let lhs_has_v: bool = mem.u64(lhs) == obj_ref_app_ast_manager.to_app_p(this + mbp.array_project_eqs_util.m_v, mem) || ast_mark.is_marked(this + mbp.array_project_eqs_util.m_has_stores_v, mem.u64(lhs), mem)
+    let rhs_has_v: bool = mem.u64(rhs) == obj_ref_app_ast_manager.to_app_p(this + mbp.array_project_eqs_util.m_v, mem) || ast_mark.is_marked(this + mbp.array_project_eqs_util.m_has_stores_v, mem.u64(rhs), mem)
+    let store: u64 = 0
+    if !lhs_has_v && is_app(mem.u64(rhs), mem) {
+        store = to_app_ast_p(mem.u64(rhs))
+    } else if !rhs_has_v && is_app(mem.u64(lhs), mem) {
+        store = to_app_ast_p(mem.u64(lhs))
+    } else {
+        // v appears on both sides -- trivial equality
+        // put it in the beginning to simplify it away
+        return 0
+    }
+    let nd: u32 = 0 // nesting depth
+    nd = 1
+    while array_recognizers.is_store(this + mbp.array_project_eqs_util.m_arr_u, store, mem) {
+        // empty
+        nd += 1
+        store = to_app_ast_p(app.get_arg(store, 0, mem))
+    }
+    if store != obj_ref_app_ast_manager.to_app_p(this + mbp.array_project_eqs_util.m_v, mem) {
+        return 4294967295
+    }
+    return nd
+}
+
+// struct mbp.array_project_eqs_util.compare_nd
+pub const mbp.array_project_eqs_util.compare_nd.sizeof: u64 = 1
+
+@inline @overflow(wrap) pub fn mbp.array_project_eqs_util.compare_nd.op_call(this: u64, x: u64, y: u64, mut mem: [u8], sp: u64) -> bool {
+    let fp = sp - 32
+    mem.set_u32(fp, 8, ast.get_id(mem.u64(x, cxx.pair_unsigned_int_app_p.second), mem))
+    cxx.tuple_unsigned_int_unsigned_int.ctor_unsigned_int_r_unsigned_int_r_2(fp, x + cxx.pair_unsigned_int_app_p.first, fp + 8, mut mem[..], fp)
+    mem.set_u32(fp, 20, ast.get_id(mem.u64(y, cxx.pair_unsigned_int_app_p.second), mem))
+    cxx.tuple_unsigned_int_unsigned_int.ctor_unsigned_int_r_unsigned_int_r_2(fp + 12, y + cxx.pair_unsigned_int_app_p.first, fp + 20, mut mem[..], fp)
+    return cxx.op_lt_unsigned_int_unsigned_int_unsigned_int_unsigned_int(fp, fp + 12, mem)
+}
+
+// try to substitute for m_v, using array equalities
+//
+// compute substitution term and aux lits
+@overflow(wrap) pub fn mbp.array_project_eqs_util.project(this: u64, fml: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 64
+    let eqs = fp
+    ref_vector_app_ast_manager.ctor_ast_manager_r(eqs, mem.u64(this, mbp.array_project_eqs_util.m), mut mem[..], fp)
+    defer ref_vector_app_ast_manager.dtor(eqs, mut mem[..], fp)
+    let true_eqs = fp + 16
+    svector_pair_unsigned_int_app_p.ctor(true_eqs, mut mem[..], fp)
+    defer svector_pair_unsigned_int_app_p.dtor(true_eqs, mut mem[..], fp)
+    mbp.array_project_eqs_util.find_arr_eqs(this, fml, eqs, mut mem[..], fp)
+    // evaluate eqs in M
+    {
+        let __range2: u64 = eqs
+        let __begin2: u64 = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.begin(__range2, mem)
+        let __end2: u64 = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.end(__range2, mem)
+        while __begin2 != __end2 {
+            let eq = fp + 24
+            mem.set_u64(eq, 0, mem.u64(__begin2))
+            if model_evaluator.is_false(mem.u64(this, mbp.array_project_eqs_util.m_mev), mem.u64(eq), mut mem[..], fp)? {
+                expr_safe_replace.insert(this + mbp.array_project_eqs_util.m_false_sub_v, mem.u64(eq), ast_manager.mk_false(mem.u64(this, mbp.array_project_eqs_util.m), mem), mut mem[..], fp)
+            } else {
+                { let v = mbp.array_project_eqs_util.get_nesting_depth(this, mem.u64(eq), mut mem[..], fp); mem.set_u32(fp, 32, v) }
+                cxx.pair_unsigned_int_app_p.st(fp + 40, cxx.make_pair_unsigned_int_app_p_r(fp + 32, eq, mut mem[..], fp), mut mem)
+                let _ = vector_pair_unsigned_int_app_p_false.push_back(true_eqs, fp + 40, mut mem[..], fp)
+            }
+            __begin2 += 8
+        }
+    }
+    let t1: u64 = vector_pair_unsigned_int_app_p_false.begin(true_eqs, mem)
+    let t2: u64 = vector_pair_unsigned_int_app_p_false.end(true_eqs, mem)
+    mem.zero(fp + 24, mbp.array_project_eqs_util.compare_nd.sizeof)
+    cxx.sort_pair_unsigned_int_app_p_p_compare_nd(t1, t2, fp + 24, mut mem[..], fp)
+    // search for subst term
+    {
+        let i: u32 = 0
+        while obj_ref_expr_ast_manager.op_not(this + mbp.array_project_eqs_util.m_subst_term_v, mem) && i < vector_pair_unsigned_int_app_p_false.size(true_eqs, mem) {
+            let eq: u64 = mem.u64(vector_pair_unsigned_int_app_p_false.op_index(true_eqs, i, mem), cxx.pair_unsigned_int_app_p.second)
+            expr_safe_replace.insert(this + mbp.array_project_eqs_util.m_true_sub_v, eq, ast_manager.mk_true(mem.u64(this, mbp.array_project_eqs_util.m), mem), mut mem[..], fp)
+            // try to find subst term
+            mbp.array_project_eqs_util.find_subst_term(this, eq, mut mem[..], fp)?
+            i += 1
+        }
+    }
+    return true
+}
+
+@overflow(wrap) pub fn mbp.array_project_eqs_util.mk_result(this: u64, fml: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let rw = fp
+    {
+        let t1: u64 = mem.u64(this, mbp.array_project_eqs_util.m)
+        mem.zero(fp + 16, params_ref.sizeof)
+        params_ref.ctor(fp + 16, mut mem[..])
+        defer params_ref.dtor(fp + 16, mut mem[..], fp)
+        th_rewriter.ctor(rw, t1, fp + 16, mut mem[..], fp)
+    }
+    defer th_rewriter.dtor(rw, mut mem[..], fp)
+    th_rewriter.op_call_expr_ref_r(rw, fml, mut mem[..], fp)?
+    // add in aux_lits and idx_lits
+    let lits = fp + 16
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(lits, mem.u64(this, mbp.array_project_eqs_util.m), mut mem[..], fp)
+    defer ref_vector_expr_ast_manager.dtor(lits, mut mem[..], fp)
+    // TODO: eliminate possible duplicates, especially in idx_lits
+    //       theory rewriting is a possibility, but not sure if it
+    //          introduces unwanted terms such as ite's
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.append_ref_vector_core_expr_ref_ma_3ad3c2ae(lits, this + mbp.array_project_eqs_util.m_idx_lits_v, mut mem[..], fp)
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.append_ref_vector_core_expr_ref_ma_3ad3c2ae(lits, this + mbp.array_project_eqs_util.m_aux_lits_v, mut mem[..], fp)
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(lits, obj_ref_expr_ast_manager.to_expr_p(fml, mem), mut mem[..], fp)
+    {
+        mk_and_expr_ref_vector_r(fp + 32, lits, mut mem[..], fp)?
+        defer obj_ref_expr_ast_manager.dtor(fp + 32, mut mem[..], fp)
+        let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(fml, fp + 32, mut mem[..], fp)
+    }
+    if obj_ref_expr_ast_manager.to_bool(this + mbp.array_project_eqs_util.m_subst_term_v, mem) {
+        expr_safe_replace.insert(this + mbp.array_project_eqs_util.m_true_sub_v, obj_ref_app_ast_manager.to_app_p(this + mbp.array_project_eqs_util.m_v, mem), obj_ref_expr_ast_manager.to_expr_p(this + mbp.array_project_eqs_util.m_subst_term_v, mem), mut mem[..], fp)
+        expr_safe_replace.op_call_expr_ref_r(this + mbp.array_project_eqs_util.m_true_sub_v, fml, mut mem[..], fp)?
+    } else {
+        expr_safe_replace.op_call_expr_ref_r(this + mbp.array_project_eqs_util.m_true_sub_v, fml, mut mem[..], fp)?
+        expr_safe_replace.op_call_expr_ref_r(this + mbp.array_project_eqs_util.m_false_sub_v, fml, mut mem[..], fp)?
+    }
+    th_rewriter.op_call_expr_ref_r(rw, fml, mut mem[..], fp)?
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_eqs_util.ctor(this: u64, m: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, mbp.array_project_eqs_util.m, m)
+    array_util.ctor(this + mbp.array_project_eqs_util.m_arr_u, m, mut mem, sp)
+    ref_model.ctor(this + mbp.array_project_eqs_util.M, mut mem)
+    obj_ref_app_ast_manager.ctor_ast_manager_r(this + mbp.array_project_eqs_util.m_v, m, mut mem)
+    ast_mark.ctor(this + mbp.array_project_eqs_util.m_has_stores_v, mut mem, sp)
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(this + mbp.array_project_eqs_util.m_subst_term_v, m, mut mem)
+    expr_safe_replace.ctor(this + mbp.array_project_eqs_util.m_true_sub_v, m, mut mem, sp)
+    expr_safe_replace.ctor(this + mbp.array_project_eqs_util.m_false_sub_v, m, mut mem, sp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + mbp.array_project_eqs_util.m_aux_lits_v, m, mut mem, sp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + mbp.array_project_eqs_util.m_idx_lits_v, m, mut mem, sp)
+    ref_vector_app_ast_manager.ctor_ast_manager_r(this + mbp.array_project_eqs_util.m_aux_vars, m, mut mem, sp)
+}
+
+@overflow(wrap) pub fn mbp.array_project_eqs_util.op_call(this: u64, mdl: u64, arr_vars: u64, fml: u64, aux_vars: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 208
+    mbp.array_project_eqs_util.reset(this, mut mem[..], fp)
+    let mev = fp
+    {
+        mem.zero(fp + 8, params_ref.sizeof)
+        params_ref.ctor(fp + 8, mut mem[..])
+        defer params_ref.dtor(fp + 8, mut mem[..], fp)
+        model_evaluator.ctor(mev, mdl, fp + 8, mut mem[..], fp)
+    }
+    defer model_evaluator.dtor(mev, mut mem[..], fp)
+    model_evaluator.set_model_completion(mev, true, mut mem[..], fp)
+    let _ = ref_model.op_assign_model_p(this + mbp.array_project_eqs_util.M, mdl, mut mem[..], fp)
+    mem.set_u64(this, mbp.array_project_eqs_util.m_mev, mev)
+    let j: u32 = 0
+    {
+        let i: u32 = 0
+        let go1 = true
+        while {
+            if go1 {
+                go1 = false
+            } else {
+                i += 1
+            }
+            i < ref_vector_core_app_ref_manager_wrapper_app_ast_manager.size(arr_vars, mem)
+        } {
+            mbp.array_project_eqs_util.reset_v(this, mut mem[..], fp)
+            let _ = obj_ref_app_ast_manager.op_assign_app_p(this + mbp.array_project_eqs_util.m_v, ref_vector_core_app_ref_manager_wrapper_app_ast_manager.get(arr_vars, i, mem), mut mem[..], fp)
+            if !array_recognizers.is_array_expr_p_c(this + mbp.array_project_eqs_util.m_arr_u, obj_ref_app_ast_manager.to_app_p(this + mbp.array_project_eqs_util.m_v, mem), mem) {
+                let _ = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.push_back(aux_vars, obj_ref_app_ast_manager.to_app_p(this + mbp.array_project_eqs_util.m_v, mem), mut mem[..], fp)
+                continue
+            }
+            if mbp.array_project_eqs_util.project(this, fml, mut mem[..], fp)? {
+                mbp.array_project_eqs_util.mk_result(this, fml, mut mem[..], fp)?
+                let contains_v = fp + 8
+                contains_app.ctor(contains_v, mem.u64(this, mbp.array_project_eqs_util.m), obj_ref_app_ast_manager.to_app_p(this + mbp.array_project_eqs_util.m_v, mem), mut mem[..], fp)
+                defer contains_app.dtor(contains_v, mut mem[..], fp)
+                if obj_ref_expr_ast_manager.op_not(this + mbp.array_project_eqs_util.m_subst_term_v, mem) || contains_app.op_call_expr_p(contains_v, obj_ref_expr_ast_manager.to_expr_p(this + mbp.array_project_eqs_util.m_subst_term_v, mem), mut mem[..], fp)? {
+                    let t2: u32 = j
+                    j = t2 + 1
+                    let t3: u64 = obj_ref_app_ast_manager.to_app_p(this + mbp.array_project_eqs_util.m_v, mem)
+                    ref_vector_app_ast_manager.op_index_unsigned_int(fp + 184, arr_vars, t2, mut mem[..])
+                    let _ = ref_vector_app_ast_manager.element_ref.op_assign(fp + 184, t3, mut mem[..], fp)
+                }
+            } else {
+                {
+                    if get_verbosity_level(mem) >= 2 {
+                        if is_threaded(mut mem[..]) {
+                            {
+                                verbose_lock()
+                                let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_app_ref_r(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_can_t_project_416b, mut mem[..]), this + mbp.array_project_eqs_util.m_v, mut mem[..], fp)?, S_x_5f27, mut mem[..])
+                                verbose_unlock()
+                            }
+                        } else {
+                            let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_app_ref_r(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_can_t_project_416b, mut mem[..]), this + mbp.array_project_eqs_util.m_v, mut mem[..], fp)?, S_x_5f27, mut mem[..])
+                        }
+                    }
+                }
+                let t4: u32 = j
+                j = t4 + 1
+                let t5: u64 = obj_ref_app_ast_manager.to_app_p(this + mbp.array_project_eqs_util.m_v, mem)
+                ref_vector_app_ast_manager.op_index_unsigned_int(fp + 8, arr_vars, t4, mut mem[..])
+                let _ = ref_vector_app_ast_manager.element_ref.op_assign(fp + 8, t5, mut mem[..], fp)
+            }
+        }
+    }
+    ref_vector_core_app_ref_manager_wrapper_app_ast_manager.shrink(arr_vars, j, mut mem[..], fp)
+    ref_vector_core_app_ref_manager_wrapper_app_ast_manager.append_ref_vector_core_app_ref_manag_418a35fc(aux_vars, this + mbp.array_project_eqs_util.m_aux_vars, mut mem[..], fp)
+    mem.set_u64(this, mbp.array_project_eqs_util.m_mev, 0)
+    let _ = ref_model.op_assign_model_p(this + mbp.array_project_eqs_util.M, 0, mut mem[..], fp)
+}
+
+//  Eliminate (select (store ..) ..) redexes by evaluating indices under model M.
+//  This does not eliminate variables, but introduces additional constraints on index equalities.
+// class mbp.array_select_reducer
+pub const mbp.array_select_reducer.sizeof: u64 = 232
+pub const mbp.array_select_reducer.m: u64 = 0  // u64
+pub const mbp.array_select_reducer.m_arr_u: u64 = 8  // array_util
+pub const mbp.array_select_reducer.m_cache: u64 = 24  // obj_map<expr, expr *>
+pub const mbp.array_select_reducer.m_pinned: u64 = 48  // expr_ref_vector
+pub const mbp.array_select_reducer.m_idx_lits: u64 = 64  // expr_ref_vector
+pub const mbp.array_select_reducer.M: u64 = 80  // model_ref
+pub const mbp.array_select_reducer.m_mev: u64 = 88  // u64
+pub const mbp.array_select_reducer.m_rw: u64 = 96  // th_rewriter
+pub const mbp.array_select_reducer.m_arr_test: u64 = 112  // ast_mark
+pub const mbp.array_select_reducer.m_has_stores: u64 = 168  // ast_mark
+pub const mbp.array_select_reducer.m_reduce_all_selects: u64 = 224  // bool
+@inline @overflow(wrap) pub fn mbp.array_select_reducer.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer obj_map_expr_expr_p.dtor(this + mbp.array_select_reducer.m_cache, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + mbp.array_select_reducer.m_pinned, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + mbp.array_select_reducer.m_idx_lits, mut mem, sp)
+    defer ref_model.dtor(this + mbp.array_select_reducer.M, mut mem, sp)
+    defer th_rewriter.dtor(this + mbp.array_select_reducer.m_rw, mut mem, sp)
+    defer ast_mark.dtor(this + mbp.array_select_reducer.m_arr_test, mut mem, sp)
+    defer ast_mark.dtor(this + mbp.array_select_reducer.m_has_stores, mut mem, sp)
+}
+
+// to ensure a reference
+@inline @overflow(wrap) pub fn mbp.array_select_reducer.reset(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    obj_map_expr_expr_p.reset(this + mbp.array_select_reducer.m_cache, mut mem, sp)
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reset(this + mbp.array_select_reducer.m_pinned, mut mem, sp)
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reset(this + mbp.array_select_reducer.m_idx_lits, mut mem, sp)
+    let _ = ref_model.op_assign_model_p(this + mbp.array_select_reducer.M, 0, mut mem, sp)
+    mem.set_u64(this, mbp.array_select_reducer.m_mev, 0)
+    ast_mark.reset(this + mbp.array_select_reducer.m_arr_test, mut mem)
+    ast_mark.reset(this + mbp.array_select_reducer.m_has_stores, mut mem)
+    mem.set_bool(this, mbp.array_select_reducer.m_reduce_all_selects, false)
+}
+
+@inline @overflow(wrap) pub fn mbp.array_select_reducer.is_equals_expr_p_expr_p(this: u64, e1_: u64, e2_: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let c1 = false
+    defer { if c1 { obj_ref_expr_ast_manager.dtor(fp, mut mem, fp) } }
+    let c2 = false
+    defer { if c2 { obj_ref_expr_ast_manager.dtor(fp + 16, mut mem, fp) } }
+    return e1_ == e2_ || ({ model_evaluator.op_call_expr_p(fp, mem.u64(this, mbp.array_select_reducer.m_mev), e1_, mut mem, fp)?; c1 = true; model_evaluator.op_call_expr_p(fp + 16, mem.u64(this, mbp.array_select_reducer.m_mev), e2_, mut mem, fp)?; c2 = true; op_eq_expr_ast_manager(fp, fp + 16, mem) })
+}
+
+@inline @overflow(wrap) pub fn mbp.array_select_reducer.is_equals_unsigned_int_expr_p_p_expr_p_p(this: u64, arity: u32, xs: u64, ys: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    {
+        let i: u32 = 0
+        while i < arity {
+            if !mbp.array_select_reducer.is_equals_expr_p_expr_p(this, mem.u64(xs + i.to_u64() * 8), mem.u64(ys + i.to_u64() * 8), mut mem[..], sp)? {
+                return false
+            }
+            i += 1
+        }
+    }
+    return true
+}
+
+@inline @overflow(wrap) pub fn mbp.array_select_reducer.mk_eq(ret: u64, this: u64, arity: u32, xs: u64, ys: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let r = fp
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(r, mem.u64(this, mbp.array_select_reducer.m), mut mem[..], fp)
+    defer ref_vector_expr_ast_manager.dtor(r, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < arity {
+            let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(r, ast_manager.mk_eq(mem.u64(this, mbp.array_select_reducer.m), mem.u64(xs + i.to_u64() * 8), mem.u64(ys + i.to_u64() * 8), mut mem[..], fp)?, mut mem[..], fp)
+            i += 1
+        }
+    }
+    mk_and_expr_ref_vector_r(ret, r, mut mem[..], fp)?
+    return
+}
+
+@inline @overflow(wrap) pub fn mbp.array_select_reducer.add_idx_cond(this: u64, cond: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    th_rewriter.op_call_expr_ref_r(this + mbp.array_select_reducer.m_rw, cond, mut mem, sp)?
+    if !ast_manager.is_true(mem.u64(this, mbp.array_select_reducer.m), obj_ref_expr_ast_manager.to_expr_p(cond, mem), mem) {
+        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + mbp.array_select_reducer.m_idx_lits, obj_ref_expr_ast_manager.to_expr_p(cond, mem), mut mem, sp)
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn mbp.array_select_reducer.has_stores(this: u64, e: u64, mem: [u8]) -> bool {
+    if mem.bool(this, mbp.array_select_reducer.m_reduce_all_selects) {
+        return true
+    }
+    return ast_mark.is_marked(this + mbp.array_select_reducer.m_has_stores, e, mem)
+}
+
+@inline @overflow(wrap) pub fn mbp.array_select_reducer.mark_stores(this: u64, a: u64, args_have_stores: bool, mut mem: [u8], sp: u64) needs { Os } {
+    if mem.bool(this, mbp.array_select_reducer.m_reduce_all_selects) {
+        return
+    }
+    if args_have_stores || array_recognizers.is_store(this + mbp.array_select_reducer.m_arr_u, a, mem) && ast_mark.is_marked(this + mbp.array_select_reducer.m_arr_test, app.get_arg(a, 0, mem), mem) {
+        ast_mark.mark(this + mbp.array_select_reducer.m_has_stores, a, true, mut mem, sp)
+    }
+}
+
+@overflow(wrap) pub fn mbp.array_select_reducer.reduce(this: u64, e: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 48
+    if !is_app(obj_ref_expr_ast_manager.to_expr_p(e, mem), mem) {
+        return true
+    }
+    let r = fp
+    mem.set_u64(r, 0, 0)
+    if obj_map_expr_expr_p.find_expr_p_expr_p_r_c(this + mbp.array_select_reducer.m_cache, obj_ref_expr_ast_manager.to_expr_p(e, mem), r, mut mem[..], fp) {
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(e, mem.u64(r), mut mem[..], fp)
+        return true
+    }
+    let todo = fp + 8
+    ptr_vector_app.ctor(todo, mut mem[..], fp)
+    defer ptr_vector_app.dtor(todo, mut mem[..], fp)
+    mem.set_u64(fp, 16, to_app_ast_p(obj_ref_expr_ast_manager.to_expr_p(e, mem)))
+    let _ = vector_app_p_false.push_back_app_p_r_2(todo, fp + 16, mut mem[..], fp)
+    let args = fp + 16
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(args, mem.u64(this, mbp.array_select_reducer.m), mut mem[..], fp)
+    defer ref_vector_expr_ast_manager.dtor(args, mut mem[..], fp)
+    while !vector_app_p_false.empty(todo, mem) {
+        let a: u64 = mem.u64(vector_app_p_false.back(todo, mem))
+        let sz: u32 = vector_app_p_false.size(todo, mem)
+        let dirty: bool = false
+        let args_have_stores: bool = false
+        ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reset(args, mut mem[..], fp)
+        {
+            let __range3: u64 = a
+            let __begin3: u64 = app.begin(__range3)
+            let __end3: u64 = app.end(__range3, mem)
+            while __begin3 != __end3 {
+                let arg: u64 = mem.u64(__begin3)
+                let narg = fp + 32
+                mem.set_u64(narg, 0, 0)
+                if !is_app(arg, mem) {
+                    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(args, arg, mut mem[..], fp)
+                } else if obj_map_expr_expr_p.find_expr_p_expr_p_r_c(this + mbp.array_select_reducer.m_cache, arg, narg, mut mem[..], fp) {
+                    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(args, mem.u64(narg), mut mem[..], fp)
+                    dirty = bool_i32(dirty) | bool_i32(arg != mem.u64(narg)) != 0
+                    if !args_have_stores && mbp.array_select_reducer.has_stores(this, mem.u64(narg), mem) {
+                        args_have_stores = true
+                    }
+                } else {
+                    mem.set_u64(fp, 40, to_app_ast_p(arg))
+                    let _ = vector_app_p_false.push_back_app_p_r_2(todo, fp + 40, mut mem[..], fp)
+                }
+                __begin3 += 8
+            }
+        }
+        if vector_app_p_false.size(todo, mem) > sz {
+            continue
+        }
+        vector_app_p_false.pop_back(todo, mut mem[..])
+        if dirty {
+            { let v = ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(mem.u64(this, mbp.array_select_reducer.m), app.get_decl(a, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(args, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(args, mem), mut mem[..], fp)?; mem.set_u64(r, 0, v) }
+            let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + mbp.array_select_reducer.m_pinned, mem.u64(r), mut mem[..], fp)
+        } else {
+            mem.set_u64(r, 0, a)
+        }
+        if array_recognizers.is_select_expr_p_c(this + mbp.array_select_reducer.m_arr_u, mem.u64(r), mem) && mbp.array_select_reducer.has_stores(this, app.get_arg(to_app_ast_p(mem.u64(r)), 0, mem), mem) {
+            { let v = mbp.array_select_reducer.reduce_core(this, to_app_ast_p(mem.u64(r)), mut mem[..], fp)?; mem.set_u64(r, 0, v) }
+        } else {
+            mbp.array_select_reducer.mark_stores(this, to_app_ast_p(mem.u64(r)), args_have_stores, mut mem[..], fp)
+        }
+        obj_map_expr_expr_p.insert_expr_p_expr_p_r(this + mbp.array_select_reducer.m_cache, a, r, mut mem[..], fp)
+    }
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(e, mem.u64(r), mut mem[..], fp)
+    return true
+}
+
+// \brief reduce (select (store (store x i1 v1) i2 v2) idx) under model M
+//        such that the result is v2 if idx = i2 under M, it is v1 if idx = i1, idx != i2 under M,
+//        and it is (select x idx) if idx != i1, idx !+ i2 under M.
+@overflow(wrap) pub fn mbp.array_select_reducer.reduce_core(this: u64, a: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let a: u64 = a
+    if !array_recognizers.is_store(this + mbp.array_select_reducer.m_arr_u, app.get_arg(a, 0, mem), mem) {
+        return a
+    }
+    let array: u64 = app.get_arg(a, 0, mem)
+    let arity: u32 = get_array_arity(expr.get_sort(array, mem), mem)
+    let js: u64 = app.get_args(a) + 8
+    while array_recognizers.is_store(this + mbp.array_select_reducer.m_arr_u, array, mem) {
+        a = to_app_ast_p(array)
+        let idxs: u64 = app.get_args(a) + 8
+        let cond = fp
+        mbp.array_select_reducer.mk_eq(cond, this, arity, idxs, js, mut mem[..], fp)?
+        defer obj_ref_expr_ast_manager.dtor(cond, mut mem[..], fp)
+        if mbp.array_select_reducer.is_equals_unsigned_int_expr_p_p_expr_p_p(this, arity, idxs, js, mut mem[..], fp)? {
+            mbp.array_select_reducer.add_idx_cond(this, cond, mut mem[..], fp)?
+            return app.get_arg(a, app.get_num_args(a, mem) - 1, mem)
+        } else {
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(cond, ast_manager.mk_not(mem.u64(this, mbp.array_select_reducer.m), obj_ref_expr_ast_manager.to_expr_p(cond, mem), mut mem[..], fp)?, mut mem[..], fp)
+            mbp.array_select_reducer.add_idx_cond(this, cond, mut mem[..], fp)?
+            array = app.get_arg(a, 0, mem)
+        }
+    }
+    let args = fp
+    ptr_vector_expr.ctor(args, mut mem[..], fp)
+    defer ptr_vector_expr.dtor(args, mut mem[..], fp)
+    mem.set_u64(fp, 8, array)
+    let _ = vector_expr_p_false.push_back_expr_p_r(args, fp + 8, mut mem[..], fp)
+    vector_expr_p_false.append_unsigned_int_expr_p_p(args, arity, js, mut mem[..], fp)
+    let r: u64 = array_util.mk_select_ptr_vector_expr_r_c(this + mbp.array_select_reducer.m_arr_u, args, mut mem[..], fp)?
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + mbp.array_select_reducer.m_pinned, r, mut mem[..], fp)
+    return r
+}
+
+@inline @overflow(wrap) pub fn mbp.array_select_reducer.mk_result(this: u64, fml: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    // conjoin idx lits
+    let lits = fp
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(lits, mem.u64(this, mbp.array_select_reducer.m), mut mem, fp)
+    defer ref_vector_expr_ast_manager.dtor(lits, mut mem, fp)
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.append_ref_vector_core_expr_ref_ma_3ad3c2ae(lits, this + mbp.array_select_reducer.m_idx_lits, mut mem, fp)
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(lits, obj_ref_expr_ast_manager.to_expr_p(fml, mem), mut mem, fp)
+    {
+        mk_and_expr_ref_vector_r(fp + 16, lits, mut mem, fp)?
+        defer obj_ref_expr_ast_manager.dtor(fp + 16, mut mem, fp)
+        let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(fml, fp + 16, mut mem, fp)
+    }
+    // simplify all trivial expressions introduced
+    th_rewriter.op_call_expr_ref_r(this + mbp.array_select_reducer.m_rw, fml, mut mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn mbp.array_select_reducer.ctor(this: u64, m: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    mem.set_u64(this, mbp.array_select_reducer.m, m)
+    array_util.ctor(this + mbp.array_select_reducer.m_arr_u, m, mut mem[..], fp)
+    obj_map_expr_expr_p.ctor(this + mbp.array_select_reducer.m_cache, 8, mut mem[..], fp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + mbp.array_select_reducer.m_pinned, m, mut mem[..], fp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + mbp.array_select_reducer.m_idx_lits, m, mut mem[..], fp)
+    ref_model.ctor(this + mbp.array_select_reducer.M, mut mem[..])
+    {
+        mem.zero(fp, params_ref.sizeof)
+        params_ref.ctor(fp, mut mem[..])
+        defer params_ref.dtor(fp, mut mem[..], fp)
+        th_rewriter.ctor(this + mbp.array_select_reducer.m_rw, m, fp, mut mem[..], fp)
+    }
+    ast_mark.ctor(this + mbp.array_select_reducer.m_arr_test, mut mem[..], fp)
+    ast_mark.ctor(this + mbp.array_select_reducer.m_has_stores, mut mem[..], fp)
+    mem.set_bool(this, mbp.array_select_reducer.m_reduce_all_selects, false)
+}
+
+@overflow(wrap) pub fn mbp.array_select_reducer.op_call(this: u64, mdl: u64, arr_vars: u64, fml: u64, reduce_all_selects: bool, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if !reduce_all_selects && ref_vector_core_app_ref_manager_wrapper_app_ast_manager.empty(arr_vars, mem) {
+        return
+    }
+    mbp.array_select_reducer.reset(this, mut mem[..], fp)
+    let mev = fp
+    {
+        mem.zero(fp + 8, params_ref.sizeof)
+        params_ref.ctor(fp + 8, mut mem[..])
+        defer params_ref.dtor(fp + 8, mut mem[..], fp)
+        model_evaluator.ctor(mev, mdl, fp + 8, mut mem[..], fp)
+    }
+    defer model_evaluator.dtor(mev, mut mem[..], fp)
+    model_evaluator.set_model_completion(mev, true, mut mem[..], fp)
+    let _ = ref_model.op_assign_model_p(this + mbp.array_select_reducer.M, mdl, mut mem[..], fp)
+    mem.set_u64(this, mbp.array_select_reducer.m_mev, mev)
+    mem.set_bool(this, mbp.array_select_reducer.m_reduce_all_selects, reduce_all_selects)
+    // mark vars to eliminate
+    {
+        let __range2: u64 = arr_vars
+        let __begin2: u64 = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.begin(__range2, mem)
+        let __end2: u64 = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.end(__range2, mem)
+        while __begin2 != __end2 {
+            let v: u64 = mem.u64(__begin2)
+            ast_mark.mark(this + mbp.array_select_reducer.m_arr_test, v, true, mut mem[..], fp)
+            __begin2 += 8
+        }
+    }
+    // assume all arr_vars are of array sort
+    // and assume no store equalities on arr_vars
+    if mbp.array_select_reducer.reduce(this, fml, mut mem[..], fp)? {
+        mbp.array_select_reducer.mk_result(this, fml, mut mem[..], fp)?
+    } else {
+        {
+            if get_verbosity_level(mem) >= 2 {
+                if is_threaded(mut mem[..]) {
+                    {
+                        verbose_lock()
+                        let _ = cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_can_t_project_arrays_730d, mut mem[..]), S_x_5f27, mut mem[..])
+                        verbose_unlock()
+                    }
+                } else {
+                    let _ = cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_can_t_project_arrays_730d, mut mem[..]), S_x_5f27, mut mem[..])
+                }
+            }
+        }
+    }
+}
+
+// Perform Ackerman reduction on arrays.
+//  for occurrences (select a i1), (select a i2), ... assuming these are all occurrences.
+//  - collect i1, i2, i3, into equivalence classes according to M
+//  - for distinct index classes accumulate constraint i1 < i2 < i3 .. (for arithmetic)
+//    and generally distinct(i1, i2, i3) for arbitrary index sorts.
+//  - for equal indices accumulate constraint i1 = i2, i3 = i5, ..
+//  - introduce variables v1, v2, .., for each equivalence class.
+//  - replace occurrences of select by v1, v2, ...
+//  - update M to evaluate v1, v2, the same as (select a i1) (select a i2)
+// class mbp.array_project_selects_util
+pub const mbp.array_project_selects_util.sizeof: u64 = 328
+pub const mbp.array_project_selects_util.m: u64 = 0  // u64
+pub const mbp.array_project_selects_util.m_arr_u: u64 = 8  // array_util
+pub const mbp.array_project_selects_util.m_ari_u: u64 = 24  // arith_util
+pub const mbp.array_project_selects_util.m_bv_u: u64 = 40  // bv_util
+pub const mbp.array_project_selects_util.m_sel_terms: u64 = 56  // sel_map
+pub const mbp.array_project_selects_util.m_idxs: u64 = 80  // vector<idx_val>
+pub const mbp.array_project_selects_util.m_sel_consts: u64 = 88  // app_ref_vector
+pub const mbp.array_project_selects_util.m_idx_lits: u64 = 104  // expr_ref_vector
+pub const mbp.array_project_selects_util.M: u64 = 120  // model_ref
+pub const mbp.array_project_selects_util.m_mev: u64 = 128  // u64
+pub const mbp.array_project_selects_util.m_sub: u64 = 136  // expr_safe_replace
+pub const mbp.array_project_selects_util.m_arr_test: u64 = 272  // ast_mark
+@inline @overflow(wrap) pub fn mbp.array_project_selects_util.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer obj_map_app_ptr_vector_app_p.dtor(this + mbp.array_project_selects_util.m_sel_terms, mut mem, sp)
+    defer vector_idx_val.dtor(this + mbp.array_project_selects_util.m_idxs, mut mem, sp)
+    defer ref_vector_app_ast_manager.dtor(this + mbp.array_project_selects_util.m_sel_consts, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + mbp.array_project_selects_util.m_idx_lits, mut mem, sp)
+    defer ref_model.dtor(this + mbp.array_project_selects_util.M, mut mem, sp)
+    defer expr_safe_replace.dtor(this + mbp.array_project_selects_util.m_sub, mut mem, sp)
+    defer ast_mark.dtor(this + mbp.array_project_selects_util.m_arr_test, mut mem, sp)
+}
+
+// struct mbp.array_project_selects_util.idx_val
+pub const mbp.array_project_selects_util.idx_val.sizeof: u64 = 40
+pub const mbp.array_project_selects_util.idx_val.idx: u64 = 0  // expr_ref_vector
+pub const mbp.array_project_selects_util.idx_val.val: u64 = 16  // expr_ref_vector
+pub const mbp.array_project_selects_util.idx_val.rval: u64 = 32  // vector<rational>
+@inline @overflow(wrap) pub fn mbp.array_project_selects_util.idx_val.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer ref_vector_expr_ast_manager.dtor(this + mbp.array_project_selects_util.idx_val.idx, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + mbp.array_project_selects_util.idx_val.val, mut mem, sp)
+    defer vector_rational.dtor(this + mbp.array_project_selects_util.idx_val.rval, mut mem, sp)
+}
+@inline @overflow(wrap) pub fn mbp.array_project_selects_util.idx_val.ctor_idx_val_r(this: u64, a0: u64, mut mem: [u8], sp: u64) needs { Os } {
+    ref_vector_expr_ast_manager.ctor_ref_vector_expr_ast_manager_r_2(this + mbp.array_project_selects_util.idx_val.idx, a0 + mbp.array_project_selects_util.idx_val.idx, mut mem, sp)
+    ref_vector_expr_ast_manager.ctor_ref_vector_expr_ast_manager_r_2(this + mbp.array_project_selects_util.idx_val.val, a0 + mbp.array_project_selects_util.idx_val.val, mut mem, sp)
+    vector_rational.ctor_vector_rational_r_2(this + mbp.array_project_selects_util.idx_val.rval, a0 + mbp.array_project_selects_util.idx_val.rval, mut mem)
+}
+@inline @overflow(wrap) pub fn mbp.array_project_selects_util.idx_val.op_assign(this: u64, a0: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let _ = ref_vector_expr_ast_manager.op_assign(this + mbp.array_project_selects_util.idx_val.idx, a0 + mbp.array_project_selects_util.idx_val.idx, mut mem, sp)
+    let _ = ref_vector_expr_ast_manager.op_assign(this + mbp.array_project_selects_util.idx_val.val, a0 + mbp.array_project_selects_util.idx_val.val, mut mem, sp)
+    let _ = vector_rational.op_assign_vector_rational_r_2(this + mbp.array_project_selects_util.idx_val.rval, a0 + mbp.array_project_selects_util.idx_val.rval, mut mem, sp)
+    return this
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_selects_util.idx_val.ctor_expr_ref_vector_r_expr_ref_vector_r_vector_rational_r(this: u64, idx: u64, val: u64, rval: u64, mut mem: [u8], sp: u64) needs { Os } {
+    ref_vector_expr_ast_manager.ctor_ref_vector_expr_ast_manager_r_2(this + mbp.array_project_selects_util.idx_val.idx, idx, mut mem, sp)
+    ref_vector_expr_ast_manager.ctor_ref_vector_expr_ast_manager_r_2(this + mbp.array_project_selects_util.idx_val.val, val, mut mem, sp)
+    vector_rational.ctor_vector_rational_r_2(this + mbp.array_project_selects_util.idx_val.rval, rval, mut mem)
+}
+
+// representative indices for eliminating selects
+@inline @overflow(wrap) pub fn mbp.array_project_selects_util.reset(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    obj_map_app_ptr_vector_app_p.reset(this + mbp.array_project_selects_util.m_sel_terms, mut mem, sp)
+    vector_idx_val.reset(this + mbp.array_project_selects_util.m_idxs, mut mem, sp)
+    ref_vector_core_app_ref_manager_wrapper_app_ast_manager.reset(this + mbp.array_project_selects_util.m_sel_consts, mut mem, sp)
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reset(this + mbp.array_project_selects_util.m_idx_lits, mut mem, sp)
+    let _ = ref_model.op_assign_model_p(this + mbp.array_project_selects_util.M, 0, mut mem, sp)
+    mem.set_u64(this, mbp.array_project_selects_util.m_mev, 0)
+    expr_safe_replace.reset(this + mbp.array_project_selects_util.m_sub, mut mem, sp)
+    ast_mark.reset(this + mbp.array_project_selects_util.m_arr_test, mut mem)
+}
+
+// collect sel terms on array vars as given by m_arr_test
+@overflow(wrap) pub fn mbp.array_project_selects_util.collect_selects(this: u64, fml: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 80
+    if !is_app(fml, mem) {
+        return
+    }
+    let done = fp
+    ast_mark.ctor(done, mut mem[..], fp)
+    defer ast_mark.dtor(done, mut mem[..], fp)
+    let todo = fp + 56
+    ptr_vector_app.ctor(todo, mut mem[..], fp)
+    defer ptr_vector_app.dtor(todo, mut mem[..], fp)
+    mem.set_u64(fp, 64, to_app_ast_p(fml))
+    let _ = vector_app_p_false.push_back_app_p_r_2(todo, fp + 64, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < vector_app_p_false.size(todo, mem) {
+            let a: u64 = mem.u64(vector_app_p_false.op_index_unsigned_int(todo, i, mem))
+            if ast_mark.is_marked(done, a, mem) {
+                i += 1
+                continue
+            }
+            ast_mark.mark(done, a, true, mut mem[..], fp)
+            {
+                let __range3: u64 = a
+                let __begin3: u64 = app.begin(__range3)
+                let __end3: u64 = app.end(__range3, mem)
+                while __begin3 != __end3 {
+                    let arg: u64 = mem.u64(__begin3)
+                    if !ast_mark.is_marked(done, arg, mem) && is_app(arg, mem) {
+                        mem.set_u64(fp, 64, to_app_ast_p(arg))
+                        let _ = vector_app_p_false.push_back_app_p_r_2(todo, fp + 64, mut mem[..], fp)
+                    }
+                    __begin3 += 8
+                }
+            }
+            if array_recognizers.is_select_expr_p_c(this + mbp.array_project_selects_util.m_arr_u, a, mem) {
+                let arr: u64 = app.get_arg(a, 0, mem)
+                if ast_mark.is_marked(this + mbp.array_project_selects_util.m_arr_test, arr, mem) {
+                    let lst: u64 = ({ let p = obj_map_app_ptr_vector_app_p.find(this + mbp.array_project_selects_util.m_sel_terms, to_app_ast_p(arr), mut mem[..], fp); mem.u64(p) })
+                    mem.set_u64(fp, 64, a)
+                    let _ = vector_app_p_false.push_back_app_p_r(lst, fp + 64, mut mem[..], fp)
+                }
+            }
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn mbp.array_project_selects_util.to_num(ret: u64, this: u64, vals: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let rs = ret
+    let r1 = false
+    vector_rational.ctor(rs, mut mem[..])
+    defer { if !r1 { vector_rational.dtor(rs, mut mem[..], fp) } }
+    let r = fp
+    rational.ctor(r, mut mem[..])
+    defer rational.dtor(r, mut mem[..], fp)
+    {
+        let __range2: u64 = vals
+        let __begin2: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.begin(__range2, mem)
+        let __end2: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.end(__range2, mem)
+        while __begin2 != __end2 {
+            let v: u64 = mem.u64(__begin2)
+            if bv_recognizers.is_bv(this + mbp.array_project_selects_util.m_bv_u, v, mem) {
+                if !bv_recognizers.is_numeral_expr_p_rational_r_c(this + mbp.array_project_selects_util.m_bv_u, v, r, mut mem[..], fp) {
+                    rt.notify_assertion_violation(S_qe_mbp_mbp_arrays_cpp_ae78, 831, S_Failed_to_verify_m_bv_u_is_numera_43a9, mem)
+                    rt.invoke_exit_action(114, mem)
+                }
+            } else if arith_recognizers.is_real_expr_p_c(this + mbp.array_project_selects_util.m_ari_u, v, mem) || arith_recognizers.is_int_expr_p_c(this + mbp.array_project_selects_util.m_ari_u, v, mem) {
+                if !arith_util.is_numeral_expr_p_rational_r_c(this + mbp.array_project_selects_util.m_ari_u, v, r, mut mem[..], fp)? {
+                    rt.notify_assertion_violation(S_qe_mbp_mbp_arrays_cpp_ae78, 834, S_Failed_to_verify_m_ari_u_is_numer_bd33, mem)
+                    rt.invoke_exit_action(114, mem)
+                }
+            } else {
+                rational.reset(r, mut mem[..], fp)
+            }
+            let _ = vector_rational.push_back_rational_r_2(rs, r, mut mem[..], fp)
+            __begin2 += 8
+        }
+    }
+    r1 = true
+    return
+}
+
+// struct mbp.array_project_selects_util.compare_idx
+pub const mbp.array_project_selects_util.compare_idx.sizeof: u64 = 8
+pub const mbp.array_project_selects_util.compare_idx.u: u64 = 0  // u64
+
+@inline(always) @overflow(wrap) pub fn mbp.array_project_selects_util.compare_idx.ctor(this: u64, u: u64, mut mem: [u8]) {
+    mem.set_u64(this, mbp.array_project_selects_util.compare_idx.u, u)
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_selects_util.compare_idx.op_call(this: u64, x: u64, y: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    {
+        let j: u32 = 0
+        while j < vector_rational.size(x + mbp.array_project_selects_util.idx_val.rval, mem) {
+            let xv: u64 = vector_rational.op_index_unsigned_int_c(x + mbp.array_project_selects_util.idx_val.rval, j, mem)
+            let yv: u64 = vector_rational.op_index_unsigned_int_c(y + mbp.array_project_selects_util.idx_val.rval, j, mem)
+            if op_lt_rational_r_rational_r(xv, yv, mut mem, sp) {
+                return true
+            }
+            if op_gt_rational_r_rational_r(xv, yv, mut mem, sp) {
+                return false
+            }
+            j += 1
+        }
+    }
+    return false
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_selects_util.mk_lt(this: u64, x: u64, y: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    if bv_recognizers.is_bv(this + mbp.array_project_selects_util.m_bv_u, x, mem) {
+        return ast_manager.mk_not(mem.u64(this, mbp.array_project_selects_util.m), bv_util.mk_ule(this + mbp.array_project_selects_util.m_bv_u, y, x, mut mem, sp)?, mut mem, sp)?
+    } else {
+        return arith_util.mk_lt(this + mbp.array_project_selects_util.m_ari_u, x, y, mut mem, sp)?
+    }
+}
+
+@overflow(wrap) pub fn mbp.array_project_selects_util.mk_lex_lt(ret: u64, this: u64, xs: u64, ys: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let result = ret
+    let r1 = false
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(result, mbp.array_project_selects_util.mk_lt(this, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.back(xs, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.back(ys, mem), mut mem[..], fp)?, mem.u64(this, mbp.array_project_selects_util.m), mut mem[..])
+    defer { if !r1 { obj_ref_expr_ast_manager.dtor(result, mut mem[..], fp) } }
+    {
+        let i: u32 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(xs, mem) - 1
+        while ({ let t2: u32 = i; i = t2 - 1; t2 > 0 }) {
+            let lt_ = fp
+            obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(lt_, mbp.array_project_selects_util.mk_lt(this, ref_vector_expr_ast_manager.op_index_unsigned_int_c(xs, i, mem), ref_vector_expr_ast_manager.op_index_unsigned_int_c(ys, i, mem), mut mem[..], fp)?, mem.u64(this, mbp.array_project_selects_util.m), mut mem[..])
+            defer obj_ref_expr_ast_manager.dtor(lt_, mut mem[..], fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, ast_manager.mk_or_expr_p_expr_p(mem.u64(this, mbp.array_project_selects_util.m), obj_ref_expr_ast_manager.to_expr_p(lt_, mem), ast_manager.mk_and_expr_p_expr_p(mem.u64(this, mbp.array_project_selects_util.m), ast_manager.mk_eq(mem.u64(this, mbp.array_project_selects_util.m), ref_vector_expr_ast_manager.op_index_unsigned_int_c(xs, i, mem), ref_vector_expr_ast_manager.op_index_unsigned_int_c(ys, i, mem), mut mem[..], fp)?, obj_ref_expr_ast_manager.to_expr_p(result, mem), mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)
+        }
+    }
+    r1 = true
+    return
+}
+
+// model based ackermannization for sel terms of some array
+//
+// update sub with val consts for sel terms
+@overflow(wrap) pub fn mbp.array_project_selects_util.ackermann(this: u64, sel_terms: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 240
+    if vector_app_p_false.empty(sel_terms, mem) {
+        return
+    }
+    let v: u64 = app.get_arg(mem.u64(vector_app_p_false.get_unsigned_int_c(sel_terms, 0, mem)), 0, mem) // array variable
+    let v_sort: u64 = expr.get_sort(v, mem)
+    let val_sort: u64 = get_array_range(v_sort, mut mem[..])
+    let arity: u32 = get_array_arity(v_sort, mem)
+    let is_numeric: bool = true
+    {
+        let i: u32 = 0
+        while i < arity && is_numeric {
+            let srt: u64 = get_array_domain(v_sort, i, mut mem[..])
+            if !arith_recognizers.is_real_sort_p_c(this + mbp.array_project_selects_util.m_ari_u, srt, mem) && !arith_recognizers.is_int_sort_p_c(this + mbp.array_project_selects_util.m_ari_u, srt, mem) && !bv_recognizers.is_bv_sort(this + mbp.array_project_selects_util.m_bv_u, srt, mem) {
+                is_numeric = false
+            }
+            i += 1
+        }
+    }
+    let start: u32 = vector_idx_val.size(this + mbp.array_project_selects_util.m_idxs, mem) // append at the end
+    {
+        let __range2: u64 = sel_terms
+        let __begin2: u64 = vector_app_p_false.begin_c(__range2, mem)
+        let __end2: u64 = vector_app_p_false.end_c(__range2, mem)
+        while __begin2 != __end2 {
+            {
+                let a: u64 = mem.u64(__begin2)
+                let idxs = fp
+                ref_vector_expr_ast_manager.ctor_ast_manager_r_unsigned_int_expr_p_p(idxs, mem.u64(this, mbp.array_project_selects_util.m), arity, app.get_args(a) + 8, mut mem[..], fp)
+                defer ref_vector_expr_ast_manager.dtor(idxs, mut mem[..], fp)
+                let vals = fp + 16
+                model_evaluator.op_call_expr_ref_vector_r(vals, mem.u64(this, mbp.array_project_selects_util.m_mev), idxs, mut mem[..], fp)?
+                defer ref_vector_expr_ast_manager.dtor(vals, mut mem[..], fp)
+                let is_new: bool = true
+                {
+                    let j: u32 = start
+                    while j < vector_idx_val.size(this + mbp.array_project_selects_util.m_idxs, mem) {
+                        if !mbp.is_eq(vector_idx_val.op_index(this + mbp.array_project_selects_util.m_idxs, j, mem) + mbp.array_project_selects_util.idx_val.val, vals, mem) {
+                            j += 1
+                            continue
+                        }
+                        // idx belongs to the jth equivalence class;
+                        // substitute sel term with ith sel const
+                        let c_: u64 = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.get(this + mbp.array_project_selects_util.m_sel_consts, j, mem)
+                        expr_safe_replace.insert(this + mbp.array_project_selects_util.m_sub, a, c_, mut mem[..], fp)
+                        // add equality (idx == repr)
+                        {
+                            mbp.mk_eq(fp + 32, idxs, vector_idx_val.op_index(this + mbp.array_project_selects_util.m_idxs, j, mem) + mbp.array_project_selects_util.idx_val.idx, mut mem[..], fp)?
+                            defer obj_ref_expr_ast_manager.dtor(fp + 32, mut mem[..], fp)
+                            let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back_ast_manager(this + mbp.array_project_selects_util.m_idx_lits, fp + 32, mut mem[..], fp)
+                        }
+                        is_new = false
+                        break
+                    }
+                }
+                if is_new {
+                    // new repr, val, and sel const
+                    {
+                        mbp.array_project_selects_util.to_num(fp + 72, this, vals, mut mem[..], fp)?
+                        defer vector_rational.dtor(fp + 72, mut mem[..], fp)
+                        mbp.array_project_selects_util.idx_val.ctor_expr_ref_vector_r_expr_ref_vector_r_vector_rational_r(fp + 32, idxs, vals, fp + 72, mut mem[..], fp)
+                        defer mbp.array_project_selects_util.idx_val.dtor(fp + 32, mut mem[..], fp)
+                        let _ = vector_idx_val.push_back(this + mbp.array_project_selects_util.m_idxs, fp + 32, mut mem[..], fp)
+                    }
+                    let c_ = fp + 32
+                    obj_ref_app_ast_manager.ctor_app_p_ast_manager_r(c_, ast_manager.mk_fresh_const_char_p_sort_p_bool(mem.u64(this, mbp.array_project_selects_util.m), S_sel_d1b3, val_sort, true, mut mem[..], fp)?, mem.u64(this, mbp.array_project_selects_util.m), mut mem[..])
+                    defer obj_ref_app_ast_manager.dtor(c_, mut mem[..], fp)
+                    let _ = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.push_back(this + mbp.array_project_selects_util.m_sel_consts, obj_ref_app_ast_manager.to_app_p(c_, mem), mut mem[..], fp)
+                    // substitute sel term with new const
+                    expr_safe_replace.insert(this + mbp.array_project_selects_util.m_sub, a, obj_ref_app_ast_manager.to_app_p(c_, mem), mut mem[..], fp)
+                    // extend M to include c
+                    let val = fp + 48
+                    model_evaluator.op_call_expr_p(val, mem.u64(this, mbp.array_project_selects_util.m_mev), a, mut mem[..], fp)?
+                    defer obj_ref_expr_ast_manager.dtor(val, mut mem[..], fp)
+                    model_core.register_decl_func_decl_p_expr_p(ref_model.op_arrow(this + mbp.array_project_selects_util.M, mem), app.get_decl(obj_ref_app_ast_manager.op_arrow(c_, mem), mem), obj_ref_expr_ast_manager.to_expr_p(val, mem), mut mem[..], fp)?
+                }
+            }
+            __begin2 += 8
+        }
+    }
+    if start + 1 == vector_idx_val.size(this + mbp.array_project_selects_util.m_idxs, mem) {
+        // nothing to differentiate.
+    } else if is_numeric {
+        // sort reprs by their value and add a chain of strict inequalities
+        mbp.array_project_selects_util.compare_idx.ctor(fp, this, mut mem[..])
+        let cmp: u64 = mem.u64(fp)
+        cxx.sort_idx_val_p_compare_idx(vector_idx_val.begin(this + mbp.array_project_selects_util.m_idxs, mem) + start.to_u64() * mbp.array_project_selects_util.idx_val.sizeof, vector_idx_val.end(this + mbp.array_project_selects_util.m_idxs, mem), cmp, mut mem[..], fp)
+        {
+            let i: u32 = start
+            while i + 1 < vector_idx_val.size(this + mbp.array_project_selects_util.m_idxs, mem) {
+                {
+                    mbp.array_project_selects_util.mk_lex_lt(fp, this, vector_idx_val.op_index(this + mbp.array_project_selects_util.m_idxs, i, mem) + mbp.array_project_selects_util.idx_val.idx, vector_idx_val.op_index(this + mbp.array_project_selects_util.m_idxs, i + 1, mem) + mbp.array_project_selects_util.idx_val.idx, mut mem[..], fp)?
+                    defer obj_ref_expr_ast_manager.dtor(fp, mut mem[..], fp)
+                    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back_ast_manager(this + mbp.array_project_selects_util.m_idx_lits, fp, mut mem[..], fp)
+                }
+                i += 1
+            }
+        }
+    } else if arity == 1 {
+        // create distinct constraint.
+        let xs = fp
+        ref_vector_expr_ast_manager.ctor_ast_manager_r(xs, mem.u64(this, mbp.array_project_selects_util.m), mut mem[..], fp)
+        defer ref_vector_expr_ast_manager.dtor(xs, mut mem[..], fp)
+        {
+            let i: u32 = start
+            while i < vector_idx_val.size(this + mbp.array_project_selects_util.m_idxs, mem) {
+                ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.append_ref_vector_core_expr_ref_ma_3ad3c2ae(xs, vector_idx_val.op_index(this + mbp.array_project_selects_util.m_idxs, i, mem) + mbp.array_project_selects_util.idx_val.idx, mut mem[..], fp)
+                i += 1
+            }
+        }
+        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + mbp.array_project_selects_util.m_idx_lits, ast_manager.mk_distinct(mem.u64(this, mbp.array_project_selects_util.m), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(xs, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(xs, mem), mut mem[..], fp)?, mut mem[..], fp)
+    } else {
+        let dt = fp
+        datatype.util.ctor(dt, mem.u64(this, mbp.array_project_selects_util.m), mut mem[..])
+        let srts = fp + 24
+        ref_vector_sort_ast_manager.ctor_ast_manager_r(srts, mem.u64(this, mbp.array_project_selects_util.m), mut mem[..], fp)
+        defer ref_vector_sort_ast_manager.dtor(srts, mut mem[..], fp)
+        let acc = fp + 40
+        ptr_vector_accessor.ctor(acc, mut mem[..], fp)
+        defer ptr_vector_accessor.dtor(acc, mut mem[..], fp)
+        let i: u32 = 0
+        {
+            let __range5: u64 = vector_idx_val.op_index(this + mbp.array_project_selects_util.m_idxs, 0, mem) + mbp.array_project_selects_util.idx_val.idx
+            let __begin5: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.begin(__range5, mem)
+            let __end5: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.end(__range5, mem)
+            while __begin5 != __end5 {
+                {
+                    let x: u64 = mem.u64(__begin5)
+                    let name = fp + 48
+                    cxx.stringstream.ctor(name, mut mem[..])
+                    defer cxx.stringstream.dtor(name, mut mem[..])
+                    let t1: u32 = i
+                    i = t1 + 1
+                    let _ = cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(name, S_get_3eb8, mut mem[..]), t1, mut mem[..], fp)
+                    {
+                        let t2: u64 = mem.u64(this, mbp.array_project_selects_util.m)
+                        cxx.stringstream.str__c(fp + 184, name, mut mem[..])
+                        defer cxx.string.dtor(fp + 184, mut mem[..])
+                        symbol.ctor_std.string_r(fp + 176, fp + 184, mut mem[..], fp)
+                        mem.set_u64(fp, 216, mem.u64(fp, 176))
+                        mem.set_u64(fp, 224, type_ref.ctor_sort_p(expr.get_sort(x, mem)))
+                        { let v = mk_accessor_decl(t2, fp + 216, fp + 224, mut mem[..], fp); mem.set_u64(fp, 232, v) }
+                        let _ = vector_accessor_p_false.push_back_datatype.accessor_p_r_2(acc, fp + 232, mut mem[..], fp)
+                    }
+                }
+                __begin5 += 8
+            }
+        }
+        let constrs = fp + 48
+        symbol.ctor_char_p(fp + 56, S_tuple_2fba, mut mem[..], fp)
+        mem.set_u64(fp, 64, mem.u64(fp, 56))
+        symbol.ctor_char_p(fp + 72, S_is_tuple_b775, mut mem[..], fp)
+        mem.set_u64(fp, 80, mem.u64(fp, 72))
+        { let v = mk_constructor_decl(fp + 64, fp + 80, vector_accessor_p_false.size(acc, mem), vector_accessor_p_false.data(acc, mem), mut mem[..], fp); mem.set_u64(constrs, 0, v) }
+        let dts = fp + 56
+        symbol.ctor_char_p(fp + 64, S_tuple_2fba, mut mem[..], fp)
+        mem.set_u64(fp, 72, mem.u64(fp, 64))
+        { let v = mk_datatype_decl(dt, fp + 72, 0, 0, 1, constrs, symbol.null, mut mem[..], fp); mem.set_u64(dts, 0, v) }
+        if !datatype.decl.plugin.mk_datatypes(datatype.util.plugin(dt, mut mem[..], fp), 1, dts, 0, 0, srts, mut mem[..], fp)? {
+            rt.notify_assertion_violation(S_qe_mbp_mbp_arrays_cpp_ae78, 959, S_Failed_to_verify_dt_plugin_mk_dat_07c3, mem)
+            rt.invoke_exit_action(114, mem)
+        }
+        del_datatype_decl(mem.u64(dts))
+        let tuple: u64 = ref_vector_core_sort_ref_manager_wrapper_sort_ast_manager.get(srts, 0, mem)
+        let decls: u64 = datatype.util.get_datatype_constructors(dt, tuple, mut mem[..], fp)?
+        let xs = fp + 64
+        ref_vector_expr_ast_manager.ctor_ast_manager_r(xs, mem.u64(this, mbp.array_project_selects_util.m), mut mem[..], fp)
+        defer ref_vector_expr_ast_manager.dtor(xs, mut mem[..], fp)
+        {
+            let i: u32 = start
+            while i < vector_idx_val.size(this + mbp.array_project_selects_util.m_idxs, mem) {
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(xs, ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(mem.u64(this, mbp.array_project_selects_util.m), mem.u64(vector_func_decl_p_false.op_index_unsigned_int_c(decls, 0, mem)), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(vector_idx_val.op_index(this + mbp.array_project_selects_util.m_idxs, i, mem) + mbp.array_project_selects_util.idx_val.idx, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(vector_idx_val.op_index(this + mbp.array_project_selects_util.m_idxs, i, mem) + mbp.array_project_selects_util.idx_val.idx, mem), mut mem[..], fp)?, mut mem[..], fp)
+                i += 1
+            }
+        }
+        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + mbp.array_project_selects_util.m_idx_lits, ast_manager.mk_distinct(mem.u64(this, mbp.array_project_selects_util.m), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(xs, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(xs, mem), mut mem[..], fp)?, mut mem[..], fp)
+    }
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_selects_util.mk_result(this: u64, fml: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    // conjoin idx lits
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + mbp.array_project_selects_util.m_idx_lits, obj_ref_expr_ast_manager.to_expr_p(fml, mem), mut mem, fp)
+    {
+        mk_and_expr_ref_vector_r(fp, this + mbp.array_project_selects_util.m_idx_lits, mut mem, fp)?
+        defer obj_ref_expr_ast_manager.dtor(fp, mut mem, fp)
+        let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(fml, fp, mut mem, fp)
+    }
+    // substitute for sel terms
+    expr_safe_replace.op_call_expr_ref_r(this + mbp.array_project_selects_util.m_sub, fml, mut mem, fp)?
+}
+
+// project selects
+// populates idx lits and obtains substitution for sel terms
+@overflow(wrap) pub fn mbp.array_project_selects_util.project(this: u64, fml: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    // collect sel terms -- populate the map m_sel_terms
+    mbp.array_project_selects_util.collect_selects(this, fml, mut mem[..], fp)
+    // model based ackermannization
+    {
+        let __range2: u64 = this + mbp.array_project_selects_util.m_sel_terms
+        let __begin2 = fp
+        core_hashtable_obj_map_app_ptr_vector_obj_map_entry_obj_hash_obj_map_app_ptr_vector_key_data_d902a7fa.st(__begin2, obj_map_app_ptr_vector_app_p.begin(__range2, mut mem[..], fp), mut mem)
+        let __end2: core_hashtable_obj_map_app_ptr_vector_obj_map_entry_obj_hash_obj_map_app_ptr_vector_key_data_d902a7fa = obj_map_app_ptr_vector_app_p.end(__range2, mut mem[..], fp)
+        while core_hashtable_obj_map_app_ptr_vector_obj_map_entry_obj_hash_obj_map_app_ptr_vector_key_data_d902a7fa.op_ne(core_hashtable_obj_map_app_ptr_vector_obj_map_entry_obj_hash_obj_map_app_ptr_vector_key_data_d902a7fa.ld(__begin2, mem), __end2) {
+            let kv: u64 = core_hashtable_obj_map_app_ptr_vector_obj_map_entry_obj_hash_obj_map_app_ptr_vector_key_data_d902a7fa.op_deref(__begin2, mem)
+            mbp.array_project_selects_util.ackermann(this, mem.u64(kv, obj_map_app_ptr_vector_app_p.key_data.m_value), mut mem[..], fp)?
+            let _ = core_hashtable_obj_map_app_ptr_vector_obj_map_entry_obj_hash_obj_map_app_ptr_vector_key_data_d902a7fa.op_inc(__begin2, mut mem[..])
+        }
+    }
+    return true
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_selects_util.ctor(this: u64, m: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, mbp.array_project_selects_util.m, m)
+    array_util.ctor(this + mbp.array_project_selects_util.m_arr_u, m, mut mem, sp)
+    arith_util.ctor(this + mbp.array_project_selects_util.m_ari_u, m, mut mem)
+    bv_util.ctor(this + mbp.array_project_selects_util.m_bv_u, m, mut mem, sp)
+    obj_map_app_ptr_vector_app_p.ctor(this + mbp.array_project_selects_util.m_sel_terms, 8, mut mem, sp)
+    vector_idx_val.ctor(this + mbp.array_project_selects_util.m_idxs, mut mem)
+    ref_vector_app_ast_manager.ctor_ast_manager_r(this + mbp.array_project_selects_util.m_sel_consts, m, mut mem, sp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + mbp.array_project_selects_util.m_idx_lits, m, mut mem, sp)
+    ref_model.ctor(this + mbp.array_project_selects_util.M, mut mem)
+    expr_safe_replace.ctor(this + mbp.array_project_selects_util.m_sub, m, mut mem, sp)
+    ast_mark.ctor(this + mbp.array_project_selects_util.m_arr_test, mut mem, sp)
+}
+
+@overflow(wrap) pub fn mbp.array_project_selects_util.op_call(this: u64, mdl: u64, arr_vars: u64, fml: u64, aux_vars: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    if ref_vector_core_app_ref_manager_wrapper_app_ast_manager.empty(arr_vars, mem) {
+        return
+    }
+    mbp.array_project_selects_util.reset(this, mut mem[..], fp)
+    let mev = fp
+    {
+        mem.zero(fp + 8, params_ref.sizeof)
+        params_ref.ctor(fp + 8, mut mem[..])
+        defer params_ref.dtor(fp + 8, mut mem[..], fp)
+        model_evaluator.ctor(mev, mdl, fp + 8, mut mem[..], fp)
+    }
+    defer model_evaluator.dtor(mev, mut mem[..], fp)
+    model_evaluator.set_model_completion(mev, true, mut mem[..], fp)
+    let _ = ref_model.op_assign_model_p(this + mbp.array_project_selects_util.M, mdl, mut mem[..], fp)
+    mem.set_u64(this, mbp.array_project_selects_util.m_mev, mev)
+    // mark vars to eliminate
+    // alloc empty map from array var to sel terms over it
+    {
+        let __range2: u64 = arr_vars
+        let __begin2: u64 = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.begin(__range2, mem)
+        let __end2: u64 = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.end(__range2, mem)
+        while __begin2 != __end2 {
+            let v: u64 = mem.u64(__begin2)
+            ast_mark.mark(this + mbp.array_project_selects_util.m_arr_test, v, true, mut mem[..], fp)
+            let t1: u64 = memory.allocate(8, mut mem[..], fp)
+            mem.zero(t1, ptr_vector_app.sizeof)
+            ptr_vector_app.ctor(t1, mut mem[..], fp)
+            mem.set_u64(fp, 8, t1)
+            obj_map_app_ptr_vector_app_p.insert_app_p_ptr_vector_app_p_r_2(this + mbp.array_project_selects_util.m_sel_terms, v, fp + 8, mut mem[..], fp)
+            __begin2 += 8
+        }
+    }
+    // assume all arr_vars are of array sort
+    // and they only appear in select terms
+    if mbp.array_project_selects_util.project(this, obj_ref_expr_ast_manager.to_expr_p(fml, mem), mut mem[..], fp)? {
+        mbp.array_project_selects_util.mk_result(this, fml, mut mem[..], fp)?
+        ref_vector_core_app_ref_manager_wrapper_app_ast_manager.append_ref_vector_core_app_ref_manag_418a35fc(aux_vars, this + mbp.array_project_selects_util.m_sel_consts, mut mem[..], fp)
+        ref_vector_core_app_ref_manager_wrapper_app_ast_manager.reset(arr_vars, mut mem[..], fp)
+    } else {
+        {
+            if get_verbosity_level(mem) >= 2 {
+                if is_threaded(mut mem[..]) {
+                    {
+                        verbose_lock()
+                        let _ = cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_can_t_project_arrays_730d, mut mem[..]), S_x_5f27, mut mem[..])
+                        verbose_unlock()
+                    }
+                } else {
+                    let _ = cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_can_t_project_arrays_730d, mut mem[..]), S_x_5f27, mut mem[..])
+                }
+            }
+        }
+    }
+    // dealloc
+    {
+        let __range2: u64 = this + mbp.array_project_selects_util.m_sel_terms
+        let __begin2 = fp + 8
+        core_hashtable_obj_map_app_ptr_vector_obj_map_entry_obj_hash_obj_map_app_ptr_vector_key_data_d902a7fa.st(__begin2, obj_map_app_ptr_vector_app_p.begin(__range2, mut mem[..], fp), mut mem)
+        let __end2: core_hashtable_obj_map_app_ptr_vector_obj_map_entry_obj_hash_obj_map_app_ptr_vector_key_data_d902a7fa = obj_map_app_ptr_vector_app_p.end(__range2, mut mem[..], fp)
+        while core_hashtable_obj_map_app_ptr_vector_obj_map_entry_obj_hash_obj_map_app_ptr_vector_key_data_d902a7fa.op_ne(core_hashtable_obj_map_app_ptr_vector_obj_map_entry_obj_hash_obj_map_app_ptr_vector_key_data_d902a7fa.ld(__begin2, mem), __end2) {
+            let kv: u64 = core_hashtable_obj_map_app_ptr_vector_obj_map_entry_obj_hash_obj_map_app_ptr_vector_key_data_d902a7fa.op_deref(__begin2, mem)
+            dealloc_ptr_vector_app(mem.u64(kv, obj_map_app_ptr_vector_app_p.key_data.m_value), mut mem[..], fp)
+            let _ = core_hashtable_obj_map_app_ptr_vector_obj_map_entry_obj_hash_obj_map_app_ptr_vector_key_data_d902a7fa.op_inc(__begin2, mut mem[..])
+        }
+    }
+    obj_map_app_ptr_vector_app_p.reset(this + mbp.array_project_selects_util.m_sel_terms, mut mem[..], fp)
+}
+
+// struct mbp.array_project_plugin.imp
+pub const mbp.array_project_plugin.imp.sizeof: u64 = 96
+pub const mbp.array_project_plugin.imp.m: u64 = 0  // u64
+pub const mbp.array_project_plugin.imp.a: u64 = 8  // array_util
+pub const mbp.array_project_plugin.imp.m_var: u64 = 24  // scoped_ptr<contains_app>
+pub const mbp.array_project_plugin.imp.m_stores: u64 = 32  // app_ref_vector
+pub const mbp.array_project_plugin.imp.m_indices: u64 = 48  // obj_map<sort, app_ref_vector *>
+pub const mbp.array_project_plugin.imp.m_arrays: u64 = 72  // obj_map<sort, app_ref_vector *>
+@inline @overflow(wrap) pub fn mbp.array_project_plugin.imp.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer scoped_ptr_contains_app.dtor(this + mbp.array_project_plugin.imp.m_var, mut mem, sp)
+    defer ref_vector_app_ast_manager.dtor(this + mbp.array_project_plugin.imp.m_stores, mut mem, sp)
+    defer obj_map_sort_ref_vector_app_ast_manager_p.dtor(this + mbp.array_project_plugin.imp.m_indices, mut mem, sp)
+    defer obj_map_sort_ref_vector_app_ast_manager_p.dtor(this + mbp.array_project_plugin.imp.m_arrays, mut mem, sp)
+}
+
+// struct mbp.array_project_plugin.imp.indices
+pub const mbp.array_project_plugin.imp.indices.sizeof: u64 = 24
+pub const mbp.array_project_plugin.imp.indices.m_values: u64 = 0  // expr_ref_vector
+pub const mbp.array_project_plugin.imp.indices.m_vars: u64 = 16  // u64
+@inline(always) @overflow(wrap) pub fn mbp.array_project_plugin.imp.indices.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer ref_vector_expr_ast_manager.dtor(this + mbp.array_project_plugin.imp.indices.m_values, mut mem, sp)
+}
+@inline @overflow(wrap) pub fn mbp.array_project_plugin.imp.indices.ctor_indices_r_2(this: u64, a0: u64, mut mem: [u8], sp: u64) needs { Os } {
+    ref_vector_expr_ast_manager.ctor_ref_vector_expr_ast_manager_r(this + mbp.array_project_plugin.imp.indices.m_values, a0 + mbp.array_project_plugin.imp.indices.m_values, mut mem, sp)
+    mem.set_u64(this, mbp.array_project_plugin.imp.indices.m_vars, mem.u64(a0, mbp.array_project_plugin.imp.indices.m_vars))
+}
+@inline @overflow(wrap) pub fn mbp.array_project_plugin.imp.indices.ctor_indices_r(this: u64, a0: u64, mut mem: [u8], sp: u64) needs { Os } {
+    ref_vector_expr_ast_manager.ctor_ref_vector_expr_ast_manager_r_2(this + mbp.array_project_plugin.imp.indices.m_values, a0 + mbp.array_project_plugin.imp.indices.m_values, mut mem, sp)
+    mem.set_u64(this, mbp.array_project_plugin.imp.indices.m_vars, mem.u64(a0, mbp.array_project_plugin.imp.indices.m_vars))
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_plugin.imp.indices.ctor_ast_manager_r_model_r_unsigned_int_expr_p_p(this: u64, m: u64, model_: u64, n: u32, vars: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + mbp.array_project_plugin.imp.indices.m_values, m, mut mem[..], fp)
+    errdefer ref_vector_expr_ast_manager.dtor(this + mbp.array_project_plugin.imp.indices.m_values, mut mem[..], fp)
+    mem.set_u64(this, mbp.array_project_plugin.imp.indices.m_vars, vars)
+    let val = fp
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(val, m, mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(val, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < n {
+            {
+                model.op_call_expr_p(fp + 16, model_, mem.u64(vars + i.to_u64() * 8), mut mem[..], fp)?
+                defer obj_ref_expr_ast_manager.dtor(fp + 16, mut mem[..], fp)
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back_ast_manager(this + mbp.array_project_plugin.imp.indices.m_values, fp + 16, mut mem[..], fp)
+            }
+            i += 1
+        }
+    }
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_plugin.imp.ctor(this: u64, m: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, mbp.array_project_plugin.imp.m, m)
+    array_util.ctor(this + mbp.array_project_plugin.imp.a, m, mut mem, sp)
+    scoped_ptr_contains_app.ctor(this + mbp.array_project_plugin.imp.m_var, 0, mut mem)
+    ref_vector_app_ast_manager.ctor_ast_manager_r(this + mbp.array_project_plugin.imp.m_stores, m, mut mem, sp)
+    obj_map_sort_ref_vector_app_ast_manager_p.ctor(this + mbp.array_project_plugin.imp.m_indices, 8, mut mem, sp)
+    obj_map_sort_ref_vector_app_ast_manager_p.ctor(this + mbp.array_project_plugin.imp.m_arrays, 8, mut mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn mbp.array_project_plugin.imp.solve_model_r_app_ref_vector_r_expr_ref_vector_r(this: u64, model_: u64, vars: u64, lits: u64) -> bool {
+    return false
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_plugin.imp.remove_true(this: u64, lits: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 32
+    {
+        let i = fp
+        mem.set_u32(i, 0, 0)
+        while mem.u32(i) < ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(lits, mem) {
+            let t1: u64 = mem.u64(this, mbp.array_project_plugin.imp.m)
+            ref_vector_expr_ast_manager.op_index_unsigned_int(fp + 8, lits, mem.u32(i), mut mem[..])
+            if ast_manager.is_true(t1, ref_vector_expr_ast_manager.element_ref.get(fp + 8, mem), mem) {
+                mbp.project_plugin.erase(lits, i, mut mem[..], fp)
+            }
+            mem.set_u32(i, 0, mem.u32(i) + 1)
+        }
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn mbp.array_project_plugin.imp.contains_x(this: u64, e: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return contains_app.op_call_expr_p(scoped_ptr_contains_app.op_deref(this + mbp.array_project_plugin.imp.m_var, mem), e, mut mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_plugin.imp.mk_eq(this: u64, x: u64, y: u64, lits: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let n: u32 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(x + mbp.array_project_plugin.imp.indices.m_values, mem)
+    {
+        let j: u32 = 0
+        while j < n {
+            let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(lits, ast_manager.mk_eq(mem.u64(this, mbp.array_project_plugin.imp.m), mem.u64(mem.u64(x, mbp.array_project_plugin.imp.indices.m_vars) + j.to_u64() * 8), mem.u64(mem.u64(y, mbp.array_project_plugin.imp.indices.m_vars) + j.to_u64() * 8), mut mem[..], sp)?, mut mem[..], sp)
+            j += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn mbp.array_project_plugin.imp.solve_eq(this: u64, model_: u64, vars: u64, lits: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 80
+    // find an equality to solve for.
+    let s = fp
+    let t = fp + 8
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(lits, mem) {
+            {
+                let t1: u64 = mem.u64(this, mbp.array_project_plugin.imp.m)
+                ref_vector_expr_ast_manager.op_index_unsigned_int(fp + 16, lits, i, mut mem[..])
+                if ast_manager.is_eq_expr_p_expr_p_r_expr_p_r_c(t1, ref_vector_expr_ast_manager.element_ref.get(fp + 16, mem), s, t, mut mem[..]) {
+                    let idxs = fp + 16
+                    vector_indices.ctor(idxs, mut mem[..])
+                    defer vector_indices.dtor(idxs, mut mem[..], fp)
+                    let save = fp + 24
+                    obj_ref_expr_ast_manager.ctor_ast_manager_r(save, mem.u64(this, mbp.array_project_plugin.imp.m), mut mem[..])
+                    defer obj_ref_expr_ast_manager.dtor(save, mut mem[..], fp)
+                    let back = fp + 40
+                    obj_ref_expr_ast_manager.ctor_ast_manager_r(back, mem.u64(this, mbp.array_project_plugin.imp.m), mut mem[..])
+                    defer obj_ref_expr_ast_manager.dtor(back, mut mem[..], fp)
+                    ref_vector_expr_ast_manager.op_index_unsigned_int(fp + 56, lits, i, mut mem[..])
+                    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(save, ref_vector_expr_ast_manager.element_ref.get(fp + 56, mem), mut mem[..], fp)
+                    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(back, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.back(lits, mem), mut mem[..], fp)
+                    let t2: u64 = obj_ref_expr_ast_manager.to_expr_p(back, mem)
+                    ref_vector_expr_ast_manager.op_index_unsigned_int(fp + 56, lits, i, mut mem[..])
+                    let _ = ref_vector_expr_ast_manager.element_ref.op_assign(fp + 56, t2, mut mem[..], fp)
+                    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.pop_back(lits, mut mem[..], fp)
+                    let sz: u32 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(lits, mem)
+                    if mbp.array_project_plugin.imp.contains_x(this, mem.u64(s), mut mem[..], fp)? && !mbp.array_project_plugin.imp.contains_x(this, mem.u64(t), mut mem[..], fp)? && is_app(mem.u64(s), mem) {
+                        if mbp.array_project_plugin.imp.solve_model_r_app_p_expr_p_vector_indices_r_app_ref_vector_r_expr_ref_vector_r(this, model_, to_app_ast_p(mem.u64(s)), mem.u64(t), idxs, vars, lits, mut mem[..], fp)? {
+                            return true
+                        }
+                    } else if mbp.array_project_plugin.imp.contains_x(this, mem.u64(t), mut mem[..], fp)? && !mbp.array_project_plugin.imp.contains_x(this, mem.u64(s), mut mem[..], fp)? && is_app(mem.u64(t), mem) {
+                        if mbp.array_project_plugin.imp.solve_model_r_app_p_expr_p_vector_indices_r_app_ref_vector_r_expr_ref_vector_r(this, model_, to_app_ast_p(mem.u64(t)), mem.u64(s), idxs, vars, lits, mut mem[..], fp)? {
+                            return true
+                        }
+                    }
+                    // put back the equality literal.
+                    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.resize_unsigned_int(lits, sz, mut mem[..], fp)
+                    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(lits, obj_ref_expr_ast_manager.to_expr_p(back, mem), mut mem[..], fp)
+                    let t3: u64 = obj_ref_expr_ast_manager.to_expr_p(save, mem)
+                    ref_vector_expr_ast_manager.op_index_unsigned_int(fp + 56, lits, i, mut mem[..])
+                    let _ = ref_vector_expr_ast_manager.element_ref.op_assign(fp + 56, t3, mut mem[..], fp)
+                }
+                // TBD: not distinct?
+            }
+            i += 1
+        }
+    }
+    return false
+}
+
+@overflow(wrap) pub fn mbp.array_project_plugin.imp.solve_model_r_app_p_expr_p_vector_indices_r_app_ref_vector_r_expr_ref_vector_r(this: u64, model_: u64, s: u64, t: u64, idxs: u64, vars: u64, lits: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 192
+    if s == contains_app.x(scoped_ptr_contains_app.op_arrow(this + mbp.array_project_plugin.imp.m_var, mem), mem) {
+        let result = fp
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(result, t, mem.u64(this, mbp.array_project_plugin.imp.m), mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(result, mut mem[..], fp)
+        let args = fp + 16
+        ref_vector_expr_ast_manager.ctor_ast_manager_r(args, mem.u64(this, mbp.array_project_plugin.imp.m), mut mem[..], fp)
+        defer ref_vector_expr_ast_manager.dtor(args, mut mem[..], fp)
+        let range: u64 = get_array_range(expr.get_sort(s, mem), mut mem[..])
+        {
+            let i: u32 = 0
+            while i < vector_indices.size(idxs, mem) {
+                {
+                    let var_ = fp + 32
+                    obj_ref_app_ast_manager.ctor_ast_manager_r(var_, mem.u64(this, mbp.array_project_plugin.imp.m), mut mem[..])
+                    defer obj_ref_app_ast_manager.dtor(var_, mut mem[..], fp)
+                    let sel = fp + 48
+                    obj_ref_app_ast_manager.ctor_ast_manager_r(sel, mem.u64(this, mbp.array_project_plugin.imp.m), mut mem[..])
+                    defer obj_ref_app_ast_manager.dtor(sel, mut mem[..], fp)
+                    let val = fp + 64
+                    obj_ref_expr_ast_manager.ctor_ast_manager_r(val, mem.u64(this, mbp.array_project_plugin.imp.m), mut mem[..])
+                    defer obj_ref_expr_ast_manager.dtor(val, mut mem[..], fp)
+                    let _ = obj_ref_app_ast_manager.op_assign_app_p(var_, ast_manager.mk_fresh_const_char_p_sort_p_bool(mem.u64(this, mbp.array_project_plugin.imp.m), S_value_2b0d, range, true, mut mem[..], fp)?, mut mem[..], fp)
+                    let _ = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.push_back(vars, obj_ref_app_ast_manager.to_app_p(var_, mem), mut mem[..], fp)
+                    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reset(args, mut mem[..], fp)
+                    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(args, s, mut mem[..], fp)
+                    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.append_unsigned_int_expr_p_p(args, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(vector_indices.op_index_unsigned_int(idxs, i, mem) + mbp.array_project_plugin.imp.indices.m_values, mem), mem.u64(vector_indices.op_index_unsigned_int(idxs, i, mem), mbp.array_project_plugin.imp.indices.m_vars), mut mem[..], fp)
+                    let _ = obj_ref_app_ast_manager.op_assign_app_p(sel, array_util.mk_select_expr_ref_vector_r_c(this + mbp.array_project_plugin.imp.a, args, mut mem[..], fp)?, mut mem[..], fp)
+                    {
+                        model.op_call_expr_p(fp + 80, model_, obj_ref_app_ast_manager.to_app_p(sel, mem), mut mem[..], fp)?
+                        defer obj_ref_expr_ast_manager.dtor(fp + 80, mut mem[..], fp)
+                        let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(val, fp + 80, mut mem[..], fp)
+                    }
+                    model_core.register_decl_func_decl_p_expr_p(model_, app.get_decl(obj_ref_app_ast_manager.op_arrow(var_, mem), mem), obj_ref_expr_ast_manager.to_expr_p(val, mem), mut mem[..], fp)?
+                    let t1: u64 = obj_ref_expr_ast_manager.to_expr_p(result, mem)
+                    ref_vector_expr_ast_manager.op_index_unsigned_int(fp + 80, args, 0, mut mem[..])
+                    let _ = ref_vector_expr_ast_manager.element_ref.op_assign(fp + 80, t1, mut mem[..], fp)
+                    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(args, obj_ref_app_ast_manager.to_app_p(var_, mem), mut mem[..], fp)
+                    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, array_util.mk_store_unsigned_int_expr_p_p_c(this + mbp.array_project_plugin.imp.a, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(args, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(args, mem), mut mem[..], fp)?, mut mem[..], fp)
+                }
+                i += 1
+            }
+        }
+        let sub = fp + 32
+        expr_safe_replace.ctor(sub, mem.u64(this, mbp.array_project_plugin.imp.m), mut mem[..], fp)
+        defer expr_safe_replace.dtor(sub, mut mem[..], fp)
+        expr_safe_replace.insert(sub, s, obj_ref_expr_ast_manager.to_expr_p(result, mem), mut mem[..], fp)
+        {
+            let i: u32 = 0
+            while i < ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(lits, mem) {
+                ref_vector_expr_ast_manager.op_index_unsigned_int(fp + 168, lits, i, mut mem[..])
+                expr_safe_replace.op_call_expr_p_expr_ref_r(sub, ref_vector_expr_ast_manager.element_ref.get(fp + 168, mem), result, mut mem[..], fp)?
+                let t2: u64 = obj_ref_expr_ast_manager.to_expr_p(result, mem)
+                ref_vector_expr_ast_manager.op_index_unsigned_int(fp + 168, lits, i, mut mem[..])
+                let _ = ref_vector_expr_ast_manager.element_ref.op_assign(fp + 168, t2, mut mem[..], fp)
+                i += 1
+            }
+        }
+        return true
+    }
+    if array_recognizers.is_store(this + mbp.array_project_plugin.imp.a, s, mem) {
+        let n: u32 = app.get_num_args(s, mem) - 2
+        let idx = fp
+        mbp.array_project_plugin.imp.indices.ctor_ast_manager_r_model_r_unsigned_int_expr_p_p(idx, mem.u64(this, mbp.array_project_plugin.imp.m), model_, n, app.get_args(s) + 8, mut mem[..], fp)?
+        defer mbp.array_project_plugin.imp.indices.dtor(idx, mut mem[..], fp)
+        {
+            let i: u32 = 1
+            while i < n {
+                if mbp.array_project_plugin.imp.contains_x(this, app.get_arg(s, i, mem), mut mem[..], fp)? {
+                    return false
+                }
+                i += 1
+            }
+        }
+        let i = fp + 24
+        let args = fp + 32
+        ref_vector_expr_ast_manager.ctor_ast_manager_r(args, mem.u64(this, mbp.array_project_plugin.imp.m), mut mem[..], fp)
+        defer ref_vector_expr_ast_manager.dtor(args, mut mem[..], fp)
+        match mbp.array_project_plugin.imp.contains(this, idx, idxs, i, mut mem[..], fp)? {
+            z3.l_true => {
+                mbp.array_project_plugin.imp.mk_eq(this, idx, vector_indices.op_index_unsigned_int(idxs, mem.u32(i), mem), lits, mut mem[..], fp)?
+                return mbp.array_project_plugin.imp.solve_model_r_app_p_expr_p_vector_indices_r_app_ref_vector_r_expr_ref_vector_r(this, model_, to_app_ast_p(app.get_arg(s, 0, mem)), t, idxs, vars, lits, mut mem[..], fp)?
+            }
+            z3.l_false => {
+                {
+                    let i: u32 = 0
+                    while i < vector_indices.size(idxs, mem) {
+                        {
+                            let eqs = fp + 48
+                            ref_vector_expr_ast_manager.ctor_ast_manager_r(eqs, mem.u64(this, mbp.array_project_plugin.imp.m), mut mem[..], fp)
+                            defer ref_vector_expr_ast_manager.dtor(eqs, mut mem[..], fp)
+                            mbp.array_project_plugin.imp.mk_eq(this, idx, vector_indices.op_index_unsigned_int(idxs, i, mem), eqs, mut mem[..], fp)?
+                            {
+                                let t3: u64 = mem.u64(this, mbp.array_project_plugin.imp.m)
+                                mk_and_expr_ref_vector_r(fp + 64, eqs, mut mem[..], fp)?
+                                defer obj_ref_expr_ast_manager.dtor(fp + 64, mut mem[..], fp)
+                                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(lits, ast_manager.mk_not(t3, obj_ref_expr_ast_manager.to_expr_p(fp + 64, mem), mut mem[..], fp)?, mut mem[..], fp)
+                            } // TBD: extract single index of difference based on model.
+                        }
+                        i += 1
+                    }
+                }
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(args, t, mut mem[..], fp)
+                ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.append_unsigned_int_expr_p_p(args, n, app.get_args(s) + 8, mut mem[..], fp)
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(lits, ast_manager.mk_eq(mem.u64(this, mbp.array_project_plugin.imp.m), array_util.mk_select_expr_ref_vector_r_c(this + mbp.array_project_plugin.imp.a, args, mut mem[..], fp)?, app.get_arg(s, n + 1, mem), mut mem[..], fp)?, mut mem[..], fp)
+                let _ = vector_indices.push_back(idxs, idx, mut mem[..], fp)
+                return mbp.array_project_plugin.imp.solve_model_r_app_p_expr_p_vector_indices_r_app_ref_vector_r_expr_ref_vector_r(this, model_, to_app_ast_p(app.get_arg(s, 0, mem)), t, idxs, vars, lits, mut mem[..], fp)?
+            }
+            z3.l_undef => {
+                return false
+            }
+            _ => {}
+        }
+    }
+    return false
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_plugin.imp.contains(this: u64, idx: u64, idxs: u64, j: u64, mut mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    {
+        let i: u32 = 0
+        while i < vector_indices.size(idxs, mem) {
+            match mbp.array_project_plugin.imp.compare_indices_r_indices_r(this, idx, vector_indices.op_index_unsigned_int_c(idxs, i, mem), mut mem[..], sp)? {
+                z3.l_true => {
+                    mem.set_u32(j, 0, i)
+                    return l_true
+                }
+                z3.l_false => {
+                }
+                z3.l_undef => {
+                    return l_undef
+                }
+                _ => {}
+            }
+            i += 1
+        }
+    }
+    return l_false
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_plugin.imp.compare_indices_r_indices_r(this: u64, idx1: u64, idx2: u64, mut mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let n: u32 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(idx1 + mbp.array_project_plugin.imp.indices.m_values, mem)
+    {
+        let i: u32 = 0
+        while i < n {
+            match mbp.array_project_plugin.imp.compare_expr_p_expr_p(this, ref_vector_expr_ast_manager.op_index_unsigned_int_c(idx1 + mbp.array_project_plugin.imp.indices.m_values, i, mem), ref_vector_expr_ast_manager.op_index_unsigned_int_c(idx2 + mbp.array_project_plugin.imp.indices.m_values, i, mem), mut mem, sp)? {
+                z3.l_true => {
+                }
+                z3.l_false => {
+                    return l_false
+                }
+                z3.l_undef => {
+                    return l_undef
+                }
+                _ => {}
+            }
+            i += 1
+        }
+    }
+    return l_true
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_plugin.imp.compare_expr_p_expr_p(this: u64, val1: u64, val2: u64, mut mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    if ast_manager.are_equal(mem.u64(this, mbp.array_project_plugin.imp.m), val1, val2, mut mem, sp)? {
+        return l_true
+    }
+    if ast_manager.are_distinct(mem.u64(this, mbp.array_project_plugin.imp.m), val1, val2, mut mem, sp)? {
+        return l_false
+    }
+    if is_uninterp_expr_p(val1, mem) || is_uninterp_expr_p(val2, mem) {
+        // TBD chase definition of nested array.
+        return l_undef
+    }
+    return l_undef
+}
+
+@overflow(wrap) pub fn mbp.array_project_plugin.imp.saturate(this: u64, model_: u64, shared: u64, lits: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 272
+    let tg = fp
+    mbp.term_graph.ctor(tg, mem.u64(this, mbp.array_project_plugin.imp.m), mut mem[..], fp)
+    defer mbp.term_graph.dtor(tg, mut mem[..], fp)
+    mbp.term_graph.set_vars_func_decl_ref_vector_r_bool(tg, shared, false, mut mem[..], fp)
+    mbp.term_graph.add_model_based_terms(tg, model_, lits, mut mem[..], fp)?
+    // need tg to take term and map it to optional rep over the
+    // shared vocabulary if it exists.
+    // . collect shared store expressions, index sorts
+    // . collect shared index expressions
+    // . assert extensionality (add shared index expressions)
+    // . assert store axioms for collected expressions
+    mbp.array_project_plugin.imp.collect_store_expressions(this, tg, lits, mut mem[..], fp)
+    mbp.array_project_plugin.imp.collect_index_expressions(this, tg, lits, mut mem[..], fp)
+    mbp.array_project_plugin.imp.assert_extensionality(this, model_, tg, lits, mut mem[..], fp)?
+    mbp.array_project_plugin.imp.assert_store_select_model_r_term_graph_r_expr_ref_vector_r(this, model_, tg, lits, mut mem[..], fp)?
+    {
+        let __range2: u64 = this + mbp.array_project_plugin.imp.m_indices
+        let __begin2 = fp + 248
+        core_hashtable_obj_map_sort_ref_vector_app_obj_map_entry_obj_hash_obj_map_sort_ref_vector_ap_4ce2f00b.st(__begin2, obj_map_sort_ref_vector_app_ast_manager_p.begin(__range2, mut mem[..], fp), mut mem)
+        let __end2: core_hashtable_obj_map_sort_ref_vector_app_obj_map_entry_obj_hash_obj_map_sort_ref_vector_ap_4ce2f00b = obj_map_sort_ref_vector_app_ast_manager_p.end(__range2, mut mem[..], fp)
+        while core_hashtable_obj_map_sort_ref_vector_app_obj_map_entry_obj_hash_obj_map_sort_ref_vector_ap_4ce2f00b.op_ne(core_hashtable_obj_map_sort_ref_vector_app_obj_map_entry_obj_hash_obj_map_sort_ref_vector_ap_4ce2f00b.ld(__begin2, mem), __end2) {
+            let kv: u64 = core_hashtable_obj_map_sort_ref_vector_app_obj_map_entry_obj_hash_obj_map_sort_ref_vector_ap_4ce2f00b.op_deref(__begin2, mem)
+            dealloc_ref_vector_app_ast_manager(mem.u64(kv, obj_map_sort_ref_vector_app_ast_manager_p.key_data.m_value), mut mem[..], fp)
+            let _ = core_hashtable_obj_map_sort_ref_vector_app_obj_map_entry_obj_hash_obj_map_sort_ref_vector_ap_4ce2f00b.op_inc(__begin2, mut mem[..])
+        }
+    }
+    {
+        let __range2: u64 = this + mbp.array_project_plugin.imp.m_arrays
+        let __begin2 = fp + 248
+        core_hashtable_obj_map_sort_ref_vector_app_obj_map_entry_obj_hash_obj_map_sort_ref_vector_ap_4ce2f00b.st(__begin2, obj_map_sort_ref_vector_app_ast_manager_p.begin(__range2, mut mem[..], fp), mut mem)
+        let __end2: core_hashtable_obj_map_sort_ref_vector_app_obj_map_entry_obj_hash_obj_map_sort_ref_vector_ap_4ce2f00b = obj_map_sort_ref_vector_app_ast_manager_p.end(__range2, mut mem[..], fp)
+        while core_hashtable_obj_map_sort_ref_vector_app_obj_map_entry_obj_hash_obj_map_sort_ref_vector_ap_4ce2f00b.op_ne(core_hashtable_obj_map_sort_ref_vector_app_obj_map_entry_obj_hash_obj_map_sort_ref_vector_ap_4ce2f00b.ld(__begin2, mem), __end2) {
+            let kv: u64 = core_hashtable_obj_map_sort_ref_vector_app_obj_map_entry_obj_hash_obj_map_sort_ref_vector_ap_4ce2f00b.op_deref(__begin2, mem)
+            dealloc_ref_vector_app_ast_manager(mem.u64(kv, obj_map_sort_ref_vector_app_ast_manager_p.key_data.m_value), mut mem[..], fp)
+            let _ = core_hashtable_obj_map_sort_ref_vector_app_obj_map_entry_obj_hash_obj_map_sort_ref_vector_ap_4ce2f00b.op_inc(__begin2, mut mem[..])
+        }
+    }
+    ref_vector_core_app_ref_manager_wrapper_app_ast_manager.reset(this + mbp.array_project_plugin.imp.m_stores, mut mem[..], fp)
+    obj_map_sort_ref_vector_app_ast_manager_p.reset(this + mbp.array_project_plugin.imp.m_indices, mut mem[..], fp)
+    obj_map_sort_ref_vector_app_ast_manager_p.reset(this + mbp.array_project_plugin.imp.m_arrays, mut mem[..], fp)
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_plugin.imp.add_index_sort(this: u64, n: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let s: u64 = expr.get_sort(n, mem)
+    if !obj_map_sort_ref_vector_app_ast_manager_p.contains(this + mbp.array_project_plugin.imp.m_indices, s, mut mem, fp) {
+        let t1: u64 = memory.allocate(16, mut mem, fp)
+        ref_vector_app_ast_manager.ctor_ast_manager_r(t1, mem.u64(this, mbp.array_project_plugin.imp.m), mut mem, fp)
+        mem.set_u64(fp, 0, t1)
+        obj_map_sort_ref_vector_app_ast_manager_p.insert_sort_p_ref_vector_app_ast_manager_p_r_2(this + mbp.array_project_plugin.imp.m_indices, s, fp, mut mem, fp)
+    }
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_plugin.imp.add_array(this: u64, n: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let s: u64 = expr.get_sort(n, mem)
+    let vs = fp
+    mem.set_u64(vs, 0, 0)
+    if !obj_map_sort_ref_vector_app_ast_manager_p.find_sort_p_ref_vector_app_ast_manager_p_r_c(this + mbp.array_project_plugin.imp.m_arrays, s, vs, mut mem[..], fp) {
+        let t1: u64 = memory.allocate(16, mut mem[..], fp)
+        ref_vector_app_ast_manager.ctor_ast_manager_r(t1, mem.u64(this, mbp.array_project_plugin.imp.m), mut mem[..], fp)
+        mem.set_u64(vs, 0, t1)
+        obj_map_sort_ref_vector_app_ast_manager_p.insert_sort_p_ref_vector_app_ast_manager_p_r(this + mbp.array_project_plugin.imp.m_arrays, s, vs, mut mem[..], fp)
+    }
+    let _ = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.push_back(mem.u64(vs), n, mut mem[..], fp)
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_plugin.imp.is_index(this: u64, n: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let fp = sp - 16
+    let result = fp
+    mem.set_u64(result, 0, 0)
+    let _ = obj_map_sort_ref_vector_app_ast_manager_p.find_sort_p_ref_vector_app_ast_manager_p_r_c(this + mbp.array_project_plugin.imp.m_indices, expr.get_sort(n, mem), result, mut mem, fp)
+    return mem.u64(result)
+}
+
+// struct mbp.array_project_plugin.imp.for_each_store_proc
+@derive(Copy, Eq) pub struct mbp.array_project_plugin.imp.for_each_store_proc { pub m_imp: u64, pub tg: u64 }
+@inline(always) @overflow(wrap) pub fn mbp.array_project_plugin.imp.for_each_store_proc.ld(a: u64, mem: [u8]) -> mbp.array_project_plugin.imp.for_each_store_proc { mbp.array_project_plugin.imp.for_each_store_proc { m_imp: mem.u64(a), tg: mem.u64(a, 8) } }
+@inline(always) @overflow(wrap) pub fn mbp.array_project_plugin.imp.for_each_store_proc.st(a: u64, v: mbp.array_project_plugin.imp.for_each_store_proc, mut mem: [u8]) { mem.set_u64(a, 0, v.m_imp); mem.set_u64(a, 8, v.tg) }
+pub const mbp.array_project_plugin.imp.for_each_store_proc.zero: mbp.array_project_plugin.imp.for_each_store_proc = mbp.array_project_plugin.imp.for_each_store_proc { m_imp: 0, tg: 0 }
+pub const mbp.array_project_plugin.imp.for_each_store_proc.sizeof: u64 = 16
+pub const mbp.array_project_plugin.imp.for_each_store_proc.m_imp: u64 = 0  // u64
+pub const mbp.array_project_plugin.imp.for_each_store_proc.tg: u64 = 8  // u64
+
+@inline(always) @overflow(wrap) pub fn mbp.array_project_plugin.imp.for_each_store_proc.ctor(this: u64, i: u64, tg: u64, mut mem: [u8]) {
+    mem.set_u64(this, mbp.array_project_plugin.imp.for_each_store_proc.m_imp, i)
+    mem.set_u64(this, mbp.array_project_plugin.imp.for_each_store_proc.tg, tg)
+}
+
+@overflow(wrap) pub fn mbp.array_project_plugin.imp.for_each_store_proc.op_call_app_p(this: u64, n: u64, mut mem: [u8], sp: u64) needs { Os } {
+    if array_recognizers.is_array_expr_p_c(mem.u64(this, mbp.array_project_plugin.imp.for_each_store_proc.m_imp) + mbp.array_project_plugin.imp.a, n, mem) && mbp.term_graph.rep_of(mem.u64(this, mbp.array_project_plugin.imp.for_each_store_proc.tg), n, mut mem[..], sp) != 0 {
+        mbp.array_project_plugin.imp.add_array(mem.u64(this, mbp.array_project_plugin.imp.for_each_store_proc.m_imp), n, mut mem[..], sp)
+    }
+    if array_recognizers.is_store(mem.u64(this, mbp.array_project_plugin.imp.for_each_store_proc.m_imp) + mbp.array_project_plugin.imp.a, n, mem) && (mbp.term_graph.rep_of(mem.u64(this, mbp.array_project_plugin.imp.for_each_store_proc.tg), app.get_arg(n, 0, mem), mut mem[..], sp) != 0 || mbp.term_graph.rep_of(mem.u64(this, mbp.array_project_plugin.imp.for_each_store_proc.tg), app.get_arg(n, app.get_num_args(n, mem) - 1, mem), mut mem[..], sp) != 0) {
+        let _ = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.push_back(mem.u64(this, mbp.array_project_plugin.imp.for_each_store_proc.m_imp) + mbp.array_project_plugin.imp.m_stores, n, mut mem[..], sp)
+        {
+            let i: u32 = 1
+            while i + 1 < app.get_num_args(n, mem) {
+                mbp.array_project_plugin.imp.add_index_sort(mem.u64(this, mbp.array_project_plugin.imp.for_each_store_proc.m_imp), app.get_arg(n, i, mem), mut mem[..], sp)
+                i += 1
+            }
+        }
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn mbp.array_project_plugin.imp.for_each_store_proc.op_call_expr_p(this: mbp.array_project_plugin.imp.for_each_store_proc, e: u64) {
+}
+
+// struct mbp.array_project_plugin.imp.for_each_index_proc
+@derive(Copy, Eq) pub struct mbp.array_project_plugin.imp.for_each_index_proc { pub m_imp: u64, pub tg: u64 }
+@inline(always) @overflow(wrap) pub fn mbp.array_project_plugin.imp.for_each_index_proc.ld(a: u64, mem: [u8]) -> mbp.array_project_plugin.imp.for_each_index_proc { mbp.array_project_plugin.imp.for_each_index_proc { m_imp: mem.u64(a), tg: mem.u64(a, 8) } }
+@inline(always) @overflow(wrap) pub fn mbp.array_project_plugin.imp.for_each_index_proc.st(a: u64, v: mbp.array_project_plugin.imp.for_each_index_proc, mut mem: [u8]) { mem.set_u64(a, 0, v.m_imp); mem.set_u64(a, 8, v.tg) }
+pub const mbp.array_project_plugin.imp.for_each_index_proc.zero: mbp.array_project_plugin.imp.for_each_index_proc = mbp.array_project_plugin.imp.for_each_index_proc { m_imp: 0, tg: 0 }
+pub const mbp.array_project_plugin.imp.for_each_index_proc.sizeof: u64 = 16
+pub const mbp.array_project_plugin.imp.for_each_index_proc.m_imp: u64 = 0  // u64
+pub const mbp.array_project_plugin.imp.for_each_index_proc.tg: u64 = 8  // u64
+
+@inline(always) @overflow(wrap) pub fn mbp.array_project_plugin.imp.for_each_index_proc.ctor(this: u64, i: u64, tg: u64, mut mem: [u8]) {
+    mem.set_u64(this, mbp.array_project_plugin.imp.for_each_index_proc.m_imp, i)
+    mem.set_u64(this, mbp.array_project_plugin.imp.for_each_index_proc.tg, tg)
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_plugin.imp.for_each_index_proc.op_call_app_p(this: u64, n: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let v: u64 = mbp.array_project_plugin.imp.is_index(mem.u64(this, mbp.array_project_plugin.imp.for_each_index_proc.m_imp), n, mut mem, sp)
+    if v != 0 && mbp.term_graph.rep_of(mem.u64(this, mbp.array_project_plugin.imp.for_each_index_proc.tg), n, mut mem, sp) != 0 {
+        let _ = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.push_back(v, n, mut mem, sp)
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn mbp.array_project_plugin.imp.for_each_index_proc.op_call_expr_p(this: mbp.array_project_plugin.imp.for_each_index_proc, e: u64) {
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_plugin.imp.collect_store_expressions(this: u64, tg: u64, terms: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let proc = fp
+    mbp.array_project_plugin.imp.for_each_store_proc.ctor(proc, this, tg, mut mem)
+    for_each_expr_for_each_store_proc(proc, terms, mut mem, fp)
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_plugin.imp.collect_index_expressions(this: u64, tg: u64, terms: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let proc = fp
+    mbp.array_project_plugin.imp.for_each_index_proc.ctor(proc, this, tg, mut mem)
+    for_each_expr_for_each_index_proc(proc, terms, mut mem, fp)
+}
+
+@inline(always) @overflow(wrap) pub fn mbp.array_project_plugin.imp.are_equal(this: u64, mdl: u64, s: u64, t: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return model.are_equal(mdl, s, t, mut mem, sp)?
+}
+
+@overflow(wrap) pub fn mbp.array_project_plugin.imp.assert_extensionality(this: u64, mdl: u64, tg: u64, lits: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 64
+    {
+        let __range2: u64 = this + mbp.array_project_plugin.imp.m_arrays
+        let __begin2 = fp
+        core_hashtable_obj_map_sort_ref_vector_app_obj_map_entry_obj_hash_obj_map_sort_ref_vector_ap_4ce2f00b.st(__begin2, obj_map_sort_ref_vector_app_ast_manager_p.begin(__range2, mut mem[..], fp), mut mem)
+        let __end2: core_hashtable_obj_map_sort_ref_vector_app_obj_map_entry_obj_hash_obj_map_sort_ref_vector_ap_4ce2f00b = obj_map_sort_ref_vector_app_ast_manager_p.end(__range2, mut mem[..], fp)
+        let go1 = true
+        while {
+            if go1 {
+                go1 = false
+            } else {
+                let _ = core_hashtable_obj_map_sort_ref_vector_app_obj_map_entry_obj_hash_obj_map_sort_ref_vector_ap_4ce2f00b.op_inc(__begin2, mut mem[..])
+            }
+            core_hashtable_obj_map_sort_ref_vector_app_obj_map_entry_obj_hash_obj_map_sort_ref_vector_ap_4ce2f00b.op_ne(core_hashtable_obj_map_sort_ref_vector_app_obj_map_entry_obj_hash_obj_map_sort_ref_vector_ap_4ce2f00b.ld(__begin2, mem), __end2)
+        } {
+            let kv: u64 = core_hashtable_obj_map_sort_ref_vector_app_obj_map_entry_obj_hash_obj_map_sort_ref_vector_ap_4ce2f00b.op_deref(__begin2, mem)
+            let vs: u64 = mem.u64(kv, obj_map_sort_ref_vector_app_ast_manager_p.key_data.m_value)
+            if ref_vector_core_app_ref_manager_wrapper_app_ast_manager.size(vs, mem) <= 1 {
+                continue
+            }
+            let ext = fp + 16
+            ref_vector_func_decl_ast_manager.ctor_ast_manager_r(ext, mem.u64(this, mbp.array_project_plugin.imp.m), mut mem[..], fp)
+            defer ref_vector_func_decl_ast_manager.dtor(ext, mut mem[..], fp)
+            let s: u64 = mem.u64(kv, obj_map_sort_ref_vector_app_ast_manager_p.key_data.m_key)
+            let arity: u32 = get_array_arity(s, mem)
+            {
+                let i: u32 = 0
+                while i < arity {
+                    let _ = ref_vector_core_func_decl_ref_manager_wrapper_func_decl_ast_manager.push_back(ext, array_util.mk_array_ext(this + mbp.array_project_plugin.imp.a, s, i, mut mem[..], fp)?, mut mem[..], fp)
+                    i += 1
+                }
+            }
+            let args = fp + 32
+            ref_vector_expr_ast_manager.ctor_ast_manager_r(args, mem.u64(this, mbp.array_project_plugin.imp.m), mut mem[..], fp)
+            defer ref_vector_expr_ast_manager.dtor(args, mut mem[..], fp)
+            ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.resize_unsigned_int(args, arity + 1, mut mem[..], fp)
+            {
+                let i: u32 = 0
+                while i < ref_vector_core_app_ref_manager_wrapper_app_ast_manager.size(vs, mem) {
+                    let s: u64 = ref_vector_app_ast_manager.op_index_unsigned_int_c(vs, i, mem)
+                    {
+                        let j: u32 = i + 1
+                        while j < ref_vector_core_app_ref_manager_wrapper_app_ast_manager.size(vs, mem) {
+                            let t: u64 = ref_vector_app_ast_manager.op_index_unsigned_int_c(vs, j, mem)
+                            if mbp.array_project_plugin.imp.are_equal(this, mdl, s, t, mut mem[..], fp)? {
+                                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(lits, ast_manager.mk_eq(mem.u64(this, mbp.array_project_plugin.imp.m), s, t, mut mem[..], fp)?, mut mem[..], fp)
+                            } else {
+                                {
+                                    let k: u32 = 0
+                                    while k < arity {
+                                        let t2: u64 = ast_manager.mk_app_func_decl_p_expr_p_expr_p(mem.u64(this, mbp.array_project_plugin.imp.m), ref_vector_core_func_decl_ref_manager_wrapper_func_decl_ast_manager.get(ext, k, mem), s, t, mut mem[..], fp)?
+                                        ref_vector_expr_ast_manager.op_index_unsigned_int(fp + 48, args, k + 1, mut mem[..])
+                                        let _ = ref_vector_expr_ast_manager.element_ref.op_assign(fp + 48, t2, mut mem[..], fp)
+                                        k += 1
+                                    }
+                                }
+                                ref_vector_expr_ast_manager.op_index_unsigned_int(fp + 48, args, 0, mut mem[..])
+                                let _ = ref_vector_expr_ast_manager.element_ref.op_assign(fp + 48, t, mut mem[..], fp)
+                                let t1_: u64 = array_util.mk_select_expr_ref_vector_r_c(this + mbp.array_project_plugin.imp.a, args, mut mem[..], fp)?
+                                ref_vector_expr_ast_manager.op_index_unsigned_int(fp + 48, args, 0, mut mem[..])
+                                let _ = ref_vector_expr_ast_manager.element_ref.op_assign(fp + 48, s, mut mem[..], fp)
+                                let s1_: u64 = array_util.mk_select_expr_ref_vector_r_c(this + mbp.array_project_plugin.imp.a, args, mut mem[..], fp)?
+                                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(lits, ast_manager.mk_not(mem.u64(this, mbp.array_project_plugin.imp.m), ast_manager.mk_eq(mem.u64(this, mbp.array_project_plugin.imp.m), t1_, s1_, mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)
+                            }
+                            j += 1
+                        }
+                    }
+                    i += 1
+                }
+            }
+        }
+    }
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_plugin.imp.assert_store_select_model_r_term_graph_r_expr_ref_vector_r(this: u64, mdl: u64, tg: u64, lits: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    {
+        let __range2: u64 = this + mbp.array_project_plugin.imp.m_stores
+        let __begin2: u64 = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.begin(__range2, mem)
+        let __end2: u64 = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.end(__range2, mem)
+        while __begin2 != __end2 {
+            let store: u64 = __begin2
+            mbp.array_project_plugin.imp.assert_store_select_app_p_model_r_term_graph_r_expr_ref_vector_r(this, mem.u64(store), mdl, tg, lits, mut mem[..], sp)?
+            __begin2 += 8
+        }
+    }
+}
+
+@inline @overflow(wrap) pub fn mbp.array_project_plugin.imp.assert_store_select_app_p_model_r_term_graph_r_expr_ref_vector_r(this: u64, store: u64, mdl: u64, tg: u64, lits: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let indices = fp
+    ptr_vector_app.ctor(indices, mut mem, fp)
+    defer ptr_vector_app.dtor(indices, mut mem, fp)
+    {
+        let i: u32 = 1
+        while i + 1 < app.get_num_args(store, mem) {
+            mbp.array_project_plugin.imp.assert_store_select_ptr_vector_app_r_app_p_model_r_term_graph_r_expr_ref_vector_r(this, indices, store, mdl, tg, lits, mut mem, fp)?
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn mbp.array_project_plugin.imp.assert_store_select_ptr_vector_app_r_app_p_model_r_term_graph_r_expr_ref_vector_r(this: u64, indices: u64, store: u64, mdl: u64, tg: u64, lits: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let sz: u32 = app.get_num_args(store, mem)
+    if vector_app_p_false.size(indices, mem) + 2 == sz {
+        let args = fp
+        ptr_vector_expr.ctor(args, mut mem[..], fp)
+        defer ptr_vector_expr.dtor(args, mut mem[..], fp)
+        mem.set_u64(fp, 8, store)
+        let _ = vector_expr_p_false.push_back_expr_p_r_2(args, fp + 8, mut mem[..], fp)
+        {
+            let __range3: u64 = indices
+            let __begin3: u64 = vector_app_p_false.begin(__range3, mem)
+            let __end3: u64 = vector_app_p_false.end(__range3, mem)
+            while __begin3 != __end3 {
+                let idx: u64 = mem.u64(__begin3)
+                mem.set_u64(fp, 8, idx)
+                let _ = vector_expr_p_false.push_back_expr_p_r(args, fp + 8, mut mem[..], fp)
+                __begin3 += 8
+            }
+        }
+        {
+            let i: u32 = 1
+            while i + 1 < sz {
+                let idx1: u64 = app.get_arg(store, i, mem)
+                let idx2: u64 = mem.u64(vector_app_p_false.op_index_unsigned_int(indices, i - 1, mem))
+                if !mbp.array_project_plugin.imp.are_equal(this, mdl, idx1, idx2, mut mem[..], fp)? {
+                    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(lits, ast_manager.mk_not(mem.u64(this, mbp.array_project_plugin.imp.m), ast_manager.mk_eq(mem.u64(this, mbp.array_project_plugin.imp.m), idx1, idx2, mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)
+                    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(lits, ast_manager.mk_eq(mem.u64(this, mbp.array_project_plugin.imp.m), app.get_arg(store, sz - 1, mem), array_util.mk_select_ptr_vector_expr_r_c(this + mbp.array_project_plugin.imp.a, args, mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)
+                    return
+                }
+                i += 1
+            }
+        }
+        {
+            let i: u32 = 1
+            while i + 1 < sz {
+                let idx1: u64 = app.get_arg(store, i, mem)
+                let idx2: u64 = mem.u64(vector_app_p_false.op_index_unsigned_int(indices, i - 1, mem))
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(lits, ast_manager.mk_eq(mem.u64(this, mbp.array_project_plugin.imp.m), idx1, idx2, mut mem[..], fp)?, mut mem[..], fp)
+                i += 1
+            }
+        }
+        let a1_: u64 = array_util.mk_select_ptr_vector_expr_r_c(this + mbp.array_project_plugin.imp.a, args, mut mem[..], fp)?
+        let t1: u64 = app.get_arg(store, 0, mem)
+        mem.set_u64(vector_expr_p_false.op_index_unsigned_int(args, 0, mem), 0, t1)
+        let a2_: u64 = array_util.mk_select_ptr_vector_expr_r_c(this + mbp.array_project_plugin.imp.a, args, mut mem[..], fp)?
+        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(lits, ast_manager.mk_eq(mem.u64(this, mbp.array_project_plugin.imp.m), a1_, a2_, mut mem[..], fp)?, mut mem[..], fp)
+    } else {
+        let s: u64 = expr.get_sort(app.get_arg(store, vector_app_p_false.size(indices, mem) + 1, mem), mem)
+        {
+            let __range3: u64 = ({ let p = obj_map_sort_ref_vector_app_ast_manager_p.op_index(this + mbp.array_project_plugin.imp.m_indices, s, mut mem[..], fp); mem.u64(p) })
+            let __begin3: u64 = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.begin(__range3, mem)
+            let __end3: u64 = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.end(__range3, mem)
+            while __begin3 != __end3 {
+                let idx: u64 = mem.u64(__begin3)
+                mem.set_u64(fp, 0, idx)
+                let _ = vector_app_p_false.push_back_app_p_r(indices, fp, mut mem[..], fp)
+                mbp.array_project_plugin.imp.assert_store_select_ptr_vector_app_r_app_p_model_r_term_graph_r_expr_ref_vector_r(this, indices, store, mdl, tg, lits, mut mem[..], fp)?
+                vector_app_p_false.pop_back(indices, mut mem[..])
+                __begin3 += 8
+            }
+        }
+    }
+}
+
+@overflow(wrap) pub fn mbp.array_project_plugin.ctor(this: u64, m: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mbp.project_plugin.ctor(this, m, mut mem, sp)
+    mem.set_u64(this, 0, T_mbp.array_project_plugin + 16)
+    let t1: u64 = memory.allocate(96, mut mem, sp)
+    mbp.array_project_plugin.imp.ctor(t1, m, mut mem, sp)
+    mem.set_u64(this, mbp.array_project_plugin.m_imp, t1)
+}
+
+@overflow(wrap) pub fn mbp.array_project_plugin.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_mbp.array_project_plugin + 16)
+    defer mbp.project_plugin.dtor(this, mut mem, sp)
+    dealloc_imp_mbp.array_project_plugin.imp_p(mem.u64(this, mbp.array_project_plugin.m_imp), mut mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn mbp.array_project_plugin.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mbp.array_project_plugin.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+@overflow(wrap) pub fn mbp.array_project_plugin.project1(this: u64, model_: u64, var_0: u64, vars: u64, lits: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let var_ = fp
+    mem.set_u64(var_, 0, var_0)
+    let m: u64 = ref_vector_app_ast_manager.get_manager(vars, mem)
+    let vvars = fp + 8
+    ref_vector_app_ast_manager.ctor_ast_manager_r_unsigned_int_app_p_p(vvars, m, 1, var_, mut mem, fp)
+    defer ref_vector_app_ast_manager.dtor(vvars, mut mem, fp)
+    let fml = fp + 24
+    mk_and_expr_ref_vector_r(fml, lits, mut mem, fp)?
+    defer obj_ref_expr_ast_manager.dtor(fml, mut mem, fp)
+    mbp.array_project_plugin.op_call(this, model_, vvars, fml, vars, false, mut mem, fp)?
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reset(lits, mut mem, fp)
+    flatten_and_expr_p_expr_ref_vector_r(obj_ref_expr_ast_manager.to_expr_p(fml, mem), lits, mut mem, fp)?
+    return true
+}
+
+@inline(always) @overflow(wrap) pub fn mbp.array_project_plugin.solve(this: u64, model_: u64, vars: u64, lits: u64, mem: [u8]) -> bool {
+    return mbp.array_project_plugin.imp.solve_model_r_app_ref_vector_r_expr_ref_vector_r(mem.u64(this, mbp.array_project_plugin.m_imp), model_, vars, lits)
+}
+
+@inline(always) @overflow(wrap) pub fn mbp.array_project_plugin.get_family_id(this: u64, mem: [u8]) -> i32 {
+    return array_recognizers.get_family_id(mem.i32(mem.u64(this, mbp.array_project_plugin.m_imp), mbp.array_project_plugin.imp.a))
+}
+
+@overflow(wrap) pub fn mbp.array_project_plugin.op_call(this: u64, mdl: u64, arr_vars: u64, fml: u64, aux_vars: u64, reduce_all_selects: bool, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 1008
+    // 1. project array equalities
+    let m: u64 = obj_ref_expr_ast_manager.get_manager(fml, mem)
+    let pe = fp
+    mbp.array_project_eqs_util.ctor(pe, m, mut mem, fp)
+    defer mbp.array_project_eqs_util.dtor(pe, mut mem, fp)
+    mbp.array_project_eqs_util.op_call(pe, mdl, arr_vars, fml, aux_vars, mut mem, fp)?
+    // 2. reduce selects
+    let rs = fp + 448
+    mbp.array_select_reducer.ctor(rs, m, mut mem, fp)
+    defer mbp.array_select_reducer.dtor(rs, mut mem, fp)
+    mbp.array_select_reducer.op_call(rs, mdl, arr_vars, fml, reduce_all_selects, mut mem, fp)?
+    // 3. project selects using model based ackermannization
+    let ps = fp + 680
+    mbp.array_project_selects_util.ctor(ps, m, mut mem, fp)
+    defer mbp.array_project_selects_util.dtor(ps, mut mem, fp)
+    mbp.array_project_selects_util.op_call(ps, mdl, arr_vars, fml, aux_vars, mut mem, fp)?
+}
+
+@inline(always) @overflow(wrap) pub fn mbp.array_project_plugin.project(this: u64, model_: u64, vars: u64, lits: u64, defs: u64) -> bool {
+    return true
+}
+
+@inline(always) @overflow(wrap) pub fn mbp.array_project_plugin.saturate(this: u64, model_: u64, shared: u64, lits: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mbp.array_project_plugin.imp.saturate(mem.u64(this, mbp.array_project_plugin.m_imp), model_, shared, lits, mut mem, sp)?
+}

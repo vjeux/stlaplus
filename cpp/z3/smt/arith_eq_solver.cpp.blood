@@ -1,0 +1,818 @@
+namespace z3
+
+// Translated from smt/arith_eq_solver.cpp
+
+// ++
+// Copyright (c) 2007 Microsoft Corporation
+//
+// Module Name:
+//
+//    arith_eq_solver.cpp
+//
+// Abstract:
+//
+//    Solver for linear arithmetic equalities.
+//
+// Author:
+//
+//    Nikolaj Bjorner (nbjorner) 2012-02-25
+//
+// --
+@overflow(wrap) pub fn arith_eq_solver.ctor(this: u64, m: u64, p: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    mem.set_u64(this, arith_eq_solver.m, m)
+    params_ref.ctor_params_ref_r(this + arith_eq_solver.m_params, p, mut mem, fp)
+    arith_util.ctor(this + arith_eq_solver.m_util, m, mut mem)
+    {
+        mem.zero(fp, params_ref.sizeof)
+        params_ref.ctor(fp, mut mem)
+        defer params_ref.dtor(fp, mut mem, fp)
+        arith_rewriter.ctor(this + arith_eq_solver.m_arith_rewriter, m, fp, mut mem, fp)
+    }
+    params_ref.set_bool_char_p_bool(this + arith_eq_solver.m_params, S_gcd_rounding_546d, true, mut mem, fp)
+    // m_params.set_bool("sum", true);
+    arith_rewriter.updt_params(this + arith_eq_solver.m_arith_rewriter, this + arith_eq_solver.m_params, mut mem, fp)
+}
+
+//   \brief Return true if the first monomial of t is negative.
+@overflow(wrap) pub fn arith_eq_solver.is_neg_poly(this: u64, t: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let t: u64 = t
+    if arith_recognizers.is_add_expr_p_c(this + arith_eq_solver.m_util, t, mem) {
+        t = app.get_arg(to_app_ast_p(t), 0, mem)
+    }
+    if arith_recognizers.is_mul_expr_p_c(this + arith_eq_solver.m_util, t, mem) {
+        t = app.get_arg(to_app_ast_p(t), 0, mem)
+        let r = fp
+        rational.ctor(r, mut mem)
+        defer rational.dtor(r, mut mem, fp)
+        let is_int_ = fp + 32
+        if arith_util.is_numeral_expr_p_rational_r_bool_r_c(this + arith_eq_solver.m_util, t, r, is_int_, mut mem, fp)? {
+            return rational.is_neg(r, mem)
+        }
+    }
+    return false
+}
+
+@overflow(wrap) pub fn arith_eq_solver.prop_mod_const(this: u64, e: u64, depth: u32, k: u64, result: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 80
+    let n = fp
+    rational.ctor(n, mut mem[..])
+    defer rational.dtor(n, mut mem[..], fp)
+    let is_int_ = fp + 32
+    if depth != 0 && (arith_recognizers.is_add_expr_p_c(this + arith_eq_solver.m_util, e, mem) || arith_recognizers.is_mul_expr_p_c(this + arith_eq_solver.m_util, e, mem)) {
+        let args = fp + 40
+        ref_vector_expr_ast_manager.ctor_ast_manager_r(args, mem.u64(this, arith_eq_solver.m), mut mem[..], fp)
+        defer ref_vector_expr_ast_manager.dtor(args, mut mem[..], fp)
+        let tmp = fp + 56
+        obj_ref_expr_ast_manager.ctor_ast_manager_r(tmp, mem.u64(this, arith_eq_solver.m), mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(tmp, mut mem[..], fp)
+        let a: u64 = to_app_ast_p(e)
+        {
+            let i: u32 = 0
+            while i < app.get_num_args(a, mem) {
+                arith_eq_solver.prop_mod_const(this, app.get_arg(a, i, mem), depth - 1, k, tmp, mut mem[..], fp)?
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(args, obj_ref_expr_ast_manager.to_expr_p(tmp, mem), mut mem[..], fp)
+                i += 1
+            }
+        }
+        arith_rewriter.mk_app(this + arith_eq_solver.m_arith_rewriter, app.get_decl(a, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(args, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(args, mem), result, mut mem[..], fp)?
+    } else if depth != 0 && arith_util.is_numeral_expr_p_rational_r_bool_r_c(this + arith_eq_solver.m_util, e, n, is_int_, mut mem[..], fp)? && mem.bool(is_int_) {
+        {
+            mod_rational_r_rational_r(fp + 40, n, k, mut mem[..], fp)
+            defer rational.dtor(fp + 40, mut mem[..], fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, arith_util.mk_numeral_rational_r_bool_c(this + arith_eq_solver.m_util, fp + 40, true, mut mem[..], fp)?, mut mem[..], fp)
+        }
+    } else {
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, e, mut mem[..], fp)
+    }
+}
+
+@overflow(wrap) pub fn arith_eq_solver.gcd_normalize(this: u64, values: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 96
+    let g = fp
+    rational.ctor_int(g, 0, mut mem, fp)
+    defer rational.dtor(g, mut mem, fp)
+    {
+        let __range1: u64 = values
+        let __begin1: u64 = vector_rational.begin(__range1, mem)
+        let __end1: u64 = vector_rational.end(__range1, mem)
+        while __begin1 != __end1 {
+            let n: u64 = __begin1
+            if rational.is_zero(g, mem) {
+                {
+                    abs_rational_r(fp + 32, n, mut mem, fp)
+                    defer rational.dtor(fp + 32, mut mem, fp)
+                    let _ = rational.op_assign_rational_r(g, fp + 32, mut mem)
+                }
+            } else {
+                {
+                    abs_rational_r(fp + 64, n, mut mem, fp)
+                    defer rational.dtor(fp + 64, mut mem, fp)
+                    gcd_rational_r_rational_r(fp + 32, fp + 64, g, mut mem, fp)
+                    defer rational.dtor(fp + 32, mut mem, fp)
+                    let _ = rational.op_assign_rational_r(g, fp + 32, mut mem)
+                }
+            }
+            if rational.is_one(g, mem) {
+                break
+            }
+            __begin1 += rational.sizeof
+        }
+    }
+    if rational.is_zero(g, mem) || rational.is_one(g, mem) {
+        return
+    }
+    {
+        let __range1: u64 = values
+        let __begin1: u64 = vector_rational.begin(__range1, mem)
+        let __end1: u64 = vector_rational.end(__range1, mem)
+        while __begin1 != __end1 {
+            let value: u64 = __begin1
+            let _ = rational.op_div_assign_rational_r(value, g, mut mem, fp)?
+            __begin1 += rational.sizeof
+        }
+    }
+}
+
+@overflow(wrap) pub fn arith_eq_solver.find_abs_min(this: u64, values: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } {
+    let fp = sp - 64
+    let index_: u32 = 0
+    let v = fp
+    rational.ctor_int(v, 0, mut mem, fp)
+    defer rational.dtor(v, mut mem, fp)
+    {
+        let i: u32 = 1
+        while i < vector_rational.size(values, mem) {
+            {
+                let w = fp + 32
+                abs_rational_r(w, vector_rational.op_index_unsigned_int(values, i, mem), mut mem, fp)
+                defer rational.dtor(w, mut mem, fp)
+                if rational.is_zero(v, mem) || !rational.is_zero(w, mem) && op_lt_rational_r_rational_r(w, v, mut mem, fp) {
+                    index_ = i
+                    let _ = rational.op_assign_rational_r_2(v, w, mut mem, fp)
+                }
+            }
+            i += 1
+        }
+    }
+    return index_
+}
+
+// The gcd of the coefficients to variables have to divide the
+// coefficient to the constant.
+// The constant is the last value in the array.
+@overflow(wrap) pub fn arith_eq_solver.gcd_test(this: u64, values: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 128
+    let g = fp
+    rational.ctor_int(g, 0, mut mem, fp)
+    defer rational.dtor(g, mut mem, fp)
+    let first_value = fp + 32
+    rational.ctor_rational_r(first_value, vector_rational.op_index_unsigned_int(values, 0, mem), mut mem, fp)
+    defer rational.dtor(first_value, mut mem, fp)
+    {
+        let i: u32 = 1
+        while !rational.is_one(g, mem) && i < vector_rational.size(values, mem) {
+            if !rational.is_zero(vector_rational.op_index_unsigned_int(values, i, mem), mem) {
+                if rational.is_zero(g, mem) {
+                    {
+                        abs_rational_r(fp + 64, vector_rational.op_index_unsigned_int(values, i, mem), mut mem, fp)
+                        defer rational.dtor(fp + 64, mut mem, fp)
+                        let _ = rational.op_assign_rational_r(g, fp + 64, mut mem)
+                    }
+                } else {
+                    {
+                        abs_rational_r(fp + 96, vector_rational.op_index_unsigned_int(values, i, mem), mut mem, fp)
+                        defer rational.dtor(fp + 96, mut mem, fp)
+                        gcd_rational_r_rational_r(fp + 64, fp + 96, g, mut mem, fp)
+                        defer rational.dtor(fp + 64, mut mem, fp)
+                        let _ = rational.op_assign_rational_r(g, fp + 64, mut mem)
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+    if rational.is_one(g, mem) {
+        return true
+    }
+    if rational.is_zero(g, mem) {
+        return rational.is_zero(first_value, mem)
+    }
+    let r = fp + 64
+    op_div_rational_r_rational_r(r, first_value, g, mut mem, fp)?
+    defer rational.dtor(r, mut mem, fp)
+    return rational.is_int(r, mem)
+}
+
+@overflow(wrap) pub fn arith_eq_solver.solve_integer_equation(this: u64, values: u64, index_: u64, is_fresh: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 128
+    //
+    // perform one step of the omega test equality elimination.
+    //
+    // Given:
+    //    a1*x1 + a2*x2 + .. + a_n*x_n + a_{n+1} = 0
+    //
+    // Assume gcd(a1,..,a_n,a_{n+1}) = 1
+    // Assume gcd(a1,...,a_n) divides a_{n+1} (eg. gcd(a1,..,an) = 1)
+    //
+    // post-condition: values[index] = -1.
+    //
+    // Let a_index be index of least absolute value.
+    //
+    // If |a_index| = 1, then return row and index.
+    // Otherwise:
+    //  Let m = |a_index| + 1
+    //  Set
+    //
+    //    m*x_index'
+    // =
+    //    ((a1 mod_hat m)*x1 + (a2 mod_hat m)*x2 + .. + (a_n mod_hat m)*x_n + (k mod_hat m))
+    // =
+    //    (a1'*x1 + a2'*x2 + .. (-)1*x_index + ...)
+    //
+    // <=> Normalize signs so that sign to x_index is -1.
+    //    (-)a1'*x1 + (-)a2'*x2 + .. -1*x_index + ... + m*x_index'  = 0
+    //
+    // Return row, where the coefficient to x_index is implicit.
+    // Instead used the coefficient 'm' at position 'index'.
+    //
+    {
+        let __range1: u64 = values
+        let __begin1: u64 = vector_rational.begin(__range1, mem)
+        let __end1: u64 = vector_rational.end(__range1, mem)
+        while __begin1 != __end1 {
+            let n: u64 = __begin1
+            if !rational.is_int(n, mem) {
+                return false
+            }
+            __begin1 += rational.sizeof
+        }
+    }
+    arith_eq_solver.gcd_normalize(this, values, mut mem[..], fp)?
+    if !arith_eq_solver.gcd_test(this, values, mut mem[..], fp)? {
+        return false
+    }
+    { let v = arith_eq_solver.find_abs_min(this, values, mut mem[..], fp); mem.set_u32(index_, 0, v) }
+    let a = fp
+    rational.ctor_rational_r(a, vector_rational.op_index_unsigned_int(values, mem.u32(index_), mem), mut mem[..], fp)
+    defer rational.dtor(a, mut mem[..], fp)
+    let abs_a = fp + 32
+    abs_rational_r(abs_a, a, mut mem[..], fp)
+    defer rational.dtor(abs_a, mut mem[..], fp)
+    if rational.is_zero(abs_a, mem) {
+        // The equation is trivial.
+        return true
+    }
+    if rational.is_one(a, mem) {
+        {
+            let __range2: u64 = values
+            let __begin2: u64 = vector_rational.begin(__range2, mem)
+            let __end2: u64 = vector_rational.end(__range2, mem)
+            while __begin2 != __end2 {
+                let value: u64 = __begin2
+                rational.neg(value, mut mem[..], fp)
+                __begin2 += rational.sizeof
+            }
+        }
+    }
+    mem.set_bool(is_fresh, 0, !rational.is_one(abs_a, mem))
+    if mem.bool(is_fresh) {
+        let m = fp + 64
+        {
+            rational.ctor_int(fp + 96, 1, mut mem[..], fp)
+            defer rational.dtor(fp + 96, mut mem[..], fp)
+            op_add_rational_r_rational_r(m, abs_a, fp + 96, mut mem[..], fp)?
+        }
+        defer rational.dtor(m, mut mem[..], fp)
+        {
+            let __range2: u64 = values
+            let __begin2: u64 = vector_rational.begin(__range2, mem)
+            let __end2: u64 = vector_rational.end(__range2, mem)
+            while __begin2 != __end2 {
+                let value: u64 = __begin2
+                {
+                    mod_hat(fp + 96, value, m, mut mem[..], fp)?
+                    defer rational.dtor(fp + 96, mut mem[..], fp)
+                    let _ = rational.op_assign_rational_r(value, fp + 96, mut mem[..])
+                }
+                __begin2 += rational.sizeof
+            }
+        }
+        if rational.is_one(vector_rational.op_index_unsigned_int(values, mem.u32(index_), mem), mem) {
+            {
+                let __range3: u64 = values
+                let __begin3: u64 = vector_rational.begin(__range3, mem)
+                let __end3: u64 = vector_rational.end(__range3, mem)
+                while __begin3 != __end3 {
+                    let value: u64 = __begin3
+                    rational.neg(value, mut mem[..], fp)
+                    __begin3 += rational.sizeof
+                }
+            }
+        }
+        let _ = rational.op_assign_rational_r_2(vector_rational.op_index_unsigned_int(values, mem.u32(index_), mem), m, mut mem[..], fp)
+    }
+    return true
+}
+
+@overflow(wrap) pub fn arith_eq_solver.substitute(this: u64, r: u64, s: u64, index_: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 160
+    if index_ >= vector_rational.size(r, mem) {
+        return
+    }
+    let c_ = fp
+    rational.ctor_rational_r(c_, vector_rational.op_index_unsigned_int(r, index_, mem), mut mem, fp)
+    defer rational.dtor(c_, mut mem, fp)
+    if rational.is_zero(c_, mem) {
+        // no-op
+    } else {
+        let c1: bool = { abs_rational_r(fp + 32, vector_rational.op_index_unsigned_int_c(s, index_, mem), mut mem, fp); defer rational.dtor(fp + 32, mut mem, fp); rational.is_one(fp + 32, mem) }
+        if c1 {
+            //
+            // s encodes an equation that contains a variable
+            // with a unit coefficient.
+            //
+            // Let
+            //  c = r[index]
+            //  s = s[index]*x + s'*y = 0
+            //  r = c*x + r'*y = 0
+            //
+            // =>
+            //
+            //   0
+            // =
+            //   -sign(s[index])*c*s + r
+            // =
+            //   -s[index]*sign(s[index])*c*x - sign(s[index])*c*s'*y + c*x + r'*y
+            // =
+            //   -c*x - sign(s[index])*c*s'*y + c*x + r'*y
+            // =
+            //   -sign(s[index])*c*s'*y + r'*y
+            //
+            let sign_s = fp + 32
+            if rational.is_pos(vector_rational.op_index_unsigned_int_c(s, index_, mem), mem) {
+                rational.ctor_int(sign_s, 1, mut mem, fp)
+            } else {
+                rational.ctor_int(sign_s, -1, mut mem, fp)
+            }
+            defer rational.dtor(sign_s, mut mem, fp)
+            {
+                let i: u32 = 0
+                while i < vector_rational.size(r, mem) {
+                    {
+                        op_mul_rational_r_rational_r(fp + 96, c_, sign_s, mut mem, fp)?
+                        defer rational.dtor(fp + 96, mut mem, fp)
+                        op_mul_rational_r_rational_r(fp + 64, fp + 96, vector_rational.op_index_unsigned_int_c(s, i, mem), mut mem, fp)?
+                        defer rational.dtor(fp + 64, mut mem, fp)
+                        let _ = rational.op_sub_assign(vector_rational.op_index_unsigned_int(r, i, mem), fp + 64, mut mem, fp)?
+                    }
+                    i += 1
+                }
+            }
+            {
+                let i: u32 = vector_rational.size(r, mem)
+                while i < vector_rational.size(s, mem) {
+                    {
+                        op_neg_rational_r(fp + 128, c_, mut mem, fp)
+                        defer rational.dtor(fp + 128, mut mem, fp)
+                        op_mul_rational_r_rational_r(fp + 96, fp + 128, sign_s, mut mem, fp)?
+                        defer rational.dtor(fp + 96, mut mem, fp)
+                        op_mul_rational_r_rational_r(fp + 64, fp + 96, vector_rational.op_index_unsigned_int_c(s, i, mem), mut mem, fp)?
+                        defer rational.dtor(fp + 64, mut mem, fp)
+                        let _ = vector_rational.push_back_rational_r_2(r, fp + 64, mut mem, fp)
+                    }
+                    i += 1
+                }
+            }
+        } else {
+            //
+            // s encodes a substitution using an auxiliary variable.
+            // the auxiliary variable is at position 'index'.
+            //
+            // Let
+            //  c = r[index]
+            //  s = s[index]*x + s'*y = 0
+            //  r = c*x + r'*y = 0
+            //
+            //  s encodes : x |-> s[index]*x' + s'*y
+            //
+            //  Set:
+            //
+            //    r := c*s + r'*y
+            //
+            {
+                rational.ctor_int(fp + 32, 0, mut mem, fp)
+                defer rational.dtor(fp + 32, mut mem, fp)
+                let _ = rational.op_assign_rational_r(vector_rational.op_index_unsigned_int(r, index_, mem), fp + 32, mut mem)
+            }
+            {
+                let i: u32 = 0
+                while i < vector_rational.size(r, mem) {
+                    {
+                        op_mul_rational_r_rational_r(fp + 32, c_, vector_rational.op_index_unsigned_int_c(s, i, mem), mut mem, fp)?
+                        defer rational.dtor(fp + 32, mut mem, fp)
+                        let _ = rational.op_add_assign_rational_r(vector_rational.op_index_unsigned_int(r, i, mem), fp + 32, mut mem, fp)?
+                    }
+                    i += 1
+                }
+            }
+            {
+                let i: u32 = vector_rational.size(r, mem)
+                while i < vector_rational.size(s, mem) {
+                    {
+                        op_mul_rational_r_rational_r(fp + 32, c_, vector_rational.op_index_unsigned_int_c(s, i, mem), mut mem, fp)?
+                        defer rational.dtor(fp + 32, mut mem, fp)
+                        let _ = vector_rational.push_back_rational_r_2(r, fp + 32, mut mem, fp)
+                    }
+                    i += 1
+                }
+            }
+        }
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn arith_eq_solver.solve_integer_equations(this: u64, rows: u64, unsat_row: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    // return solve_integer_equations_units(rows, unsat_row);
+    return arith_eq_solver.solve_integer_equations_gcd(this, rows, unsat_row, mut mem, sp)?
+}
+
+// Naive integer equation solver where only units are eliminated.
+@overflow(wrap) pub fn arith_eq_solver.solve_integer_equations_units(this: u64, rows: u64, unsat_row: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 80
+    let todo = fp
+    svector_unsigned_int.ctor(todo, mut mem[..], fp)
+    defer svector_unsigned_int.dtor(todo, mut mem[..], fp)
+    let done = fp + 8
+    svector_unsigned_int.ctor(done, mut mem[..], fp)
+    defer svector_unsigned_int.dtor(done, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < vector_vector_rational.size(rows, mem) {
+            mem.set_u32(fp, 16, i)
+            let _ = vector_unsigned_int_false.push_back_unsigned_int_r(todo, fp + 16, mut mem[..], fp)
+            let r: u64 = vector_vector_rational.op_index_unsigned_int(rows, i, mem)
+            arith_eq_solver.gcd_normalize(this, r, mut mem[..], fp)?
+            if !arith_eq_solver.gcd_test(this, r, mut mem[..], fp)? {
+                let _ = vector_rational.op_assign_vector_rational_r(unsat_row, r, mut mem[..], fp)
+                return false
+            }
+            i += 1
+        }
+    }
+    {
+        let i: u32 = 0
+        let go1 = true
+        while {
+            if go1 {
+                go1 = false
+            } else {
+                i += 1
+            }
+            i < vector_unsigned_int_false.size(todo, mem)
+        } {
+            let r: u64 = vector_vector_rational.op_index_unsigned_int(rows, mem.u32(vector_unsigned_int_false.op_index_unsigned_int(todo, i, mem)), mem)
+            arith_eq_solver.gcd_normalize(this, r, mut mem[..], fp)?
+            if !arith_eq_solver.gcd_test(this, r, mut mem[..], fp)? {
+                let _ = vector_rational.op_assign_vector_rational_r(unsat_row, r, mut mem[..], fp)
+                return false
+            }
+            let index_: u32 = arith_eq_solver.find_abs_min(this, r, mut mem[..], fp)
+            let a = fp + 16
+            rational.ctor_rational_r(a, vector_rational.op_index_unsigned_int(r, index_, mem), mut mem[..], fp)
+            defer rational.dtor(a, mut mem[..], fp)
+            let abs_a = fp + 48
+            abs_rational_r(abs_a, a, mut mem[..], fp)
+            defer rational.dtor(abs_a, mut mem[..], fp)
+            if rational.is_zero(abs_a, mem) {
+                continue
+            } else if rational.is_one(abs_a, mem) {
+                {
+                    let j: u32 = i + 1
+                    while j < vector_unsigned_int_false.size(todo, mem) {
+                        arith_eq_solver.substitute(this, vector_vector_rational.op_index_unsigned_int(rows, mem.u32(vector_unsigned_int_false.op_index_unsigned_int(todo, j, mem)), mem), r, index_, mut mem[..], fp)?
+                        j += 1
+                    }
+                }
+                {
+                    let j: u32 = 0
+                    while j < vector_unsigned_int_false.size(done, mem) {
+                        let r2_: u64 = vector_vector_rational.op_index_unsigned_int(rows, mem.u32(vector_unsigned_int_false.op_index_unsigned_int(done, j, mem)), mem)
+                        if !rational.is_zero(vector_rational.op_index_unsigned_int(r2_, index_, mem), mem) {
+                            arith_eq_solver.substitute(this, r2_, r, index_, mut mem[..], fp)?
+                            let _ = vector_unsigned_int_false.push_back_unsigned_int_r(todo, vector_unsigned_int_false.op_index_unsigned_int(done, j, mem), mut mem[..], fp)
+                            vector_unsigned_int_false.erase_iterator(done, vector_unsigned_int_false.begin(done, mem) + j.to_u64() * 4, mut mem[..])
+                            j -= 1
+                        }
+                        j += 1
+                    }
+                }
+            } else {
+                let _ = vector_unsigned_int_false.push_back_unsigned_int_r(done, vector_unsigned_int_false.op_index_unsigned_int(todo, i, mem), mut mem[..], fp)
+            }
+        }
+    }
+    return true
+}
+
+// Partial solver based on the omega test equalities.
+// unsatisfiability is not preserved when eliminating
+// auxiliary variables.
+@overflow(wrap) pub fn arith_eq_solver.solve_integer_equations_omega(this: u64, rows: u64, unsat_row: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 128
+    let index_ = fp
+    let is_fresh = fp + 4
+    let rows_solved = fp + 8
+    vector_vector_rational.ctor(rows_solved, mut mem[..])
+    defer vector_vector_rational.dtor(rows_solved, mut mem[..], fp)
+    let indices = fp + 16
+    svector_unsigned_int.ctor(indices, mut mem[..], fp)
+    defer svector_unsigned_int.dtor(indices, mut mem[..], fp)
+    let aux_indices = fp + 24
+    svector_unsigned_int.ctor(aux_indices, mut mem[..], fp)
+    defer svector_unsigned_int.dtor(aux_indices, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        let go1 = true
+        while {
+            if go1 {
+                go1 = false
+            } else {
+                i += 1
+            }
+            i < vector_vector_rational.size(rows, mem)
+        } {
+            let _ = vector_vector_rational.push_back_vector_rational_r(rows_solved, vector_vector_rational.op_index_unsigned_int(rows, i, mem), mut mem[..], fp)
+            let r: u64 = vector_vector_rational.back(rows_solved, mem)
+            {
+                let j: u32 = 0
+                while j + 1 < vector_vector_rational.size(rows_solved, mem) {
+                    arith_eq_solver.substitute(this, r, vector_vector_rational.op_index_unsigned_int(rows_solved, j, mem), mem.u32(vector_unsigned_int_false.op_index_unsigned_int(indices, j, mem)), mut mem[..], fp)?
+                    j += 1
+                }
+            }
+            if !arith_eq_solver.solve_integer_equation(this, r, index_, is_fresh, mut mem[..], fp)? {
+                let _ = vector_rational.op_assign_vector_rational_r(unsat_row, r, mut mem[..], fp)
+                arith_eq_solver.gcd_normalize(this, unsat_row, mut mem[..], fp)?
+                // invert the substitution for every index that is fresh.
+                {
+                    let j: u32 = vector_vector_rational.size(rows_solved, mem) - 1
+                    while j > 0 {
+                        j -= 1
+                        let solved_row: u64 = vector_vector_rational.op_index_unsigned_int(rows_solved, j, mem)
+                        let index_j: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int(indices, j, mem))
+                        let aux_index_j: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int(aux_indices, j, mem))
+                        if vector_rational.size(unsat_row, mem) <= aux_index_j {
+                            vector_rational.resize(unsat_row, aux_index_j + 1, mut mem[..], fp)
+                        }
+                        let m = fp + 32
+                        rational.ctor_rational_r(m, vector_rational.op_index_unsigned_int(solved_row, aux_index_j, mem), mut mem[..], fp)
+                        defer rational.dtor(m, mut mem[..], fp)
+                        let k = fp + 64
+                        rational.ctor_rational_r(k, vector_rational.op_index_unsigned_int(unsat_row, aux_index_j, mem), mut mem[..], fp)
+                        defer rational.dtor(k, mut mem[..], fp)
+                        if aux_index_j != index_j && !rational.is_zero(k, mem) {
+                            //
+                            // solved_row: -x_index +  m*sigma + r1 = 0
+                            // unsat_row:      k*sigma + r2 = 0
+                            //
+                            // <=>
+                            //
+                            // solved_row: -k*x_index +  k*m*sigma + k*r1 = 0
+                            // unsat_row:      m*k*sigma + m*r2 = 0
+                            //
+                            // =>
+                            //
+                            // m*k*sigma + m*r2 + k*x_index - k*m*sigma - k*r1 = 0
+                            //
+                            {
+                                let l: u32 = 0
+                                while l < vector_rational.size(unsat_row, mem) {
+                                    let _ = rational.op_mul_assign_rational_r(vector_rational.op_index_unsigned_int(unsat_row, l, mem), m, mut mem[..], fp)?
+                                    {
+                                        op_mul_rational_r_rational_r(fp + 96, k, vector_rational.op_index_unsigned_int(solved_row, l, mem), mut mem[..], fp)?
+                                        defer rational.dtor(fp + 96, mut mem[..], fp)
+                                        let _ = rational.op_sub_assign(vector_rational.op_index_unsigned_int(unsat_row, l, mem), fp + 96, mut mem[..], fp)?
+                                    }
+                                    l += 1
+                                }
+                            }
+                            {
+                                let l: u32 = vector_rational.size(unsat_row, mem)
+                                while l < vector_rational.size(solved_row, mem) {
+                                    let _ = vector_rational.push_back_rational_r(unsat_row, vector_rational.op_index_unsigned_int(solved_row, l, mem), mut mem[..], fp)
+                                    l += 1
+                                }
+                            }
+                            arith_eq_solver.gcd_normalize(this, unsat_row, mut mem[..], fp)?
+                        }
+                        if arith_eq_solver.gcd_test(this, unsat_row, mut mem[..], fp)? {
+                            return true
+                        }
+                    }
+                }
+                return false
+            } else if rational.is_zero(vector_rational.op_index_unsigned_int(r, mem.u32(index_), mem), mem) {
+                // Row is trivial
+                vector_vector_rational.pop_back(rows_solved, mut mem[..], fp)
+                continue
+            } else {
+                let c2: bool = { abs_rational_r(fp + 32, vector_rational.op_index_unsigned_int(r, mem.u32(index_), mem), mut mem[..], fp); defer rational.dtor(fp + 32, mut mem[..], fp); !rational.is_one(fp + 32, mem) }
+                if c2 {
+                    //
+                    // The solution introduces a fresh auxiliary variable.
+                    // Make space for this variable as a fresh numeral.
+                    //
+                    let _ = vector_unsigned_int_false.push_back_unsigned_int_r(indices, index_, mut mem[..], fp)
+                    mem.set_u32(fp, 32, vector_rational.size(r, mem))
+                    let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(aux_indices, fp + 32, mut mem[..], fp)
+                    let _ = vector_rational.push_back_rational_r(r, vector_rational.op_index_unsigned_int(r, mem.u32(index_), mem), mut mem[..], fp)
+                    {
+                        rational.ctor_int(fp + 32, -1, mut mem[..], fp)
+                        defer rational.dtor(fp + 32, mut mem[..], fp)
+                        let _ = rational.op_assign_rational_r(vector_rational.op_index_unsigned_int(r, mem.u32(index_), mem), fp + 32, mut mem[..])
+                    }
+                    // re-solve the same row.
+                    i -= 1
+                } else {
+                    let _ = vector_unsigned_int_false.push_back_unsigned_int_r(indices, index_, mut mem[..], fp)
+                    let _ = vector_unsigned_int_false.push_back_unsigned_int_r(aux_indices, index_, mut mem[..], fp)
+                }
+            }
+        }
+    }
+    return true
+}
+
+// Eliminate variables by searching for combination of rows where
+// the coefficients have gcd = 1.
+@overflow(wrap) pub fn arith_eq_solver.solve_integer_equations_gcd(this: u64, rows: u64, unsat_row: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 224
+    let live = fp
+    svector_unsigned_int.ctor(live, mut mem[..], fp)
+    defer svector_unsigned_int.dtor(live, mut mem[..], fp)
+    let useful = fp + 8
+    svector_unsigned_int.ctor(useful, mut mem[..], fp)
+    defer svector_unsigned_int.dtor(useful, mut mem[..], fp)
+    let gcd_pos = fp + 16
+    svector_unsigned_int.ctor(gcd_pos, mut mem[..], fp)
+    defer svector_unsigned_int.dtor(gcd_pos, mut mem[..], fp)
+    let gcds = fp + 24
+    vector_rational.ctor(gcds, mut mem[..])
+    defer vector_rational.dtor(gcds, mut mem[..], fp)
+    let u = fp + 32
+    rational.ctor(u, mut mem[..])
+    defer rational.dtor(u, mut mem[..], fp)
+    let v = fp + 64
+    rational.ctor(v, mut mem[..])
+    defer rational.dtor(v, mut mem[..], fp)
+    if vector_vector_rational.empty(rows, mem) {
+        return true
+    }
+    {
+        let i: u32 = 0
+        while i < vector_vector_rational.size(rows, mem) {
+            mem.set_u32(fp, 96, i)
+            let _ = vector_unsigned_int_false.push_back_unsigned_int_r(live, fp + 96, mut mem[..], fp)
+            let r: u64 = vector_vector_rational.op_index_unsigned_int(rows, i, mem)
+            arith_eq_solver.gcd_normalize(this, r, mut mem[..], fp)?
+            if !arith_eq_solver.gcd_test(this, r, mut mem[..], fp)? {
+                let _ = vector_rational.op_assign_vector_rational_r(unsat_row, r, mut mem[..], fp)
+                return false
+            }
+            i += 1
+        }
+    }
+    let max_column: u32 = vector_rational.size(vector_vector_rational.op_index_unsigned_int(rows, 0, mem), mem)
+    let change: bool = true
+    while change && !vector_unsigned_int_false.empty(live, mem) {
+        change = false
+        {
+            let i: u32 = 1
+            let go1 = true
+            while {
+                if go1 {
+                    go1 = false
+                } else {
+                    i += 1
+                }
+                i < max_column
+            } {
+                let g = fp + 96
+                rational.ctor_int(g, 0, mut mem[..], fp)
+                defer rational.dtor(g, mut mem[..], fp)
+                vector_rational.reset(gcds, mut mem[..], fp)
+                vector_unsigned_int_false.reset(gcd_pos, mut mem[..])
+                let j: u32 = 0
+                while j < vector_unsigned_int_false.size(live, mem) {
+                    let k: u64 = vector_rational.op_index_unsigned_int(vector_vector_rational.op_index_unsigned_int(rows, mem.u32(vector_unsigned_int_false.op_index_unsigned_int(live, j, mem)), mem), i, mem)
+                    if rational.is_zero(k, mem) {
+                        j += 1
+                        continue
+                    }
+                    if rational.is_zero(g, mem) {
+                        {
+                            abs_rational_r(fp + 128, k, mut mem[..], fp)
+                            defer rational.dtor(fp + 128, mut mem[..], fp)
+                            let _ = rational.op_assign_rational_r(g, fp + 128, mut mem[..])
+                        }
+                    } else {
+                        {
+                            abs_rational_r(fp + 160, k, mut mem[..], fp)
+                            defer rational.dtor(fp + 160, mut mem[..], fp)
+                            gcd_rational_r_rational_r(fp + 128, g, fp + 160, mut mem[..], fp)
+                            defer rational.dtor(fp + 128, mut mem[..], fp)
+                            let _ = rational.op_assign_rational_r(g, fp + 128, mut mem[..])
+                        }
+                    }
+                    let c2: bool = { abs_rational_r(fp + 128, g, mut mem[..], fp); defer rational.dtor(fp + 128, mut mem[..], fp); rational.is_one(fp + 128, mem) }
+                    if c2 {
+                        break
+                    }
+                    let _ = vector_rational.push_back_rational_r(gcds, g, mut mem[..], fp)
+                    let _ = vector_unsigned_int_false.push_back_unsigned_int_r(gcd_pos, vector_unsigned_int_false.op_index_unsigned_int(live, j, mem), mut mem[..], fp)
+                    j += 1
+                }
+                if j == vector_unsigned_int_false.size(live, mem) {
+                    continue
+                }
+                change = true
+                // found gcd, now identify reduced set of rows with GCD = 1.
+                {
+                    abs_rational_r(fp + 128, vector_rational.op_index_unsigned_int(vector_vector_rational.op_index_unsigned_int(rows, mem.u32(vector_unsigned_int_false.op_index_unsigned_int(live, j, mem)), mem), i, mem), mut mem[..], fp)
+                    defer rational.dtor(fp + 128, mut mem[..], fp)
+                    let _ = rational.op_assign_rational_r(g, fp + 128, mut mem[..])
+                }
+                let _ = vector_unsigned_int_false.push_back_unsigned_int_r(useful, vector_unsigned_int_false.op_index_unsigned_int(live, j, mem), mut mem[..], fp)
+                let live_pos: u32 = j
+                j = vector_rational.size(gcds, mem)
+                while !rational.is_one(g, mem) && j > 0 {
+                    j -= 1
+                    let c4: bool = { let c3 = false; defer { if c3 { rational.dtor(fp + 128, mut mem[..], fp) } }; j == 0 || ({ gcd_rational_r_rational_r(fp + 128, g, vector_rational.op_index_unsigned_int(gcds, j - 1, mem), mut mem[..], fp); c3 = true; !rational.is_one(fp + 128, mem) }) }
+                    if c4 {
+                        let _ = vector_unsigned_int_false.push_back_unsigned_int_r(useful, vector_unsigned_int_false.op_index_unsigned_int(gcd_pos, j, mem), mut mem[..], fp)
+                        {
+                            gcd_rational_r_rational_r(fp + 128, g, vector_rational.op_index_unsigned_int(gcds, j, mem), mut mem[..], fp)
+                            defer rational.dtor(fp + 128, mut mem[..], fp)
+                            let _ = rational.op_assign_rational_r(g, fp + 128, mut mem[..])
+                        }
+                    }
+                }
+                //
+                // we now have a set "useful" of rows whose combined GCD = 1.
+                // pivot the remaining with the first row.
+                //
+                let r0_: u64 = vector_vector_rational.op_index_unsigned_int(rows, mem.u32(vector_unsigned_int_false.op_index_unsigned_int(useful, 0, mem)), mem)
+                j = 1
+                while j < vector_unsigned_int_false.size(useful, mem) {
+                    let r1_: u64 = vector_vector_rational.op_index_unsigned_int(rows, mem.u32(vector_unsigned_int_false.op_index_unsigned_int(useful, j, mem)), mem)
+                    {
+                        gcd_rational_r_rational_r_rational_r_rational_r(fp + 128, vector_rational.op_index_unsigned_int(r0_, i, mem), vector_rational.op_index_unsigned_int(r1_, i, mem), u, v, mut mem[..], fp)?
+                        defer rational.dtor(fp + 128, mut mem[..], fp)
+                        let _ = rational.op_assign_rational_r(g, fp + 128, mut mem[..])
+                    }
+                    {
+                        let k: u32 = 0
+                        while k < max_column {
+                            {
+                                op_mul_rational_r_rational_r(fp + 160, u, vector_rational.op_index_unsigned_int(r0_, k, mem), mut mem[..], fp)?
+                                defer rational.dtor(fp + 160, mut mem[..], fp)
+                                op_mul_rational_r_rational_r(fp + 192, v, vector_rational.op_index_unsigned_int(r1_, k, mem), mut mem[..], fp)?
+                                defer rational.dtor(fp + 192, mut mem[..], fp)
+                                op_add_rational_r_rational_r(fp + 128, fp + 160, fp + 192, mut mem[..], fp)?
+                                defer rational.dtor(fp + 128, mut mem[..], fp)
+                                let _ = rational.op_assign_rational_r(vector_rational.op_index_unsigned_int(r0_, k, mem), fp + 128, mut mem[..])
+                            }
+                            k += 1
+                        }
+                    }
+                    j += 1
+                }
+                let c5: bool = { abs_rational_r(fp + 128, vector_rational.op_index_unsigned_int(r0_, i, mem), mut mem[..], fp); defer rational.dtor(fp + 128, mut mem[..], fp); !rational.is_one(fp + 128, mem) }
+                if c5 {
+                    return false
+                }
+                vector_unsigned_int_false.erase_iterator(live, vector_unsigned_int_false.begin(live, mem) + live_pos.to_u64() * 4, mut mem[..])
+                {
+                    let __range3: u64 = live
+                    let __begin3: u64 = vector_unsigned_int_false.begin(__range3, mem)
+                    let __end3: u64 = vector_unsigned_int_false.end(__range3, mem)
+                    while __begin3 != __end3 {
+                        let l: u32 = mem.u32(__begin3)
+                        let r: u64 = vector_vector_rational.op_index_unsigned_int(rows, l, mem)
+                        if !rational.is_zero(vector_rational.op_index_unsigned_int(r, i, mem), mem) {
+                            arith_eq_solver.substitute(this, r, r0_, i, mut mem[..], fp)?
+                            arith_eq_solver.gcd_normalize(this, r, mut mem[..], fp)?
+                            if !arith_eq_solver.gcd_test(this, r, mut mem[..], fp)? {
+                                let _ = vector_rational.op_assign_vector_rational_r(unsat_row, r, mut mem[..], fp)
+                                return false
+                            }
+                        }
+                        __begin3 += 4
+                    }
+                }
+            }
+        }
+    }
+    return true
+}

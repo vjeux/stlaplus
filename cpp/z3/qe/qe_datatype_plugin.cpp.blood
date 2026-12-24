@@ -1,0 +1,1057 @@
+namespace z3
+
+// Translated from qe/qe_datatype_plugin.cpp
+
+// ++
+// Copyright (c) 2015 Microsoft Corporation
+//
+// --
+// ---------------------
+// datatypes
+// Quantifier elimination routine for recursive data-types.
+//
+// reduce implementation is modeled after Hodges:
+// subst implementation is using QE "for dummies".
+// for dummies:
+// -----------
+//
+// Step 1. ensure x is recognized.
+//
+//    exists x . phi[x] -> \/_i exists x. R_C(x) & phi[x]
+//
+// Step 2. non-recursive data-types
+//
+//    exists x . R_C(x) & phi[x] -> exists y . phi[C(y)]
+//
+// Step 2. recursive data-types, eliminate selectors.
+//
+//   exists x . R_C(x) & phi[x] -> exists y . phi[C(y)], x occurs with sel^C_i(x)
+// Step 3. (recursive data-types)
+//
+//   Solve equations
+//             . C[t] = C[s]   -> t = s
+//             . C[x,t] = y    -> x = s1(y) /\ t = s2(y) /\ R_C(y)
+//             . C[x,t] != y   -> can remain
+//
+// The remaining formula is in NNF where occurrences of 'x' are of the form
+//      x = t_i or t[x] != s_j
+//
+// The last normalization step is:
+//
+//   exists x . R_C(x) & phi[x = t_i, t[x] != s_j]
+//
+//   -> \/_i R_C(t_i) & phi[t_i/x]  \/ phi[false, true]
+//
+//  Justification:
+//  - We will assume that each of t_i, s_j are constructor terms.
+//  - We can assume that x \notin t_i, x \notin s_j, or otherwise use simplification.
+//  - We can assume that x occurs only in equalities or disequalities, or the recognizer, since
+//    otherwise, we could simplify equalities, or QE does not apply.
+//  - either x = t_i for some positive t_i, or we create
+//      diag = C(t_1, ..., C(t_n, .. C(s_1, .. , C(s_m))))
+//    and x is different from each t_i, s_j.
+//
+// reduce:
+// --------
+// reduce set of literals containing x. The elimination procedure follows an adaptation of
+// the proof (with corrections) in Hodges (shorter model theory).
+// . x = t - (x \notin t) x is eliminated immediately.
+//
+// . x != t1, ..., x != t_n - (x \notin t_i) are collected into distrinct_terms.
+//
+// . recognizer(x) - is stored as pos_recognizer.
+//
+// . !recognizer(x) - is stored into neg_recognizers.
+// . L[constructor(..,x,..)] -
+//                      We could assume pre-processing introduces auxiliary
+//                      variable y, Is_constructor(y), accessor_j(y) = arg_j.
+//                      But we apply the following hack: re-introduce x' into vars,
+//                      but also the variable y and the reduced formula.
+//
+// . L[accessor_i(x)] - if pos_recognizer(x) matches accessor,
+//                      or if complement of neg_recognizers match accessor, then
+//                      introduce x_1, .., x_n corresponding to accessor_i(x).
+//
+// The only way x is not in the scope of a data-type method is if it is in
+// an equality or dis-equality of the form:
+//
+// . x (!)= acc_1(acc_2(..(acc_i(x)..) - would be false (true) if recognizer(..)
+//                     is declared for each sub-term.
+//
+//
+// - otherwise, each x should be in the scope of an accessor.
+//
+// Normalized literal elimination:
+//
+// .    exists x . Lits[accessor_i(x)] & Is_constructor(x)
+//   ->
+//      exists x_1, .., x_n . Lits[x_1, .., x_n] for each accessor_i(x).
+//
+// maintain set of equations and disequations with x.
+// class qe.datatype_atoms
+pub const qe.datatype_atoms.sizeof: u64 = 200
+pub const qe.datatype_atoms.m: u64 = 0  // u64
+pub const qe.datatype_atoms.m_recognizers: u64 = 8  // app_ref_vector
+pub const qe.datatype_atoms.m_eqs: u64 = 24  // expr_ref_vector
+pub const qe.datatype_atoms.m_neqs: u64 = 40  // expr_ref_vector
+pub const qe.datatype_atoms.m_eq_atoms: u64 = 56  // app_ref_vector
+pub const qe.datatype_atoms.m_neq_atoms: u64 = 72  // app_ref_vector
+pub const qe.datatype_atoms.m_unsat_atoms: u64 = 88  // app_ref_vector
+pub const qe.datatype_atoms.m_eq_conds: u64 = 104  // expr_ref_vector
+pub const qe.datatype_atoms.m_mark: u64 = 120  // ast_mark
+pub const qe.datatype_atoms.m_util: u64 = 176  // datatype.util
+@inline @overflow(wrap) pub fn qe.datatype_atoms.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer ref_vector_app_ast_manager.dtor(this + qe.datatype_atoms.m_recognizers, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + qe.datatype_atoms.m_eqs, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + qe.datatype_atoms.m_neqs, mut mem, sp)
+    defer ref_vector_app_ast_manager.dtor(this + qe.datatype_atoms.m_eq_atoms, mut mem, sp)
+    defer ref_vector_app_ast_manager.dtor(this + qe.datatype_atoms.m_neq_atoms, mut mem, sp)
+    defer ref_vector_app_ast_manager.dtor(this + qe.datatype_atoms.m_unsat_atoms, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + qe.datatype_atoms.m_eq_conds, mut mem, sp)
+    defer ast_mark.dtor(this + qe.datatype_atoms.m_mark, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_atoms.ctor(this: u64, m: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, qe.datatype_atoms.m, m)
+    ref_vector_app_ast_manager.ctor_ast_manager_r(this + qe.datatype_atoms.m_recognizers, m, mut mem, sp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + qe.datatype_atoms.m_eqs, m, mut mem, sp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + qe.datatype_atoms.m_neqs, m, mut mem, sp)
+    ref_vector_app_ast_manager.ctor_ast_manager_r(this + qe.datatype_atoms.m_eq_atoms, m, mut mem, sp)
+    ref_vector_app_ast_manager.ctor_ast_manager_r(this + qe.datatype_atoms.m_neq_atoms, m, mut mem, sp)
+    ref_vector_app_ast_manager.ctor_ast_manager_r(this + qe.datatype_atoms.m_unsat_atoms, m, mut mem, sp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + qe.datatype_atoms.m_eq_conds, m, mut mem, sp)
+    ast_mark.ctor(this + qe.datatype_atoms.m_mark, mut mem, sp)
+    datatype.util.ctor(this + qe.datatype_atoms.m_util, m, mut mem)
+}
+
+@overflow(wrap) pub fn qe.datatype_atoms.add_atom_contains_app_r_bool_app_p(this: u64, contains_x: u64, is_pos: bool, a: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let x: u64 = contains_app.x(contains_x, mem)
+    if ast_mark.is_marked(this + qe.datatype_atoms.m_mark, a, mem) {
+        return true
+    }
+    ast_mark.mark(this + qe.datatype_atoms.m_mark, a, true, mut mem, sp)
+    let f: u64 = app.get_decl(a, mem)
+    if datatype.util.is_recognizer_func_decl_p_c(this + qe.datatype_atoms.m_util, f, mut mem, sp) && app.get_arg(a, 0, mem) == x {
+        let _ = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.push_back(this + qe.datatype_atoms.m_recognizers, a, mut mem, sp)
+        return true
+    }
+    if !ast_manager.is_eq_expr_p_c(mem.u64(this, qe.datatype_atoms.m), a, mem) {
+        return false
+    }
+    if qe.datatype_atoms.add_eq(this, contains_x, is_pos, app.get_arg(a, 0, mem), app.get_arg(a, 1, mem), mut mem, sp)? {
+        qe.datatype_atoms.add_atom_app_p_bool(this, a, is_pos, mut mem, sp)
+        return true
+    }
+    if qe.datatype_atoms.add_eq(this, contains_x, is_pos, app.get_arg(a, 1, mem), app.get_arg(a, 0, mem), mut mem, sp)? {
+        qe.datatype_atoms.add_atom_app_p_bool(this, a, is_pos, mut mem, sp)
+        return true
+    }
+    if qe.datatype_atoms.add_unsat_eq(this, contains_x, a, app.get_arg(a, 0, mem), app.get_arg(a, 1, mem), mut mem, sp)? {
+        return true
+    }
+    return false
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_atoms.num_eqs(this: u64, mem: [u8]) -> u32 {
+    return ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(this + qe.datatype_atoms.m_eqs, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn qe.datatype_atoms.eq(this: u64, i: u32, mut mem: [u8], sp: u64) -> u64 {
+    let fp = sp - 16
+    ref_vector_expr_ast_manager.op_index_unsigned_int(fp, this + qe.datatype_atoms.m_eqs, i, mut mem)
+    return ref_vector_expr_ast_manager.element_ref.get(fp, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn qe.datatype_atoms.eq_cond(this: u64, i: u32, mut mem: [u8], sp: u64) -> u64 {
+    let fp = sp - 16
+    ref_vector_expr_ast_manager.op_index_unsigned_int(fp, this + qe.datatype_atoms.m_eq_conds, i, mut mem)
+    return ref_vector_expr_ast_manager.element_ref.get(fp, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn qe.datatype_atoms.eq_atom(this: u64, i: u32, mut mem: [u8], sp: u64) -> u64 {
+    let fp = sp - 16
+    ref_vector_app_ast_manager.op_index_unsigned_int(fp, this + qe.datatype_atoms.m_eq_atoms, i, mut mem)
+    return ref_vector_app_ast_manager.element_ref.get(fp, mem)
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_atoms.num_neqs(this: u64, mem: [u8]) -> u32 {
+    return ref_vector_core_app_ref_manager_wrapper_app_ast_manager.size(this + qe.datatype_atoms.m_neq_atoms, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn qe.datatype_atoms.neq_atom(this: u64, i: u32, mut mem: [u8], sp: u64) -> u64 {
+    let fp = sp - 16
+    ref_vector_app_ast_manager.op_index_unsigned_int(fp, this + qe.datatype_atoms.m_neq_atoms, i, mut mem)
+    return ref_vector_app_ast_manager.element_ref.get(fp, mem)
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_atoms.num_neq_terms(this: u64, mem: [u8]) -> u32 {
+    return ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(this + qe.datatype_atoms.m_neqs, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn qe.datatype_atoms.neq_term(this: u64, i: u32, mem: [u8]) -> u64 {
+    return ref_vector_expr_ast_manager.op_index_unsigned_int_c(this + qe.datatype_atoms.m_neqs, i, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn qe.datatype_atoms.neq_terms(this: u64, mem: [u8]) -> u64 {
+    return ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data_c(this + qe.datatype_atoms.m_neqs, mem)
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_atoms.num_recognizers(this: u64, mem: [u8]) -> u32 {
+    return ref_vector_core_app_ref_manager_wrapper_app_ast_manager.size(this + qe.datatype_atoms.m_recognizers, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn qe.datatype_atoms.recognizer(this: u64, i: u32, mut mem: [u8], sp: u64) -> u64 {
+    let fp = sp - 16
+    ref_vector_app_ast_manager.op_index_unsigned_int(fp, this + qe.datatype_atoms.m_recognizers, i, mut mem)
+    return ref_vector_app_ast_manager.element_ref.get(fp, mem)
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_atoms.num_unsat(this: u64, mem: [u8]) -> u32 {
+    return ref_vector_core_app_ref_manager_wrapper_app_ast_manager.size(this + qe.datatype_atoms.m_unsat_atoms, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn qe.datatype_atoms.unsat_atom(this: u64, i: u32, mut mem: [u8], sp: u64) -> u64 {
+    let fp = sp - 16
+    ref_vector_app_ast_manager.op_index_unsigned_int(fp, this + qe.datatype_atoms.m_unsat_atoms, i, mut mem)
+    return ref_vector_app_ast_manager.element_ref.get(fp, mem)
+}
+
+// perform occurs check on equality.
+//
+@overflow(wrap) pub fn qe.datatype_atoms.add_unsat_eq(this: u64, contains_x: u64, atom: u64, a0: u64, b0: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 96
+    let a = fp
+    mem.set_u64(a, 0, a0)
+    let b = fp + 8
+    mem.set_u64(b, 0, b0)
+    let x: u64 = contains_app.x(contains_x, mem)
+    if x != mem.u64(a) {
+        cxx.swap_expr_p(a, b, mut mem[..])
+    }
+    if x != mem.u64(a) {
+        return false
+    }
+    if !contains_app.op_call_expr_p(contains_x, mem.u64(b), mut mem[..], fp)? {
+        return false
+    }
+    let todo = fp + 16
+    ptr_vector_expr.ctor(todo, mut mem[..], fp)
+    defer ptr_vector_expr.dtor(todo, mut mem[..], fp)
+    let mark = fp + 24
+    ast_mark.ctor(mark, mut mem[..], fp)
+    defer ast_mark.dtor(mark, mut mem[..], fp)
+    let _ = vector_expr_p_false.push_back_expr_p_r(todo, b, mut mem[..], fp)
+    while !vector_expr_p_false.empty(todo, mem) {
+        mem.set_u64(b, 0, mem.u64(vector_expr_p_false.back(todo, mem)))
+        vector_expr_p_false.pop_back(todo, mut mem[..])
+        if ast_mark.is_marked(mark, mem.u64(b), mem) {
+            continue
+        }
+        ast_mark.mark(mark, mem.u64(b), true, mut mem[..], fp)
+        if !is_app(mem.u64(b), mem) {
+            continue
+        }
+        if mem.u64(b) == x {
+            let _ = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.push_back(this + qe.datatype_atoms.m_unsat_atoms, atom, mut mem[..], fp)
+            return true
+        }
+        let b_app: u64 = to_app_ast_p(mem.u64(b))
+        if !datatype.util.is_constructor_app_p_c(this + qe.datatype_atoms.m_util, b_app, mut mem[..], fp) {
+            continue
+        }
+        {
+            let i: u32 = 0
+            while i < app.get_num_args(b_app, mem) {
+                mem.set_u64(fp, 80, app.get_arg(b_app, i, mem))
+                let _ = vector_expr_p_false.push_back_expr_p_r_2(todo, fp + 80, mut mem[..], fp)
+                i += 1
+            }
+        }
+    }
+    return false
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_atoms.add_atom_app_p_bool(this: u64, a: u64, is_pos: bool, mut mem: [u8], sp: u64) needs { Os } {
+    if is_pos {
+        let _ = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.push_back(this + qe.datatype_atoms.m_eq_atoms, a, mut mem, sp)
+    } else {
+        let _ = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.push_back(this + qe.datatype_atoms.m_neq_atoms, a, mut mem, sp)
+    }
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_atoms.add_eq(this: u64, contains_x: u64, is_pos: bool, a: u64, b: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    if contains_app.op_call_expr_p(contains_x, b, mut mem, sp)? {
+        return false
+    }
+    if is_pos {
+        return qe.datatype_atoms.solve_eq(this, contains_x, a, b, ast_manager.mk_true(mem.u64(this, qe.datatype_atoms.m), mem), mut mem, sp)?
+    } else {
+        return qe.datatype_atoms.solve_diseq(this, contains_x, a, b, mut mem, sp)
+    }
+    return false
+}
+
+@overflow(wrap) pub fn qe.datatype_atoms.solve_eq(this: u64, contains_x: u64, _a: u64, b: u64, cond0: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let x: u64 = contains_app.x(contains_x, mem)
+    if !is_app(_a, mem) {
+        return false
+    }
+    let a: u64 = to_app_ast_p(_a)
+    if x == a {
+        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + qe.datatype_atoms.m_eqs, b, mut mem[..], fp)
+        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + qe.datatype_atoms.m_eq_conds, cond0, mut mem[..], fp)
+        return true
+    }
+    if !datatype.util.is_constructor_app_p_c(this + qe.datatype_atoms.m_util, a, mut mem[..], fp) {
+        return false
+    }
+    let c_: u64 = app.get_decl(a, mem)
+    let r = fp
+    obj_ref_func_decl_ast_manager.ctor_func_decl_p_ast_manager_r(r, datatype.util.get_constructor_is(this + qe.datatype_atoms.m_util, c_, mut mem[..], fp)?, mem.u64(this, qe.datatype_atoms.m), mut mem[..])
+    defer obj_ref_func_decl_ast_manager.dtor(r, mut mem[..], fp)
+    let acc: u64 = datatype.util.get_constructor_accessors(this + qe.datatype_atoms.m_util, c_, mut mem[..], fp)?
+    //
+    // It suffices to solve just the first available equality.
+    // The others are determined by the first.
+    //
+    let cond = fp + 16
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(cond, ast_manager.mk_and_expr_p_expr_p(mem.u64(this, qe.datatype_atoms.m), ast_manager.mk_app_func_decl_p_expr_p(mem.u64(this, qe.datatype_atoms.m), obj_ref_func_decl_ast_manager.to_func_decl_p(r, mem), b, mut mem[..], fp)?, cond0, mut mem[..], fp)?, mem.u64(this, qe.datatype_atoms.m), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(cond, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < app.get_num_args(a, mem) {
+            {
+                let l: u64 = app.get_arg(a, i, mem)
+                if contains_app.op_call_expr_p(contains_x, l, mut mem[..], fp)? {
+                    let r = fp + 32
+                    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(r, ast_manager.mk_app_func_decl_p_expr_p(mem.u64(this, qe.datatype_atoms.m), mem.u64(vector_func_decl_p_false.op_index_unsigned_int_c(acc, i, mem)), b, mut mem[..], fp)?, mem.u64(this, qe.datatype_atoms.m), mut mem[..])
+                    defer obj_ref_expr_ast_manager.dtor(r, mut mem[..], fp)
+                    if qe.datatype_atoms.solve_eq(this, contains_x, l, obj_ref_expr_ast_manager.to_expr_p(r, mem), obj_ref_expr_ast_manager.to_expr_p(cond, mem), mut mem[..], fp)? {
+                        return true
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+    return false
+}
+
+// check that some occurrence of 'x' is in a constructor sequence.
+//
+@overflow(wrap) pub fn qe.datatype_atoms.solve_diseq(this: u64, contains_x: u64, a0_: u64, b: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    let fp = sp - 80
+    let a0_: u64 = a0_
+    let x: u64 = contains_app.x(contains_x, mem)
+    let todo = fp
+    ptr_vector_expr.ctor(todo, mut mem[..], fp)
+    defer ptr_vector_expr.dtor(todo, mut mem[..], fp)
+    let mark = fp + 8
+    ast_mark.ctor(mark, mut mem[..], fp)
+    defer ast_mark.dtor(mark, mut mem[..], fp)
+    mem.set_u64(fp, 64, a0_)
+    let _ = vector_expr_p_false.push_back_expr_p_r(todo, fp + 64, mut mem[..], fp)
+    while !vector_expr_p_false.empty(todo, mem) {
+        a0_ = mem.u64(vector_expr_p_false.back(todo, mem))
+        vector_expr_p_false.pop_back(todo, mut mem[..])
+        if ast_mark.is_marked(mark, a0_, mem) {
+            continue
+        }
+        ast_mark.mark(mark, a0_, true, mut mem[..], fp)
+        if !is_app(a0_, mem) {
+            continue
+        }
+        let a: u64 = to_app_ast_p(a0_)
+        if a == x {
+            let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + qe.datatype_atoms.m_neqs, b, mut mem[..], fp)
+            return true
+        }
+        if !datatype.util.is_constructor_app_p_c(this + qe.datatype_atoms.m_util, a, mut mem[..], fp) {
+            continue
+        }
+        {
+            let i: u32 = 0
+            while i < app.get_num_args(a, mem) {
+                mem.set_u64(fp, 64, app.get_arg(a, i, mem))
+                let _ = vector_expr_p_false.push_back_expr_p_r_2(todo, fp + 64, mut mem[..], fp)
+                i += 1
+            }
+        }
+    }
+    return false
+}
+
+//
+// eliminate foreign variable under datatype functions (constructors).
+// (= C(x,y) t) -> (R_C(t) && x = s1(t) && x = s2(t))
+// class qe.lift_foreign_vars
+pub const qe.lift_foreign_vars.sizeof: u64 = 112
+pub const qe.lift_foreign_vars.m: u64 = 80  // u64
+pub const qe.lift_foreign_vars.m_change: u64 = 88  // bool
+pub const qe.lift_foreign_vars.m_util: u64 = 96  // u64
+pub const qe.lift_foreign_vars.m_ctx: u64 = 104  // u64
+@inline(always) @overflow(wrap) pub fn qe.lift_foreign_vars.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer map_proc.dtor(this, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn qe.lift_foreign_vars.ctor(this: u64, m: u64, util: u64, ctx: u64, mut mem: [u8], sp: u64) needs { Os } {
+    map_proc.ctor(this, m, mut mem[..], sp)
+    mem.set_u64(this, qe.lift_foreign_vars.m, m)
+    mem.set_bool(this, qe.lift_foreign_vars.m_change, false)
+    mem.set_u64(this, qe.lift_foreign_vars.m_util, util)
+    mem.set_u64(this, qe.lift_foreign_vars.m_ctx, ctx)
+}
+
+@inline @overflow(wrap) pub fn qe.lift_foreign_vars.lift(this: u64, fml: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    mem.set_bool(this, qe.lift_foreign_vars.m_change, false)
+    for_each_expr_lift_foreign_vars(this, obj_ref_expr_ast_manager.get(fml, mem), mut mem[..], sp)?
+    if mem.bool(this, qe.lift_foreign_vars.m_change) {
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(fml, map_proc.get_expr(this, obj_ref_expr_ast_manager.get(fml, mem), mut mem[..], sp), mut mem[..], sp)
+    }
+    return mem.bool(this, qe.lift_foreign_vars.m_change)
+}
+
+@inline(always) @overflow(wrap) pub fn qe.lift_foreign_vars.op_call_var_p(this: u64, v: u64, mut mem: [u8], sp: u64) needs { Os } {
+    map_proc.visit_var_p(this, v, mut mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn qe.lift_foreign_vars.op_call_quantifier_p(this: u64, q: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    map_proc.visit_quantifier_p(this, q, mut mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn qe.lift_foreign_vars.op_call_app_p(this: u64, a: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let l = fp
+    let r = fp + 8
+    if ast_manager.is_eq_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, qe.lift_foreign_vars.m), a, l, r, mut mem[..]) {
+        if qe.lift_foreign_vars.reduce_eq(this, a, mem.u64(l), mem.u64(r), mut mem[..], fp)? {
+            mem.set_bool(this, qe.lift_foreign_vars.m_change, true)
+            return
+        }
+        if qe.lift_foreign_vars.reduce_eq(this, a, mem.u64(r), mem.u64(l), mut mem[..], fp)? {
+            mem.set_bool(this, qe.lift_foreign_vars.m_change, true)
+            return
+        }
+    }
+    map_proc.reconstruct(this, a, mut mem[..], fp)?
+}
+
+@overflow(wrap) pub fn qe.lift_foreign_vars.reduce_eq(this: u64, a: u64, _l: u64, r: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if !is_app(_l, mem) {
+        return false
+    }
+    let l: u64 = to_app_ast_p(_l)
+    if !datatype.util.is_constructor_app_p_c(mem.u64(this, qe.lift_foreign_vars.m_util), l, mut mem[..], fp) {
+        return false
+    }
+    if !qe.lift_foreign_vars.contains_foreign(this, l, mut mem[..], fp)? {
+        return false
+    }
+    let c_: u64 = app.get_decl(l, mem)
+    let acc: u64 = datatype.util.get_constructor_accessors(mem.u64(this, qe.lift_foreign_vars.m_util), c_, mut mem[..], fp)?
+    let rec: u64 = datatype.util.get_constructor_is(mem.u64(this, qe.lift_foreign_vars.m_util), c_, mut mem[..], fp)?
+    let conj = fp
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(conj, mem.u64(this, qe.lift_foreign_vars.m), mut mem[..], fp)
+    defer ref_vector_expr_ast_manager.dtor(conj, mut mem[..], fp)
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(conj, ast_manager.mk_app_func_decl_p_expr_p(mem.u64(this, qe.lift_foreign_vars.m), rec, r, mut mem[..], fp)?, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < vector_func_decl_p_false.size(acc, mem) {
+            let r_i: u64 = ast_manager.mk_app_func_decl_p_expr_p(mem.u64(this, qe.lift_foreign_vars.m), mem.u64(vector_func_decl_p_false.op_index_unsigned_int_c(acc, i, mem)), r, mut mem[..], fp)?
+            let l_i: u64 = app.get_arg(l, i, mem)
+            let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(conj, ast_manager.mk_eq(mem.u64(this, qe.lift_foreign_vars.m), l_i, r_i, mut mem[..], fp)?, mut mem[..], fp)
+            i += 1
+        }
+    }
+    let e: u64 = ast_manager.mk_and_ref_vector_expr_ast_manager_r(mem.u64(this, qe.lift_foreign_vars.m), conj, mut mem[..], fp)?
+    expr_map.insert(this + map_proc.m_map, a, e, 0, mut mem[..], fp)
+    return true
+}
+
+@inline @overflow(wrap) pub fn qe.lift_foreign_vars.contains_foreign(this: u64, a: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let num_vars: u32 = qe.i_solver_context.get_num_vars.v(mem.u64(this, qe.lift_foreign_vars.m_ctx), mem)
+    {
+        let i: u32 = 0
+        while i < num_vars {
+            let v: u64 = qe.i_solver_context.contains.v(mem.u64(this, qe.lift_foreign_vars.m_ctx), i, mut mem[..], sp)
+            let s: u64 = func_decl.get_range(app.get_decl(contains_app.x(v, mem), mem), mem)
+            //
+            // data-type contains arithmetical term or bit-vector.
+            //
+            if !datatype.util.is_datatype(mem.u64(this, qe.lift_foreign_vars.m_util), s, mut mem[..], sp) && !ast_manager.is_bool_sort_p_c(mem.u64(this, qe.lift_foreign_vars.m), s, mem) && contains_app.op_call_expr_p(v, a, mut mem[..], sp)? {
+                return true
+            }
+            i += 1
+        }
+    }
+    return false
+}
+
+// class qe.datatype_plugin
+pub const qe.datatype_plugin.sizeof: u64 = 256
+pub const qe.datatype_plugin.m_datatype_util: u64 = 32  // datatype.util
+pub const qe.datatype_plugin.m_replace: u64 = 56  // expr_safe_replace
+pub const qe.datatype_plugin.m_eqs_cache: u64 = 192  // eqs_cache
+pub const qe.datatype_plugin.m_subst_cache: u64 = 216  // subst_map
+pub const qe.datatype_plugin.m_trail: u64 = 240  // ast_ref_vector
+
+@inline @overflow(wrap) pub fn qe.datatype_plugin.ctor(this: u64, ctx: u64, m: u64, mut mem: [u8], sp: u64) needs { Os } {
+    qe.qe_solver_plugin.ctor(this, m, ast_manager.mk_family_id_char_p(m, S_datatype_b908, mut mem, sp), ctx, mut mem)
+    mem.set_u64(this, 0, T_qe.datatype_plugin + 16)
+    datatype.util.ctor(this + qe.datatype_plugin.m_datatype_util, m, mut mem)
+    expr_safe_replace.ctor(this + qe.datatype_plugin.m_replace, m, mut mem, sp)
+    obj_pair_map_app_expr_datatype_atoms_p.ctor(this + qe.datatype_plugin.m_eqs_cache, mut mem, sp)
+    obj_pair_map_app_func_decl_pair_app_p_ptr_vector_app_p.ctor(this + qe.datatype_plugin.m_subst_cache, mut mem, sp)
+    ref_vector_ast_ast_manager.ctor(this + qe.datatype_plugin.m_trail, m, mut mem, sp)
+}
+
+@overflow(wrap) pub fn qe.datatype_plugin.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    mem.set_u64(this, 0, T_qe.datatype_plugin + 16)
+    defer qe.qe_solver_plugin.dtor(this, mut mem[..])
+    defer expr_safe_replace.dtor(this + qe.datatype_plugin.m_replace, mut mem[..], fp)
+    defer obj_pair_map_app_expr_datatype_atoms_p.dtor(this + qe.datatype_plugin.m_eqs_cache, mut mem[..], fp)
+    defer obj_pair_map_app_func_decl_pair_app_p_ptr_vector_app_p.dtor(this + qe.datatype_plugin.m_subst_cache, mut mem[..], fp)
+    defer ref_vector_ast_ast_manager.dtor(this + qe.datatype_plugin.m_trail, mut mem[..], fp)
+    {
+        let it = fp
+        core_hashtable_obj_pair_map_app_expr_entry_obj_hash_obj_pair_map_app_expr_key_data_default_e_3786d6c6.st(it, obj_pair_map_app_expr_datatype_atoms_p.begin(this + qe.datatype_plugin.m_eqs_cache, mut mem[..], fp), mut mem)
+        let end: core_hashtable_obj_pair_map_app_expr_entry_obj_hash_obj_pair_map_app_expr_key_data_default_e_3786d6c6 = obj_pair_map_app_expr_datatype_atoms_p.end(this + qe.datatype_plugin.m_eqs_cache, mut mem[..], fp)
+        while core_hashtable_obj_pair_map_app_expr_entry_obj_hash_obj_pair_map_app_expr_key_data_default_e_3786d6c6.op_ne(core_hashtable_obj_pair_map_app_expr_entry_obj_hash_obj_pair_map_app_expr_key_data_default_e_3786d6c6.ld(it, mem), end) {
+            dealloc_datatype_atoms(mem.u64(obj_pair_map_app_expr_datatype_atoms_p.key_data.get_value(core_hashtable_obj_pair_map_app_expr_entry_obj_hash_obj_pair_map_app_expr_key_data_default_e_3786d6c6.op_arrow(it, mem))), mut mem[..], fp)
+            let _ = core_hashtable_obj_pair_map_app_expr_entry_obj_hash_obj_pair_map_app_expr_key_data_default_e_3786d6c6.op_inc(it, mut mem[..])
+        }
+    }
+    {
+        let it = fp
+        core_hashtable_obj_pair_map_app_func_decl_pair_app_p_ptr_vector_entry_obj_hash_obj_pair_map__a5764e7f.st(it, obj_pair_map_app_func_decl_pair_app_p_ptr_vector_app_p.begin(this + qe.datatype_plugin.m_subst_cache, mut mem[..], fp), mut mem)
+        let end: core_hashtable_obj_pair_map_app_func_decl_pair_app_p_ptr_vector_entry_obj_hash_obj_pair_map__a5764e7f = obj_pair_map_app_func_decl_pair_app_p_ptr_vector_app_p.end(this + qe.datatype_plugin.m_subst_cache, mut mem[..], fp)
+        while core_hashtable_obj_pair_map_app_func_decl_pair_app_p_ptr_vector_entry_obj_hash_obj_pair_map__a5764e7f.op_ne(core_hashtable_obj_pair_map_app_func_decl_pair_app_p_ptr_vector_entry_obj_hash_obj_pair_map__a5764e7f.ld(it, mem), end) {
+            dealloc_pair_app_p_ptr_vector_app(mem.u64(obj_pair_map_app_func_decl_pair_app_p_ptr_vector_app_p.key_data.get_value(core_hashtable_obj_pair_map_app_func_decl_pair_app_p_ptr_vector_entry_obj_hash_obj_pair_map__a5764e7f.op_arrow(it, mem))), mut mem[..], fp)
+            let _ = core_hashtable_obj_pair_map_app_func_decl_pair_app_p_ptr_vector_entry_obj_hash_obj_pair_map__a5764e7f.op_inc(it, mut mem[..])
+        }
+    }
+}
+@inline(always) @overflow(wrap) pub fn qe.datatype_plugin.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    qe.datatype_plugin.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_plugin.get_num_branches(this: u64, x: u64, fml: u64, num_branches: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let s: u64 = func_decl.get_range(app.get_decl(contains_app.x(x, mem), mem), mem)
+    if datatype.util.is_recursive(this + qe.datatype_plugin.m_datatype_util, s, mut mem, sp) {
+        return qe.datatype_plugin.get_num_branches_rec(this, x, fml, num_branches, mut mem, sp)?
+    } else {
+        return qe.datatype_plugin.get_num_branches_nonrec(this, x, fml, num_branches, mut mem, sp)?
+    }
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_plugin.assign(this: u64, x: u64, fml: u64, vl: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let s: u64 = func_decl.get_range(app.get_decl(contains_app.x(x, mem), mem), mem)
+    if datatype.util.is_recursive(this + qe.datatype_plugin.m_datatype_util, s, mut mem, sp) {
+        qe.datatype_plugin.assign_rec(this, x, fml, vl, mut mem, sp)?
+    } else {
+        qe.datatype_plugin.assign_nonrec(this, x, fml, vl, mut mem, sp)?
+    }
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_plugin.subst(this: u64, x: u64, vl: u64, fml: u64, def: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let s: u64 = func_decl.get_range(app.get_decl(contains_app.x(x, mem), mem), mem)
+    if datatype.util.is_recursive(this + qe.datatype_plugin.m_datatype_util, s, mut mem, sp) {
+        qe.datatype_plugin.subst_rec(this, x, vl, fml, def, mut mem, sp)?
+    } else {
+        qe.datatype_plugin.subst_nonrec(this, x, vl, fml, def, mut mem, sp)?
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn qe.datatype_plugin.get_weight(this: u64, x: u64, fml: u64) -> u32 {
+    return 4294967295
+}
+
+@inline(always) @overflow(wrap) pub fn qe.datatype_plugin.solve(this: u64, conj: u64, fml: u64) -> bool {
+    return false
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_plugin.simplify(this: u64, fml: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 112
+    let lift = fp
+    qe.lift_foreign_vars.ctor(lift, mem.u64(this, qe.qe_solver_plugin.m), this + qe.datatype_plugin.m_datatype_util, mem.u64(this, qe.qe_solver_plugin.m_ctx), mut mem, fp)
+    defer qe.lift_foreign_vars.dtor(lift, mut mem, fp)
+    return qe.lift_foreign_vars.lift(lift, fml, mut mem, fp)?
+}
+
+@inline(always) @overflow(wrap) pub fn qe.datatype_plugin.mk_atom(this: u64, e: u64, p: bool, result: u64) -> bool {
+    return false
+}
+
+@inline(always) @overflow(wrap) pub fn qe.datatype_plugin.get_cost(ret: u64, this: u64, a0: u64, fml: u64, mut mem: [u8], sp: u64) needs { Os } {
+    rational.ctor_int(ret, 0, mut mem, sp)
+    return
+}
+
+@inline(always) @overflow(wrap) pub fn qe.datatype_plugin.add_def(this: u64, term: u64, def: u64, mut mem: [u8], sp: u64) needs { Os } {
+    if def != 0 {
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(def, term, mut mem, sp)
+    }
+}
+
+// replace x by C(y1,..,yn) where y1,..,yn are fresh variables.
+@overflow(wrap) pub fn qe.datatype_plugin.subst_constructor(this: u64, x: u64, c_: u64, fml: u64, def: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let sub = fp
+    mem.set_u64(sub, 0, 0)
+    if obj_pair_map_app_func_decl_pair_app_p_ptr_vector_app_p.find(this + qe.datatype_plugin.m_subst_cache, contains_app.x(x, mem), c_, sub, mut mem[..], fp) {
+        expr_safe_replace.apply_substitution(this + qe.datatype_plugin.m_replace, contains_app.x(x, mem), mem.u64(mem.u64(sub), cxx.pair_app_p_ptr_vector_app.first), fml, mut mem[..], fp)?
+        qe.datatype_plugin.add_def(this, mem.u64(mem.u64(sub), cxx.pair_app_p_ptr_vector_app.first), def, mut mem[..], fp)
+        {
+            let i: u32 = 0
+            while i < vector_app_p_false.size(mem.u64(sub) + cxx.pair_app_p_ptr_vector_app.second, mem) {
+                qe.i_solver_context.add_var.v(mem.u64(this, qe.qe_solver_plugin.m_ctx), mem.u64(vector_app_p_false.op_index_unsigned_int(mem.u64(sub) + cxx.pair_app_p_ptr_vector_app.second, i, mem)), mut mem[..], fp)?
+                i += 1
+            }
+        }
+        return
+    }
+    let t1: u64 = memory.allocate(16, mut mem[..], fp)
+    cxx.pair_app_p_ptr_vector_app.ctor(t1, mut mem[..], fp)
+    mem.set_u64(sub, 0, t1)
+    let arity: u32 = func_decl.get_arity(c_, mem)
+    let vars = fp + 8
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(vars, mem.u64(this, qe.qe_solver_plugin.m), mut mem[..], fp)
+    defer ref_vector_expr_ast_manager.dtor(vars, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < arity {
+            {
+                let sort_x: u64 = mem.u64(func_decl.get_domain_c(c_) + i.to_u64() * 8)
+                let fresh_x = fp + 24
+                obj_ref_app_ast_manager.ctor_app_p_ast_manager_r(fresh_x, ast_manager.mk_fresh_const_char_p_sort_p_bool(mem.u64(this, qe.qe_solver_plugin.m), S_x_5aa3, sort_x, true, mut mem[..], fp)?, mem.u64(this, qe.qe_solver_plugin.m), mut mem[..])
+                defer obj_ref_app_ast_manager.dtor(fresh_x, mut mem[..], fp)
+                qe.i_solver_context.add_var.v(mem.u64(this, qe.qe_solver_plugin.m_ctx), obj_ref_app_ast_manager.get(fresh_x, mem), mut mem[..], fp)?
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(vars, obj_ref_app_ast_manager.get(fresh_x, mem), mut mem[..], fp)
+                let t2: u64 = mem.u64(sub) + cxx.pair_app_p_ptr_vector_app.second
+                mem.set_u64(fp, 40, obj_ref_app_ast_manager.get(fresh_x, mem))
+                let _ = vector_app_p_false.push_back_app_p_r_2(t2, fp + 40, mut mem[..], fp)
+            }
+            i += 1
+        }
+    }
+    let t = fp + 24
+    obj_ref_app_ast_manager.ctor_app_p_ast_manager_r(t, ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(mem.u64(this, qe.qe_solver_plugin.m), c_, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(vars, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(vars, mem), mut mem[..], fp)?, mem.u64(this, qe.qe_solver_plugin.m), mut mem[..])
+    defer obj_ref_app_ast_manager.dtor(t, mut mem[..], fp)
+    let _ = ref_vector_core_ast_ref_manager_wrapper_ast_ast_manager.push_back(this + qe.datatype_plugin.m_trail, contains_app.x(x, mem), mut mem[..], fp)
+    let _ = ref_vector_core_ast_ref_manager_wrapper_ast_ast_manager.push_back(this + qe.datatype_plugin.m_trail, c_, mut mem[..], fp)
+    let _ = ref_vector_core_ast_ref_manager_wrapper_ast_ast_manager.push_back(this + qe.datatype_plugin.m_trail, obj_ref_app_ast_manager.to_app_p(t, mem), mut mem[..], fp)
+    qe.datatype_plugin.add_def(this, obj_ref_app_ast_manager.to_app_p(t, mem), def, mut mem[..], fp)
+    expr_safe_replace.apply_substitution(this + qe.datatype_plugin.m_replace, contains_app.x(x, mem), obj_ref_app_ast_manager.to_app_p(t, mem), fml, mut mem[..], fp)?
+    let t3: u64 = obj_ref_app_ast_manager.to_app_p(t, mem)
+    mem.set_u64(mem.u64(sub), cxx.pair_app_p_ptr_vector_app.first, t3)
+    obj_pair_map_app_func_decl_pair_app_p_ptr_vector_app_p.insert(this + qe.datatype_plugin.m_subst_cache, contains_app.x(x, mem), c_, sub, mut mem[..], fp)
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_plugin.get_recognizers(this: u64, fml: u64, recognizers: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let conjs = fp
+    qe.conj_enum.ctor(conjs, mem.u64(this, qe.qe_solver_plugin.m), fml, mut mem[..], fp)?
+    defer qe.conj_enum.dtor(conjs, mut mem[..], fp)
+    let it = fp + 24
+    qe.conj_enum.iterator.st(it, qe.conj_enum.begin(conjs, mut mem[..], fp), mut mem)
+    let end: qe.conj_enum.iterator = qe.conj_enum.end(conjs, mut mem[..], fp)
+    while qe.conj_enum.iterator.op_ne(qe.conj_enum.iterator.ld(it, mem), end) {
+        let e: u64 = qe.conj_enum.iterator.op_deref(it, mut mem[..], fp)
+        if is_app(e, mem) {
+            let a: u64 = to_app_ast_p(e)
+            let f: u64 = app.get_decl(a, mem)
+            if datatype.util.is_recognizer_func_decl_p_c(this + qe.datatype_plugin.m_datatype_util, f, mut mem[..], fp) {
+                mem.set_u64(fp, 40, a)
+                let _ = vector_app_p_false.push_back_app_p_r(recognizers, fp + 40, mut mem[..], fp)
+            }
+        }
+        let t1: qe.conj_enum.iterator = qe.conj_enum.iterator.ld(it, mem)
+        qe.conj_enum.iterator.op_inc(mut t1)
+        qe.conj_enum.iterator.st(it, t1, mut mem)
+    }
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_plugin.has_recognizer(this: u64, x: u64, fml: u64, r: u64, c_: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let recognizers = fp
+    ptr_vector_app.ctor(recognizers, mut mem[..], fp)
+    defer ptr_vector_app.dtor(recognizers, mut mem[..], fp)
+    qe.datatype_plugin.get_recognizers(this, fml, recognizers, mut mem[..], fp)?
+    {
+        let i: u32 = 0
+        while i < vector_app_p_false.size(recognizers, mem) {
+            let a: u64 = mem.u64(vector_app_p_false.op_index_unsigned_int(recognizers, i, mem))
+            if app.get_arg(a, 0, mem) == x {
+                mem.set_u64(r, 0, app.get_decl(a, mem))
+                { let v = datatype.util.get_recognizer_constructor(this + qe.datatype_plugin.m_datatype_util, app.get_decl(a, mem), mut mem[..]); mem.set_u64(c_, 0, v) }
+                return true
+            }
+            i += 1
+        }
+    }
+    return false
+}
+
+@overflow(wrap) pub fn qe.datatype_plugin.get_num_branches_rec(this: u64, x: u64, fml: u64, num_branches: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let s: u64 = func_decl.get_range(app.get_decl(contains_app.x(x, mem), mem), mem)
+    let sz: u32 = datatype.util.get_datatype_num_constructors(this + qe.datatype_plugin.m_datatype_util, s, mut mem[..], fp)
+    {
+        rational.ctor_unsigned_int(fp, sz, mut mem[..], fp)
+        defer rational.dtor(fp, mut mem[..], fp)
+        let _ = rational.op_assign_rational_r(num_branches, fp, mut mem[..])
+    }
+    let c_ = fp
+    mem.set_u64(c_, 0, 0)
+    let r = fp + 8
+    mem.set_u64(r, 0, 0)
+    //
+    // If 'x' does not yet have a recognizer, then branch according to recognizers.
+    //
+    if !qe.datatype_plugin.has_recognizer(this, contains_app.x(x, mem), fml, r, c_, mut mem[..], fp)? {
+        return true
+    }
+    //
+    // eliminate 'x' by applying constructor to fresh variables.
+    //
+    if qe.datatype_plugin.has_selector(this, x, fml, mem.u64(c_), mut mem[..], fp)? {
+        {
+            rational.ctor_int(fp + 16, 1, mut mem[..], fp)
+            defer rational.dtor(fp + 16, mut mem[..], fp)
+            let _ = rational.op_assign_rational_r(num_branches, fp + 16, mut mem[..])
+        }
+        return true
+    }
+    //
+    // 'x' has a recognizer. Count number of equalities and disequalities.
+    //
+    if qe.datatype_plugin.update_eqs_contains_app_r_expr_p(this, x, fml, mut mem[..], fp)? {
+        let eqs: u64 = qe.datatype_plugin.get_eqs(this, contains_app.x(x, mem), fml, mut mem[..], fp)
+        {
+            rational.ctor_unsigned_int(fp + 16, qe.datatype_atoms.num_eqs(eqs, mem) + 1, mut mem[..], fp)
+            defer rational.dtor(fp + 16, mut mem[..], fp)
+            let _ = rational.op_assign_rational_r(num_branches, fp + 16, mut mem[..])
+        }
+        return true
+    }
+    return false
+}
+
+@overflow(wrap) pub fn qe.datatype_plugin.assign_rec(this: u64, contains_x: u64, fml: u64, vl: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let x: u64 = contains_app.x(contains_x, mem)
+    let s: u64 = func_decl.get_range(app.get_decl(x, mem), mem)
+    let c_ = fp
+    mem.set_u64(c_, 0, 0)
+    let r = fp + 8
+    mem.set_u64(r, 0, 0)
+    //
+    // If 'x' does not yet have a recognizer, then branch according to recognizers.
+    //
+    if !qe.datatype_plugin.has_recognizer(this, x, fml, r, c_, mut mem[..], fp)? {
+        { let v = ({ let p = vector_func_decl_p_false.get_unsigned_int_c(datatype.util.get_datatype_constructors(this + qe.datatype_plugin.m_datatype_util, s, mut mem[..], fp)?, rational.get_unsigned(vl, mem), mem); mem.u64(p) }); mem.set_u64(c_, 0, v) }
+        { let v = datatype.util.get_constructor_is(this + qe.datatype_plugin.m_datatype_util, mem.u64(c_), mut mem[..], fp)?; mem.set_u64(r, 0, v) }
+        let is_c: u64 = ast_manager.mk_app_func_decl_p_expr_p(mem.u64(this, qe.qe_solver_plugin.m), mem.u64(r), x, mut mem[..], fp)?
+        // assert v => r(x)
+        qe.i_solver_context.add_constraint.v(mem.u64(this, qe.qe_solver_plugin.m_ctx), true, is_c, 0, 0, mut mem[..], fp)?
+        return
+    }
+    //
+    // eliminate 'x' by applying constructor to fresh variables.
+    //
+    if qe.datatype_plugin.has_selector(this, contains_x, fml, mem.u64(c_), mut mem[..], fp)? {
+        return
+    }
+    //
+    // 'x' has a recognizer. The branch ID id provided by the index of the equality.
+    //
+    let eqs: u64 = qe.datatype_plugin.get_eqs(this, x, fml, mut mem[..], fp)
+    let idx: u32 = rational.get_unsigned(vl, mem)
+    if idx < qe.datatype_atoms.num_eqs(eqs, mem) {
+        let eq = fp + 16
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(eq, ast_manager.mk_eq(mem.u64(this, qe.qe_solver_plugin.m), x, qe.datatype_atoms.eq(eqs, idx, mut mem[..], fp), mut mem[..], fp)?, mem.u64(this, qe.qe_solver_plugin.m), mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(eq, mut mem[..], fp)
+        qe.i_solver_context.add_constraint.v(mem.u64(this, qe.qe_solver_plugin.m_ctx), true, obj_ref_expr_ast_manager.to_expr_p(eq, mem), 0, 0, mut mem[..], fp)?
+    } else {
+        {
+            let i: u32 = 0
+            while i < qe.datatype_atoms.num_eqs(eqs, mem) {
+                {
+                    let ne = fp + 16
+                    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(ne, ast_manager.mk_not(mem.u64(this, qe.qe_solver_plugin.m), ast_manager.mk_eq(mem.u64(this, qe.qe_solver_plugin.m), x, qe.datatype_atoms.eq(eqs, i, mut mem[..], fp), mut mem[..], fp)?, mut mem[..], fp)?, mem.u64(this, qe.qe_solver_plugin.m), mut mem[..])
+                    defer obj_ref_expr_ast_manager.dtor(ne, mut mem[..], fp)
+                    qe.i_solver_context.add_constraint.v(mem.u64(this, qe.qe_solver_plugin.m_ctx), true, obj_ref_expr_ast_manager.to_expr_p(ne, mem), 0, 0, mut mem[..], fp)?
+                }
+                i += 1
+            }
+        }
+    }
+}
+
+@overflow(wrap) pub fn qe.datatype_plugin.subst_rec(this: u64, contains_x: u64, vl: u64, fml: u64, def: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let x: u64 = contains_app.x(contains_x, mem)
+    let s: u64 = func_decl.get_range(app.get_decl(x, mem), mem)
+    let c_ = fp
+    mem.set_u64(c_, 0, 0)
+    let r = fp + 8
+    mem.set_u64(r, 0, 0)
+    //
+    // Add recognizer to formula.
+    // Introduce auxiliary variable to eliminate.
+    //
+    if !qe.datatype_plugin.has_recognizer(this, x, obj_ref_expr_ast_manager.to_expr_p(fml, mem), r, c_, mut mem[..], fp)? {
+        { let v = ({ let p = vector_func_decl_p_false.get_unsigned_int_c(datatype.util.get_datatype_constructors(this + qe.datatype_plugin.m_datatype_util, s, mut mem[..], fp)?, rational.get_unsigned(vl, mem), mem); mem.u64(p) }); mem.set_u64(c_, 0, v) }
+        { let v = datatype.util.get_constructor_is(this + qe.datatype_plugin.m_datatype_util, mem.u64(c_), mut mem[..], fp)?; mem.set_u64(r, 0, v) }
+        let is_c: u64 = ast_manager.mk_app_func_decl_p_expr_p(mem.u64(this, qe.qe_solver_plugin.m), mem.u64(r), x, mut mem[..], fp)?
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(fml, ast_manager.mk_and_expr_p_expr_p(mem.u64(this, qe.qe_solver_plugin.m), is_c, obj_ref_expr_ast_manager.to_expr_p(fml, mem), mut mem[..], fp)?, mut mem[..], fp)
+        let fresh_x = fp + 16
+        obj_ref_app_ast_manager.ctor_app_p_ast_manager_r(fresh_x, ast_manager.mk_fresh_const_char_p_sort_p_bool(mem.u64(this, qe.qe_solver_plugin.m), S_x_5aa3, s, true, mut mem[..], fp)?, mem.u64(this, qe.qe_solver_plugin.m), mut mem[..])
+        defer obj_ref_app_ast_manager.dtor(fresh_x, mut mem[..], fp)
+        qe.i_solver_context.add_var.v(mem.u64(this, qe.qe_solver_plugin.m_ctx), obj_ref_app_ast_manager.to_app_p(fresh_x, mem), mut mem[..], fp)?
+        expr_safe_replace.apply_substitution(this + qe.datatype_plugin.m_replace, x, obj_ref_app_ast_manager.to_app_p(fresh_x, mem), fml, mut mem[..], fp)?
+        qe.datatype_plugin.add_def(this, obj_ref_app_ast_manager.to_app_p(fresh_x, mem), def, mut mem[..], fp)
+        return
+    }
+    if qe.datatype_plugin.has_selector(this, contains_x, obj_ref_expr_ast_manager.to_expr_p(fml, mem), mem.u64(c_), mut mem[..], fp)? {
+        qe.datatype_plugin.subst_constructor(this, contains_x, mem.u64(c_), fml, def, mut mem[..], fp)?
+        return
+    }
+    //
+    // 'x' has a recognizer. The branch ID id provided by the index of the equality.
+    //
+    let eqs: u64 = qe.datatype_plugin.get_eqs(this, x, obj_ref_expr_ast_manager.to_expr_p(fml, mem), mut mem[..], fp)
+    let idx: u32 = rational.get_unsigned(vl, mem)
+    {
+        let i: u32 = 0
+        while i < qe.datatype_atoms.num_recognizers(eqs, mem) {
+            let rec: u64 = qe.datatype_atoms.recognizer(eqs, i, mut mem[..], fp)
+            if app.get_decl(rec, mem) == mem.u64(r) {
+                expr_safe_replace.apply_substitution(this + qe.datatype_plugin.m_replace, rec, ast_manager.mk_true(mem.u64(this, qe.qe_solver_plugin.m), mem), fml, mut mem[..], fp)?
+            } else {
+                expr_safe_replace.apply_substitution(this + qe.datatype_plugin.m_replace, rec, ast_manager.mk_false(mem.u64(this, qe.qe_solver_plugin.m), mem), fml, mut mem[..], fp)?
+            }
+            i += 1
+        }
+    }
+    {
+        let i: u32 = 0
+        while i < qe.datatype_atoms.num_unsat(eqs, mem) {
+            expr_safe_replace.apply_substitution(this + qe.datatype_plugin.m_replace, qe.datatype_atoms.unsat_atom(eqs, i, mut mem[..], fp), ast_manager.mk_false(mem.u64(this, qe.qe_solver_plugin.m), mem), fml, mut mem[..], fp)?
+            i += 1
+        }
+    }
+    if idx < qe.datatype_atoms.num_eqs(eqs, mem) {
+        let t: u64 = qe.datatype_atoms.eq(eqs, idx, mut mem[..], fp)
+        let c_: u64 = qe.datatype_atoms.eq_cond(eqs, idx, mut mem[..], fp)
+        qe.datatype_plugin.add_def(this, t, def, mut mem[..], fp)
+        expr_safe_replace.apply_substitution(this + qe.datatype_plugin.m_replace, x, t, fml, mut mem[..], fp)?
+        if !ast_manager.is_true(mem.u64(this, qe.qe_solver_plugin.m), c_, mem) {
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(fml, ast_manager.mk_and_expr_p_expr_p(mem.u64(this, qe.qe_solver_plugin.m), c_, obj_ref_expr_ast_manager.to_expr_p(fml, mem), mut mem[..], fp)?, mut mem[..], fp)
+        }
+    } else {
+        {
+            let i: u32 = 0
+            while i < qe.datatype_atoms.num_eqs(eqs, mem) {
+                expr_safe_replace.apply_substitution(this + qe.datatype_plugin.m_replace, qe.datatype_atoms.eq_atom(eqs, i, mut mem[..], fp), ast_manager.mk_false(mem.u64(this, qe.qe_solver_plugin.m), mem), fml, mut mem[..], fp)?
+                i += 1
+            }
+        }
+        {
+            let i: u32 = 0
+            while i < qe.datatype_atoms.num_neqs(eqs, mem) {
+                expr_safe_replace.apply_substitution(this + qe.datatype_plugin.m_replace, qe.datatype_atoms.neq_atom(eqs, i, mut mem[..], fp), ast_manager.mk_false(mem.u64(this, qe.qe_solver_plugin.m), mem), fml, mut mem[..], fp)?
+                i += 1
+            }
+        }
+        if def != 0 {
+            let s: u64 = expr.get_sort(x, mem)
+            let sorts = fp + 16
+            ptr_vector_sort.ctor(sorts, mut mem[..], fp)
+            defer ptr_vector_sort.dtor(sorts, mut mem[..], fp)
+            let t1: u32 = qe.datatype_atoms.num_neq_terms(eqs, mem)
+            mem.set_u64(fp, 24, s)
+            vector_sort_p_false.resize_sort_p(sorts, t1, fp + 24, mut mem[..], fp)
+            let t2: u64 = mem.u64(this, qe.qe_solver_plugin.m)
+            symbol.ctor_char_p(fp + 24, S_diag_4ad1, mut mem[..], fp)
+            mem.set_u64(fp, 32, mem.u64(fp, 24))
+            let diag: u64 = ast_manager.mk_func_decl_symbol_r_unsigned_int_sort_p_p_sort_p(t2, fp + 32, vector_sort_p_false.size(sorts, mem), vector_sort_p_false.data(sorts, mem), s, mut mem[..], fp)?
+            let t = fp + 24
+            obj_ref_expr_ast_manager.ctor_ast_manager_r(t, mem.u64(this, qe.qe_solver_plugin.m), mut mem[..])
+            defer obj_ref_expr_ast_manager.dtor(t, mut mem[..], fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(t, ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(mem.u64(this, qe.qe_solver_plugin.m), diag, qe.datatype_atoms.num_neq_terms(eqs, mem), qe.datatype_atoms.neq_terms(eqs, mem), mut mem[..], fp)?, mut mem[..], fp)
+            qe.datatype_plugin.add_def(this, obj_ref_expr_ast_manager.to_expr_p(t, mem), def, mut mem[..], fp)
+        }
+    }
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_plugin.get_num_branches_nonrec(this: u64, x: u64, fml: u64, num_branches: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let s: u64 = func_decl.get_range(app.get_decl(contains_app.x(x, mem), mem), mem)
+    let sz: u32 = datatype.util.get_datatype_num_constructors(this + qe.datatype_plugin.m_datatype_util, s, mut mem, fp)
+    {
+        rational.ctor_unsigned_int(fp, sz, mut mem, fp)
+        defer rational.dtor(fp, mut mem, fp)
+        let _ = rational.op_assign_rational_r(num_branches, fp, mut mem)
+    }
+    let c_ = fp
+    mem.set_u64(c_, 0, 0)
+    let r = fp + 8
+    mem.set_u64(r, 0, 0)
+    if sz != 1 && qe.datatype_plugin.has_recognizer(this, contains_app.x(x, mem), fml, r, c_, mut mem, fp)? {
+        {
+            rational.ctor_int(fp + 16, 1, mut mem, fp)
+            defer rational.dtor(fp + 16, mut mem, fp)
+            let _ = rational.op_assign_rational_r(num_branches, fp + 16, mut mem)
+        }
+    }
+    return true
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_plugin.assign_nonrec(this: u64, contains_x: u64, fml: u64, vl: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let x: u64 = contains_app.x(contains_x, mem)
+    let s: u64 = func_decl.get_range(app.get_decl(x, mem), mem)
+    let sz: u32 = datatype.util.get_datatype_num_constructors(this + qe.datatype_plugin.m_datatype_util, s, mut mem[..], fp)
+    if sz == 1 {
+        return
+    }
+    let c_ = fp
+    mem.set_u64(c_, 0, 0)
+    let r = fp + 8
+    mem.set_u64(r, 0, 0)
+    if qe.datatype_plugin.has_recognizer(this, x, fml, r, c_, mut mem[..], fp)? {
+        return
+    }
+    { let v = ({ let p = vector_func_decl_p_false.get_unsigned_int_c(datatype.util.get_datatype_constructors(this + qe.datatype_plugin.m_datatype_util, s, mut mem[..], fp)?, rational.get_unsigned(vl, mem), mem); mem.u64(p) }); mem.set_u64(c_, 0, v) }
+    { let v = datatype.util.get_constructor_is(this + qe.datatype_plugin.m_datatype_util, mem.u64(c_), mut mem[..], fp)?; mem.set_u64(r, 0, v) }
+    let is_c: u64 = ast_manager.mk_app_func_decl_p_expr_p(mem.u64(this, qe.qe_solver_plugin.m), mem.u64(r), x, mut mem[..], fp)?
+    // assert v => r(x)
+    qe.i_solver_context.add_constraint.v(mem.u64(this, qe.qe_solver_plugin.m_ctx), true, is_c, 0, 0, mut mem[..], fp)?
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_plugin.subst_nonrec(this: u64, x: u64, vl: u64, fml: u64, def: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let s: u64 = func_decl.get_range(app.get_decl(contains_app.x(x, mem), mem), mem)
+    let c_ = fp
+    mem.set_u64(c_, 0, 0)
+    let r = fp + 8
+    mem.set_u64(r, 0, 0)
+    if qe.datatype_plugin.has_recognizer(this, contains_app.x(x, mem), obj_ref_expr_ast_manager.to_expr_p(fml, mem), r, c_, mut mem[..], fp)? {
+    } else {
+        { let v = ({ let p = vector_func_decl_p_false.get_unsigned_int_c(datatype.util.get_datatype_constructors(this + qe.datatype_plugin.m_datatype_util, s, mut mem[..], fp)?, rational.get_unsigned(vl, mem), mem); mem.u64(p) }); mem.set_u64(c_, 0, v) }
+    }
+    qe.datatype_plugin.subst_constructor(this, x, mem.u64(c_), fml, def, mut mem[..], fp)?
+}
+
+// class qe.datatype_plugin.has_select
+pub const qe.datatype_plugin.has_select.sizeof: u64 = 32
+pub const qe.datatype_plugin.has_select.m_x: u64 = 8  // u64
+pub const qe.datatype_plugin.has_select.m_c: u64 = 16  // u64
+pub const qe.datatype_plugin.has_select.m_util: u64 = 24  // u64
+@inline(always) @overflow(wrap) pub fn qe.datatype_plugin.has_select.dtor(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, 0, T_qe.datatype_plugin.has_select + 16)
+    defer i_expr_pred.dtor(this, mut mem)
+}
+@inline(always) @overflow(wrap) pub fn qe.datatype_plugin.has_select.delete_(this: u64, mut mem: [u8]) {
+    qe.datatype_plugin.has_select.dtor(this, mut mem)
+    c.free(this, mut mem)
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_plugin.has_select.ctor(this: u64, x: u64, c_: u64, u: u64, mut mem: [u8]) {
+    i_expr_pred.ctor(this, mut mem[..])
+    mem.set_u64(this, 0, T_qe.datatype_plugin.has_select + 16)
+    mem.set_u64(this, qe.datatype_plugin.has_select.m_x, x)
+    mem.set_u64(this, qe.datatype_plugin.has_select.m_c, c_)
+    mem.set_u64(this, qe.datatype_plugin.has_select.m_util, u)
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_plugin.has_select.op_call(this: u64, e: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    if !is_app(e, mem) {
+        return false
+    }
+    let a: u64 = to_app_ast_p(e)
+    if !datatype.util.is_accessor_expr_p_c(mem.u64(this, qe.datatype_plugin.has_select.m_util), a, mut mem[..], sp) {
+        return false
+    }
+    if app.get_arg(a, 0, mem) != mem.u64(this, qe.datatype_plugin.has_select.m_x) {
+        return false
+    }
+    let f: u64 = app.get_decl(a, mem)
+    return mem.u64(this, qe.datatype_plugin.has_select.m_c) == datatype.util.get_accessor_constructor(mem.u64(this, qe.datatype_plugin.has_select.m_util), f, mut mem[..], sp)?
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_plugin.has_selector(this: u64, x: u64, fml: u64, c_: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 176
+    let hs = fp
+    qe.datatype_plugin.has_select.ctor(hs, contains_app.x(x, mem), c_, this + qe.datatype_plugin.m_datatype_util, mut mem)
+    defer qe.datatype_plugin.has_select.dtor(hs, mut mem)
+    let ch = fp + 32
+    check_pred.ctor(ch, hs, mem.u64(this, qe.qe_solver_plugin.m), true, mut mem, fp)
+    defer check_pred.dtor(ch, mut mem, fp)
+    return check_pred.op_call(ch, fml, mut mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_plugin.get_eqs(this: u64, x: u64, fml: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let fp = sp - 16
+    let eqs = fp
+    mem.set_u64(eqs, 0, 0)
+    if !obj_pair_map_app_expr_datatype_atoms_p.find(this + qe.datatype_plugin.m_eqs_cache, x, fml, eqs, mut mem, fp) {
+        rt.notify_assertion_violation(S_qe_qe_datatype_plugin_cpp_7009, 828, S_Failed_to_verify_m_eqs_cache_find_bf81, mem)
+        rt.invoke_exit_action(114, mem)
+    }
+    return mem.u64(eqs)
+}
+
+@overflow(wrap) pub fn qe.datatype_plugin.update_eqs_contains_app_r_expr_p(this: u64, contains_x: u64, fml: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let eqs = fp
+    mem.set_u64(eqs, 0, 0)
+    if obj_pair_map_app_expr_datatype_atoms_p.find(this + qe.datatype_plugin.m_eqs_cache, contains_app.x(contains_x, mem), fml, eqs, mut mem[..], fp) {
+        return true
+    }
+    let t1: u64 = memory.allocate(200, mut mem[..], fp)
+    qe.datatype_atoms.ctor(t1, mem.u64(this, qe.qe_solver_plugin.m), mut mem[..], fp)
+    mem.set_u64(eqs, 0, t1)
+    if !qe.datatype_plugin.update_eqs_datatype_atoms_r_contains_app_r_expr_p_atom_set_r_bool(this, mem.u64(eqs), contains_x, fml, qe.i_solver_context.pos_atoms.v(mem.u64(this, qe.qe_solver_plugin.m_ctx), mem), true, mut mem[..], fp)? {
+        dealloc_datatype_atoms(mem.u64(eqs), mut mem[..], fp)
+        return false
+    }
+    if !qe.datatype_plugin.update_eqs_datatype_atoms_r_contains_app_r_expr_p_atom_set_r_bool(this, mem.u64(eqs), contains_x, fml, qe.i_solver_context.neg_atoms.v(mem.u64(this, qe.qe_solver_plugin.m_ctx), mem), false, mut mem[..], fp)? {
+        dealloc_datatype_atoms(mem.u64(eqs), mut mem[..], fp)
+        return false
+    }
+    let _ = ref_vector_core_ast_ref_manager_wrapper_ast_ast_manager.push_back(this + qe.datatype_plugin.m_trail, contains_app.x(contains_x, mem), mut mem[..], fp)
+    let _ = ref_vector_core_ast_ref_manager_wrapper_ast_ast_manager.push_back(this + qe.datatype_plugin.m_trail, fml, mut mem[..], fp)
+    obj_pair_map_app_expr_datatype_atoms_p.insert(this + qe.datatype_plugin.m_eqs_cache, contains_app.x(contains_x, mem), fml, eqs, mut mem[..], fp)
+    return true
+}
+
+@inline @overflow(wrap) pub fn qe.datatype_plugin.update_eqs_datatype_atoms_r_contains_app_r_expr_p_atom_set_r_bool(this: u64, eqs: u64, contains_x: u64, fml: u64, tbl: u64, is_pos: bool, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let it = fp
+    core_hashtable_obj_hash_entry_app_obj_ptr_hash_app_ptr_eq_app.iterator.st(it, core_hashtable_obj_hash_entry_app_obj_ptr_hash_app_ptr_eq_app.begin(tbl, mut mem[..], fp), mut mem)
+    let end: core_hashtable_obj_hash_entry_app_obj_ptr_hash_app_ptr_eq_app.iterator = core_hashtable_obj_hash_entry_app_obj_ptr_hash_app_ptr_eq_app.end(tbl, mut mem[..], fp)
+    while core_hashtable_obj_hash_entry_app_obj_ptr_hash_app_ptr_eq_app.iterator.op_ne(core_hashtable_obj_hash_entry_app_obj_ptr_hash_app_ptr_eq_app.iterator.ld(it, mem), end) {
+        let e: u64 = mem.u64(core_hashtable_obj_hash_entry_app_obj_ptr_hash_app_ptr_eq_app.iterator.op_deref(it, mem))
+        if !contains_app.op_call_expr_p(contains_x, e, mut mem[..], fp)? {
+            let _ = core_hashtable_obj_hash_entry_app_obj_ptr_hash_app_ptr_eq_app.iterator.op_inc(it, mut mem[..])
+            continue
+        }
+        if !qe.datatype_atoms.add_atom_contains_app_r_bool_app_p(eqs, contains_x, is_pos, e, mut mem[..], fp)? {
+            return false
+        }
+        let _ = core_hashtable_obj_hash_entry_app_obj_ptr_hash_app_ptr_eq_app.iterator.op_inc(it, mut mem[..])
+    }
+    return true
+}
+
+@overflow(wrap) pub fn qe.mk_datatype_plugin(ctx: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let t1: u64 = memory.allocate(256, mut mem, sp)
+    qe.datatype_plugin.ctor(t1, ctx, qe.i_solver_context.get_manager.v(ctx, mem), mut mem, sp)
+    return t1
+}

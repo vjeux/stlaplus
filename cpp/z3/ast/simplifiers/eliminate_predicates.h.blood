@@ -1,0 +1,199 @@
+namespace z3
+
+// Translated from ast/simplifiers/eliminate_predicates.h
+
+// ++
+// Copyright (c) 2022 Microsoft Corporation
+//
+// Module Name:
+//
+//    eliminate_predicates.h
+//
+// Author:
+//
+//    Nikolaj Bjorner (nbjorner) 2022-11-2.
+//
+// Notes:
+//
+// Eliminate predicates through Davis-Putnam rules
+//
+// (forall (x y) (or (P x) Q)) (forall (x y) (or (not (P x)) R))
+// is converted to
+// (forall (x y) (or Q R))
+// when P occurs only in positive or only in negative polarities and the
+// expansion does not increase the formula size.
+//
+// Macros are also eliminated
+//
+//
+// create clause abstractions, index into fmls, indicator if it was removed
+// map from predicates to clauses where they occur in unitary role.
+// process predicates to check if they can be eliminated, creating new clauses and updated use-list.
+//
+//
+// --
+// class eliminate_predicates
+pub const eliminate_predicates.sizeof: u64 = 400
+pub const eliminate_predicates.m_clauses: u64 = 32  // scoped_ptr_vector<clause>
+pub const eliminate_predicates.m_disable_elimination: u64 = 40  // ast_mark
+pub const eliminate_predicates.m_predicate_decls: u64 = 96  // ast_mark
+pub const eliminate_predicates.m_is_macro: u64 = 152  // ast_mark
+pub const eliminate_predicates.m_predicates: u64 = 208  // ptr_vector<func_decl>
+pub const eliminate_predicates.m_to_exclude: u64 = 216  // ptr_vector<expr>
+pub const eliminate_predicates.m_is_injective: u64 = 224  // ast_mark
+pub const eliminate_predicates.m_is_surjective: u64 = 280  // ast_mark
+pub const eliminate_predicates.m_stats: u64 = 336  // eliminate_predicates.stats
+pub const eliminate_predicates.m_use_list: u64 = 344  // use_list
+pub const eliminate_predicates.m_der: u64 = 352  // der_rewriter
+pub const eliminate_predicates.m_rewriter: u64 = 360  // th_rewriter
+pub const eliminate_predicates.m_macros: u64 = 376  // obj_map<func_decl, macro_def *>
+
+// struct eliminate_predicates.clause
+pub const eliminate_predicates.clause.sizeof: u64 = 56
+pub const eliminate_predicates.clause.m_bound: u64 = 0  // ptr_vector<sort>
+pub const eliminate_predicates.clause.m_literals: u64 = 8  // vector<std::pair<expr_ref, bool>>
+pub const eliminate_predicates.clause.m_dep: u64 = 16  // expr_dependency_ref
+pub const eliminate_predicates.clause.m_fml: u64 = 32  // expr_ref
+pub const eliminate_predicates.clause.m_fml_index: u64 = 48  // u32
+pub const eliminate_predicates.clause.m_alive: u64 = 52  // bool
+@inline @overflow(wrap) pub fn eliminate_predicates.clause.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer ptr_vector_sort.dtor(this + eliminate_predicates.clause.m_bound, mut mem, sp)
+    defer vector_pair_obj_ref_expr_ast_manager_bool.dtor(this + eliminate_predicates.clause.m_literals, mut mem, sp)
+    defer obj_ref_dependency_manager_dependency_ast_manager.dtor(this + eliminate_predicates.clause.m_dep, mut mem, sp)
+    defer obj_ref_expr_ast_manager.dtor(this + eliminate_predicates.clause.m_fml, mut mem, sp)
+}
+
+// bound variables
+// clause literals
+// dependencies
+// formula corresponding to clause
+// index of formula where clause came from
+@inline @overflow(wrap) pub fn eliminate_predicates.clause.ctor(this: u64, m: u64, d: u64, mut mem: [u8], sp: u64) needs { Os } {
+    ptr_vector_sort.ctor(this + eliminate_predicates.clause.m_bound, mut mem, sp)
+    vector_pair_obj_ref_expr_ast_manager_bool.ctor(this + eliminate_predicates.clause.m_literals, mut mem)
+    obj_ref_dependency_manager_dependency_ast_manager.ctor_dependency_manager_expr_dependency_co_a05673c5(this + eliminate_predicates.clause.m_dep, d, m, mut mem)
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(this + eliminate_predicates.clause.m_fml, m, mut mem)
+    mem.set_u32(this, eliminate_predicates.clause.m_fml_index, 4294967295)
+    mem.set_bool(this, eliminate_predicates.clause.m_alive, true)
+}
+
+@inline(always) @overflow(wrap) pub fn eliminate_predicates.clause.size(this: u64, mem: [u8]) -> u32 {
+    return vector_pair_obj_ref_expr_ast_manager_bool.size(this + eliminate_predicates.clause.m_literals, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn eliminate_predicates.clause.atom(this: u64, i: u32, mem: [u8]) -> u64 {
+    return obj_ref_expr_ast_manager.to_expr_p(vector_pair_obj_ref_expr_ast_manager_bool.op_index_unsigned_int_c(this + eliminate_predicates.clause.m_literals, i, mem) + cxx.pair_obj_ref_expr_ast_manager_bool.first, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn eliminate_predicates.clause.sign(this: u64, i: u32, mem: [u8]) -> bool {
+    return mem.bool(vector_pair_obj_ref_expr_ast_manager_bool.op_index_unsigned_int_c(this + eliminate_predicates.clause.m_literals, i, mem), cxx.pair_obj_ref_expr_ast_manager_bool.second)
+}
+
+@inline(always) @overflow(wrap) pub fn eliminate_predicates.clause.is_unit(this: u64, mem: [u8]) -> bool {
+    return vector_pair_obj_ref_expr_ast_manager_bool.size(this + eliminate_predicates.clause.m_literals, mem) == 1
+}
+
+// struct eliminate_predicates.stats
+@derive(Copy, Eq) pub struct eliminate_predicates.stats { pub m_num_eliminated: u32, pub m_num_macros: u32 }
+@inline(always) @overflow(wrap) pub fn eliminate_predicates.stats.ld(a: u64, mem: [u8]) -> eliminate_predicates.stats { eliminate_predicates.stats { m_num_eliminated: mem.u32(a), m_num_macros: mem.u32(a, 4) } }
+@inline(always) @overflow(wrap) pub fn eliminate_predicates.stats.st(a: u64, v: eliminate_predicates.stats, mut mem: [u8]) { mem.set_u32(a, 0, v.m_num_eliminated); mem.set_u32(a, 4, v.m_num_macros) }
+pub const eliminate_predicates.stats.zero: eliminate_predicates.stats = eliminate_predicates.stats { m_num_eliminated: 0, m_num_macros: 0 }
+pub const eliminate_predicates.stats.sizeof: u64 = 8
+pub const eliminate_predicates.stats.m_num_eliminated: u64 = 0  // u32
+pub const eliminate_predicates.stats.m_num_macros: u64 = 4  // u32
+@inline(always) @overflow(wrap) pub fn eliminate_predicates.stats.ctor() -> eliminate_predicates.stats {
+    let this: eliminate_predicates.stats = eliminate_predicates.stats { m_num_eliminated: 0, m_num_macros: 0 }
+    this.m_num_eliminated = 0
+    this.m_num_macros = 0
+    this
+}
+
+@inline(always) @overflow(wrap) pub fn eliminate_predicates.stats.reset(mut this: eliminate_predicates.stats) {
+    this.m_num_eliminated = 0
+    this.m_num_macros = 0
+}
+
+// struct eliminate_predicates.macro_def
+pub const eliminate_predicates.macro_def.sizeof: u64 = 48
+pub const eliminate_predicates.macro_def.m_head: u64 = 0  // app_ref
+pub const eliminate_predicates.macro_def.m_def: u64 = 16  // expr_ref
+pub const eliminate_predicates.macro_def.m_dep: u64 = 32  // expr_dependency_ref
+@inline @overflow(wrap) pub fn eliminate_predicates.macro_def.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer obj_ref_app_ast_manager.dtor(this + eliminate_predicates.macro_def.m_head, mut mem, sp)
+    defer obj_ref_expr_ast_manager.dtor(this + eliminate_predicates.macro_def.m_def, mut mem, sp)
+    defer obj_ref_dependency_manager_dependency_ast_manager.dtor(this + eliminate_predicates.macro_def.m_dep, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn eliminate_predicates.macro_def.ctor(this: u64, head: u64, def: u64, dep: u64, mut mem: [u8], sp: u64) needs { Os } {
+    obj_ref_app_ast_manager.ctor_obj_ref_app_ast_manager_r(this + eliminate_predicates.macro_def.m_head, head, mut mem)
+    obj_ref_expr_ast_manager.ctor_obj_ref_expr_ast_manager_r(this + eliminate_predicates.macro_def.m_def, def, mut mem)
+    obj_ref_dependency_manager_dependency_ast_manager.ctor_obj_ref_dependency_manager_dependency_ast_manager_r(this + eliminate_predicates.macro_def.m_dep, dep, mut mem)
+}
+
+// class eliminate_predicates.use_list
+pub const eliminate_predicates.use_list.sizeof: u64 = 8
+pub const eliminate_predicates.use_list.m_use_list: u64 = 0  // vector<clause_use_list>
+@inline(always) @overflow(wrap) pub fn eliminate_predicates.use_list.ctor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    vector_ptr_vector_clause_3.ctor(this + eliminate_predicates.use_list.m_use_list, mut mem)
+}
+@inline(always) @overflow(wrap) pub fn eliminate_predicates.use_list.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer vector_ptr_vector_clause_3.dtor(this + eliminate_predicates.use_list.m_use_list, mut mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn eliminate_predicates.use_list.index(this: u64, f: u64, sign: bool, mem: [u8]) -> u32 {
+    return 2 * decl.get_small_id(f, mem) + bool_u32(sign)
+}
+
+@inline(always) @overflow(wrap) pub fn eliminate_predicates.use_list.reserve(this: u64, f: u64, sign: bool, mut mem: [u8], sp: u64) needs { Os } {
+    vector_ptr_vector_clause_3.reserve(this + eliminate_predicates.use_list.m_use_list, eliminate_predicates.use_list.index(this, f, sign, mem) + 3, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn eliminate_predicates.use_list.get(this: u64, f: u64, sign: bool, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    eliminate_predicates.use_list.reserve(this, f, sign, mut mem, sp)
+    return vector_ptr_vector_clause_3.op_index(this + eliminate_predicates.use_list.m_use_list, eliminate_predicates.use_list.index(this, f, sign, mem), mem)
+}
+
+@inline(always) @overflow(wrap) pub fn eliminate_predicates.use_list.reset(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    vector_ptr_vector_clause_3.reset(this + eliminate_predicates.use_list.m_use_list, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn eliminate_predicates.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_eliminate_predicates + 16)
+    defer dependent_expr_simplifier.dtor(this, mut mem)
+    defer scoped_ptr_vector_clause.dtor(this + eliminate_predicates.m_clauses, mut mem, sp)
+    defer ast_mark.dtor(this + eliminate_predicates.m_disable_elimination, mut mem, sp)
+    defer ast_mark.dtor(this + eliminate_predicates.m_predicate_decls, mut mem, sp)
+    defer ast_mark.dtor(this + eliminate_predicates.m_is_macro, mut mem, sp)
+    defer ptr_vector_func_decl.dtor(this + eliminate_predicates.m_predicates, mut mem, sp)
+    defer ptr_vector_expr.dtor(this + eliminate_predicates.m_to_exclude, mut mem, sp)
+    defer ast_mark.dtor(this + eliminate_predicates.m_is_injective, mut mem, sp)
+    defer ast_mark.dtor(this + eliminate_predicates.m_is_surjective, mut mem, sp)
+    defer eliminate_predicates.use_list.dtor(this + eliminate_predicates.m_use_list, mut mem, sp)
+    defer der_rewriter.dtor(this + eliminate_predicates.m_der, mut mem, sp)
+    defer th_rewriter.dtor(this + eliminate_predicates.m_rewriter, mut mem, sp)
+    defer obj_map_func_decl_macro_def_p.dtor(this + eliminate_predicates.m_macros, mut mem, sp)
+    eliminate_predicates.reset(this, mut mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn eliminate_predicates.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    eliminate_predicates.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+@inline(always) @overflow(wrap) pub fn eliminate_predicates.name(this: u64) -> u64 {
+    return S_elim_predicates_ed03
+}
+
+@inline @overflow(wrap) pub fn eliminate_predicates.collect_statistics(this: u64, st: u64, mut mem: [u8], sp: u64) needs { Os } {
+    statistics.update_char_p_unsigned_int(st, S_elim_predicates_ed03, mem.u32(this, eliminate_predicates.m_stats + eliminate_predicates.stats.m_num_eliminated), mut mem, sp)
+    statistics.update_char_p_unsigned_int(st, S_elim_predicates_macros_bdb6, mem.u32(this, eliminate_predicates.m_stats + eliminate_predicates.stats.m_num_macros), mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn eliminate_predicates.reset_statistics(this: u64, mut mem: [u8]) {
+    let t1: eliminate_predicates.stats = eliminate_predicates.stats.ld(this + eliminate_predicates.m_stats, mem)
+    eliminate_predicates.stats.reset(mut t1)
+    eliminate_predicates.stats.st(this + eliminate_predicates.m_stats, t1, mut mem)
+}
+
+@inline(always) @overflow(wrap) pub fn op_shl_std.ostream_r_eliminate_predicates.clause_r(out: u64, c_: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    return eliminate_predicates.clause.display(c_, out, mut mem, sp)?
+}

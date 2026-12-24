@@ -926,7 +926,7 @@ struct Linker {
         if (c.ret) call = "{ let r = " + call + "; if r == 0 { 0u64 } else { r + " + to_string(c.ret) + " } }";
         s += "        " + to_string(c.id) + " => " + call + ",\n";
       }
-      s += "        _ => { rt.bad_call(" + string(d.virt ? self : "f") + ", mem)" + (d.rtype.empty() ? "" : "; " + (zero(d.rtype) == "0" ? "0" + d.rtype : zero(d.rtype))) + " }\n    }\n}\n\n";
+      s += "        _ => { rt.bad_call(\"" + (d.name.size() > 2 && d.name.compare(d.name.size() - 2, 2, ".v") == 0 ? d.name.substr(0, d.name.size() - 2) : d.name) + "\", " + string(d.virt ? self : "f") + ", mem)" + (d.rtype.empty() ? "" : "; " + (zero(d.rtype) == "0" ? "0" + d.rtype : zero(d.rtype))) + " }\n    }\n}\n\n";
     };
     for (auto &p : virt) one(p.second);
     for (auto &p : ptr) one(p.second);

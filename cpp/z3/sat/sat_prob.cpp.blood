@@ -1,0 +1,510 @@
+namespace z3
+
+// Translated from sat/sat_prob.cpp
+
+// ++
+//  Copyright (c) 2019 Microsoft Corporation
+//
+//  Module Name:
+//
+//    sat_prob.cpp
+//
+//  Abstract:
+//
+//    PROB Local search module for clauses
+//
+//  Author:
+//
+//    Nikolaj Bjorner 2019-4-23
+//
+//  Notes:
+//
+//  --
+@overflow(wrap) pub fn sat.prob.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_sat.prob + 16)
+    defer sat.i_local_search.dtor(this, mut mem[..])
+    defer reslimit.dtor(this + sat.prob.m_limit, mut mem[..], sp)
+    defer sat.clause_allocator.dtor(this + sat.prob.m_alloc, mut mem[..], sp)
+    defer ptr_vector_clause_2.dtor(this + sat.prob.m_clause_db, mut mem[..], sp)
+    defer svector_clause_info.dtor(this + sat.prob.m_clauses, mut mem[..], sp)
+    defer svector_bool.dtor(this + sat.prob.m_values, mut mem[..], sp)
+    defer svector_bool.dtor(this + sat.prob.m_best_values, mut mem[..], sp)
+    defer vector_svector_unsigned_int.dtor(this + sat.prob.m_use_list, mut mem[..], sp)
+    defer svector_unsigned_int.dtor(this + sat.prob.m_flat_use_list, mut mem[..], sp)
+    defer svector_unsigned_int.dtor(this + sat.prob.m_use_list_index, mut mem[..], sp)
+    defer svector_double.dtor(this + sat.prob.m_prob_break, mut mem[..], sp)
+    defer svector_double.dtor(this + sat.prob.m_probs, mut mem[..], sp)
+    defer indexed_uint_set.dtor(this + sat.prob.m_unsat, mut mem[..], sp)
+    defer svector_unsigned_int.dtor(this + sat.prob.m_breaks, mut mem[..], sp)
+    defer svector_lbool.dtor(this + sat.prob.m_model, mut mem[..], sp)
+    {
+        let __range1: u64 = this + sat.prob.m_clause_db
+        let __begin1: u64 = vector_clause_p_false_2.begin(__range1, mem)
+        let __end1: u64 = vector_clause_p_false_2.end(__range1, mem)
+        while __begin1 != __end1 {
+            let cp: u64 = mem.u64(__begin1)
+            sat.clause_allocator.del_clause(this + sat.prob.m_alloc, cp, mut mem[..], sp)
+            __begin1 += 8
+        }
+    }
+}
+@inline(always) @overflow(wrap) pub fn sat.prob.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    sat.prob.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+@overflow(wrap) pub fn sat.prob.check(this: u64, n: u32, assumptions: u64, p: u64, mut mem: [u8], sp: u64) -> i32 needs { Os } {
+    if !(n == 0) {
+        rt.notify_assertion_violation(S_sat_sat_prob_cpp_dd91, 33, S_Failed_to_verify_n_0_f06f, mem)
+        rt.invoke_exit_action(114, mem)
+    }
+    sat.prob.init(this, mut mem[..], sp)
+    while reslimit.inc(this + sat.prob.m_limit, mut mem[..], sp) && mem.u32(this, sat.prob.m_best_min_unsat) > 0 {
+        if sat.prob.should_restart(this, mem) {
+            sat.prob.do_restart(this, mut mem[..], sp)
+        } else {
+            sat.prob.flip(this, mut mem[..], sp)
+        }
+    }
+    if mem.u32(this, sat.prob.m_best_min_unsat) == 0 {
+        return l_true
+    }
+    return l_undef
+}
+
+@overflow(wrap) pub fn sat.prob.flip(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let v: u32 = sat.prob.pick_var(this, mut mem)
+    sat.prob.flip_bool_var(this, v, mut mem, sp)
+    if indexed_uint_set.size(this + sat.prob.m_unsat, mem) < mem.u32(this, sat.prob.m_best_min_unsat) {
+        sat.prob.save_best_values(this, mut mem, sp)
+    }
+}
+
+@overflow(wrap) pub fn sat.prob.pick_var(this: u64, mut mem: [u8]) -> u32 {
+    let t1: u32 = mem.u32(this, sat.prob.m_rand)
+    let t2: i32 = random_gen.op_call(mut t1)
+    mem.set_u32(this, sat.prob.m_rand, t1)
+    let cls_idx: u32 = indexed_uint_set.elem_at(this + sat.prob.m_unsat, t2.to_u32() % indexed_uint_set.size(this + sat.prob.m_unsat, mem), mem)
+    let sum_prob: f64 = 0.0
+    let i: u32 = 0
+    let c_: u64 = sat.prob.get_clause(this, cls_idx, mem)
+    {
+        let __range1: u64 = c_
+        let __begin1: u64 = sat.clause.begin_c(__range1)
+        let __end1: u64 = sat.clause.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let lit: u32 = mem.u32(__begin1)
+            let prob: f64 = mem.f64(vector_double_false.op_index_unsigned_int(this + sat.prob.m_prob_break, mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + sat.prob.m_breaks, sat.literal.var(lit), mem)), mem))
+            let t3: u32 = i
+            i = t3 + 1
+            mem.set_f64(vector_double_false.op_index_unsigned_int(this + sat.prob.m_probs, t3, mem), 0, prob)
+            sum_prob += prob
+            __begin1 += sat.literal.sizeof
+        }
+    }
+    let t4: u32 = mem.u32(this, sat.prob.m_rand)
+    let t5: i32 = random_gen.op_call(mut t4)
+    mem.set_u32(this, sat.prob.m_rand, t4)
+    let lim: f64 = sum_prob * (t5.to_f64() / random_gen.max_value().to_f64())
+    loop {
+        i -= 1
+        let t6: f64 = mem.f64(vector_double_false.op_index_unsigned_int(this + sat.prob.m_probs, i, mem))
+        lim -= t6
+        if !(lim >= 0.0 && i > 0) { break }
+    }
+    return sat.literal.var(mem.u32(sat.clause.op_index_unsigned_int_c(c_, i)))
+}
+
+@overflow(wrap) pub fn sat.prob.flip_bool_var(this: u64, v: u32, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 32
+    mem.set_u64(this, sat.prob.m_flips, mem.u64(this, sat.prob.m_flips) + 1)
+    let lit: u32 = sat.literal.ctor_bool_var_bool(v, !mem.bool(vector_bool_false.op_index_unsigned_int(this + sat.prob.m_values, v, mem)))
+    let nlit: u32 = sat.op_compl(lit)
+    {
+        sat.prob.use_list.ctor(fp, this, lit, mut mem[..])
+        sat.prob.use_list.st(fp + 16, sat.prob.use_list.ld(fp, mem), mut mem)
+        let __range1: u64 = fp + 16
+        let __begin1: u64 = sat.prob.use_list.begin(__range1, mem)
+        let __end1: u64 = sat.prob.use_list.end(__range1, mem)
+        while __begin1 != __end1 {
+            let cls_idx: u32 = mem.u32(__begin1)
+            let ci: u64 = vector_clause_info_false.op_index_unsigned_int(this + sat.prob.m_clauses, cls_idx, mem)
+            let t1: sat.prob.clause_info = sat.prob.clause_info.ld(ci, mem)
+            sat.prob.clause_info.del(mut t1, lit)
+            sat.prob.clause_info.st(ci, t1, mut mem)
+            match mem.u32(ci, sat.prob.clause_info.m_num_trues) {
+                0 => {
+                    indexed_uint_set.insert_fresh(this + sat.prob.m_unsat, cls_idx, mut mem[..], fp)
+                    sat.prob.dec_break(this, lit, mut mem[..])
+                }
+                1 => {
+                    sat.prob.inc_break(this, sat.to_literal(mem.u32(ci, sat.prob.clause_info.m_trues)), mut mem[..])
+                }
+                _ => {
+                }
+            }
+            __begin1 += 4
+        }
+    }
+    {
+        sat.prob.use_list.ctor(fp, this, nlit, mut mem[..])
+        sat.prob.use_list.st(fp + 16, sat.prob.use_list.ld(fp, mem), mut mem)
+        let __range1: u64 = fp + 16
+        let __begin1: u64 = sat.prob.use_list.begin(__range1, mem)
+        let __end1: u64 = sat.prob.use_list.end(__range1, mem)
+        while __begin1 != __end1 {
+            let cls_idx: u32 = mem.u32(__begin1)
+            let ci: u64 = vector_clause_info_false.op_index_unsigned_int(this + sat.prob.m_clauses, cls_idx, mem)
+            match mem.u32(ci, sat.prob.clause_info.m_num_trues) {
+                0 => {
+                    indexed_uint_set.remove(this + sat.prob.m_unsat, cls_idx, mut mem[..])
+                    sat.prob.inc_break(this, nlit, mut mem[..])
+                }
+                1 => {
+                    sat.prob.dec_break(this, sat.to_literal(mem.u32(ci, sat.prob.clause_info.m_trues)), mut mem[..])
+                }
+                _ => {
+                }
+            }
+            let t2: sat.prob.clause_info = sat.prob.clause_info.ld(ci, mem)
+            sat.prob.clause_info.add(mut t2, nlit)
+            sat.prob.clause_info.st(ci, t2, mut mem)
+            __begin1 += 4
+        }
+    }
+    let t3: bool = !mem.bool(vector_bool_false.op_index_unsigned_int(this + sat.prob.m_values, v, mem))
+    mem.set_bool(vector_bool_false.op_index_unsigned_int(this + sat.prob.m_values, v, mem), 0, t3)
+}
+
+@overflow(wrap) pub fn sat.prob.add_unsigned_int_literal_p(this: u64, n: u32, c_: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let cls: u64 = sat.clause_allocator.mk_clause(this + sat.prob.m_alloc, n, c_, false, mut mem[..], fp)
+    let idx: u32 = vector_clause_p_false_2.size(this + sat.prob.m_clause_db, mem)
+    mem.set_u64(fp, 0, cls)
+    let _ = vector_clause_p_false_2.push_back_sat.clause_p_r(this + sat.prob.m_clause_db, fp, mut mem[..], fp)
+    sat.prob.clause_info.st(fp, sat.prob.clause_info.ctor(), mut mem)
+    let _ = vector_clause_info_false.push_back(this + sat.prob.m_clauses, fp, mut mem[..], fp)
+    {
+        let __range1: u64 = cls
+        let __begin1: u64 = sat.clause.begin(__range1)
+        let __end1: u64 = sat.clause.end(__range1, mem)
+        while __begin1 != __end1 {
+            let lit: u32 = mem.u32(__begin1)
+            vector_bool_false.reserve_unsigned_int(this + sat.prob.m_values, sat.literal.var(lit) + 1, mut mem[..], fp)
+            vector_unsigned_int_false.reserve_unsigned_int(this + sat.prob.m_breaks, sat.literal.var(lit) + 1, mut mem[..], fp)
+            vector_svector_unsigned_int.reserve(this + sat.prob.m_use_list, (1 + sat.literal.var(lit)) * 2, mut mem[..], fp)
+            let t1: u64 = vector_svector_unsigned_int.op_index_unsigned_int(this + sat.prob.m_use_list, sat.literal.index(lit), mem)
+            mem.set_u32(fp, 0, idx)
+            let _ = vector_unsigned_int_false.push_back_unsigned_int_r(t1, fp, mut mem[..], fp)
+            __begin1 += sat.literal.sizeof
+        }
+    }
+    vector_double_false.reserve(this + sat.prob.m_probs, n + 1, mut mem[..], fp)
+}
+
+@overflow(wrap) pub fn sat.prob.add_solver_r(this: u64, s: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let t1: u32 = sat.solver.num_vars(s, mem)
+    mem.set_bool(fp, 0, false)
+    vector_bool_false.reserve_unsigned_int_bool_r(this + sat.prob.m_values, t1, fp, mut mem[..], fp)
+    let trail_sz: u32 = sat.solver.init_trail_size(s, mem)
+    {
+        let i: u32 = 0
+        while i < trail_sz {
+            sat.prob.add_unsigned_int_literal_p(this, 1, vector_literal_false.data(s + sat.solver.m_trail, mem) + i.to_u64() * sat.literal.sizeof, mut mem[..], fp)
+            i += 1
+        }
+    }
+    let sz: u32 = vector_vector_watched.size(s + sat.solver.m_watches, mem)
+    {
+        let l_idx: u32 = 0
+        while l_idx < sz {
+            let l1_: u32 = sat.op_compl(sat.to_literal(l_idx))
+            let wlist: u64 = vector_vector_watched.op_index_unsigned_int_c(s + sat.solver.m_watches, l_idx, mem)
+            {
+                let __range2: u64 = wlist
+                let __begin2: u64 = vector_watched.begin_c(__range2, mem)
+                let __end2: u64 = vector_watched.end_c(__range2, mem)
+                while __begin2 != __end2 {
+                    let w: u64 = __begin2
+                    if !sat.watched.is_binary_non_learned_clause(sat.watched.ld(w, mem)) {
+                        __begin2 += sat.watched.sizeof
+                        continue
+                    }
+                    let l2_: u32 = sat.watched.get_literal(sat.watched.ld(w, mem))
+                    if sat.literal.index(l1_) > sat.literal.index(l2_) {
+                        __begin2 += sat.watched.sizeof
+                        continue
+                    }
+                    let ls = fp
+                    mem.set_u32(ls, 0, l1_)
+                    mem.set_u32(ls, 4, l2_)
+                    sat.prob.add_unsigned_int_literal_p(this, 2, ls, mut mem[..], fp)
+                    __begin2 += sat.watched.sizeof
+                }
+            }
+            l_idx += 1
+        }
+    }
+    {
+        let __range1: u64 = s + sat.solver.m_clauses
+        let __begin1: u64 = vector_clause_p_false_2.begin_c(__range1, mem)
+        let __end1: u64 = vector_clause_p_false_2.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let c_: u64 = mem.u64(__begin1)
+            sat.prob.add_unsigned_int_literal_p(this, sat.clause.size(c_, mem), sat.clause.begin(c_), mut mem[..], fp)
+            __begin1 += 8
+        }
+    }
+}
+
+@overflow(wrap) pub fn sat.prob.save_best_values(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u32(this, sat.prob.m_best_min_unsat, indexed_uint_set.size(this + sat.prob.m_unsat, mem))
+    vector_bool_false.reserve_unsigned_int(this + sat.prob.m_best_values, vector_bool_false.size(this + sat.prob.m_values, mem), mut mem[..], sp)
+    vector_lbool_false.reserve_unsigned_int(this + sat.prob.m_model, vector_bool_false.size(this + sat.prob.m_values, mem), mut mem[..], sp)
+    {
+        let i: u32 = 0
+        while i < vector_bool_false.size(this + sat.prob.m_values, mem) {
+            let t1: bool = mem.bool(vector_bool_false.op_index_unsigned_int(this + sat.prob.m_values, i, mem))
+            mem.set_bool(vector_bool_false.op_index_unsigned_int(this + sat.prob.m_best_values, i, mem), 0, t1)
+            let t2: i32 = to_lbool(mem.bool(vector_bool_false.op_index_unsigned_int(this + sat.prob.m_values, i, mem)))
+            mem.set_i32(vector_lbool_false.op_index_unsigned_int(this + sat.prob.m_model, i, mem), 0, t2)
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn sat.prob.flatten_use_list(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    vector_unsigned_int_false.reset(this + sat.prob.m_use_list_index, mut mem[..])
+    vector_unsigned_int_false.reset(this + sat.prob.m_flat_use_list, mut mem[..])
+    {
+        let __range1: u64 = this + sat.prob.m_use_list
+        let __begin1: u64 = vector_svector_unsigned_int.begin(__range1, mem)
+        let __end1: u64 = vector_svector_unsigned_int.end(__range1, mem)
+        while __begin1 != __end1 {
+            let ul: u64 = __begin1
+            mem.set_u32(fp, 0, vector_unsigned_int_false.size(this + sat.prob.m_flat_use_list, mem))
+            let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + sat.prob.m_use_list_index, fp, mut mem[..], fp)
+            vector_unsigned_int_false.append_vector_unsigned_int_false_r(this + sat.prob.m_flat_use_list, ul, mut mem[..], fp)
+            __begin1 += svector_unsigned_int.sizeof
+        }
+    }
+    mem.set_u32(fp, 0, vector_unsigned_int_false.size(this + sat.prob.m_flat_use_list, mem))
+    let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + sat.prob.m_use_list_index, fp, mut mem[..], fp)
+}
+
+@overflow(wrap) pub fn sat.prob.init_clauses(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    {
+        let __range1: u64 = this + sat.prob.m_breaks
+        let __begin1: u64 = vector_unsigned_int_false.begin(__range1, mem)
+        let __end1: u64 = vector_unsigned_int_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let b: u64 = __begin1
+            mem.set_u32(b, 0, 0)
+            __begin1 += 4
+        }
+    }
+    indexed_uint_set.reset(this + sat.prob.m_unsat, mut mem[..])
+    {
+        let i: u32 = 0
+        while i < vector_clause_info_false.size(this + sat.prob.m_clauses, mem) {
+            let ci: u64 = vector_clause_info_false.op_index_unsigned_int(this + sat.prob.m_clauses, i, mem)
+            mem.set_u32(ci, sat.prob.clause_info.m_num_trues, 0)
+            mem.set_u32(ci, sat.prob.clause_info.m_trues, 0)
+            let c_: u64 = sat.prob.get_clause(this, i, mem)
+            {
+                let __range2: u64 = c_
+                let __begin2: u64 = sat.clause.begin_c(__range2)
+                let __end2: u64 = sat.clause.end_c(__range2, mem)
+                while __begin2 != __end2 {
+                    let lit: u32 = mem.u32(__begin2)
+                    if sat.prob.is_true(this, lit, mem) {
+                        let t1: sat.prob.clause_info = sat.prob.clause_info.ld(ci, mem)
+                        sat.prob.clause_info.add(mut t1, lit)
+                        sat.prob.clause_info.st(ci, t1, mut mem)
+                    }
+                    __begin2 += sat.literal.sizeof
+                }
+            }
+            match mem.u32(ci, sat.prob.clause_info.m_num_trues) {
+                0 => {
+                    indexed_uint_set.insert_fresh(this + sat.prob.m_unsat, i, mut mem[..], sp)
+                }
+                1 => {
+                    sat.prob.inc_break(this, sat.to_literal(mem.u32(ci, sat.prob.clause_info.m_trues)), mut mem[..])
+                }
+                _ => {
+                }
+            }
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn sat.prob.auto_config(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let max_len = fp
+    mem.set_u32(max_len, 0, 0)
+    {
+        let __range1: u64 = this + sat.prob.m_clause_db
+        let __begin1: u64 = vector_clause_p_false_2.begin(__range1, mem)
+        let __end1: u64 = vector_clause_p_false_2.end(__range1, mem)
+        while __begin1 != __end1 {
+            let cp: u64 = mem.u64(__begin1)
+            mem.set_u32(fp, 4, sat.clause.size(cp, mem))
+            mem.set_u32(max_len, 0, mem.u32(cxx.max_unsigned_int(max_len, fp + 4, mem)))
+            __begin1 += 8
+        }
+    }
+    // ProbSat magic constants
+    match mem.u32(max_len) {
+        0 | 1 | 2 | 3 => {
+            mem.set_f64(this, sat.prob.m_config + sat.prob.config.m_cb, 2.5)
+        }
+        4 => {
+            mem.set_f64(this, sat.prob.m_config + sat.prob.config.m_cb, 2.85)
+        }
+        5 => {
+            mem.set_f64(this, sat.prob.m_config + sat.prob.config.m_cb, 3.7)
+        }
+        6 => {
+            mem.set_f64(this, sat.prob.m_config + sat.prob.config.m_cb, 5.1)
+        }
+        _ => {
+            mem.set_f64(this, sat.prob.m_config + sat.prob.config.m_cb, 5.4)
+        }
+    }
+    let max_num_occ = fp + 4
+    mem.set_u32(max_num_occ, 0, 0)
+    {
+        let __range1: u64 = this + sat.prob.m_use_list
+        let __begin1: u64 = vector_svector_unsigned_int.begin(__range1, mem)
+        let __end1: u64 = vector_svector_unsigned_int.end(__range1, mem)
+        while __begin1 != __end1 {
+            let ul: u64 = __begin1
+            mem.set_u32(fp, 8, vector_unsigned_int_false.size(ul, mem))
+            mem.set_u32(max_num_occ, 0, mem.u32(cxx.max_unsigned_int(max_num_occ, fp + 8, mem)))
+            __begin1 += svector_unsigned_int.sizeof
+        }
+    }
+    // vodoo from prob-sat
+    vector_double_false.reserve(this + sat.prob.m_prob_break, mem.u32(max_num_occ) + 1, mut mem[..], fp)
+    {
+        let i: i32 = 0
+        while i <= mem.u32(max_num_occ).to_i32() {
+            let t1: f64 = c.pow(mem.f64(this, sat.prob.m_config + sat.prob.config.m_cb), (-i).to_f64())
+            mem.set_f64(vector_double_false.op_index_unsigned_int(this + sat.prob.m_prob_break, i.to_u32(), mem), 0, t1)
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn sat.prob.log(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let sec: f64 = stopwatch.get_current_seconds(this + sat.prob.m_stopwatch, mut mem[..], sp)
+    let kflips_per_sec: f64 = mem.u64(this, sat.prob.m_flips).to_f64() / (1.0e03 * sec)
+    {
+        if get_verbosity_level(mem) >= 0 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_double(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_long(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_double(verbose_stream(mem), sec, mut mem[..], sp), S_sec_9ef4, mut mem[..]), mem.u64(this, sat.prob.m_flips) / 1000, mut mem[..], sp), S_kflips_6497, mut mem[..]), mem.u32(this, sat.prob.m_best_min_unsat), mut mem[..], sp), S_unsat_3ec0, mut mem[..]), kflips_per_sec, mut mem[..], sp), S_kflips_sec_4820, mut mem[..]), mem.u32(this, sat.prob.m_restart_count), mut mem[..], sp), S_restarts_2815, mut mem[..])
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_double(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_long(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_double(verbose_stream(mem), sec, mut mem[..], sp), S_sec_9ef4, mut mem[..]), mem.u64(this, sat.prob.m_flips) / 1000, mut mem[..], sp), S_kflips_6497, mut mem[..]), mem.u32(this, sat.prob.m_best_min_unsat), mut mem[..], sp), S_unsat_3ec0, mut mem[..]), kflips_per_sec, mut mem[..], sp), S_kflips_sec_4820, mut mem[..]), mem.u32(this, sat.prob.m_restart_count), mut mem[..], sp), S_restarts_2815, mut mem[..])
+            }
+        }
+    }
+}
+
+@overflow(wrap) pub fn sat.prob.init(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    sat.prob.flatten_use_list(this, mut mem[..], sp)
+    sat.prob.init_random_values(this, mut mem[..])
+    sat.prob.init_clauses(this, mut mem[..], sp)
+    sat.prob.auto_config(this, mut mem[..], sp)
+    sat.prob.save_best_values(this, mut mem[..], sp)
+    mem.set_u32(this, sat.prob.m_restart_count, 1)
+    mem.set_u64(this, sat.prob.m_flips, 0)
+    mem.set_u64(this, sat.prob.m_next_restart, mem.u32(this, sat.prob.m_config + sat.prob.config.m_restart_offset).to_u64())
+    stopwatch.start(this + sat.prob.m_stopwatch, mut mem[..], sp)
+}
+
+@overflow(wrap) pub fn sat.prob.init_random_values(this: u64, mut mem: [u8]) {
+    {
+        let v: u32 = 0
+        while v < vector_bool_false.size(this + sat.prob.m_values, mem) {
+            let t1: u32 = mem.u32(this, sat.prob.m_rand)
+            let t2: i32 = random_gen.op_call(mut t1)
+            mem.set_u32(this, sat.prob.m_rand, t1)
+            mem.set_bool(vector_bool_false.op_index_unsigned_int(this + sat.prob.m_values, v, mem), 0, t2 % 2 == 0)
+            v += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn sat.prob.init_best_values(this: u64, mut mem: [u8]) {
+    {
+        let v: u32 = 0
+        while v < vector_bool_false.size(this + sat.prob.m_values, mem) {
+            let t1: bool = mem.bool(vector_bool_false.op_index_unsigned_int(this + sat.prob.m_best_values, v, mem))
+            mem.set_bool(vector_bool_false.op_index_unsigned_int(this + sat.prob.m_values, v, mem), 0, t1)
+            v += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn sat.prob.init_near_best_values(this: u64, mut mem: [u8]) {
+    {
+        let v: u32 = 0
+        while v < vector_bool_false.size(this + sat.prob.m_values, mem) {
+            let t1: u32 = mem.u32(this, sat.prob.m_rand)
+            let t2: u32 = random_gen.op_call_unsigned_int(mut t1, 100)
+            mem.set_u32(this, sat.prob.m_rand, t1)
+            if t2 < mem.u32(this, sat.prob.m_config + sat.prob.config.m_prob_random_init) {
+                let t3: bool = !mem.bool(vector_bool_false.op_index_unsigned_int(this + sat.prob.m_best_values, v, mem))
+                mem.set_bool(vector_bool_false.op_index_unsigned_int(this + sat.prob.m_values, v, mem), 0, t3)
+            } else {
+                let t4: bool = mem.bool(vector_bool_false.op_index_unsigned_int(this + sat.prob.m_best_values, v, mem))
+                mem.set_bool(vector_bool_false.op_index_unsigned_int(this + sat.prob.m_values, v, mem), 0, t4)
+            }
+            v += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn sat.prob.do_restart(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    sat.prob.reinit_values(this, mut mem[..])
+    sat.prob.init_clauses(this, mut mem[..], sp)
+    let t1: u32 = mem.u32(this, sat.prob.m_restart_count)
+    let t2: u32 = mem.u32(this, sat.prob.m_config + sat.prob.config.m_restart_offset)
+    mem.set_u32(this, sat.prob.m_restart_count, t1 + 1)
+    let t3: u64 = (t2 * get_luby(t1)).to_u64()
+    mem.set_u64(this, sat.prob.m_next_restart, mem.u64(this, sat.prob.m_next_restart) + t3)
+    sat.prob.log(this, mut mem[..], sp)
+}
+
+@inline(always) @overflow(wrap) pub fn sat.prob.should_restart(this: u64, mem: [u8]) -> bool {
+    return mem.u64(this, sat.prob.m_flips) >= mem.u64(this, sat.prob.m_next_restart)
+}
+
+@inline(always) @overflow(wrap) pub fn sat.prob.reinit_values(this: u64, mut mem: [u8]) {
+    sat.prob.init_near_best_values(this, mut mem)
+}
+
+@overflow(wrap) pub fn sat.prob.display(this: u64, out: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let num_cls: u32 = vector_clause_info_false.size(this + sat.prob.m_clauses, mem)
+    {
+        let i: u32 = 0
+        while i < num_cls {
+            let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_clause_r(out, sat.prob.get_clause(this, i, mem), mut mem[..], sp), S_x_5f70, mut mem[..])
+            let ci: u64 = vector_clause_info_false.op_index_unsigned_int_c(this + sat.prob.m_clauses, i, mem)
+            let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(out, mem.u32(ci, sat.prob.clause_info.m_num_trues), mut mem[..], sp), S_x_5f27, mut mem[..])
+            i += 1
+        }
+    }
+    return out
+}
+
+@inline(always) @overflow(wrap) pub fn sat.prob.invariant(this: u64) {
+}

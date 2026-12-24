@@ -296,7 +296,9 @@ public:
   void init(const Expr *E, QualType T, Val dest);   // initializes the memory at `dest`
   void copy(const std::string &dest, Val src, QualType T);
   void zeroAt(const std::string &dest, QualType T);
-  std::string tmp(const Expr *E, bool extended = false);   // a temporary object in memory
+  std::string tmp(const Expr *E, bool extended = false, const clang::MaterializeTemporaryExpr *M = nullptr);
+  /// Temporaries that live as long as a variable in a block that is cut into parts: their memory, and what says that they are there.
+  llvm::DenseMap<const clang::MaterializeTemporaryExpr *, std::pair<std::string, std::string>> kept;
   void effect(const Expr *E);
   LV incdec(const clang::UnaryOperator *E);
   LV assign(const clang::BinaryOperator *E, bool used);     // used: somebody wants the place afterwards
@@ -356,6 +358,7 @@ public:
   /// A variable with a destructor that several parts of a scope use: whether it is there, and how it goes.
   struct Flagged { int part; std::string on, destroy; };
   std::vector<Flagged> share(const std::vector<std::vector<const Stmt *>> &parts);
+  void keep(const Stmt *S, const VarDecl *V, int part, std::vector<Flagged> &r);
   /// For variables whose destructor is not a `defer` of its own: what to do when they are there.
   llvm::DenseMap<const VarDecl *, std::string> flagOf;
   void group(const clang::CompoundStmt *S);

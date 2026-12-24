@@ -1,0 +1,641 @@
+namespace z3
+
+// Translated from sat/sat_aig_finder.cpp
+
+// ++
+//  Copyright (c) 2020 Microsoft Corporation
+//
+//  Module Name:
+//
+//   sat_aig_finder.cpp
+//
+//  Author:
+//
+//    Nikolaj Bjorner 2020-01-02
+//
+//  Notes:
+//
+//    AIG finder
+//
+//  --
+@overflow(wrap) pub fn sat.aig_finder.ctor(this: u64, s: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, sat.aig_finder.s, s)
+    sat.big.ctor(this + sat.aig_finder.m_big, sat.solver.rand(s), mut mem, sp)
+    svector_literal.ctor(this + sat.aig_finder.m_ands, mut mem, sp)
+    cxx.function_void_literal_svector_literal_r.ctor(this + sat.aig_finder.m_on_aig, mut mem)
+    cxx.function_void_literal_literal_literal_literal.ctor(this + sat.aig_finder.m_on_if, mut mem)
+}
+
+@overflow(wrap) pub fn sat.aig_finder.op_call(this: u64, clauses: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    sat.big.init(this + sat.aig_finder.m_big, mem.u64(this, sat.aig_finder.s), true, mut mem, sp)
+    sat.aig_finder.find_aigs(this, clauses, mut mem, sp)?
+    sat.aig_finder.find_ifs(this, clauses, mut mem, sp)?
+}
+
+@overflow(wrap) pub fn sat.aig_finder.implies(this: u64, a: u32, b: u32, mut mem: [u8], sp: u64) -> bool {
+    let fp = sp - 16
+    if sat.big.connected(this + sat.aig_finder.m_big, a, b, mem) {
+        return true
+    }
+    {
+        let __range1: u64 = sat.solver.get_wlist_literal(mem.u64(this, sat.aig_finder.s), a, mem)
+        let __begin1: u64 = vector_watched.begin(__range1, mem)
+        let __end1: u64 = vector_watched.end(__range1, mem)
+        while __begin1 != __end1 {
+            let w: u64 = __begin1
+            if (sat.watched.is_binary_clause(sat.watched.ld(w, mem)) && ({ mem.set_u32(fp, 0, sat.watched.get_literal(sat.watched.ld(w, mem))); sat.op_eq(b, mem.u32(fp)) })) {
+                return true
+            }
+            __begin1 += sat.watched.sizeof
+        }
+    }
+    return false
+}
+
+@overflow(wrap) pub fn sat.aig_finder.find_aigs(this: u64, clauses: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if !cxx.function_void_literal_svector_literal_r.to_bool(this + sat.aig_finder.m_on_aig, mem) {
+        return
+    }
+    let j: u32 = 0
+    {
+        let __range1: u64 = clauses
+        let __begin1: u64 = vector_clause_p_false_2.begin(__range1, mem)
+        let __end1: u64 = vector_clause_p_false_2.end(__range1, mem)
+        while __begin1 != __end1 {
+            let cp: u64 = mem.u64(__begin1)
+            if !sat.aig_finder.find_aig(this, cp, mut mem[..], sp)? {
+                let t1: u32 = j
+                j = t1 + 1
+                mem.set_u64(vector_clause_p_false_2.op_index_unsigned_int(clauses, t1, mem), 0, cp)
+            }
+            __begin1 += 8
+        }
+    }
+    vector_clause_p_false_2.shrink(clauses, j, mut mem[..])
+}
+
+// a = ~b & ~c
+//        if (~a | ~b) (~a | ~c), (b | c | a)
+@overflow(wrap) pub fn sat.aig_finder.find_aig(this: u64, c_: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let is_aig: bool = false
+    if sat.clause.size(c_, mem) <= 2 {
+        return false
+    }
+    {
+        let __range1: u64 = c_
+        let __begin1: u64 = sat.clause.begin(__range1)
+        let __end1: u64 = sat.clause.end(__range1, mem)
+        while __begin1 != __end1 {
+            let head: u32 = mem.u32(__begin1)
+            is_aig = true
+            {
+                let __range2: u64 = c_
+                let __begin2: u64 = sat.clause.begin(__range2)
+                let __end2: u64 = sat.clause.end(__range2, mem)
+                while __begin2 != __end2 {
+                    let tail: u32 = mem.u32(__begin2)
+                    if sat.op_ne(head, tail) && !sat.aig_finder.implies(this, head, sat.op_compl(tail), mut mem[..], fp) {
+                        is_aig = false
+                        break
+                    }
+                    __begin2 += sat.literal.sizeof
+                }
+            }
+            if is_aig {
+                vector_literal_false.reset(this + sat.aig_finder.m_ands, mut mem[..])
+                {
+                    let __range3: u64 = c_
+                    let __begin3: u64 = sat.clause.begin(__range3)
+                    let __end3: u64 = sat.clause.end(__range3, mem)
+                    while __begin3 != __end3 {
+                        let tail: u32 = mem.u32(__begin3)
+                        if sat.op_ne(tail, head) {
+                            mem.set_u32(fp, 0, sat.op_compl(tail))
+                            let _ = vector_literal_false.push_back_sat.literal_r_2(this + sat.aig_finder.m_ands, fp, mut mem[..], fp)
+                        }
+                        __begin3 += sat.literal.sizeof
+                    }
+                }
+                // DEBUG_CODE(validate_and(head, m_ands, c););
+                cxx.function_void_literal_svector_literal_r.op_call(this + sat.aig_finder.m_on_aig, head, this + sat.aig_finder.m_ands, mut mem[..], fp)?
+                break
+            }
+            __begin1 += sat.literal.sizeof
+        }
+    }
+    return is_aig
+}
+
+// x = if y then z else u
+//       if x, y -> z
+//          x, ~y -> u
+//          y, z -> x
+//          ~y, u -> x
+//
+// So there are clauses
+//        y -> (x = z)
+//        u -> (x = ~y)
+// from clause x, y, z
+// then         ~x, ~y -> z
+// look for     ~y, z -> ~x - contains ternary(y, ~z, ~x)
+// look for     ~x, y -> u  - u is used in a ternary clause (~y, x)
+// look for     y, u -> ~x  - contains ternary(~u, ~x, ~y)
+// then ~x = if ~y then z else u
+@overflow(wrap) pub fn sat.aig_finder.find_ifs(this: u64, clauses: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 176
+    if !cxx.function_void_literal_literal_literal_literal.to_bool(this + sat.aig_finder.m_on_if, mem) {
+        return
+    }
+    {
+        let __range1: u64 = clauses
+        let __begin1: u64 = vector_clause_p_false_2.begin(__range1, mem)
+        let __end1: u64 = vector_clause_p_false_2.end(__range1, mem)
+        while __begin1 != __end1 {
+            let cp: u64 = mem.u64(__begin1)
+            sat.clause.unmark_used(cp, mut mem[..])
+            __begin1 += 8
+        }
+    }
+    let binaries = fp
+    mem.zero(fp + 24, sat.aig_finder.find_ifs.binary.hash.sizeof)
+    mem.zero(fp + 25, sat.aig_finder.find_ifs.binary.eq.sizeof)
+    hashtable_binary_find_ifs_clause_vector_r_hash_find_ifs_clause_vector_r_eq.ctor(binaries, 8, fp + 24, fp + 25, mut mem[..], fp)
+    defer hashtable_binary_find_ifs_clause_vector_r_hash_find_ifs_clause_vector_r_eq.dtor(binaries, mut mem[..], fp)
+    let use_lists = fp + 24
+    scoped_ptr_vector_svector_pair_literal_clause_p.ctor(use_lists, mut mem[..], fp)
+    defer scoped_ptr_vector_svector_pair_literal_clause_p.dtor(use_lists, mut mem[..], fp)
+    let insert_binary = fp + 32
+    mem.set_u64(insert_binary, sat.aig_finder.find_ifs.lambda129._1, binaries)
+    mem.set_u64(insert_binary, sat.aig_finder.find_ifs.lambda129._2, use_lists)
+    let ternaries = fp + 48
+    mem.zero(fp + 72, sat.aig_finder.find_ifs.ternary.hash.sizeof)
+    mem.zero(fp + 73, sat.aig_finder.find_ifs.ternary.eq.sizeof)
+    hashtable_ternary_find_ifs_clause_vector_r_hash_find_ifs_clause_vector_r_eq.ctor(ternaries, 8, fp + 72, fp + 73, mut mem[..], fp)
+    defer hashtable_ternary_find_ifs_clause_vector_r_hash_find_ifs_clause_vector_r_eq.dtor(ternaries, mut mem[..], fp)
+    let has_ternary = fp + 72
+    mem.set_u64(has_ternary, sat.aig_finder.find_ifs.lambda161._1, ternaries)
+    mem.set_u64(has_ternary, sat.aig_finder.find_ifs.lambda161._2, this)
+    let insert_ternary = fp + 88
+    mem.set_u64(insert_ternary, sat.aig_finder.find_ifs.lambda174._1, ternaries)
+    mem.set_u64(insert_ternary, sat.aig_finder.find_ifs.lambda174._2, insert_binary)
+    {
+        let __range1: u64 = sat.solver.learned(mem.u64(this, sat.aig_finder.s))
+        let __begin1: u64 = vector_clause_p_false_2.begin_c(__range1, mem)
+        let __end1: u64 = vector_clause_p_false_2.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let cp: u64 = mem.u64(__begin1)
+            sat.aig_finder.find_ifs.lambda174.op_call(insert_ternary, cp, mut mem[..], fp)
+            __begin1 += 8
+        }
+    }
+    {
+        let __range1: u64 = sat.solver.clauses(mem.u64(this, sat.aig_finder.s))
+        let __begin1: u64 = vector_clause_p_false_2.begin_c(__range1, mem)
+        let __end1: u64 = vector_clause_p_false_2.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let cp: u64 = mem.u64(__begin1)
+            sat.aig_finder.find_ifs.lambda174.op_call(insert_ternary, cp, mut mem[..], fp)
+            __begin1 += 8
+        }
+    }
+    let try_ite = fp + 104
+    mem.set_u64(try_ite, sat.aig_finder.find_ifs.lambda188._1, this)
+    mem.set_u64(try_ite, sat.aig_finder.find_ifs.lambda188._2, has_ternary)
+    mem.set_u64(try_ite, sat.aig_finder.find_ifs.lambda188._3, binaries)
+    // DEBUG_CODE(validate_if(~x, ~y, z, u, c, c1, c2, c3););
+    {
+        let __range1: u64 = clauses
+        let __begin1: u64 = vector_clause_p_false_2.begin(__range1, mem)
+        let __end1: u64 = vector_clause_p_false_2.end(__range1, mem)
+        while __begin1 != __end1 {
+            let cp: u64 = mem.u64(__begin1)
+            let c_: u64 = cp
+            if sat.clause.size(c_, mem) != 3 || sat.clause.was_used(c_, mem) {
+                __begin1 += 8
+                continue
+            }
+            let x: u32 = mem.u32(sat.clause.op_index_unsigned_int(c_, 0))
+            let y: u32 = mem.u32(sat.clause.op_index_unsigned_int(c_, 1))
+            let z: u32 = mem.u32(sat.clause.op_index_unsigned_int(c_, 2))
+            if sat.aig_finder.find_ifs.lambda188.op_call(try_ite, x, z, y, c_, mut mem[..], fp)? {
+                __begin1 += 8
+                continue
+            }
+            if sat.aig_finder.find_ifs.lambda188.op_call(try_ite, x, y, z, c_, mut mem[..], fp)? {
+                __begin1 += 8
+                continue
+            }
+            if sat.aig_finder.find_ifs.lambda188.op_call(try_ite, y, x, z, c_, mut mem[..], fp)? {
+                __begin1 += 8
+                continue
+            }
+            if sat.aig_finder.find_ifs.lambda188.op_call(try_ite, z, x, y, c_, mut mem[..], fp)? {
+                __begin1 += 8
+                continue
+            }
+            if sat.aig_finder.find_ifs.lambda188.op_call(try_ite, z, y, x, c_, mut mem[..], fp)? {
+                __begin1 += 8
+                continue
+            }
+            if sat.aig_finder.find_ifs.lambda188.op_call(try_ite, y, z, x, c_, mut mem[..], fp)? {
+                __begin1 += 8
+                continue
+            }
+            __begin1 += 8
+        }
+    }
+    let not_used = fp + 128
+    cxx.function_bool_clause_p.ctor_lambda__r(not_used, fp + 160, mut mem[..])
+    defer cxx.function_bool_clause_p.dtor(not_used, mem)
+    let _ = vector_clause_p_false_2.filter_update(clauses, not_used, mut mem[..], fp)
+}
+
+// struct sat.aig_finder.find_ifs.binary
+@derive(Copy, Eq) pub struct sat.aig_finder.find_ifs.binary { pub x: u32, pub y: u32, pub use_list: u64 }
+@inline(always) @overflow(wrap) pub fn sat.aig_finder.find_ifs.binary.ld(a: u64, mem: [u8]) -> sat.aig_finder.find_ifs.binary { sat.aig_finder.find_ifs.binary { x: mem.u32(a), y: mem.u32(a, 4), use_list: mem.u64(a, 8) } }
+@inline(always) @overflow(wrap) pub fn sat.aig_finder.find_ifs.binary.st(a: u64, v: sat.aig_finder.find_ifs.binary, mut mem: [u8]) { mem.set_u32(a, 0, v.x); mem.set_u32(a, 4, v.y); mem.set_u64(a, 8, v.use_list) }
+pub const sat.aig_finder.find_ifs.binary.zero: sat.aig_finder.find_ifs.binary = sat.aig_finder.find_ifs.binary { x: 0, y: 0, use_list: 0 }
+pub const sat.aig_finder.find_ifs.binary.sizeof: u64 = 16
+pub const sat.aig_finder.find_ifs.binary.x: u64 = 0  // u32
+pub const sat.aig_finder.find_ifs.binary.y: u64 = 4  // u32
+pub const sat.aig_finder.find_ifs.binary.use_list: u64 = 8  // u64
+
+@inline @overflow(wrap) pub fn sat.aig_finder.find_ifs.binary.ctor_literal_literal_use_list_t_p(this: u64, _x: u32, _y: u32, u: u64, mut mem: [u8]) {
+    mem.set_u32(this, sat.aig_finder.find_ifs.binary.x, _x)
+    mem.set_u32(this, sat.aig_finder.find_ifs.binary.y, _y)
+    mem.set_u64(this, sat.aig_finder.find_ifs.binary.use_list, u)
+    if sat.literal.index(mem.u32(this, sat.aig_finder.find_ifs.binary.x)) > sat.literal.index(mem.u32(this, sat.aig_finder.find_ifs.binary.y)) {
+        cxx.swap_literal(this + sat.aig_finder.find_ifs.binary.x, this + sat.aig_finder.find_ifs.binary.y, mut mem[..])
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn sat.aig_finder.find_ifs.binary.ctor(this: u64, mut mem: [u8]) {
+    mem.set_u32(this, sat.aig_finder.find_ifs.binary.x, mem.u32(sat.null_literal))
+    mem.set_u32(this, sat.aig_finder.find_ifs.binary.y, mem.u32(sat.null_literal))
+    mem.set_u64(this, sat.aig_finder.find_ifs.binary.use_list, 0)
+}
+
+// struct sat.aig_finder.find_ifs.binary.hash
+pub const sat.aig_finder.find_ifs.binary.hash.sizeof: u64 = 1
+
+@inline(always) @overflow(wrap) pub fn sat.aig_finder.find_ifs.binary.hash.op_call(t: sat.aig_finder.find_ifs.binary) -> u32 {
+    return mk_mix(sat.literal.index(t.x), sat.literal.index(t.y), 3)
+}
+
+// struct sat.aig_finder.find_ifs.binary.eq
+pub const sat.aig_finder.find_ifs.binary.eq.sizeof: u64 = 1
+
+@inline(always) @overflow(wrap) pub fn sat.aig_finder.find_ifs.binary.eq.op_call(a: sat.aig_finder.find_ifs.binary, b: sat.aig_finder.find_ifs.binary) -> bool {
+    return sat.op_eq(a.x, b.x) && sat.op_eq(a.y, b.y)
+}
+
+// class sat.aig_finder.find_ifs.lambda129
+pub const sat.aig_finder.find_ifs.lambda129.sizeof: u64 = 16
+pub const sat.aig_finder.find_ifs.lambda129._1: u64 = 0  // u64
+pub const sat.aig_finder.find_ifs.lambda129._2: u64 = 8  // u64
+@overflow(wrap) pub fn sat.aig_finder.find_ifs.lambda129.op_call(this: u64, x: u32, y: u32, z0: u32, c_0: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 32
+    let z = fp
+    mem.set_u32(z, 0, z0)
+    let c_ = fp + 8
+    mem.set_u64(c_, 0, c_0)
+    sat.aig_finder.find_ifs.binary.ctor_literal_literal_use_list_t_p(fp + 16, x, y, 0, mut mem[..])
+    let b: sat.aig_finder.find_ifs.binary = sat.aig_finder.find_ifs.binary.ld(fp + 16, mem)
+    let t1: u64 = mem.u64(this, sat.aig_finder.find_ifs.lambda129._1)
+    sat.aig_finder.find_ifs.binary.st(fp + 16, b, mut mem)
+    let e: u64 = core_hashtable_default_hash_entry_binary_find_ifs_clause_vector_r_hash_find_ifs_clause_vecto_3a9c575c(t1, fp + 16, mut mem[..], fp)
+    if mem.u64(default_hash_entry_binary.get_data(e), sat.aig_finder.find_ifs.binary.use_list) == 0 {
+        let t2: u64 = memory.allocate(8, mut mem[..], fp)
+        mem.zero(t2, svector_pair_literal_clause_p.sizeof)
+        svector_pair_literal_clause_p.ctor(t2, mut mem[..], fp)
+        let use_list: u64 = t2
+        scoped_ptr_vector_svector_pair_literal_clause_p.push_back(mem.u64(this, sat.aig_finder.find_ifs.lambda129._2), use_list, mut mem[..], fp)
+        mem.set_u64(default_hash_entry_binary.get_data(e), sat.aig_finder.find_ifs.binary.use_list, use_list)
+    }
+    let t3: u64 = mem.u64(default_hash_entry_binary.get_data(e), sat.aig_finder.find_ifs.binary.use_list)
+    cxx.pair_literal_clause_p.st(fp + 16, cxx.make_pair_literal_r_clause_p_r(z, c_, mut mem[..], fp), mut mem)
+    let _ = vector_pair_literal_clause_p_false.push_back(t3, fp + 16, mut mem[..], fp)
+}
+
+// struct sat.aig_finder.find_ifs.ternary
+@derive(Copy, Eq) pub struct sat.aig_finder.find_ifs.ternary { pub x: u32, pub y: u32, pub z: u32, pub orig: u64 }
+@inline(always) @overflow(wrap) pub fn sat.aig_finder.find_ifs.ternary.ld(a: u64, mem: [u8]) -> sat.aig_finder.find_ifs.ternary { sat.aig_finder.find_ifs.ternary { x: mem.u32(a), y: mem.u32(a, 4), z: mem.u32(a, 8), orig: mem.u64(a, 16) } }
+@inline(always) @overflow(wrap) pub fn sat.aig_finder.find_ifs.ternary.st(a: u64, v: sat.aig_finder.find_ifs.ternary, mut mem: [u8]) { mem.set_u32(a, 0, v.x); mem.set_u32(a, 4, v.y); mem.set_u32(a, 8, v.z); mem.set_u64(a, 16, v.orig) }
+pub const sat.aig_finder.find_ifs.ternary.zero: sat.aig_finder.find_ifs.ternary = sat.aig_finder.find_ifs.ternary { x: 0, y: 0, z: 0, orig: 0 }
+pub const sat.aig_finder.find_ifs.ternary.sizeof: u64 = 24
+pub const sat.aig_finder.find_ifs.ternary.x: u64 = 0  // u32
+pub const sat.aig_finder.find_ifs.ternary.y: u64 = 4  // u32
+pub const sat.aig_finder.find_ifs.ternary.z: u64 = 8  // u32
+pub const sat.aig_finder.find_ifs.ternary.orig: u64 = 16  // u64
+
+@inline @overflow(wrap) pub fn sat.aig_finder.find_ifs.ternary.ctor_literal_literal_literal_clause_p(this: u64, _x: u32, _y: u32, _z: u32, c_: u64, mut mem: [u8]) {
+    mem.set_u32(this, sat.aig_finder.find_ifs.ternary.x, _x)
+    mem.set_u32(this, sat.aig_finder.find_ifs.ternary.y, _y)
+    mem.set_u32(this, sat.aig_finder.find_ifs.ternary.z, _z)
+    mem.set_u64(this, sat.aig_finder.find_ifs.ternary.orig, c_)
+    if sat.literal.index(mem.u32(this, sat.aig_finder.find_ifs.ternary.x)) > sat.literal.index(mem.u32(this, sat.aig_finder.find_ifs.ternary.y)) {
+        cxx.swap_literal(this + sat.aig_finder.find_ifs.ternary.x, this + sat.aig_finder.find_ifs.ternary.y, mut mem[..])
+    }
+    if sat.literal.index(mem.u32(this, sat.aig_finder.find_ifs.ternary.y)) > sat.literal.index(mem.u32(this, sat.aig_finder.find_ifs.ternary.z)) {
+        cxx.swap_literal(this + sat.aig_finder.find_ifs.ternary.y, this + sat.aig_finder.find_ifs.ternary.z, mut mem[..])
+    }
+    if sat.literal.index(mem.u32(this, sat.aig_finder.find_ifs.ternary.x)) > sat.literal.index(mem.u32(this, sat.aig_finder.find_ifs.ternary.y)) {
+        cxx.swap_literal(this + sat.aig_finder.find_ifs.ternary.x, this + sat.aig_finder.find_ifs.ternary.y, mut mem[..])
+    }
+}
+
+@inline @overflow(wrap) pub fn sat.aig_finder.find_ifs.ternary.ctor(this: u64, mut mem: [u8]) {
+    mem.set_u32(this, sat.aig_finder.find_ifs.ternary.x, mem.u32(sat.null_literal))
+    mem.set_u32(this, sat.aig_finder.find_ifs.ternary.y, mem.u32(sat.null_literal))
+    mem.set_u32(this, sat.aig_finder.find_ifs.ternary.z, mem.u32(sat.null_literal))
+    mem.set_u64(this, sat.aig_finder.find_ifs.ternary.orig, 0)
+}
+
+// struct sat.aig_finder.find_ifs.ternary.hash
+pub const sat.aig_finder.find_ifs.ternary.hash.sizeof: u64 = 1
+
+@inline(always) @overflow(wrap) pub fn sat.aig_finder.find_ifs.ternary.hash.op_call(t: sat.aig_finder.find_ifs.ternary) -> u32 {
+    return mk_mix(sat.literal.hash(t.x), sat.literal.hash(t.y), sat.literal.hash(t.z))
+}
+
+// struct sat.aig_finder.find_ifs.ternary.eq
+pub const sat.aig_finder.find_ifs.ternary.eq.sizeof: u64 = 1
+
+@inline(always) @overflow(wrap) pub fn sat.aig_finder.find_ifs.ternary.eq.op_call(a: sat.aig_finder.find_ifs.ternary, b: sat.aig_finder.find_ifs.ternary) -> bool {
+    return sat.op_eq(a.x, b.x) && sat.op_eq(a.y, b.y) && sat.op_eq(a.z, b.z)
+}
+
+// class sat.aig_finder.find_ifs.lambda161
+pub const sat.aig_finder.find_ifs.lambda161.sizeof: u64 = 16
+pub const sat.aig_finder.find_ifs.lambda161._1: u64 = 0  // u64
+pub const sat.aig_finder.find_ifs.lambda161._2: u64 = 8  // u64
+@inline @overflow(wrap) pub fn sat.aig_finder.find_ifs.lambda161.op_call(this: u64, x: u32, y: u32, z: u32, c_: u64, mut mem: [u8], sp: u64) -> bool {
+    let fp = sp - 32
+    let t = fp
+    sat.aig_finder.find_ifs.ternary.ctor_literal_literal_literal_clause_p(t, x, y, z, 0, mut mem[..])
+    if core_hashtable_default_hash_entry_ternary_find_ifs_clause_vector_r_hash_find_ifs_clause_vector_r_eq.find(mem.u64(this, sat.aig_finder.find_ifs.lambda161._1), t, t, mut mem[..]) {
+        mem.set_u64(c_, 0, mem.u64(t, sat.aig_finder.find_ifs.ternary.orig))
+        return true
+    }
+    if sat.aig_finder.implies(mem.u64(this, sat.aig_finder.find_ifs.lambda161._2), sat.op_compl(y), z, mut mem[..], fp) || sat.aig_finder.implies(mem.u64(this, sat.aig_finder.find_ifs.lambda161._2), sat.op_compl(x), y, mut mem[..], fp) || sat.aig_finder.implies(mem.u64(this, sat.aig_finder.find_ifs.lambda161._2), sat.op_compl(x), z, mut mem[..], fp) {
+        mem.set_u64(c_, 0, 0)
+        return true
+    }
+    return false
+}
+
+// class sat.aig_finder.find_ifs.lambda174
+pub const sat.aig_finder.find_ifs.lambda174.sizeof: u64 = 16
+pub const sat.aig_finder.find_ifs.lambda174._1: u64 = 0  // u64
+pub const sat.aig_finder.find_ifs.lambda174._2: u64 = 8  // u64
+@overflow(wrap) pub fn sat.aig_finder.find_ifs.lambda174.op_call(this: u64, c_: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 48
+    if sat.clause.size(c_, mem) == 3 {
+        let t1: u64 = mem.u64(this, sat.aig_finder.find_ifs.lambda174._1)
+        sat.aig_finder.find_ifs.ternary.ctor_literal_literal_literal_clause_p(fp, mem.u32(sat.clause.op_index_unsigned_int(c_, 0)), mem.u32(sat.clause.op_index_unsigned_int(c_, 1)), mem.u32(sat.clause.op_index_unsigned_int(c_, 2)), c_, mut mem[..])
+        sat.aig_finder.find_ifs.ternary.st(fp + 24, sat.aig_finder.find_ifs.ternary.ld(fp, mem), mut mem)
+        core_hashtable_default_hash_entry_ternary_find_ifs_clause_vector_r_hash_find_ifs_clause_vector_r_eq.insert(t1, fp + 24, mut mem[..], fp)
+        sat.aig_finder.find_ifs.lambda129.op_call(mem.u64(this, sat.aig_finder.find_ifs.lambda174._2), mem.u32(sat.clause.op_index_unsigned_int(c_, 0)), mem.u32(sat.clause.op_index_unsigned_int(c_, 1)), mem.u32(sat.clause.op_index_unsigned_int(c_, 2)), c_, mut mem[..], fp)
+        sat.aig_finder.find_ifs.lambda129.op_call(mem.u64(this, sat.aig_finder.find_ifs.lambda174._2), mem.u32(sat.clause.op_index_unsigned_int(c_, 0)), mem.u32(sat.clause.op_index_unsigned_int(c_, 2)), mem.u32(sat.clause.op_index_unsigned_int(c_, 1)), c_, mut mem[..], fp)
+        sat.aig_finder.find_ifs.lambda129.op_call(mem.u64(this, sat.aig_finder.find_ifs.lambda174._2), mem.u32(sat.clause.op_index_unsigned_int(c_, 2)), mem.u32(sat.clause.op_index_unsigned_int(c_, 1)), mem.u32(sat.clause.op_index_unsigned_int(c_, 0)), c_, mut mem[..], fp)
+    }
+}
+
+// class sat.aig_finder.find_ifs.lambda188
+pub const sat.aig_finder.find_ifs.lambda188.sizeof: u64 = 24
+pub const sat.aig_finder.find_ifs.lambda188._1: u64 = 0  // u64
+pub const sat.aig_finder.find_ifs.lambda188._2: u64 = 8  // u64
+pub const sat.aig_finder.find_ifs.lambda188._3: u64 = 16  // u64
+@overflow(wrap) pub fn sat.aig_finder.find_ifs.lambda188.op_call(this: u64, x: u32, y: u32, z: u32, c_: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let u: u32 = sat.literal.ctor()
+    let c1_ = fp
+    let c2_: u64 = 0
+    let c3_ = fp + 8
+    if !sat.aig_finder.find_ifs.lambda161.op_call(mem.u64(this, sat.aig_finder.find_ifs.lambda188._2), y, sat.op_compl(z), sat.op_compl(x), c1_, mut mem[..], fp) {
+        return false
+    }
+    let b = fp + 16
+    sat.aig_finder.find_ifs.binary.ctor_literal_literal_use_list_t_p(b, sat.op_compl(y), x, 0, mut mem[..])
+    if !core_hashtable_default_hash_entry_binary_find_ifs_clause_vector_r_hash_find_ifs_clause_vector_r_eq.find(mem.u64(this, sat.aig_finder.find_ifs.lambda188._3), b, b, mut mem[..]) || !(mem.u64(b, sat.aig_finder.find_ifs.binary.use_list) != 0) {
+        return false
+    }
+    {
+        let __range2: u64 = mem.u64(b, sat.aig_finder.find_ifs.binary.use_list)
+        let __begin2: u64 = vector_pair_literal_clause_p_false.begin(__range2, mem)
+        let __end2: u64 = vector_pair_literal_clause_p_false.end(__range2, mem)
+        while __begin2 != __end2 {
+            let p: cxx.pair_literal_clause_p = cxx.pair_literal_clause_p.ld(__begin2, mem)
+            u = p.first
+            c2_ = p.second
+            if !sat.aig_finder.find_ifs.lambda161.op_call(mem.u64(this, sat.aig_finder.find_ifs.lambda188._2), sat.op_compl(u), sat.op_compl(x), sat.op_compl(y), c3_, mut mem[..], fp) {
+                __begin2 += cxx.pair_literal_clause_p.sizeof
+                continue
+            }
+            sat.clause.mark_used(c_, mut mem[..])
+            if mem.u64(c1_) != 0 {
+                sat.clause.mark_used(mem.u64(c1_), mut mem[..])
+            }
+            if c2_ != 0 {
+                sat.clause.mark_used(c2_, mut mem[..])
+            }
+            if mem.u64(c3_) != 0 {
+                sat.clause.mark_used(mem.u64(c3_), mut mem[..])
+            }
+            // DEBUG_CODE(validate_if(~x, ~y, z, u, c, c1, c2, c3););
+            cxx.function_void_literal_literal_literal_literal.op_call(mem.u64(this, sat.aig_finder.find_ifs.lambda188._1) + sat.aig_finder.m_on_if, sat.op_compl(x), sat.op_compl(y), z, u, mut mem[..], fp)?
+            return true
+        }
+    }
+    return false
+}
+
+@inline(always) @overflow(wrap) pub fn sat.aig_finder.find_ifs.lambda227.op_call(this: u64, cp: u64, mem: [u8]) -> bool {
+    return !sat.clause.was_used(cp, mem)
+}
+
+@overflow(wrap) pub fn sat.aig_finder.validate_clause_literal_vector_r_vector_literal_vector_r(this: u64, clause: u64, clauses: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 4304
+    let vs = fp
+    sat.solver.ctor(vs, sat.solver.params(mem.u64(this, sat.aig_finder.s)), sat.solver.rlimit(mem.u64(this, sat.aig_finder.s), mem), mut mem[..], fp)?
+    defer sat.solver.dtor(vs, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < sat.solver.num_vars(mem.u64(this, sat.aig_finder.s), mem) {
+            let _ = sat.solver.mk_var(vs, false, true, mut mem[..], fp)
+            i += 1
+        }
+    }
+    let bins = fp + 4264
+    svector_pair_literal_literal.ctor(bins, mut mem[..], fp)
+    defer svector_pair_literal_literal.dtor(bins, mut mem[..], fp)
+    sat.solver.collect_bin_clauses(mem.u64(this, sat.aig_finder.s), bins, true, false, mut mem[..], fp)
+    {
+        let __range1: u64 = bins
+        let __begin1: u64 = vector_pair_literal_literal_false.begin(__range1, mem)
+        let __end1: u64 = vector_pair_literal_literal_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let b: cxx.pair_literal_literal = cxx.pair_literal_literal.ld(__begin1, mem)
+            sat.status.asserted(fp + 4272, mut mem[..])
+            let _ = sat.solver.mk_clause_literal_literal_sat.status(vs, b.first, b.second, fp + 4272, mut mem[..], fp)?
+            __begin1 += cxx.pair_literal_literal.sizeof
+        }
+    }
+    {
+        let __range1: u64 = clauses
+        let __begin1: u64 = vector_svector_literal.begin_c(__range1, mem)
+        let __end1: u64 = vector_svector_literal.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let cl: u64 = __begin1
+            sat.status.asserted(fp + 4272, mut mem[..])
+            let _ = sat.solver.mk_clause_literal_vector_r_sat.status(vs, cl, fp + 4272, mut mem[..], fp)?
+            __begin1 += svector_literal.sizeof
+        }
+    }
+    {
+        let __range1: u64 = clause
+        let __begin1: u64 = vector_literal_false.begin_c(__range1, mem)
+        let __end1: u64 = vector_literal_false.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let l: u32 = mem.u32(__begin1)
+            let nl = fp + 4272
+            mem.set_u32(nl, 0, sat.op_compl(l))
+            sat.status.asserted(fp + 4280, mut mem[..])
+            let _ = sat.solver.mk_clause_unsigned_int_literal_p_sat.status(vs, 1, nl, fp + 4280, mut mem[..], fp)?
+            __begin1 += sat.literal.sizeof
+        }
+    }
+    let r: i32 = sat.solver.check(vs, 0, 0, mut mem[..], fp)?
+    if r != l_false {
+        sat.solver.display(vs, verbose_stream(mem), mut mem[..], fp)
+        {
+            rt.notify_assertion_violation(S_sat_sat_aig_finder_cpp_5789, 251, S_UNEXPECTED_CODE_WAS_REACHED_cda4, mem)
+            rt.invoke_exit_action(114, mem)
+        }
+    }
+}
+
+@overflow(wrap) pub fn sat.aig_finder.validate_clause_literal_literal_literal_vector_literal_vector_r(this: u64, x: u32, y: u32, z: u32, clauses: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let clause = fp
+    svector_literal.ctor(clause, mut mem[..], fp)
+    defer svector_literal.dtor(clause, mut mem[..], fp)
+    mem.set_u32(fp, 8, x)
+    let _ = vector_literal_false.push_back_sat.literal_r(clause, fp + 8, mut mem[..], fp)
+    mem.set_u32(fp, 8, y)
+    let _ = vector_literal_false.push_back_sat.literal_r(clause, fp + 8, mut mem[..], fp)
+    mem.set_u32(fp, 8, z)
+    let _ = vector_literal_false.push_back_sat.literal_r(clause, fp + 8, mut mem[..], fp)
+    sat.aig_finder.validate_clause_literal_vector_r_vector_literal_vector_r(this, clause, clauses, mut mem[..], fp)?
+}
+
+@overflow(wrap) pub fn sat.aig_finder.validate_and(this: u64, head: u32, ands: u64, c_: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    {
+        if get_verbosity_level(mem) >= 2 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_literal_vector_r(cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_sat.literal(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_validate_and_218d, mut mem[..]), head, mut mem[..], fp), S_x_600c, mut mem[..]), ands, mut mem[..], fp), S_x_5f27, mut mem[..])
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_literal_vector_r(cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_sat.literal(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_validate_and_218d, mut mem[..]), head, mut mem[..], fp), S_x_600c, mut mem[..]), ands, mut mem[..], fp), S_x_5f27, mut mem[..])
+            }
+        }
+    }
+    let clauses = fp
+    vector_svector_literal.ctor(clauses, mut mem[..])
+    defer vector_svector_literal.dtor(clauses, mut mem[..], fp)
+    {
+        svector_literal.ctor_unsigned_int_sat.literal_p(fp + 8, sat.clause.size(c_, mem), sat.clause.begin_c(c_), mut mem[..], fp)
+        defer svector_literal.dtor(fp + 8, mut mem[..], fp)
+        let _ = vector_svector_literal.push_back_svector_literal_r_2(clauses, fp + 8, mut mem[..], fp)
+    }
+    let clause = fp + 8
+    svector_literal.ctor(clause, mut mem[..], fp)
+    defer svector_literal.dtor(clause, mut mem[..], fp)
+    mem.set_u32(fp, 16, head)
+    let _ = vector_literal_false.push_back_sat.literal_r(clause, fp + 16, mut mem[..], fp)
+    {
+        let __range1: u64 = ands
+        let __begin1: u64 = vector_literal_false.begin_c(__range1, mem)
+        let __end1: u64 = vector_literal_false.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let l: u32 = mem.u32(__begin1)
+            mem.set_u32(fp, 16, sat.op_compl(l))
+            let _ = vector_literal_false.push_back_sat.literal_r_2(clause, fp + 16, mut mem[..], fp)
+            __begin1 += sat.literal.sizeof
+        }
+    }
+    sat.aig_finder.validate_clause_literal_vector_r_vector_literal_vector_r(this, clause, clauses, mut mem[..], fp)?
+    {
+        let __range1: u64 = ands
+        let __begin1: u64 = vector_literal_false.begin_c(__range1, mem)
+        let __end1: u64 = vector_literal_false.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let l: u32 = mem.u32(__begin1)
+            vector_literal_false.reset(clause, mut mem[..])
+            mem.set_u32(fp, 16, sat.op_compl(head))
+            let _ = vector_literal_false.push_back_sat.literal_r_2(clause, fp + 16, mut mem[..], fp)
+            mem.set_u32(fp, 16, l)
+            let _ = vector_literal_false.push_back_sat.literal_r(clause, fp + 16, mut mem[..], fp)
+            sat.aig_finder.validate_clause_literal_vector_r_vector_literal_vector_r(this, clause, clauses, mut mem[..], fp)?
+            __begin1 += sat.literal.sizeof
+        }
+    }
+}
+
+@overflow(wrap) pub fn sat.aig_finder.validate_if(this: u64, x: u32, c_: u32, t: u32, e: u32, c0_: u64, c1_: u64, c2_: u64, c3_: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    {
+        if get_verbosity_level(mem) >= 2 {
+            if is_threaded(mut mem) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_sat.literal(cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_sat.literal(cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_sat.literal(cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_sat.literal(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_validate_if_b094, mut mem), x, mut mem, fp), S_x_600c, mut mem), c_, mut mem, fp), S_x_24bc, mut mem), t, mut mem, fp), S_x_1990, mut mem), e, mut mem, fp), S_x_5f27, mut mem)
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_sat.literal(cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_sat.literal(cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_sat.literal(cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_sat.literal(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_validate_if_b094, mut mem), x, mut mem, fp), S_x_600c, mut mem), c_, mut mem, fp), S_x_24bc, mut mem), t, mut mem, fp), S_x_1990, mut mem), e, mut mem, fp), S_x_5f27, mut mem)
+            }
+        }
+    }
+    let clauses = fp
+    vector_svector_literal.ctor(clauses, mut mem)
+    defer vector_svector_literal.dtor(clauses, mut mem, fp)
+    {
+        svector_literal.ctor_unsigned_int_sat.literal_p(fp + 8, sat.clause.size(c0_, mem), sat.clause.begin_c(c0_), mut mem, fp)
+        defer svector_literal.dtor(fp + 8, mut mem, fp)
+        let _ = vector_svector_literal.push_back_svector_literal_r_2(clauses, fp + 8, mut mem, fp)
+    }
+    if c1_ != 0 {
+        {
+            svector_literal.ctor_unsigned_int_sat.literal_p(fp + 8, sat.clause.size(c1_, mem), sat.clause.begin_c(c1_), mut mem, fp)
+            defer svector_literal.dtor(fp + 8, mut mem, fp)
+            let _ = vector_svector_literal.push_back_svector_literal_r_2(clauses, fp + 8, mut mem, fp)
+        }
+    }
+    if c2_ != 0 {
+        {
+            svector_literal.ctor_unsigned_int_sat.literal_p(fp + 8, sat.clause.size(c2_, mem), sat.clause.begin_c(c2_), mut mem, fp)
+            defer svector_literal.dtor(fp + 8, mut mem, fp)
+            let _ = vector_svector_literal.push_back_svector_literal_r_2(clauses, fp + 8, mut mem, fp)
+        }
+    }
+    if c3_ != 0 {
+        {
+            svector_literal.ctor_unsigned_int_sat.literal_p(fp + 8, sat.clause.size(c3_, mem), sat.clause.begin_c(c3_), mut mem, fp)
+            defer svector_literal.dtor(fp + 8, mut mem, fp)
+            let _ = vector_svector_literal.push_back_svector_literal_r_2(clauses, fp + 8, mut mem, fp)
+        }
+    }
+    let clause = fp + 8
+    svector_literal.ctor(clause, mut mem, fp)
+    defer svector_literal.dtor(clause, mut mem, fp)
+    sat.aig_finder.validate_clause_literal_literal_literal_vector_literal_vector_r(this, sat.op_compl(x), sat.op_compl(c_), t, clauses, mut mem, fp)?
+    sat.aig_finder.validate_clause_literal_literal_literal_vector_literal_vector_r(this, sat.op_compl(x), c_, e, clauses, mut mem, fp)?
+    sat.aig_finder.validate_clause_literal_literal_literal_vector_literal_vector_r(this, sat.op_compl(t), sat.op_compl(c_), x, clauses, mut mem, fp)?
+    sat.aig_finder.validate_clause_literal_literal_literal_vector_literal_vector_r(this, sat.op_compl(e), c_, x, clauses, mut mem, fp)?
+}

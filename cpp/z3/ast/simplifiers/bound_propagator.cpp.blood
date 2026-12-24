@@ -1,0 +1,1120 @@
+namespace z3
+
+// Translated from ast/simplifiers/bound_propagator.cpp
+
+// ++
+// Copyright (c) 2011 Microsoft Corporation
+//
+// Module Name:
+//
+//    bound_propagator.cpp
+//
+// Abstract:
+//
+//    Bound propagators for arithmetic.
+//    Support class for implementing strategies and search procedures
+//
+// Author:
+//
+//    Leonardo de Moura (leonardo) 2011-06-18.
+//
+// Revision History:
+//
+// --
+// -------------------------------
+// Bound Relaxation configuration
+// The idea is to minimize errors in floating point computations
+// If RELAX_BOUNDS is undefined, then bound relaxation is disabled.
+// Otherwise, lower bounds l are relaxed using the formula
+//    PRECISION * floor(l * INV_PRECISION + TOLERANCE)
+// and upper bounds u as:
+//    PRECISION * ceil(u * INV_PRECISION - TOLERANCE)
+// In the LP literature, the suggested values are
+//  l :=  10^-5 * floor(l*10^5 + 10^-6)
+//  u :=  10^-5 * ceil(u*10^5 - 10^-6)
+// I'm using the following values because of strict bounds
+//  l :=  10^-6 * floor(l*10^6 + 10^-7)
+//  u :=  10^-6 * ceil(u*10^6 - 10^-7)
+// -------------------------------
+@overflow(wrap) pub fn bound_propagator.bound.ctor(this: u64, m: u64, k: u64, approx_k: f64, lower: bool, strict: bool, lvl: u32, ts: u32, bk: u32, c_idx: u32, a: u32, prev: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mpq.ctor(this + bound_propagator.bound.m_k, mut mem[..])
+    mem.set_f64(this, bound_propagator.bound.m_approx_k, approx_k)
+    mem.set_bits_u32(this, bound_propagator.bound.m_lower, 0, 1, bool_u32(lower))
+    mem.set_bits_u32(this, bound_propagator.bound.m_strict, 1, 1, bool_u32(strict))
+    mem.set_bits_u32(this, bound_propagator.bound.m_kind, 3, 2, bk)
+    mem.set_bits_u32(this, bound_propagator.bound.m_level, 5, 27, lvl)
+    mem.set_u32(this, bound_propagator.bound.m_timestamp, ts)
+    mem.set_u64(this, bound_propagator.bound.m_prev, prev)
+    mpq_manager_false.set_mpq_r_mpq_r(m, this + bound_propagator.bound.m_k, k, mut mem[..], sp)
+    if bk.to_i32() == bound_propagator.DERIVED.to_i32() {
+        mem.set_u32(this, bound_propagator.bound._1 + bound_propagator.bound.anon85.m_constraint_idx, c_idx)
+    } else {
+        mem.set_u32(this, bound_propagator.bound._1 + bound_propagator.bound.anon85.m_assumption, a)
+    }
+}
+
+@overflow(wrap) pub fn bound_propagator.ctor(this: u64, _m: u64, a: u64, p: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, bound_propagator.m, _m)
+    mem.set_u64(this, bound_propagator.m_allocator, a)
+    linear_equation_manager.ctor(this + bound_propagator.m_eq_manager, mem.u64(this, bound_propagator.m), a, mut mem[..], sp)
+    svector_constraint.ctor(this + bound_propagator.m_constraints, mut mem[..], sp)
+    svector_char.ctor(this + bound_propagator.m_is_int, mut mem[..], sp)
+    svector_char.ctor(this + bound_propagator.m_dead, mut mem[..], sp)
+    ptr_vector_bound.ctor(this + bound_propagator.m_lowers, mut mem[..], sp)
+    ptr_vector_bound.ctor(this + bound_propagator.m_uppers, mut mem[..], sp)
+    vector_svector_unsigned_int.ctor(this + bound_propagator.m_watches, mut mem[..])
+    svector_trail_info.ctor(this + bound_propagator.m_trail, mut mem[..], sp)
+    svector_unsigned_int.ctor(this + bound_propagator.m_reinit_stack, mut mem[..], sp)
+    svector_unsigned_int.ctor(this + bound_propagator.m_lower_refinements, mut mem[..], sp)
+    svector_unsigned_int.ctor(this + bound_propagator.m_upper_refinements, mut mem[..], sp)
+    mpq.ctor(this + bound_propagator.m_tmp, mut mem[..])
+    svector_scope.ctor_5(this + bound_propagator.m_scopes, mut mem[..], sp)
+    svector_unsigned_int.ctor(this + bound_propagator.m_to_reset_ts, mut mem[..], sp)
+    svector_pair_unsigned_int_bound_p.ctor(this + bound_propagator.m_todo, mut mem[..], sp)
+    mem.set_u32(this, bound_propagator.m_timestamp, 0)
+    mem.set_u32(this, bound_propagator.m_qhead, 0)
+    mem.set_u32(this, bound_propagator.m_conflict, bound_propagator.null_var)
+    bound_propagator.updt_params(this, p, mut mem[..], sp)
+    bound_propagator.reset_statistics(this, mut mem[..])
+}
+
+@overflow(wrap) pub fn bound_propagator.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer linear_equation_manager.dtor(this + bound_propagator.m_eq_manager, mut mem, sp)
+    defer svector_constraint.dtor(this + bound_propagator.m_constraints, mut mem, sp)
+    defer svector_char.dtor(this + bound_propagator.m_is_int, mut mem, sp)
+    defer svector_char.dtor(this + bound_propagator.m_dead, mut mem, sp)
+    defer ptr_vector_bound.dtor(this + bound_propagator.m_lowers, mut mem, sp)
+    defer ptr_vector_bound.dtor(this + bound_propagator.m_uppers, mut mem, sp)
+    defer vector_svector_unsigned_int.dtor(this + bound_propagator.m_watches, mut mem, sp)
+    defer svector_trail_info.dtor(this + bound_propagator.m_trail, mut mem, sp)
+    defer svector_unsigned_int.dtor(this + bound_propagator.m_reinit_stack, mut mem, sp)
+    defer svector_unsigned_int.dtor(this + bound_propagator.m_lower_refinements, mut mem, sp)
+    defer svector_unsigned_int.dtor(this + bound_propagator.m_upper_refinements, mut mem, sp)
+    defer svector_scope.dtor_5(this + bound_propagator.m_scopes, mut mem, sp)
+    defer svector_unsigned_int.dtor(this + bound_propagator.m_to_reset_ts, mut mem, sp)
+    defer svector_pair_unsigned_int_bound_p.dtor(this + bound_propagator.m_todo, mut mem, sp)
+    mpq_manager_false.del_mpq_r(mem.u64(this, bound_propagator.m), this + bound_propagator.m_tmp, mut mem, sp)
+    bound_propagator.reset(this, mut mem, sp)
+}
+
+@overflow(wrap) pub fn bound_propagator.del_constraints_core(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    {
+        let __range1: u64 = this + bound_propagator.m_constraints
+        let __begin1: u64 = vector_constraint_false.begin(__range1, mem)
+        let __end1: u64 = vector_constraint_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let c_: u64 = __begin1
+            bound_propagator.del_constraint(this, c_, mut mem, sp)
+            __begin1 += bound_propagator.constraint.sizeof
+        }
+    }
+    vector_constraint_false.reset(this + bound_propagator.m_constraints, mut mem)
+}
+
+@overflow(wrap) pub fn bound_propagator.del_constraints(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    if vector_constraint_false.empty(this + bound_propagator.m_constraints, mem) {
+        return
+    }
+    bound_propagator.del_constraints_core(this, mut mem, sp)
+    vector_constraint_false.finalize(this + bound_propagator.m_constraints, mut mem, sp)
+    {
+        let __range1: u64 = this + bound_propagator.m_watches
+        let __begin1: u64 = vector_svector_unsigned_int.begin(__range1, mem)
+        let __end1: u64 = vector_svector_unsigned_int.end(__range1, mem)
+        while __begin1 != __end1 {
+            let wl: u64 = __begin1
+            vector_unsigned_int_false.finalize(wl, mut mem, sp)
+            __begin1 += svector_unsigned_int.sizeof
+        }
+    }
+}
+
+@overflow(wrap) pub fn bound_propagator.del_constraint(this: u64, c_: u64, mut mem: [u8], sp: u64) needs { Os } {
+    match mem.bits_u32(c_, bound_propagator.constraint.m_kind, 0, 2).to_i32() {
+        0 => {
+            linear_equation_manager.del(this + bound_propagator.m_eq_manager, mem.u64(c_, bound_propagator.constraint._1 + bound_propagator.constraint.anon65.m_eq), mut mem, sp)
+        }
+        _ => {
+            {
+                rt.notify_assertion_violation(S_ast_simplifiers_bound_propagator_a9a2, 110, S_UNEXPECTED_CODE_WAS_REACHED_cda4, mem)
+                rt.invoke_exit_action(114, mem)
+            }
+        }
+    }
+}
+
+@overflow(wrap) pub fn bound_propagator.updt_params(this: u64, p: u64, mut mem: [u8], sp: u64) needs { Os } {
+    { let v = params_ref.get_uint_char_p_unsigned_int_c(p, S_bound_max_refinements_23f3, 16, mut mem[..], sp); mem.set_u32(this, bound_propagator.m_max_refinements, v) }
+    { let v = params_ref.get_double_char_p_double_c(p, S_bound_threshold_9734, 0.05, mut mem[..], sp); mem.set_f64(this, bound_propagator.m_threshold, v) }
+    { let v = params_ref.get_double_char_p_double_c(p, S_bound_small_interval_43c1, 128.0, mut mem[..], sp); mem.set_f64(this, bound_propagator.m_small_interval, v) }
+    { let v = params_ref.get_double_char_p_double_c(p, S_strict2double_20cd, 1.0e-05, mut mem[..], sp); mem.set_f64(this, bound_propagator.m_strict2double, v) }
+}
+
+@inline(always) @overflow(wrap) pub fn bound_propagator.get_param_descrs(r: u64, mut mem: [u8], sp: u64) needs { Os } {
+    param_descrs.insert_char_p_param_kind_char_p_char_p_char_p(r, S_bound_max_refinements_23f3, CPK_UINT, S_default_16_maximum_number_of_boun_3e3e, 0, 0, mut mem, sp)
+    param_descrs.insert_char_p_param_kind_char_p_char_p_char_p(r, S_bound_threshold_9734, CPK_DOUBLE, S_default_0_05_bound_propagation_im_4eb1, 0, 0, mut mem, sp)
+}
+
+@overflow(wrap) pub fn bound_propagator.collect_statistics(this: u64, st: u64, mut mem: [u8], sp: u64) needs { Os } {
+    statistics.update_char_p_unsigned_int(st, S_bound_conflicts_7a3a, mem.u32(this, bound_propagator.m_conflicts), mut mem[..], sp)
+    statistics.update_char_p_unsigned_int(st, S_bound_propagations_c7c8, mem.u32(this, bound_propagator.m_propagations), mut mem[..], sp)
+    statistics.update_char_p_unsigned_int(st, S_bound_false_alarms_fc57, mem.u32(this, bound_propagator.m_false_alarms), mut mem[..], sp)
+}
+
+@inline(always) @overflow(wrap) pub fn bound_propagator.reset_statistics(this: u64, mut mem: [u8]) {
+    mem.set_u32(this, bound_propagator.m_conflicts, 0)
+    mem.set_u32(this, bound_propagator.m_propagations, 0)
+    mem.set_u32(this, bound_propagator.m_false_alarms, 0)
+}
+
+@overflow(wrap) pub fn bound_propagator.mk_var(this: u64, x: u32, is_int: bool, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    mem.set_i8(fp, 0, 0)
+    vector_char_false.reserve(this + bound_propagator.m_is_int, x + 1, fp, mut mem[..], fp)
+    mem.set_i8(fp, 0, 1)
+    vector_char_false.reserve(this + bound_propagator.m_dead, x + 1, fp, mut mem[..], fp)
+    mem.set_u64(fp, 0, 0)
+    vector_bound_p_false.reserve(this + bound_propagator.m_lowers, x + 1, fp, mut mem[..], fp)
+    mem.set_u64(fp, 0, 0)
+    vector_bound_p_false.reserve(this + bound_propagator.m_uppers, x + 1, fp, mut mem[..], fp)
+    mem.set_u32(fp, 0, 0)
+    vector_unsigned_int_false.reserve_unsigned_int_unsigned_int_r(this + bound_propagator.m_lower_refinements, x + 1, fp, mut mem[..], fp)
+    mem.set_u32(fp, 0, 0)
+    vector_unsigned_int_false.reserve_unsigned_int_unsigned_int_r(this + bound_propagator.m_upper_refinements, x + 1, fp, mut mem[..], fp)
+    vector_svector_unsigned_int.reserve(this + bound_propagator.m_watches, x + 1, mut mem[..], fp)
+    mem.set_i8(vector_char_false.op_index_unsigned_int(this + bound_propagator.m_is_int, x, mem), 0, bool_i8(is_int))
+    mem.set_i8(vector_char_false.op_index_unsigned_int(this + bound_propagator.m_dead, x, mem), 0, 0)
+    mem.set_u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_lowers, x, mem), 0, 0)
+    mem.set_u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_uppers, x, mem), 0, 0)
+    mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + bound_propagator.m_lower_refinements, x, mem), 0, 0)
+    mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + bound_propagator.m_upper_refinements, x, mem), 0, 0)
+    vector_unsigned_int_false.reset(vector_svector_unsigned_int.op_index_unsigned_int(this + bound_propagator.m_watches, x, mem), mut mem[..])
+}
+
+@overflow(wrap) pub fn bound_propagator.del_var(this: u64, x: u32, mut mem: [u8]) {
+    mem.set_i8(vector_char_false.op_index_unsigned_int(this + bound_propagator.m_dead, x, mem), 0, 1)
+    // mark constraints containing x as dead.
+    let wl: u64 = vector_svector_unsigned_int.op_index_unsigned_int(this + bound_propagator.m_watches, x, mem)
+    {
+        let __range1: u64 = wl
+        let __begin1: u64 = vector_unsigned_int_false.begin(__range1, mem)
+        let __end1: u64 = vector_unsigned_int_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let c_: u32 = mem.u32(__begin1)
+            mem.set_bits_u32(vector_constraint_false.op_index_unsigned_int(this + bound_propagator.m_constraints, c_, mem), bound_propagator.constraint.m_dead, 2, 1, 1)
+            __begin1 += 4
+        }
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn bound_propagator.mk_eq_unsigned_int_mpq_p_var_p(this: u64, sz: u32, as_: u64, xs: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let eq: u64 = linear_equation_manager.mk_unsigned_int_mpq_p_var_p_bool(this + bound_propagator.m_eq_manager, sz, as_, xs, false, mut mem, sp)?
+    bound_propagator.init_eq(this, eq, mut mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn bound_propagator.mk_eq_unsigned_int_mpz_p_var_p(this: u64, sz: u32, as_: u64, xs: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let eq: u64 = linear_equation_manager.mk_unsigned_int_mpz_p_var_p_bool(this + bound_propagator.m_eq_manager, sz, as_, xs, false, mut mem, sp)?
+    bound_propagator.init_eq(this, eq, mut mem, sp)?
+}
+
+@overflow(wrap) pub fn bound_propagator.init_eq(this: u64, eq: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    if eq == 0 {
+        return
+    }
+    let c_idx: u32 = vector_constraint_false.size(this + bound_propagator.m_constraints, mem)
+    mem.zero(fp, bound_propagator.constraint.sizeof)
+    let _ = vector_constraint_false.push_back(this + bound_propagator.m_constraints, fp, mut mem[..], fp)
+    let new_c: u64 = vector_constraint_false.back(this + bound_propagator.m_constraints, mem)
+    mem.set_bits_u32(new_c, bound_propagator.constraint.m_kind, 0, 2, bound_propagator.LINEAR)
+    mem.set_bits_u32(new_c, bound_propagator.constraint.m_dead, 2, 1, 0)
+    mem.set_u32(new_c, bound_propagator.constraint.m_timestamp, 0)
+    mem.set_u32(new_c, bound_propagator.constraint.m_act, 0)
+    mem.set_u32(new_c, bound_propagator.constraint.m_counter, 0)
+    mem.set_u64(new_c, bound_propagator.constraint._1 + bound_propagator.constraint.anon65.m_eq, eq)
+    let sz: u32 = linear_equation.size(linear_equation.ld(eq, mem))
+    {
+        let i: u32 = 0
+        while i < sz {
+            let t1: u64 = vector_svector_unsigned_int.op_index_unsigned_int(this + bound_propagator.m_watches, linear_equation.x(eq, i, mem), mem)
+            mem.set_u32(fp, 0, c_idx)
+            let _ = vector_unsigned_int_false.push_back_unsigned_int_r(t1, fp, mut mem[..], fp)
+            i += 1
+        }
+    }
+    if bound_propagator.propagate_unsigned_int(this, c_idx, mut mem[..], fp)? && bound_propagator.scope_lvl(this, mem) > 0 {
+        mem.set_u32(fp, 0, c_idx)
+        let _ = vector_unsigned_int_false.push_back_unsigned_int_r(this + bound_propagator.m_reinit_stack, fp, mut mem[..], fp)
+    }
+}
+
+@overflow(wrap) pub fn bound_propagator.push(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    mem.zero(fp, bound_propagator.scope_.sizeof)
+    let _ = vector_scope_false_2.push_back(this + bound_propagator.m_scopes, fp, mut mem[..], fp)
+    let s: u64 = vector_scope_false_2.back(this + bound_propagator.m_scopes, mem)
+    mem.set_u32(s, bound_propagator.scope_.m_trail_limit, vector_trail_info_false.size(this + bound_propagator.m_trail, mem))
+    mem.set_u32(s, bound_propagator.scope_.m_qhead_old, mem.u32(this, bound_propagator.m_qhead))
+    mem.set_u32(s, bound_propagator.scope_.m_reinit_stack_limit, vector_unsigned_int_false.size(this + bound_propagator.m_reinit_stack, mem))
+    mem.set_bits_u32(s, bound_propagator.scope_.m_timestamp_old, 0, 31, mem.u32(this, bound_propagator.m_timestamp))
+    mem.set_bits_u32(s, bound_propagator.scope_.m_in_conflict, 31, 1, bool_u32(bound_propagator.inconsistent(this, mem)))
+}
+
+@overflow(wrap) pub fn bound_propagator.undo_trail(this: u64, old_sz: u32, mut mem: [u8], sp: u64) needs { Os } {
+    let i: u32 = vector_trail_info_false.size(this + bound_propagator.m_trail, mem)
+    while i > old_sz {
+        i -= 1
+        let info: u64 = vector_trail_info_false.back(this + bound_propagator.m_trail, mem)
+        let x: u32 = bound_propagator.trail_info.x(mem.u32(info))
+        let is_lower: bool = bound_propagator.trail_info.is_lower(mem.u32(info))
+        vector_trail_info_false.pop_back(this + bound_propagator.m_trail, mut mem[..])
+        let b: u64 = 0
+        if is_lower {
+            b = mem.u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_lowers, x, mem))
+            let t1: u64 = mem.u64(b, bound_propagator.bound.m_prev)
+            mem.set_u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_lowers, x, mem), 0, t1)
+        } else {
+            b = mem.u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_uppers, x, mem))
+            let t2: u64 = mem.u64(b, bound_propagator.bound.m_prev)
+            mem.set_u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_uppers, x, mem), 0, t2)
+        }
+        mpq_manager_false.del_mpq_r(mem.u64(this, bound_propagator.m), b + bound_propagator.bound.m_k, mut mem[..], sp)
+        small_object_allocator.deallocate(mem.u64(this, bound_propagator.m_allocator), 64, b, mut mem[..], sp)
+    }
+}
+
+@overflow(wrap) pub fn bound_propagator.pop(this: u64, num_scopes: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let lvl: u32 = bound_propagator.scope_lvl(this, mem)
+    let new_lvl: u32 = lvl - num_scopes
+    let s: u64 = vector_scope_false_2.op_index(this + bound_propagator.m_scopes, new_lvl, mem)
+    bound_propagator.undo_trail(this, mem.u32(s, bound_propagator.scope_.m_trail_limit), mut mem[..], sp)
+    mem.set_u32(this, bound_propagator.m_timestamp, mem.bits_u32(s, bound_propagator.scope_.m_timestamp_old, 0, 31))
+    mem.set_u32(this, bound_propagator.m_qhead, mem.u32(s, bound_propagator.scope_.m_qhead_old))
+    if !(mem.bits_u32(s, bound_propagator.scope_.m_in_conflict, 31, 1) != 0) {
+        mem.set_u32(this, bound_propagator.m_conflict, bound_propagator.null_var)
+    }
+    let reinit_stack_sz: u32 = mem.u32(s, bound_propagator.scope_.m_reinit_stack_limit)
+    vector_scope_false_2.shrink(this + bound_propagator.m_scopes, new_lvl, mut mem[..])
+    // reinitialize
+    let i: u32 = reinit_stack_sz
+    let j: u32 = reinit_stack_sz
+    let sz: u32 = vector_unsigned_int_false.size(this + bound_propagator.m_reinit_stack, mem)
+    while i < sz {
+        let c_idx: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + bound_propagator.m_reinit_stack, i, mem))
+        let p: bool = bound_propagator.propagate_unsigned_int(this, c_idx, mut mem[..], sp)?
+        if new_lvl > 0 && p {
+            mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + bound_propagator.m_reinit_stack, j, mem), 0, c_idx)
+            j += 1
+        }
+        i += 1
+    }
+    vector_unsigned_int_false.shrink(this + bound_propagator.m_reinit_stack, j, mut mem[..])
+}
+
+@overflow(wrap) pub fn bound_propagator.assert_lower_core(this: u64, x: u32, k: u64, strict: bool, bk: u32, c_idx: u32, a: u32, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let strict: bool = strict
+    let bk: u32 = bk
+    if bound_propagator.is_int(this, x, mem) {
+        if mpq_manager_false.is_int(k, mem) {
+            if strict {
+                mpq_manager_false.inc_mpq_r(mem.u64(this, bound_propagator.m), k, mut mem[..], fp)?
+            }
+        } else {
+            mpq_manager_false.ceil_mpq_r_mpq_r(mem.u64(this, bound_propagator.m), k, k, mut mem[..], fp)?
+        }
+        strict = false
+    }
+    let old_lower: u64 = mem.u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_lowers, x, mem))
+    if old_lower != 0 {
+        let improves: bool = mpq_manager_false.gt_mpq_r_mpq_r(mem.u64(this, bound_propagator.m), k, old_lower + bound_propagator.bound.m_k, mut mem[..], fp) || !(mem.bits_u32(old_lower, bound_propagator.bound.m_strict, 1, 1) != 0) && strict && mpq_manager_false.eq_mpq_r_mpq_r(mem.u64(this, bound_propagator.m), k, old_lower + bound_propagator.bound.m_k, mut mem[..], fp)
+        if !improves {
+            if bk.to_i32() == bound_propagator.DERIVED.to_i32() {
+                mem.set_u32(this, bound_propagator.m_false_alarms, mem.u32(this, bound_propagator.m_false_alarms) + 1)
+            }
+            return false
+        }
+    }
+    if bk.to_i32() == bound_propagator.DERIVED.to_i32() {
+        mem.set_u32(this, bound_propagator.m_propagations, mem.u32(this, bound_propagator.m_propagations) + 1)
+    }
+    if bound_propagator.scope_lvl(this, mem) == 0 && bk.to_i32() == bound_propagator.DERIVED.to_i32() {
+        bk = bound_propagator.AXIOM // don't need justification at level 0
+    }
+    let approx_k: f64 = mpq_manager_false.get_double_mpq_r_c(mem.u64(this, bound_propagator.m), k, mem)
+    approx_k = 1.0e-06 * c.floor(approx_k * 1.0e06 + 1.0e-07)
+    let mem_: u64 = small_object_allocator.allocate(mem.u64(this, bound_propagator.m_allocator), 64, mut mem[..], fp)
+    let t1: u64 = mem_
+    bound_propagator.bound.ctor(t1, mem.u64(this, bound_propagator.m), k, approx_k, true, strict, bound_propagator.scope_lvl(this, mem), mem.u32(this, bound_propagator.m_timestamp), bk, c_idx, a, old_lower, mut mem[..], fp)
+    let new_lower: u64 = t1
+    mem.set_u32(this, bound_propagator.m_timestamp, mem.u32(this, bound_propagator.m_timestamp) + 1)
+    mem.set_u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_lowers, x, mem), 0, new_lower)
+    mem.set_u32(fp, 0, bound_propagator.trail_info.ctor(x, true))
+    let _ = vector_trail_info_false.push_back(this + bound_propagator.m_trail, fp, mut mem[..], fp)
+    let t2: u64 = vector_unsigned_int_false.op_index_unsigned_int(this + bound_propagator.m_lower_refinements, x, mem)
+    mem.set_u32(t2, 0, mem.u32(t2) + 1)
+    bound_propagator.check_feasibility(this, x, mut mem[..], fp)
+    return true
+}
+
+@overflow(wrap) pub fn bound_propagator.assert_upper_core(this: u64, x: u32, k: u64, strict: bool, bk: u32, c_idx: u32, a: u32, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let strict: bool = strict
+    let bk: u32 = bk
+    if bound_propagator.is_int(this, x, mem) {
+        if mpq_manager_false.is_int(k, mem) {
+            if strict {
+                mpq_manager_false.dec_mpq_r(mem.u64(this, bound_propagator.m), k, mut mem[..], fp)?
+            }
+        } else {
+            mpq_manager_false.floor_mpq_r_mpq_r(mem.u64(this, bound_propagator.m), k, k, mut mem[..], fp)?
+        }
+        strict = false
+    }
+    let old_upper: u64 = mem.u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_uppers, x, mem))
+    if old_upper != 0 {
+        let improves: bool = mpq_manager_false.lt_mpq_r_mpq_r(mem.u64(this, bound_propagator.m), k, old_upper + bound_propagator.bound.m_k, mut mem[..], fp) || !(mem.bits_u32(old_upper, bound_propagator.bound.m_strict, 1, 1) != 0) && strict && mpq_manager_false.eq_mpq_r_mpq_r(mem.u64(this, bound_propagator.m), k, old_upper + bound_propagator.bound.m_k, mut mem[..], fp)
+        if !improves {
+            if bk.to_i32() == bound_propagator.DERIVED.to_i32() {
+                mem.set_u32(this, bound_propagator.m_false_alarms, mem.u32(this, bound_propagator.m_false_alarms) + 1)
+            }
+            return false
+        }
+    }
+    if bk.to_i32() == bound_propagator.DERIVED.to_i32() {
+        mem.set_u32(this, bound_propagator.m_propagations, mem.u32(this, bound_propagator.m_propagations) + 1)
+    }
+    if bound_propagator.scope_lvl(this, mem) == 0 && bk.to_i32() == bound_propagator.DERIVED.to_i32() {
+        bk = bound_propagator.AXIOM // don't need justification at level 0
+    }
+    let approx_k: f64 = mpq_manager_false.get_double_mpq_r_c(mem.u64(this, bound_propagator.m), k, mem)
+    approx_k = 1.0e-06 * c.ceil(approx_k * 1.0e06 - 1.0e-07)
+    let mem_: u64 = small_object_allocator.allocate(mem.u64(this, bound_propagator.m_allocator), 64, mut mem[..], fp)
+    let t1: u64 = mem_
+    bound_propagator.bound.ctor(t1, mem.u64(this, bound_propagator.m), k, approx_k, false, strict, bound_propagator.scope_lvl(this, mem), mem.u32(this, bound_propagator.m_timestamp), bk, c_idx, a, mem.u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_uppers, x, mem)), mut mem[..], fp)
+    let new_upper: u64 = t1
+    mem.set_u32(this, bound_propagator.m_timestamp, mem.u32(this, bound_propagator.m_timestamp) + 1)
+    mem.set_u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_uppers, x, mem), 0, new_upper)
+    mem.set_u32(fp, 0, bound_propagator.trail_info.ctor(x, false))
+    let _ = vector_trail_info_false.push_back(this + bound_propagator.m_trail, fp, mut mem[..], fp)
+    let t2: u64 = vector_unsigned_int_false.op_index_unsigned_int(this + bound_propagator.m_upper_refinements, x, mem)
+    mem.set_u32(t2, 0, mem.u32(t2) + 1)
+    bound_propagator.check_feasibility(this, x, mut mem[..], fp)
+    return true
+}
+
+@overflow(wrap) pub fn bound_propagator.get_interval_size(this: u64, x: u32, r: u64, mut mem: [u8]) -> bool {
+    let l: u64 = mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_lowers, x, mem))
+    let u: u64 = mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_uppers, x, mem))
+    if l != 0 && u != 0 {
+        mem.set_f64(r, 0, mem.f64(u, bound_propagator.bound.m_approx_k) - mem.f64(l, bound_propagator.bound.m_approx_k))
+        return true
+    }
+    return false
+}
+
+@overflow(wrap) pub fn bound_propagator.relevant_bound_true(this: u64, x: u32, new_k: f64, mut mem: [u8], sp: u64) -> bool {
+    let fp = sp - 32
+    let b: u64 = if true { mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_lowers, x, mem)) } else { mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_uppers, x, mem)) }
+    if b == 0 {
+        return true // variable did not have a bound
+    }
+    let interval_size = fp
+    mem.set_f64(interval_size, 0, 0.0)
+    let bounded: bool = bound_propagator.get_interval_size(this, x, interval_size, mut mem[..])
+    if !bound_propagator.is_int(this, x, mem) {
+        // check if the improvement is significant
+        let improvement: f64 = 0.0
+        let abs_k = fp + 8
+        mem.set_f64(abs_k, 0, mem.f64(b, bound_propagator.bound.m_approx_k))
+        if mem.f64(abs_k) < 0.0 {
+            mem.set_f64(abs_k, 0, -mem.f64(abs_k))
+        }
+        if bounded {
+            let t1: f64 = mem.f64(this, bound_propagator.m_threshold)
+            mem.set_f64(fp, 16, 1.0)
+            improvement = t1 * mem.f64(cxx.clamp_double(interval_size, fp + 16, abs_k, mem))
+        } else {
+            let t2: f64 = mem.f64(this, bound_propagator.m_threshold)
+            mem.set_f64(fp, 16, 1.0)
+            improvement = t2 * mem.f64(cxx.max_double(abs_k, fp + 16, mem))
+        }
+        if true {
+            if new_k <= mem.f64(b, bound_propagator.bound.m_approx_k) + improvement {
+                return false // improvement is too small
+            }
+        } else if new_k >= mem.f64(b, bound_propagator.bound.m_approx_k) - improvement {
+            return false // improvement is too small
+        }
+    } else if true {
+        if new_k < mem.f64(b, bound_propagator.bound.m_approx_k) + 1.0 {
+            return false // no improvement
+        }
+    } else if new_k > mem.f64(b, bound_propagator.bound.m_approx_k) - 1.0 {
+        return false // no improvement
+    }
+    if bounded && mem.f64(interval_size) <= mem.f64(this, bound_propagator.m_small_interval) {
+        return true
+    }
+    if true {
+        return mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(this + bound_propagator.m_lower_refinements, x, mem)) < mem.u32(this, bound_propagator.m_max_refinements)
+    } else {
+        return mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(this + bound_propagator.m_upper_refinements, x, mem)) < mem.u32(this, bound_propagator.m_max_refinements)
+    }
+}
+@overflow(wrap) pub fn bound_propagator.relevant_bound_false(this: u64, x: u32, new_k: f64, mut mem: [u8], sp: u64) -> bool {
+    let fp = sp - 32
+    let b: u64 = if false { mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_lowers, x, mem)) } else { mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_uppers, x, mem)) }
+    if b == 0 {
+        return true // variable did not have a bound
+    }
+    let interval_size = fp
+    mem.set_f64(interval_size, 0, 0.0)
+    let bounded: bool = bound_propagator.get_interval_size(this, x, interval_size, mut mem[..])
+    if !bound_propagator.is_int(this, x, mem) {
+        // check if the improvement is significant
+        let improvement: f64 = 0.0
+        let abs_k = fp + 8
+        mem.set_f64(abs_k, 0, mem.f64(b, bound_propagator.bound.m_approx_k))
+        if mem.f64(abs_k) < 0.0 {
+            mem.set_f64(abs_k, 0, -mem.f64(abs_k))
+        }
+        if bounded {
+            let t1: f64 = mem.f64(this, bound_propagator.m_threshold)
+            mem.set_f64(fp, 16, 1.0)
+            improvement = t1 * mem.f64(cxx.clamp_double(interval_size, fp + 16, abs_k, mem))
+        } else {
+            let t2: f64 = mem.f64(this, bound_propagator.m_threshold)
+            mem.set_f64(fp, 16, 1.0)
+            improvement = t2 * mem.f64(cxx.max_double(abs_k, fp + 16, mem))
+        }
+        if false {
+            if new_k <= mem.f64(b, bound_propagator.bound.m_approx_k) + improvement {
+                return false // improvement is too small
+            }
+        } else if new_k >= mem.f64(b, bound_propagator.bound.m_approx_k) - improvement {
+            return false // improvement is too small
+        }
+    } else if false {
+        if new_k < mem.f64(b, bound_propagator.bound.m_approx_k) + 1.0 {
+            return false // no improvement
+        }
+    } else if new_k > mem.f64(b, bound_propagator.bound.m_approx_k) - 1.0 {
+        return false // no improvement
+    }
+    if bounded && mem.f64(interval_size) <= mem.f64(this, bound_propagator.m_small_interval) {
+        return true
+    }
+    if false {
+        return mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(this + bound_propagator.m_lower_refinements, x, mem)) < mem.u32(this, bound_propagator.m_max_refinements)
+    } else {
+        return mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(this + bound_propagator.m_upper_refinements, x, mem)) < mem.u32(this, bound_propagator.m_max_refinements)
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn bound_propagator.relevant_lower(this: u64, x: u32, approx_k: f64, mut mem: [u8], sp: u64) -> bool {
+    return bound_propagator.relevant_bound_true(this, x, approx_k, mut mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn bound_propagator.relevant_upper(this: u64, x: u32, approx_k: f64, mut mem: [u8], sp: u64) -> bool {
+    return bound_propagator.relevant_bound_false(this, x, approx_k, mut mem, sp)
+}
+
+@overflow(wrap) pub fn bound_propagator.check_feasibility(this: u64, x: u32, mut mem: [u8], sp: u64) needs { Os } {
+    if bound_propagator.inconsistent(this, mem) {
+        return
+    }
+    let l: u64 = mem.u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_lowers, x, mem))
+    let u: u64 = mem.u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_uppers, x, mem))
+    if l != 0 && u != 0 {
+        if mpq_manager_false.lt_mpq_r_mpq_r(mem.u64(this, bound_propagator.m), l + bound_propagator.bound.m_k, u + bound_propagator.bound.m_k, mut mem[..], sp) {
+            return
+        }
+        if !(mem.bits_u32(l, bound_propagator.bound.m_strict, 1, 1) != 0) && !(mem.bits_u32(u, bound_propagator.bound.m_strict, 1, 1) != 0) && mpq_manager_false.eq_mpq_r_mpq_r(mem.u64(this, bound_propagator.m), l + bound_propagator.bound.m_k, u + bound_propagator.bound.m_k, mut mem[..], sp) {
+            return
+        }
+        mem.set_u32(this, bound_propagator.m_conflict, x)
+        mem.set_u32(this, bound_propagator.m_conflicts, mem.u32(this, bound_propagator.m_conflicts) + 1)
+    }
+}
+
+@overflow(wrap) pub fn bound_propagator.propagate(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    vector_unsigned_int_false.reset(this + bound_propagator.m_to_reset_ts, mut mem[..])
+    while mem.u32(this, bound_propagator.m_qhead) < vector_trail_info_false.size(this + bound_propagator.m_trail, mem) {
+        if bound_propagator.inconsistent(this, mem) {
+            break
+        }
+        let info: u64 = vector_trail_info_false.op_index(this + bound_propagator.m_trail, mem.u32(this, bound_propagator.m_qhead), mem)
+        let x: u32 = bound_propagator.trail_info.x(mem.u32(info))
+        let is_lower: bool = bound_propagator.trail_info.is_lower(mem.u32(info))
+        let b: u64 = if is_lower { mem.u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_lowers, x, mem)) } else { mem.u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_uppers, x, mem)) }
+        let ts: u32 = mem.u32(b, bound_propagator.bound.m_timestamp)
+        mem.set_u32(this, bound_propagator.m_qhead, mem.u32(this, bound_propagator.m_qhead) + 1)
+        let wl: u64 = vector_svector_unsigned_int.op_index_unsigned_int(this + bound_propagator.m_watches, x, mem)
+        {
+            let __range2: u64 = wl
+            let __begin2: u64 = vector_unsigned_int_false.begin_c(__range2, mem)
+            let __end2: u64 = vector_unsigned_int_false.end_c(__range2, mem)
+            while __begin2 != __end2 {
+                let c_idx: u32 = mem.u32(__begin2)
+                let c_: u64 = vector_constraint_false.op_index_unsigned_int(this + bound_propagator.m_constraints, c_idx, mem)
+                // We don't need to visit c if it was already propagated using b.
+                // Whenever we visit c we store in c.m_timestamp the current timestamp
+                // So, we know that c was already propagated any bound using bounds with timestamp lower than c.m_timestamp.
+                if ts >= mem.u32(c_, bound_propagator.constraint.m_timestamp) {
+                    if mem.u32(c_, bound_propagator.constraint.m_timestamp) == 0 {
+                        mem.set_u32(fp, 0, c_idx)
+                        let _ = vector_unsigned_int_false.push_back_unsigned_int_r(this + bound_propagator.m_to_reset_ts, fp, mut mem[..], fp)
+                    }
+                    mem.set_u32(c_, bound_propagator.constraint.m_timestamp, mem.u32(this, bound_propagator.m_timestamp))
+                    let _ = bound_propagator.propagate_unsigned_int(this, c_idx, mut mem[..], fp)?
+                }
+                __begin2 += 4
+            }
+        }
+    }
+    {
+        let __range1: u64 = this + bound_propagator.m_to_reset_ts
+        let __begin1: u64 = vector_unsigned_int_false.begin(__range1, mem)
+        let __end1: u64 = vector_unsigned_int_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let c_: u32 = mem.u32(__begin1)
+            mem.set_u32(vector_constraint_false.op_index_unsigned_int(this + bound_propagator.m_constraints, c_, mem), bound_propagator.constraint.m_timestamp, 0)
+            __begin1 += 4
+        }
+    }
+}
+
+@overflow(wrap) pub fn bound_propagator.propagate_unsigned_int(this: u64, c_idx: u32, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let c_: u64 = vector_constraint_false.op_index_unsigned_int(this + bound_propagator.m_constraints, c_idx, mem)
+    if mem.bits_u32(c_, bound_propagator.constraint.m_dead, 2, 1) != 0 {
+        return false
+    }
+    if mem.bits_u32(c_, bound_propagator.constraint.m_kind, 0, 2).to_i32() == bound_propagator.LINEAR.to_i32() {
+        return bound_propagator.propagate_eq(this, c_idx, mut mem, sp)?
+    }
+    return false
+}
+
+@overflow(wrap) pub fn bound_propagator.propagate_eq(this: u64, c_idx: u32, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let c_: u64 = vector_constraint_false.op_index_unsigned_int(this + bound_propagator.m_constraints, c_idx, mem)
+    let eq: u64 = mem.u64(c_, bound_propagator.constraint._1 + bound_propagator.constraint.anon65.m_eq)
+    // ll = (Sum_{a_i < 0} -a_i*lower(x_i)) + (Sum_{a_i > 0} -a_i * upper(x_i))
+    // uu = (Sum_{a_i > 0} -a_i*lower(x_i)) + (Sum_{a_i < 0} -a_i * upper(x_i))
+    let ll_i: u32 = 4294967295 // position of the variable that couldn't contribute to ll
+    let uu_i: u32 = 4294967295 // position of the variable that coundn't contribute to uu
+    let ll_failed: bool = false
+    let uu_failed: bool = false
+    let ll: f64 = 0.0
+    let uu: f64 = 0.0
+    let sz: u32 = linear_equation.size(linear_equation.ld(eq, mem))
+    {
+        let i: u32 = 0
+        while i < sz {
+            let x_i: u32 = linear_equation.x(eq, i, mem)
+            let a_i: f64 = linear_equation.approx_a(eq, i, mem)
+            let l_i: u64 = mem.u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_lowers, x_i, mem))
+            let u_i: u64 = mem.u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_uppers, x_i, mem))
+            if a_i < 0.0 {
+                if !ll_failed {
+                    if l_i == 0 {
+                        if ll_i == 4294967295 {
+                            ll_i = i
+                        } else {
+                            ll_failed = true
+                        }
+                    } else {
+                        ll -= a_i * mem.f64(l_i, bound_propagator.bound.m_approx_k)
+                    }
+                }
+                if !uu_failed {
+                    if u_i == 0 {
+                        if uu_i == 4294967295 {
+                            uu_i = i
+                        } else {
+                            uu_failed = true
+                        }
+                    } else {
+                        uu -= a_i * mem.f64(u_i, bound_propagator.bound.m_approx_k)
+                    }
+                }
+            } else {
+                if !ll_failed {
+                    if u_i == 0 {
+                        if ll_i == 4294967295 {
+                            ll_i = i
+                        } else {
+                            ll_failed = true
+                        }
+                    } else {
+                        ll -= a_i * mem.f64(u_i, bound_propagator.bound.m_approx_k)
+                    }
+                }
+                if !uu_failed {
+                    if l_i == 0 {
+                        if uu_i == 4294967295 {
+                            uu_i = i
+                        } else {
+                            uu_failed = true
+                        }
+                    } else {
+                        uu -= a_i * mem.f64(l_i, bound_propagator.bound.m_approx_k)
+                    }
+                }
+            }
+            if ll_failed && uu_failed {
+                return false // nothing to propagate
+            }
+            i += 1
+        }
+    }
+    let propagated: bool = false
+    if ll_i == 4294967295 || uu_i == 4294967295 {
+        {
+            let i: u32 = 0
+            while i < sz {
+                let x_i: u32 = linear_equation.x(eq, i, mem)
+                let a_i: f64 = linear_equation.approx_a(eq, i, mem)
+                let l_i: u64 = mem.u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_lowers, x_i, mem))
+                let u_i: u64 = mem.u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_uppers, x_i, mem))
+                // ll = (Sum_{a_i < 0} -a_i*lower(x_i)) + (Sum_{a_i > 0} -a_i * upper(x_i))
+                // uu = (Sum_{a_i > 0} -a_i*lower(x_i)) + (Sum_{a_i < 0} -a_i * upper(x_i))
+                if ll_i == 4294967295 {
+                    // can propagate a lower bound for a_i*x_i
+                    if a_i > 0.0 {
+                        // can propagate a lower bound for x_i
+                        let new_k: f64 = (ll + a_i * mem.f64(u_i, bound_propagator.bound.m_approx_k)) / a_i
+                        if bound_propagator.relevant_lower(this, x_i, new_k, mut mem[..], sp) && bound_propagator.propagate_lower(this, c_idx, i, mut mem[..], sp)? {
+                            propagated = true
+                        }
+                    } else {
+                        // a_i < 0.0
+                        // can propagate a upper bound for x_i
+                        let new_k: f64 = (ll + a_i * mem.f64(l_i, bound_propagator.bound.m_approx_k)) / a_i
+                        if bound_propagator.relevant_upper(this, x_i, new_k, mut mem[..], sp) && bound_propagator.propagate_upper(this, c_idx, i, mut mem[..], sp)? {
+                            propagated = true
+                        }
+                    }
+                }
+                if uu_i == 4294967295 {
+                    // can propagate an upper bound for a_i*x_i
+                    if a_i > 0.0 {
+                        // can propagate a upper bound for x_i
+                        let new_k: f64 = (uu + a_i * mem.f64(l_i, bound_propagator.bound.m_approx_k)) / a_i
+                        if bound_propagator.relevant_upper(this, x_i, new_k, mut mem[..], sp) && bound_propagator.propagate_upper(this, c_idx, i, mut mem[..], sp)? {
+                            propagated = true
+                        }
+                    } else {
+                        // a_i < 0.0
+                        // can propagate a lower bound for x_i
+                        let new_k: f64 = (uu + a_i * mem.f64(u_i, bound_propagator.bound.m_approx_k)) / a_i
+                        if bound_propagator.relevant_lower(this, x_i, new_k, mut mem[..], sp) && bound_propagator.propagate_lower(this, c_idx, i, mut mem[..], sp)? {
+                            propagated = true
+                        }
+                    }
+                }
+                i += 1
+            }
+        }
+    }
+    if !ll_failed && ll_i != 4294967295 {
+        // can propagate a lower bound for the monomial at position ll_i
+        let x_i: u32 = linear_equation.x(eq, ll_i, mem)
+        let a_i: f64 = linear_equation.approx_a(eq, ll_i, mem)
+        let new_k: f64 = ll / a_i
+        if a_i > 0.0 {
+            if bound_propagator.relevant_lower(this, x_i, new_k, mut mem[..], sp) && bound_propagator.propagate_lower(this, c_idx, ll_i, mut mem[..], sp)? {
+                propagated = true
+            }
+        } else if bound_propagator.relevant_upper(this, x_i, new_k, mut mem[..], sp) && bound_propagator.propagate_upper(this, c_idx, ll_i, mut mem[..], sp)? {
+            propagated = true
+        }
+    }
+    if !uu_failed && uu_i != 4294967295 {
+        // can propagate a upper bound for the monomial at position uu_i
+        let x_i: u32 = linear_equation.x(eq, uu_i, mem)
+        let a_i: f64 = linear_equation.approx_a(eq, uu_i, mem)
+        let new_k: f64 = uu / a_i
+        if a_i > 0.0 {
+            if bound_propagator.relevant_upper(this, x_i, new_k, mut mem[..], sp) && bound_propagator.propagate_upper(this, c_idx, uu_i, mut mem[..], sp)? {
+                propagated = true
+            }
+        } else if bound_propagator.relevant_lower(this, x_i, new_k, mut mem[..], sp) && bound_propagator.propagate_lower(this, c_idx, uu_i, mut mem[..], sp)? {
+            propagated = true
+        }
+    }
+    return propagated
+}
+
+//   \brief Try to propagate a lower bound for the variable stored at position i, using mpq's (rationals).
+//   When this method is invoked, we know that all other variables have the "right" bounds, and
+//   using doubles we improve the current known bound.
+@overflow(wrap) pub fn bound_propagator.propagate_lower(this: u64, c_idx: u32, i: u32, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let c_: u64 = vector_constraint_false.op_index_unsigned_int(this + bound_propagator.m_constraints, c_idx, mem)
+    let eq: u64 = mem.u64(c_, bound_propagator.constraint._1 + bound_propagator.constraint.anon65.m_eq)
+    let x_i: u32 = linear_equation.x(eq, i, mem)
+    let a_i: u64 = linear_equation.a(eq, i, mem)
+    let sz: u32 = linear_equation.size(linear_equation.ld(eq, mem))
+    let k = fp
+    mpq.ctor(k, mut mem[..])
+    let strict: bool = false
+    let neg_a_i: bool = mpq_manager_false.is_neg_mpz_r(a_i, mem)
+    {
+        let j: u32 = 0
+        while j < sz {
+            if i == j {
+                j += 1
+                continue
+            }
+            let x_j: u32 = linear_equation.x(eq, j, mem)
+            let a_j: u64 = linear_equation.a(eq, j, mem)
+            let b_j: u64 = if bool_i32(mpq_manager_false.is_neg_mpz_r(a_j, mem)) == bool_i32(neg_a_i) { mem.u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_uppers, x_j, mem)) } else { mem.u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_lowers, x_j, mem)) }
+            if mem.bits_u32(b_j, bound_propagator.bound.m_strict, 1, 1) != 0 {
+                strict = true
+            }
+            mpq_manager_false.addmul_mpq_r_mpz_r_mpq_r_mpq_r(mem.u64(this, bound_propagator.m), k, a_j, b_j + bound_propagator.bound.m_k, k, mut mem[..], fp)?
+            j += 1
+        }
+    }
+    mpq_manager_false.neg_mpq_r(mem.u64(this, bound_propagator.m), k, mut mem[..], fp)
+    mpq_manager_false.div_mpq_r_mpz_r_mpq_r(mem.u64(this, bound_propagator.m), k, a_i, k, mut mem[..], fp)?
+    let r: bool = bound_propagator.assert_lower_core(this, x_i, k, strict, bound_propagator.DERIVED, c_idx, bound_propagator.null_assumption, mut mem[..], fp)?
+    mpq_manager_false.del_mpq_r(mem.u64(this, bound_propagator.m), k, mut mem[..], fp)
+    return r
+}
+
+//   \brief Try to propagate a upper bound for the variable stored at position i, using mpq's (rationals).
+//   When this method is invoked, we know that all other variables have the "right" bounds, and
+//   using doubles we improve the current known bound.
+@overflow(wrap) pub fn bound_propagator.propagate_upper(this: u64, c_idx: u32, i: u32, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let c_: u64 = vector_constraint_false.op_index_unsigned_int(this + bound_propagator.m_constraints, c_idx, mem)
+    let eq: u64 = mem.u64(c_, bound_propagator.constraint._1 + bound_propagator.constraint.anon65.m_eq)
+    let x_i: u32 = linear_equation.x(eq, i, mem)
+    let a_i: u64 = linear_equation.a(eq, i, mem)
+    let sz: u32 = linear_equation.size(linear_equation.ld(eq, mem))
+    let k = fp
+    mpq.ctor(k, mut mem[..])
+    let strict: bool = false
+    let neg_a_i: bool = mpq_manager_false.is_neg_mpz_r(a_i, mem)
+    {
+        let j: u32 = 0
+        while j < sz {
+            if i == j {
+                j += 1
+                continue
+            }
+            let x_j: u32 = linear_equation.x(eq, j, mem)
+            let a_j: u64 = linear_equation.a(eq, j, mem)
+            let b_j: u64 = if bool_i32(mpq_manager_false.is_neg_mpz_r(a_j, mem)) == bool_i32(neg_a_i) { mem.u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_lowers, x_j, mem)) } else { mem.u64(vector_bound_p_false.op_index_unsigned_int(this + bound_propagator.m_uppers, x_j, mem)) }
+            if mem.bits_u32(b_j, bound_propagator.bound.m_strict, 1, 1) != 0 {
+                strict = true
+            }
+            mpq_manager_false.addmul_mpq_r_mpz_r_mpq_r_mpq_r(mem.u64(this, bound_propagator.m), k, a_j, b_j + bound_propagator.bound.m_k, k, mut mem[..], fp)?
+            j += 1
+        }
+    }
+    mpq_manager_false.neg_mpq_r(mem.u64(this, bound_propagator.m), k, mut mem[..], fp)
+    mpq_manager_false.div_mpq_r_mpz_r_mpq_r(mem.u64(this, bound_propagator.m), k, a_i, k, mut mem[..], fp)?
+    let r: bool = bound_propagator.assert_upper_core(this, x_i, k, strict, bound_propagator.DERIVED, c_idx, bound_propagator.null_assumption, mut mem[..], fp)?
+    mpq_manager_false.del_mpq_r(mem.u64(this, bound_propagator.m), k, mut mem[..], fp)
+    return r
+}
+
+@overflow(wrap) pub fn bound_propagator.reset(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    bound_propagator.undo_trail(this, 0, mut mem[..], sp)
+    bound_propagator.del_constraints_core(this, mut mem[..], sp)
+    vector_constraint_false.finalize(this + bound_propagator.m_constraints, mut mem[..], sp)
+    vector_char_false.finalize(this + bound_propagator.m_is_int, mut mem[..], sp)
+    vector_char_false.finalize(this + bound_propagator.m_dead, mut mem[..], sp)
+    vector_bound_p_false.finalize(this + bound_propagator.m_lowers, mut mem[..], sp)
+    vector_bound_p_false.finalize(this + bound_propagator.m_uppers, mut mem[..], sp)
+    vector_svector_unsigned_int.finalize(this + bound_propagator.m_watches, mut mem[..], sp)
+    vector_trail_info_false.finalize(this + bound_propagator.m_trail, mut mem[..], sp)
+    mem.set_u32(this, bound_propagator.m_qhead, 0)
+    vector_unsigned_int_false.finalize(this + bound_propagator.m_reinit_stack, mut mem[..], sp)
+    vector_unsigned_int_false.finalize(this + bound_propagator.m_lower_refinements, mut mem[..], sp)
+    vector_unsigned_int_false.finalize(this + bound_propagator.m_upper_refinements, mut mem[..], sp)
+    mem.set_u32(this, bound_propagator.m_timestamp, 0)
+    mem.set_u32(this, bound_propagator.m_conflict, bound_propagator.null_var)
+    vector_scope_false_2.finalize(this + bound_propagator.m_scopes, mut mem[..], sp)
+}
+
+@overflow(wrap) pub fn bound_propagator.lower_var_mpq_r_bool_r_unsigned_int_r_c(this: u64, x: u32, k: u64, strict: u64, ts: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    let b: u64 = mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_lowers, x, mem))
+    if !(b != 0) {
+        return false
+    }
+    mpq_manager_false.set_mpq_r_mpq_r(mem.u64(this, bound_propagator.m), k, b + bound_propagator.bound.m_k, mut mem[..], sp)
+    mem.set_bool(strict, 0, mem.bits_u32(b, bound_propagator.bound.m_strict, 1, 1) != 0)
+    mem.set_u32(ts, 0, mem.u32(b, bound_propagator.bound.m_timestamp))
+    return true
+}
+
+@overflow(wrap) pub fn bound_propagator.upper_var_mpq_r_bool_r_unsigned_int_r_c(this: u64, x: u32, k: u64, strict: u64, ts: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    let b: u64 = mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_uppers, x, mem))
+    if !(b != 0) {
+        return false
+    }
+    mpq_manager_false.set_mpq_r_mpq_r(mem.u64(this, bound_propagator.m), k, b + bound_propagator.bound.m_k, mut mem[..], sp)
+    mem.set_bool(strict, 0, mem.bits_u32(b, bound_propagator.bound.m_strict, 1, 1) != 0)
+    mem.set_u32(ts, 0, mem.u32(b, bound_propagator.bound.m_timestamp))
+    return true
+}
+
+@overflow(wrap) pub fn bound_propagator.bound.at(this: u64, timestamp: u32, mem: [u8]) -> u64 {
+    let r: u64 = this
+    while r != 0 && mem.u32(r, bound_propagator.bound.m_timestamp) >= timestamp {
+        r = mem.u64(r, bound_propagator.bound.m_prev)
+    }
+    return r
+}
+
+//   \brief Return true if the coefficient of x in eq is positive
+@overflow(wrap) pub fn bound_propagator.is_a_i_pos(this: u64, eq: u64, x: u32, mem: [u8]) -> bool {
+    let i: u32 = linear_equation.pos(eq, x, mem)
+    if i == 4294967295 {
+        return false
+    }
+    return mpq_manager_false.is_pos_mpz_r(linear_equation.a(eq, i, mem), mem)
+}
+
+@overflow(wrap) pub fn bound_propagator.explain(this: u64, x0: u32, b0: u64, ts: u32, ex: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 64
+    let x = fp
+    mem.set_u32(x, 0, x0)
+    let b = fp + 8
+    mem.set_u64(b, 0, b0)
+    if !(mem.u64(b) != 0) {
+        return
+    }
+    mem.set_u64(b, 0, bound_propagator.bound.at(mem.u64(b), ts, mem))
+    if !(mem.u64(b) != 0) {
+        return
+    }
+    if mem.bits_u32(mem.u64(b), bound_propagator.bound.m_kind, 3, 2).to_i32() == bound_propagator.AXIOM.to_i32() || mem.bits_u32(mem.u64(b), bound_propagator.bound.m_kind, 3, 2).to_i32() == bound_propagator.DECISION.to_i32() {
+        return
+    }
+    if mem.bits_u32(mem.u64(b), bound_propagator.bound.m_kind, 3, 2).to_i32() == bound_propagator.ASSUMPTION.to_i32() {
+        let _ = vector_unsigned_int_false.push_back_unsigned_int_r(ex, mem.u64(b) + bound_propagator.bound._1 + bound_propagator.bound.anon85.m_assumption, mut mem[..], fp)
+        return
+    }
+    let todo: u64 = this + bound_propagator.m_todo
+    vector_pair_unsigned_int_bound_p_false.reset(todo, mut mem[..])
+    let qhead: u32 = 0
+    cxx.pair_unsigned_int_bound_p.ctor(fp + 16, x, b, mut mem[..])
+    cxx.pair_unsigned_int_bound_p.st(fp + 32, cxx.pair_unsigned_int_bound_p.ld(fp + 16, mem), mut mem)
+    let _ = vector_pair_unsigned_int_bound_p_false.push_back(todo, fp + 32, mut mem[..], fp)
+    mem.set_bits_u32(mem.u64(b), bound_propagator.bound.m_mark, 2, 1, 1)
+    while qhead < vector_pair_unsigned_int_bound_p_false.size(todo, mem) {
+        let vb: u64 = vector_pair_unsigned_int_bound_p_false.op_index(todo, qhead, mem)
+        qhead += 1
+        let x: u32 = mem.u32(vb, cxx.pair_unsigned_int_bound_p.first)
+        let b: u64 = mem.u64(vb, cxx.pair_unsigned_int_bound_p.second)
+        if bound_propagator.bound.kind(b, mem).to_i32() == bound_propagator.ASSUMPTION.to_i32() {
+            let _ = vector_unsigned_int_false.push_back_unsigned_int_r(ex, b + bound_propagator.bound._1 + bound_propagator.bound.anon85.m_assumption, mut mem[..], fp)
+            continue
+        }
+        let c_: u64 = vector_constraint_false.op_index_unsigned_int_c(this + bound_propagator.m_constraints, mem.u32(b, bound_propagator.bound._1 + bound_propagator.bound.anon85.m_constraint_idx), mem)
+        match mem.bits_u32(c_, bound_propagator.constraint.m_kind, 0, 2).to_i32() {
+            0 => {
+                {
+                    let eq: u64 = mem.u64(c_, bound_propagator.constraint._1 + bound_propagator.constraint.anon65.m_eq)
+                    let is_lower: bool = bound_propagator.bound.is_lower(b, mem)
+                    if !bound_propagator.is_a_i_pos(this, eq, x, mem) {
+                        is_lower = !is_lower
+                    }
+                    let sz: u32 = linear_equation.size(linear_equation.ld(eq, mem))
+                    {
+                        let i: u32 = 0
+                        while i < sz {
+                            let x_i = fp + 16
+                            mem.set_u32(x_i, 0, linear_equation.x(eq, i, mem))
+                            if mem.u32(x_i) == x {
+                                i += 1
+                                continue
+                            }
+                            let b = fp + 24
+                            mem.set_u64(b, 0, if bool_i32(mpq_manager_false.is_neg_mpz_r(linear_equation.a(eq, i, mem), mem)) == bool_i32(is_lower) { mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_lowers, mem.u32(x_i), mem)) } else { mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_uppers, mem.u32(x_i), mem)) })
+                            if bound_propagator.bound.kind(mem.u64(b), mem).to_i32() == bound_propagator.DERIVED.to_i32() || bound_propagator.bound.kind(mem.u64(b), mem).to_i32() == bound_propagator.ASSUMPTION.to_i32() {
+                                if !(mem.bits_u32(mem.u64(b), bound_propagator.bound.m_mark, 2, 1) != 0) {
+                                    mem.set_bits_u32(mem.u64(b), bound_propagator.bound.m_mark, 2, 1, 1)
+                                    cxx.pair_unsigned_int_bound_p.ctor(fp + 32, x_i, b, mut mem[..])
+                                    cxx.pair_unsigned_int_bound_p.st(fp + 48, cxx.pair_unsigned_int_bound_p.ld(fp + 32, mem), mut mem)
+                                    let _ = vector_pair_unsigned_int_bound_p_false.push_back(todo, fp + 48, mut mem[..], fp)
+                                }
+                            }
+                            i += 1
+                        }
+                    }
+                }
+            }
+            _ => {
+            }
+        }
+    }
+    {
+        let __range1: u64 = todo
+        let __begin1: u64 = vector_pair_unsigned_int_bound_p_false.begin(__range1, mem)
+        let __end1: u64 = vector_pair_unsigned_int_bound_p_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let vb: u64 = __begin1
+            mem.set_bits_u32(mem.u64(vb, cxx.pair_unsigned_int_bound_p.second), bound_propagator.bound.m_mark, 2, 1, 0)
+            __begin1 += cxx.pair_unsigned_int_bound_p.sizeof
+        }
+    }
+    vector_pair_unsigned_int_bound_p_false.reset(todo, mut mem[..])
+}
+
+//   \brief Compute lower (upper) bound for the linear polynomial as[0]*xs[0] + ... + as[sz-1]*xs[sz-1]
+//
+//   Return false if the lower (upper) bound is -oo (oo)
+@overflow(wrap) pub fn bound_propagator.get_bound_true_mpq(this: u64, sz: u32, as_: u64, xs: u64, r: u64, st: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    mem.set_bool(st, 0, false)
+    mpq_manager_false.reset_mpq_r(mem.u64(this, bound_propagator.m), r, mut mem[..], sp)
+    {
+        let i: u32 = 0
+        while i < sz {
+            let x_i: u32 = mem.u32(xs + i.to_u64() * 4)
+            let a_i: u64 = as_ + i.to_u64() * mpq.sizeof
+            if mpq_manager_false.is_zero_mpq_r(a_i, mem) {
+                i += 1
+                continue
+            }
+            let b: u64 = if bool_i32(mpq_manager_false.is_neg_mpq_r(a_i, mem)) == 1 { mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_uppers, x_i, mem)) } else { mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_lowers, x_i, mem)) }
+            if !(b != 0) {
+                mpq_manager_false.reset_mpq_r(mem.u64(this, bound_propagator.m), r, mut mem[..], sp)
+                return false
+            }
+            if mem.bits_u32(b, bound_propagator.bound.m_strict, 1, 1) != 0 {
+                mem.set_bool(st, 0, true)
+            }
+            mpq_manager_false.addmul_mpq_r_mpq_r_mpq_r_mpq_r(mem.u64(this, bound_propagator.m), r, a_i, b + bound_propagator.bound.m_k, r, mut mem[..], sp)?
+            i += 1
+        }
+    }
+    return true
+}
+@overflow(wrap) pub fn bound_propagator.get_bound_false_mpq(this: u64, sz: u32, as_: u64, xs: u64, r: u64, st: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    mem.set_bool(st, 0, false)
+    mpq_manager_false.reset_mpq_r(mem.u64(this, bound_propagator.m), r, mut mem[..], sp)
+    {
+        let i: u32 = 0
+        while i < sz {
+            let x_i: u32 = mem.u32(xs + i.to_u64() * 4)
+            let a_i: u64 = as_ + i.to_u64() * mpq.sizeof
+            if mpq_manager_false.is_zero_mpq_r(a_i, mem) {
+                i += 1
+                continue
+            }
+            let b: u64 = if bool_i32(mpq_manager_false.is_neg_mpq_r(a_i, mem)) == 0 { mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_uppers, x_i, mem)) } else { mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_lowers, x_i, mem)) }
+            if !(b != 0) {
+                mpq_manager_false.reset_mpq_r(mem.u64(this, bound_propagator.m), r, mut mem[..], sp)
+                return false
+            }
+            if mem.bits_u32(b, bound_propagator.bound.m_strict, 1, 1) != 0 {
+                mem.set_bool(st, 0, true)
+            }
+            mpq_manager_false.addmul_mpq_r_mpq_r_mpq_r_mpq_r(mem.u64(this, bound_propagator.m), r, a_i, b + bound_propagator.bound.m_k, r, mut mem[..], sp)?
+            i += 1
+        }
+    }
+    return true
+}
+
+@inline(always) @overflow(wrap) pub fn bound_propagator.lower_unsigned_int_mpq_p_var_p_mpq_r_bool_r_c(this: u64, sz: u32, as_: u64, xs: u64, r: u64, st: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return bound_propagator.get_bound_true_mpq(this, sz, as_, xs, r, st, mut mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn bound_propagator.upper_unsigned_int_mpq_p_var_p_mpq_r_bool_r_c(this: u64, sz: u32, as_: u64, xs: u64, r: u64, st: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return bound_propagator.get_bound_false_mpq(this, sz, as_, xs, r, st, mut mem, sp)?
+}
+
+@overflow(wrap) pub fn bound_propagator.display_bounds_of(this: u64, out: u64, eq: u64, mut mem: [u8], sp: u64) needs { Os } {
+    {
+        let i: u32 = 0
+        while i < linear_equation.size(linear_equation.ld(eq, mem)) {
+            bound_propagator.display_var_bounds(this, out, linear_equation.x(eq, i, mem), true, true, mut mem[..], sp)
+            let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f27, mut mem[..])
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn bound_propagator.display_var_bounds(this: u64, out: u64, x: u32, approx: bool, precise: bool, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 32
+    if mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_lowers, x, mem)) != 0 {
+        if precise {
+            {
+                mpq_manager_false.to_string_mpq_r_c(fp, mem.u64(this, bound_propagator.m), mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_lowers, x, mem)) + bound_propagator.bound.m_k, mut mem[..], fp)
+                defer cxx.string.dtor(fp, mut mem[..])
+                let _ = cxx.op_shl_ostream_r_string_r(out, fp, mut mem[..])
+            }
+        }
+        if precise && approx {
+            let _ = cxx.op_shl_ostream_r_char_p(out, S_x_50ac, mut mem[..])
+        }
+        if approx {
+            let _ = cxx.ostream.op_shl_double(out, mem.f64(mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_lowers, x, mem)), bound_propagator.bound.m_approx_k), mut mem[..], fp)
+        }
+        let _ = cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(out, S_x_5f70, mut mem[..]), if mem.bits_u32(mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_lowers, x, mem)), bound_propagator.bound.m_strict, 1, 1) != 0 { S_x_5ec1 } else { S_x_d023 }, mut mem[..])
+    } else {
+        let _ = cxx.op_shl_ostream_r_char_p(out, S_oo_4062, mut mem[..])
+    }
+    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(out, S_x_6aec, mut mem[..]), x, mut mem[..], fp), S_x_5f70, mut mem[..])
+    if mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_uppers, x, mem)) != 0 {
+        let _ = cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(out, if mem.bits_u32(mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_uppers, x, mem)), bound_propagator.bound.m_strict, 1, 1) != 0 { S_x_5ec1 } else { S_x_d023 }, mut mem[..]), S_x_5f70, mut mem[..])
+        if precise {
+            {
+                mpq_manager_false.to_string_mpq_r_c(fp, mem.u64(this, bound_propagator.m), mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_uppers, x, mem)) + bound_propagator.bound.m_k, mut mem[..], fp)
+                defer cxx.string.dtor(fp, mut mem[..])
+                let _ = cxx.op_shl_ostream_r_string_r(out, fp, mut mem[..])
+            }
+        }
+        if precise && approx {
+            let _ = cxx.op_shl_ostream_r_char_p(out, S_x_50ac, mut mem[..])
+        }
+        if approx {
+            let _ = cxx.ostream.op_shl_double(out, mem.f64(mem.u64(vector_bound_p_false.op_index_unsigned_int_c(this + bound_propagator.m_uppers, x, mem)), bound_propagator.bound.m_approx_k), mut mem[..], fp)
+        }
+    } else {
+        let _ = cxx.op_shl_ostream_r_char_p(out, S_oo_2d14, mut mem[..])
+    }
+}
+
+@overflow(wrap) pub fn bound_propagator.display_bounds(this: u64, out: u64, approx: bool, precise: bool, mut mem: [u8], sp: u64) needs { Os } {
+    let num_vars: u32 = vector_char_false.size(this + bound_propagator.m_dead, mem)
+    {
+        let x: u32 = 0
+        while x < num_vars {
+            if !bound_propagator.is_dead(this, x, mem) {
+                bound_propagator.display_var_bounds(this, out, x, approx, precise, mut mem, sp)
+                let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f27, mut mem)
+            }
+            x += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn bound_propagator.display_constraints(this: u64, out: u64, mut mem: [u8], sp: u64) needs { Os } {
+    {
+        let __range1: u64 = this + bound_propagator.m_constraints
+        let __begin1: u64 = vector_constraint_false.begin_c(__range1, mem)
+        let __end1: u64 = vector_constraint_false.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let c_: u64 = __begin1
+            if mem.bits_u32(c_, bound_propagator.constraint.m_kind, 0, 2).to_i32() == bound_propagator.LINEAR.to_i32() {
+                linear_equation_manager.display(this + bound_propagator.m_eq_manager, out, mem.u64(c_, bound_propagator.constraint._1 + bound_propagator.constraint.anon65.m_eq), mut mem[..], sp)
+                let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f27, mut mem[..])
+            }
+            __begin1 += bound_propagator.constraint.sizeof
+        }
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn bound_propagator.display(this: u64, out: u64, mut mem: [u8], sp: u64) needs { Os } {
+    bound_propagator.display_bounds(this, out, true, true, mut mem, sp)
+    bound_propagator.display_constraints(this, out, mut mem, sp)
+}

@@ -1,0 +1,168 @@
+namespace z3
+
+// Translated from muz/spacer/spacer_convex_closure.h
+
+// ++
+// Copyright (c) 2020 Arie Gurfinkel
+//
+// Module Name:
+//
+//    spacer_convex_closure.h
+//
+// Abstract:
+//
+//   Compute convex closure of polyhedra
+//
+// Author:
+//
+//    Hari Govind
+//    Arie Gurfinkel
+//
+// Notes:
+//
+// --
+// Computes a convex closure of a set of points
+// class spacer.convex_closure
+pub const spacer.convex_closure.sizeof: u64 = 232
+pub const spacer.convex_closure.m_st: u64 = 0  // spacer.convex_closure.stats
+pub const spacer.convex_closure.m: u64 = 32  // u64
+pub const spacer.convex_closure.m_arith: u64 = 40  // arith_util
+pub const spacer.convex_closure.m_bv: u64 = 56  // bv_util
+pub const spacer.convex_closure.m_bv_sz: u64 = 72  // u32
+pub const spacer.convex_closure.m_enable_implicit: u64 = 76  // bool
+pub const spacer.convex_closure.m_dim: u64 = 80  // u32
+pub const spacer.convex_closure.m_data: u64 = 88  // spacer_matrix
+pub const spacer.convex_closure.m_col_vars: u64 = 104  // expr_ref_vector
+pub const spacer.convex_closure.m_dead_cols: u64 = 120  // vector<bool>
+pub const spacer.convex_closure.m_kernel: u64 = 128  // spacer_arith_kernel
+pub const spacer.convex_closure.m_alphas: u64 = 184  // expr_ref_vector
+pub const spacer.convex_closure.m_implicit_cc: u64 = 200  // expr_ref_vector
+pub const spacer.convex_closure.m_explicit_cc: u64 = 216  // expr_ref_vector
+@inline @overflow(wrap) pub fn spacer.convex_closure.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer spacer.spacer_matrix.dtor(this + spacer.convex_closure.m_data, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + spacer.convex_closure.m_col_vars, mut mem, sp)
+    defer vector_bool.dtor(this + spacer.convex_closure.m_dead_cols, mut mem, sp)
+    defer spacer.spacer_arith_kernel.dtor(this + spacer.convex_closure.m_kernel, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + spacer.convex_closure.m_alphas, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + spacer.convex_closure.m_implicit_cc, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + spacer.convex_closure.m_explicit_cc, mut mem, sp)
+}
+
+// struct spacer.convex_closure.stats
+@derive(Copy, Eq) pub struct spacer.convex_closure.stats { pub m_num_reductions: u32, pub m_max_dim: u32, pub watch: stopwatch }
+@inline(always) @overflow(wrap) pub fn spacer.convex_closure.stats.ld(a: u64, mem: [u8]) -> spacer.convex_closure.stats { spacer.convex_closure.stats { m_num_reductions: mem.u32(a), m_max_dim: mem.u32(a, 4), watch: stopwatch.ld(a + 8, mem) } }
+@inline(always) @overflow(wrap) pub fn spacer.convex_closure.stats.st(a: u64, v: spacer.convex_closure.stats, mut mem: [u8]) { mem.set_u32(a, 0, v.m_num_reductions); mem.set_u32(a, 4, v.m_max_dim); stopwatch.st(a + 8, v.watch, mut mem) }
+pub const spacer.convex_closure.stats.zero: spacer.convex_closure.stats = spacer.convex_closure.stats { m_num_reductions: 0, m_max_dim: 0, watch: stopwatch.zero }
+pub const spacer.convex_closure.stats.sizeof: u64 = 32
+pub const spacer.convex_closure.stats.m_num_reductions: u64 = 0  // u32
+pub const spacer.convex_closure.stats.m_max_dim: u64 = 4  // u32
+pub const spacer.convex_closure.stats.watch: u64 = 8  // stopwatch
+
+@inline(always) @overflow(wrap) pub fn spacer.convex_closure.stats.ctor() -> spacer.convex_closure.stats {
+    let this: spacer.convex_closure.stats = spacer.convex_closure.stats { m_num_reductions: 0, m_max_dim: 0, watch: stopwatch { m_start: 0, m_elapsed: 0, m_running: false } }
+    this.watch = stopwatch.ctor()
+    spacer.convex_closure.stats.reset(mut this)
+    this
+}
+
+@inline(always) @overflow(wrap) pub fn spacer.convex_closure.stats.reset(mut this: spacer.convex_closure.stats) {
+    this.m_num_reductions = 0
+    this.m_max_dim = 0
+    stopwatch.reset(mut this.watch)
+}
+
+// size of all bit vectors in m_col_vars
+// Enable computation of implicit syntactic convex closure
+// number of columns in \p m_data
+// A vector of rational valued points
+// Variables naming columns in `m_data`
+// \p m_col_vars[k] is a var for column \p k
+// Kernel of \p m_data
+// Set at the end of computation
+// Free variables introduced by syntactic convex closure
+// These variables are always of sort Real
+// Reduces dimension of \p m_data and returns its rank
+// Constructs an equality corresponding to a given row in the kernel
+//
+// The equality is conceptually corresponds to
+//    row * m_col_vars = 0
+// where row is a row vector and m_col_vars is a column vector.
+// However, the equality is put in a form so that exactly one variable from
+// \p m_col_vars is on the LHS
+// Construct all linear equations implied by points in \p m_data
+// This is defined by \p m_kernel * m_col_vars = 0
+// Compute syntactic convex closure of \p m_data
+// Construct the equality ((m_alphas . m_data[*][k]) = m_col_vars[k])
+//
+// \p m_data[*][k] is the kth column of m_data
+// The equality is added to \p out.
+// Compute one dimensional convex closure over \p var
+//
+// \p var is the dimension over  which convex closure is computed
+// Result is stored in \p out
+// Computes div constraint implied by a set of data points
+//
+// Finds the largest numbers \p m, \p d such that \p m_data[i] mod m = d
+// Returns true if successful
+// Constructs a formula \p var ~ n , where  ~ = is_le ? <= : >=
+// Returns equality (v = r mod d)
+@inline(always) @overflow(wrap) pub fn spacer.convex_closure.has_bv(this: u64, mem: [u8]) -> bool {
+    return mem.u32(this, spacer.convex_closure.m_bv_sz) > 0
+}
+
+// Resets all data points
+//
+// n_cols is the number of dimensions of new expected data points
+// Turn support for fixed sized bit-vectors of size \p sz
+//
+// Disables syntactic convex closure as a side-effect
+@inline(always) @overflow(wrap) pub fn spacer.convex_closure.set_bv(this: u64, sz: u32, mut mem: [u8]) {
+    mem.set_u32(this, spacer.convex_closure.m_bv_sz, sz)
+    mem.set_bool(this, spacer.convex_closure.m_enable_implicit, false)
+}
+
+// \brief Name dimension \p i with a variable \p v.
+@inline(always) @overflow(wrap) pub fn spacer.convex_closure.set_col_var(this: u64, i: u32, v: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    ref_vector_expr_ast_manager.op_index_unsigned_int(fp, this + spacer.convex_closure.m_col_vars, i, mut mem)
+    let _ = ref_vector_expr_ast_manager.element_ref.op_assign(fp, v, mut mem, fp)
+}
+
+// \brief Return number of dimensions of each point
+@inline(always) @overflow(wrap) pub fn spacer.convex_closure.dims(this: u64, mem: [u8]) -> u32 {
+    return mem.u32(this, spacer.convex_closure.m_dim)
+}
+
+// \brief Add an n-dimensional point to convex closure
+@inline(always) @overflow(wrap) pub fn spacer.convex_closure.add_row(this: u64, point: u64, mut mem: [u8], sp: u64) needs { Os } {
+    spacer.spacer_matrix.add_row(this + spacer.convex_closure.m_data, point, mut mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn spacer.convex_closure.has_implicit(this: u64, mem: [u8]) -> bool {
+    return !ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.empty(this + spacer.convex_closure.m_implicit_cc, mem)
+}
+
+// Returns the implicit component of convex closure (if available)
+//
+// Implicit component contains constants from get_alphas() that are
+// implicitly existentially quantified
+@inline(always) @overflow(wrap) pub fn spacer.convex_closure.get_implicit(this: u64) -> u64 {
+    return this + spacer.convex_closure.m_implicit_cc
+}
+
+// \brief Return implicit constants in implicit convex closure
+@inline(always) @overflow(wrap) pub fn spacer.convex_closure.get_alphas(this: u64) -> u64 {
+    return this + spacer.convex_closure.m_alphas
+}
+
+// Returns the explicit component of convex closure (if available)
+//
+// The explicit component is in term of column variables
+@inline(always) @overflow(wrap) pub fn spacer.convex_closure.get_explicit(this: u64) -> u64 {
+    return this + spacer.convex_closure.m_explicit_cc
+}
+
+// Returns constants used to name columns
+//
+// Explicit convex closure is in terms of these variables
+// namespace spacer

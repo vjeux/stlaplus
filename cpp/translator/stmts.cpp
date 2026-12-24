@@ -207,6 +207,24 @@ static bool mentions(const Stmt *S, const ValueDecl *V) {
   return false;
 }
 
+/// `const T &x = f();` keeps the result of `f` as long as `x`. When the block is cut into parts, that is longer than the part.
+void Body::keep(const Stmt *S, const VarDecl *V, int part, std::vector<Flagged> &r) {
+  if (!S || isa<LambdaExpr>(S)) return;
+  for (auto *K : S->children()) keep(K, V, part, r);
+  auto *M = dyn_cast<MaterializeTemporaryExpr>(S);
+  if (!M || M->getExtendingDecl() != V || M->getStorageDuration() == SD_FullExpression) return;
+  QualType T = M->getSubExpr()->getType();
+  std::string a = slot(u.size(T), u.alignOf(T)), on;
+  if (u.destructible(T)) {
+    std::string d = destroy(T, a);
+    on = fresh("on");
+    line("let " + on + " = false");
+    line("defer { if " + on + " { " + d + " } }");
+    r.push_back({part, on, d});
+  }
+  kept[M] = {a, on};
+}
+
 std::vector<Body::Flagged> Body::share(const std::vector<std::vector<const Stmt *>> &parts) {
   std::vector<Flagged> r;
   // One scope in C++, several here: variables that more than one part uses stand before them, and those that are
@@ -219,6 +237,7 @@ std::vector<Body::Flagged> Body::share(const std::vector<std::vector<const Stmt 
     for (auto *K : D->decls()) {
       auto *V = dyn_cast<VarDecl>(K);
       if (!V || !V->hasLocalStorage()) continue;
+      if (i + 1 < parts.size() && V->getInit()) keep(V->getInit(), V, int(i), r);
       bool shared = i + 1 < parts.size() && u.destructible(V->getType()) && !V->getType()->isReferenceType();
       for (size_t j = 0; j < parts.size() && !shared; j++) if (j != i) for (auto *Y : parts[j]) if (mentions(Y, V)) { shared = true; break; }
       if (!shared) continue;

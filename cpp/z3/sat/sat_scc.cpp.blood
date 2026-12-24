@@ -1,0 +1,373 @@
+namespace z3
+
+// Translated from sat/sat_scc.cpp
+
+// ++
+// Copyright (c) 2011 Microsoft Corporation
+//
+// Module Name:
+//
+//    sat_scc.cpp
+//
+// Abstract:
+//
+//    Use binary clauses to compute strongly connected components.
+//
+// Author:
+//
+//    Leonardo de Moura (leonardo) 2011-05-26.
+//
+// Revision History:
+//
+// --
+@overflow(wrap) pub fn sat.scc.ctor(this: u64, s: u64, p: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, sat.scc.m_solver, s)
+    sat.big.ctor(this + sat.scc.m_big, s + sat.solver.m_rand, mut mem, sp)
+    sat.scc.reset_statistics(this, mut mem)
+    sat.scc.updt_params(this, p, mut mem, sp)
+}
+
+// struct sat.frame
+pub const sat.frame.sizeof: u64 = 32
+pub const sat.frame.m_lidx: u64 = 0  // u32
+pub const sat.frame.m_succ_idx: u64 = 4  // u32
+pub const sat.frame.m_first: u64 = 8  // bool
+pub const sat.frame.m_it: u64 = 16  // u64
+pub const sat.frame.m_end: u64 = 24  // u64
+
+@inline @overflow(wrap) pub fn sat.frame.ctor(this: u64, lidx: u32, it: u64, end: u64, sidx: u32, mut mem: [u8]) {
+    mem.set_u32(this, sat.frame.m_lidx, lidx)
+    mem.set_u32(this, sat.frame.m_succ_idx, sidx)
+    mem.set_bool(this, sat.frame.m_first, true)
+    mem.set_u64(this, sat.frame.m_it, it)
+    mem.set_u64(this, sat.frame.m_end, end)
+}
+
+// struct sat.scc.report
+pub const sat.scc.report.sizeof: u64 = 48
+pub const sat.scc.report.m_scc: u64 = 0  // u64
+pub const sat.scc.report.m_watch: u64 = 8  // stopwatch
+pub const sat.scc.report.m_num_elim: u64 = 32  // u32
+pub const sat.scc.report.m_num_elim_bin: u64 = 36  // u32
+pub const sat.scc.report.m_trail_size: u64 = 40  // u32
+
+@inline @overflow(wrap) pub fn sat.scc.report.ctor(this: u64, c_: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, sat.scc.report.m_scc, c_)
+    stopwatch.st(this + sat.scc.report.m_watch, stopwatch.ctor(), mut mem)
+    mem.set_u32(this, sat.scc.report.m_num_elim, mem.u32(c_, sat.scc.m_num_elim))
+    mem.set_u32(this, sat.scc.report.m_num_elim_bin, mem.u32(c_, sat.scc.m_num_elim_bin))
+    mem.set_u32(this, sat.scc.report.m_trail_size, sat.solver.init_trail_size(mem.u64(c_, sat.scc.m_solver), mem))
+    stopwatch.start(this + sat.scc.report.m_watch, mut mem[..], sp)
+}
+
+@overflow(wrap) pub fn sat.scc.report.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    stopwatch.stop(this + sat.scc.report.m_watch, mut mem[..], sp)
+    let elim_bin: u32 = mem.u32(mem.u64(this, sat.scc.report.m_scc), sat.scc.m_num_elim_bin) - mem.u32(this, sat.scc.report.m_num_elim_bin)
+    let num_units: u32 = sat.solver.init_trail_size(mem.u64(mem.u64(this, sat.scc.report.m_scc), sat.scc.m_solver), mem) - mem.u32(this, sat.scc.report.m_trail_size)
+    {
+        if get_verbosity_level(mem) >= 2 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    let _ = cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_sat_scc_elim_vars_5ee9, mut mem[..]), mem.u32(mem.u64(this, sat.scc.report.m_scc), sat.scc.m_num_elim) - mem.u32(this, sat.scc.report.m_num_elim), mut mem[..], sp)
+                    if elim_bin > 0 {
+                        let _ = cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_elim_bin_3c98, mut mem[..]), elim_bin, mut mem[..], sp)
+                    }
+                    if num_units > 0 {
+                        let _ = cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_units_aace, mut mem[..]), num_units, mut mem[..], sp)
+                    }
+                    if !get_suppress_platform_verbose(mem) {
+                        let _ = op_shl_std.ostream_r_stopwatch_r(verbose_stream(mem), this + sat.scc.report.m_watch, mut mem[..], sp)
+                    }
+                    let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_x_0339, mut mem[..])
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_sat_scc_elim_vars_5ee9, mut mem[..]), mem.u32(mem.u64(this, sat.scc.report.m_scc), sat.scc.m_num_elim) - mem.u32(this, sat.scc.report.m_num_elim), mut mem[..], sp)
+                if elim_bin > 0 {
+                    let _ = cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_elim_bin_3c98, mut mem[..]), elim_bin, mut mem[..], sp)
+                }
+                if num_units > 0 {
+                    let _ = cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_units_aace, mut mem[..]), num_units, mut mem[..], sp)
+                }
+                if !get_suppress_platform_verbose(mem) {
+                    let _ = op_shl_std.ostream_r_stopwatch_r(verbose_stream(mem), this + sat.scc.report.m_watch, mut mem[..], sp)
+                }
+                let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_x_0339, mut mem[..])
+            }
+        }
+    }
+}
+
+@overflow(wrap) pub fn sat.scc.extract_roots(this: u64, roots: u64, to_elim: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 80
+    let jmp: i32 = 0
+    let lits = fp
+    svector_literal.ctor(lits, mut mem[..], fp)
+    defer svector_literal.dtor(lits, mut mem[..], fp)
+    let index_ = fp + 8
+    svector_unsigned_int.ctor(index_, mut mem[..], fp)
+    defer svector_unsigned_int.dtor(index_, mut mem[..], fp)
+    let lowlink = fp + 16
+    svector_unsigned_int.ctor(lowlink, mut mem[..], fp)
+    defer svector_unsigned_int.dtor(lowlink, mut mem[..], fp)
+    let s = fp + 24
+    svector_unsigned_int.ctor(s, mut mem[..], fp)
+    defer svector_unsigned_int.dtor(s, mut mem[..], fp)
+    let in_s = fp + 32
+    svector_char.ctor(in_s, mut mem[..], fp)
+    defer svector_char.dtor(in_s, mut mem[..], fp)
+    let num_lits: u32 = sat.solver.num_vars(mem.u64(this, sat.scc.m_solver), mem) * 2
+    mem.set_u32(fp, 40, 4294967295)
+    vector_unsigned_int_false.resize_unsigned_int(index_, num_lits, fp + 40, mut mem[..], fp)
+    mem.set_u32(fp, 40, 4294967295)
+    vector_unsigned_int_false.resize_unsigned_int(lowlink, num_lits, fp + 40, mut mem[..], fp)
+    mem.set_bool(fp, 40, false)
+    vector_char_false.resize_bool(in_s, num_lits, fp + 40, mut mem[..], fp)
+    vector_literal_false.resize_literal(roots, sat.solver.num_vars(mem.u64(this, sat.scc.m_solver), mem), sat.null_literal, mut mem[..], fp)
+    let next_index: u32 = 0
+    let frames = fp + 40
+    svector_frame.ctor_10(frames, mut mem[..], fp)
+    defer svector_frame.dtor_10(frames, mut mem[..], fp)
+    {
+        let l_idx: u32 = 0
+        while l_idx < num_lits {
+            if mem.u32(vector_unsigned_int_false.op_index_unsigned_int(index_, l_idx, mem)) != 4294967295 {
+                l_idx += 1
+                continue
+            }
+            let t1: u64 = mem.u64(this, sat.scc.m_solver)
+            mem.set_u32(fp, 48, sat.to_literal(l_idx))
+            if sat.solver.was_eliminated_bool_var_c(t1, sat.literal.var(mem.u32(fp, 48)), mem) {
+                l_idx += 1
+                continue
+            }
+            sat.solver.checkpoint(mem.u64(this, sat.scc.m_solver), mut mem[..], fp)?
+            {
+                mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(index_, l_idx, mem), 0, next_index)
+                mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(lowlink, l_idx, mem), 0, next_index)
+                next_index += 1
+                mem.set_u32(fp, 48, l_idx)
+                let _ = vector_unsigned_int_false.push_back_unsigned_int_r(s, fp + 48, mut mem[..], fp)
+                mem.set_i8(vector_char_false.op_index_unsigned_int(in_s, l_idx, mem), 0, 1)
+                let wlist: u64 = sat.solver.get_wlist_unsigned_int(mem.u64(this, sat.scc.m_solver), l_idx, mem)
+                sat.frame.ctor(fp + 48, l_idx, vector_watched.begin(wlist, mem), vector_watched.end(wlist, mem), 0, mut mem[..])
+                let _ = vector_frame_false_10.push_back(frames, fp + 48, mut mem[..], fp)
+            }
+            while !vector_frame_false_10.empty(frames, mem) {
+                let pc2: i32 = 0
+                loop {
+                    let fr: u64 = vector_frame_false_10.back(frames, mem)
+                    let l_idx: u32 = mem.u32(fr, sat.frame.m_lidx)
+                    if !mem.bool(fr, sat.frame.m_first) {
+                        // after visiting child
+                        let l2_: u32 = sat.watched.get_literal(sat.watched.ld(mem.u64(fr, sat.frame.m_it), mem))
+                        let l2_idx: u32 = sat.literal.index(l2_)
+                        if mem.u32(vector_unsigned_int_false.op_index_unsigned_int(lowlink, l2_idx, mem)) < mem.u32(vector_unsigned_int_false.op_index_unsigned_int(lowlink, l_idx, mem)) {
+                            let t3: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int(lowlink, l2_idx, mem))
+                            mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(lowlink, l_idx, mem), 0, t3)
+                        }
+                        mem.set_u64(fr, sat.frame.m_it, mem.u64(fr, sat.frame.m_it) + sat.watched.sizeof)
+                    }
+                    mem.set_bool(fr, sat.frame.m_first, false)
+                    while mem.u64(fr, sat.frame.m_it) != mem.u64(fr, sat.frame.m_end) {
+                        if !sat.watched.is_binary_clause(sat.watched.ld(mem.u64(fr, sat.frame.m_it), mem)) {
+                            mem.set_u64(fr, sat.frame.m_it, mem.u64(fr, sat.frame.m_it) + sat.watched.sizeof)
+                            continue
+                        }
+                        let l2_: u32 = sat.watched.get_literal(sat.watched.ld(mem.u64(fr, sat.frame.m_it), mem))
+                        let l2_idx: u32 = sat.literal.index(l2_)
+                        if mem.u32(vector_unsigned_int_false.op_index_unsigned_int(index_, l2_idx, mem)) == 4294967295 {
+                            {
+                                mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(index_, l2_idx, mem), 0, next_index)
+                                mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(lowlink, l2_idx, mem), 0, next_index)
+                                next_index += 1
+                                mem.set_u32(fp, 48, l2_idx)
+                                let _ = vector_unsigned_int_false.push_back_unsigned_int_r(s, fp + 48, mut mem[..], fp)
+                                mem.set_i8(vector_char_false.op_index_unsigned_int(in_s, l2_idx, mem), 0, 1)
+                                let wlist: u64 = sat.solver.get_wlist_unsigned_int(mem.u64(this, sat.scc.m_solver), l2_idx, mem)
+                                sat.frame.ctor(fp + 48, l2_idx, vector_watched.begin(wlist, mem), vector_watched.end(wlist, mem), 0, mut mem[..])
+                                let _ = vector_frame_false_10.push_back(frames, fp + 48, mut mem[..], fp)
+                            }
+                            pc2 = 1
+                            jmp = 1
+                            break
+                        } else if mem.i8(vector_char_false.op_index_unsigned_int(in_s, l2_idx, mem)) != 0 {
+                            if mem.u32(vector_unsigned_int_false.op_index_unsigned_int(index_, l2_idx, mem)) < mem.u32(vector_unsigned_int_false.op_index_unsigned_int(lowlink, l_idx, mem)) {
+                                let t4: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int(index_, l2_idx, mem))
+                                mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(lowlink, l_idx, mem), 0, t4)
+                            }
+                        }
+                        mem.set_u64(fr, sat.frame.m_it, mem.u64(fr, sat.frame.m_it) + sat.watched.sizeof)
+                    }
+                    if jmp == 1 {
+                        jmp = 0
+                        continue
+                    }
+                    // visited all successors
+                    if mem.u32(vector_unsigned_int_false.op_index_unsigned_int(lowlink, l_idx, mem)) == mem.u32(vector_unsigned_int_false.op_index_unsigned_int(index_, l_idx, mem)) {
+                        // found new SCC
+                        let l: u32 = sat.to_literal(l_idx)
+                        let v: u32 = sat.literal.var(l)
+                        if sat.op_ne(mem.u32(vector_literal_false.op_index_unsigned_int(roots, v, mem)), mem.u32(sat.null_literal)) {
+                            // variable was already assigned... just consume stack
+                            let l2_idx: u32 = 0
+                            loop {
+                                l2_idx = mem.u32(vector_unsigned_int_false.back(s, mem))
+                                vector_unsigned_int_false.pop_back(s, mut mem[..])
+                                mem.set_i8(vector_char_false.op_index_unsigned_int(in_s, l2_idx, mem), 0, 0)
+                                if !(l2_idx != l_idx) { break }
+                            }
+                        } else {
+                            // check if the SCC has an external variable, and check for conflicts
+                            let r: u32 = mem.u32(sat.null_literal)
+                            let j: u32 = vector_unsigned_int_false.size(s, mem) - 1
+                            let l2_idx: u32 = 0
+                            loop {
+                                l2_idx = mem.u32(vector_unsigned_int_false.op_index_unsigned_int(s, j, mem))
+                                j -= 1
+                                mem.set_u32(fp, 48, sat.to_literal(l2_idx))
+                                mem.set_u32(fp, 52, sat.op_compl(l))
+                                if sat.op_eq(mem.u32(fp, 48), mem.u32(fp, 52)) {
+                                    sat.solver.set_conflict(mem.u64(this, sat.scc.m_solver), mut mem[..])
+                                    return false
+                                }
+                                let t5: u64 = mem.u64(this, sat.scc.m_solver)
+                                mem.set_u32(fp, 48, sat.to_literal(l2_idx))
+                                if sat.solver.is_external(t5, sat.literal.var(mem.u32(fp, 48)), mem) {
+                                    mem.set_u32(fp, 48, sat.to_literal(l2_idx))
+                                    r = mem.u32(fp, 48)
+                                    break
+                                }
+                                if !(l2_idx != l_idx) { break }
+                            }
+                            if sat.op_eq(r, mem.u32(sat.null_literal)) {
+                                // SCC does not contain external variable
+                                mem.set_u32(fp, 48, sat.to_literal(l_idx))
+                                r = mem.u32(fp, 48)
+                            }
+                            loop {
+                                l2_idx = mem.u32(vector_unsigned_int_false.back(s, mem))
+                                vector_unsigned_int_false.pop_back(s, mut mem[..])
+                                mem.set_i8(vector_char_false.op_index_unsigned_int(in_s, l2_idx, mem), 0, 0)
+                                let l2_: u32 = sat.to_literal(l2_idx)
+                                let v2_: u32 = sat.literal.var(l2_)
+                                if sat.op_eq(mem.u32(vector_literal_false.op_index_unsigned_int(roots, v2_, mem)), mem.u32(sat.null_literal)) {
+                                    if sat.literal.sign(l2_) {
+                                        mem.set_u32(fp, 48, sat.op_compl(r))
+                                        let t6: u64 = vector_literal_false.op_index_unsigned_int(roots, v2_, mem)
+                                        mem.set_u32(t6, 0, mem.u32(fp, 48))
+                                    } else {
+                                        let t7: u64 = vector_literal_false.op_index_unsigned_int(roots, v2_, mem)
+                                        mem.set_u32(t7, 0, r)
+                                    }
+                                    if v2_ != sat.literal.var(r) {
+                                        mem.set_u32(fp, 48, v2_)
+                                        let _ = vector_unsigned_int_false.push_back_unsigned_int_r(to_elim, fp + 48, mut mem[..], fp)
+                                    }
+                                }
+                                if !(l2_idx != l_idx) { break }
+                            }
+                        }
+                    }
+                    vector_frame_false_10.pop_back(frames, mut mem[..])
+                    break
+                }
+            }
+            l_idx += 1
+        }
+    }
+    {
+        let i: u32 = 0
+        while i < sat.solver.num_vars(mem.u64(this, sat.scc.m_solver), mem) {
+            if sat.op_eq(mem.u32(vector_literal_false.op_index_unsigned_int(roots, i, mem)), mem.u32(sat.null_literal)) {
+                mem.set_u32(fp, 48, sat.literal.ctor_bool_var_bool(i, false))
+                let t8: u64 = vector_literal_false.op_index_unsigned_int(roots, i, mem)
+                mem.set_u32(t8, 0, mem.u32(fp, 48))
+            }
+            i += 1
+        }
+    }
+    return true
+}
+
+@overflow(wrap) pub fn sat.scc.op_call(this: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 96
+    if mem.bool(mem.u64(this, sat.scc.m_solver), sat.solver.m_inconsistent) {
+        return 0
+    }
+    if !mem.bool(this, sat.scc.m_scc) {
+        return 0
+    }
+    let rpt = fp
+    sat.scc.report.ctor(rpt, this, mut mem[..], fp)
+    defer sat.scc.report.dtor(rpt, mut mem[..], fp)
+    let roots = fp + 48
+    svector_literal.ctor(roots, mut mem[..], fp)
+    defer svector_literal.dtor(roots, mut mem[..], fp)
+    let to_elim = fp + 56
+    svector_unsigned_int.ctor(to_elim, mut mem[..], fp)
+    defer svector_unsigned_int.dtor(to_elim, mut mem[..], fp)
+    if !sat.scc.extract_roots(this, roots, to_elim, mut mem[..], fp)? {
+        return 0
+    }
+    let t1: u32 = vector_unsigned_int_false.size(to_elim, mem)
+    mem.set_u32(this, sat.scc.m_num_elim, mem.u32(this, sat.scc.m_num_elim) + t1)
+    let eliminator = fp + 64
+    sat.elim_eqs.ctor(eliminator, mem.u64(this, sat.scc.m_solver), mut mem[..], fp)
+    defer sat.elim_eqs.dtor(eliminator, mut mem[..], fp)
+    sat.elim_eqs.op_call_literal_vector_r_bool_var_vector_r(eliminator, roots, to_elim, mut mem[..], fp)?
+    if mem.bool(this, sat.scc.m_scc_tr) {
+        sat.scc.reduce_tr(this, mut mem[..], fp)?
+    }
+    return vector_unsigned_int_false.size(to_elim, mem)
+}
+
+@overflow(wrap) pub fn sat.scc.reduce_tr_bool(this: u64, learned: bool, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    sat.scc.init_big(this, learned, mut mem[..], sp)
+    let num_elim: u32 = sat.big.reduce_tr(this + sat.scc.m_big, mem.u64(this, sat.scc.m_solver), mut mem[..], sp)?
+    mem.set_u32(this, sat.scc.m_num_elim_bin, mem.u32(this, sat.scc.m_num_elim_bin) + num_elim)
+    return num_elim
+}
+
+@overflow(wrap) pub fn sat.scc.reduce_tr(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let quota: u32 = 0
+    let num_reduced: u32 = 0
+    let count: u32 = 0
+    while ({ num_reduced = sat.scc.reduce_tr_bool(this, false, mut mem[..], fp)?; num_reduced > quota && ({ let t1: u32 = count; count = t1 + 1; t1 < 10 }) }) {
+        mem.set_u32(fp, 0, 100)
+        mem.set_u32(fp, 4, num_reduced / 2)
+        quota = mem.u32(cxx.max_unsigned_int(fp, fp + 4, mem))
+    }
+    quota = 0
+    count = 0
+    while ({ num_reduced = sat.scc.reduce_tr_bool(this, true, mut mem[..], fp)?; num_reduced > quota && ({ let t2: u32 = count; count = t2 + 1; t2 < 10 }) }) {
+        mem.set_u32(fp, 0, 100)
+        mem.set_u32(fp, 4, num_reduced / 2)
+        quota = mem.u32(cxx.max_unsigned_int(fp, fp + 4, mem))
+    }
+}
+
+@overflow(wrap) pub fn sat.scc.collect_statistics(this: u64, st: u64, mut mem: [u8], sp: u64) needs { Os } {
+    statistics.update_char_p_unsigned_int(st, S_sat_scc_elim_vars_7e4e, mem.u32(this, sat.scc.m_num_elim), mut mem, sp)
+    statistics.update_char_p_unsigned_int(st, S_sat_scc_elim_binary_f793, mem.u32(this, sat.scc.m_num_elim_bin), mut mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn sat.scc.reset_statistics(this: u64, mut mem: [u8]) {
+    mem.set_u32(this, sat.scc.m_num_elim, 0)
+    mem.set_u32(this, sat.scc.m_num_elim_bin, 0)
+}
+
+@overflow(wrap) pub fn sat.scc.updt_params(this: u64, _p: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let p = fp
+    sat_scc_params.ctor(p, _p, mut mem, fp)
+    defer sat_scc_params.dtor(p, mut mem, fp)
+    { let v = sat_scc_params.scc(p, mut mem, fp); mem.set_bool(this, sat.scc.m_scc, v) }
+    { let v = sat_scc_params.scc_tr(p, mut mem, fp); mem.set_bool(this, sat.scc.m_scc_tr, v) }
+}
+
+@inline(always) @overflow(wrap) pub fn sat.scc.collect_param_descrs(d: u64, mut mem: [u8], sp: u64) needs { Os } {
+    sat_scc_params.collect_param_descrs(d, mut mem, sp)
+}

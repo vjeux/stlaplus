@@ -1,0 +1,113 @@
+namespace z3
+
+// Translated from muz/transforms/dl_mk_array_instantiation.h
+
+// ++
+//
+// Module Name:
+//
+//    dl_mk_array_instantiation.h
+//
+// Abstract:
+//    Transforms predicates so that array invariants can be discovered.
+//
+//    Motivation   :  Given a predicate P(a), no quantifier-free solution can express that P(a) <=> forall i, P(a[i]) = 0
+//
+//    Solution     :  Introduce a fresh variable i, and transform P(a) into P!inst(i, a).
+//                    Now, (P!inst(i,a) := a[i] = 0) <=> P(a) := forall i, a[i] = 0.
+//
+//                    Transformation on Horn rules:
+//                    P(a, args) /\ phi(a, args, args') => P'(args') (for simplicity, assume there are no arrays in args').
+//                    Is transformed into:
+//                    (/\_r in read_indices(phi) P!inst(r, a, args)) /\ phi(a, args, args') => P'(args')
+//
+//    Limitations  :  This technique can only discover invariants on arrays that depend on one quantifier.
+//    Related work :  Techniques relying on adding quantifiers and eliminating them. See dl_mk_quantifier_abstraction and dl_mk_quantifier_instantiation
+//
+// Implementation:
+//    The implementation follows the solution suggested above, with more options. The addition of options implies that in the simple
+//    case described above, we in fact have P(a) transformed into P(i, a[i], a).
+//
+//    1) Dealing with multiple quantifiers -> The options fixedpoint.xform.instantiate_arrays.nb_quantifier gives the number of quantifiers per array.
+//
+//    2) Enforcing the instantiation -> We suggest an option (enforce_instantiation) to enforce this abstraction. This transforms
+//       P(a) into P(i, a[i]). This enforces the solver to limit the space search at the cost of imprecise results. This option
+//       corresponds to fixedpoint.xform.instantiate_arrays.enforce
+//
+//    3) Adding slices in the mix -> We wish to have the possibility to further restrict the search space: we want to smash cells, given a smashing rule.
+//       For example, in for loops j=0; j<n; j++, it might be relevant to restrict the search space and look for invariants that only depend on whether
+//       0<=i<j or j<=i, where i is the quantified variable.
+//
+//       Formally, a smashing rule is a function from the Index set (usually integer) to integers (the id set).
+//       GetId(i) should return the id of the set i belongs in.
+//
+//       In our example, we can give 0 as the id of the set {n, 0<=n<j} and 1 for the set {n, j<=n}, and -1 for the set {n, n<0}. We then have
+//       GetId(i) = ite(i<0, -1, ite(i<j, 0, 1))
+//
+//       Given that GetId function, P(a) /\ phi(a, ...) => P'(...) is transformed into
+//       (/\_r in read_indices(phi) P!inst(id_r, a[r], a) /\ GetId(r) = id_r) /\ phi(a, ...) => P'(...).
+//       Note : when no slicing is done, GetId(i) = i.
+//       This option corresponds to fixedpoint.xform.instantiate_arrays.slice_technique
+//
+//       Although we described GetId as returning integers, there is no reason to restrict the type of ids to integers. A more direct method,
+//       for the 0<=i<j or j<=i case could be :
+//       GetId(i) = (i<0, i<j)
+//
+//       GetId is even more powerful as we deal with the multiple quantifiers on multiple arrays.
+//       For example, we can use GetId to look for the same quantifiers in each array.
+//       Assume we have arrays a and b, instantiated with one quantifier each i and j.
+//       We can have GetId(i,j) = ite(i=j, (i, true), (fresh, false))
+//
+//    4) Reducing the set of r in read_indices(phi): in fact, we do not need to "instantiate" on all read indices of phi,
+//       we can restrict ourselves to those "linked" to a, through equalities and stores.
+//
+//
+// Author:
+//
+//    Julien Braine
+//
+// Revision History:
+//
+// --
+// class datalog.mk_array_instantiation
+pub const datalog.mk_array_instantiation.sizeof: u64 = 216
+pub const datalog.mk_array_instantiation.m: u64 = 24  // u64
+pub const datalog.mk_array_instantiation.m_ctx: u64 = 32  // u64
+pub const datalog.mk_array_instantiation.m_a: u64 = 40  // array_util
+pub const datalog.mk_array_instantiation.src_set: u64 = 56  // u64
+pub const datalog.mk_array_instantiation.dst: u64 = 64  // u64
+pub const datalog.mk_array_instantiation.src_manager: u64 = 72  // u64
+pub const datalog.mk_array_instantiation.selects: u64 = 80  // obj_map<expr, ptr_vector<expr>>
+pub const datalog.mk_array_instantiation.eq_classes: u64 = 104  // expr_equiv_class
+pub const datalog.mk_array_instantiation.cnt: u64 = 168  // u32
+pub const datalog.mk_array_instantiation.done_selects: u64 = 176  // obj_map<expr, var *>
+pub const datalog.mk_array_instantiation.ownership: u64 = 200  // expr_ref_vector
+@inline @overflow(wrap) pub fn datalog.mk_array_instantiation.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_datalog.mk_array_instantiation + 16)
+    defer datalog.rule_transformer.plugin.dtor(this, mut mem)
+    defer obj_map_expr_ptr_vector_expr.dtor(this + datalog.mk_array_instantiation.selects, mut mem, sp)
+    defer obj_equiv_class_expr_ast_manager.dtor(this + datalog.mk_array_instantiation.eq_classes, mut mem, sp)
+    defer obj_map_expr_var_p.dtor(this + datalog.mk_array_instantiation.done_selects, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + datalog.mk_array_instantiation.ownership, mut mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn datalog.mk_array_instantiation.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    datalog.mk_array_instantiation.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+// Context objects
+// Rule set context
+// Rule context
+// Index for new variables
+// Helper functions
+// Instantiates the rule
+// Retrieves all selects (fills the selects and eq_classes members)
+// Rewrites select(a, args) to select(array, args)
+// Retrieves all selects linked to a given array (using eq classes and selects)
+// Returns all the instantiation of a given predicate
+// Creates a predicate
+// Creates the new head
+// Given the old predicate, and the new arguments for the new predicate, returns the new setId arguments.
+//         By default getId(P(x, y, a, b), (x, y, a[i], a[j], a, b[k], b[l], b)) (nb_quantifier=2, enforce=false)
+//         returns (i,j,k,l)
+//         So that the final created predicate is P!inst(x, y, a[i], a[j], a, b[k], b[l], b, i, j, k, l)

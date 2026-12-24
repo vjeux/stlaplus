@@ -1,0 +1,382 @@
+namespace z3
+
+// Translated from muz/transforms/dl_mk_quantifier_instantiation.cpp
+
+// ++
+// Copyright (c) 2013 Microsoft Corporation
+//
+// Module Name:
+//
+//    dl_mk_quantifier_instantiation.cpp
+//
+// Abstract:
+//
+//    Convert Quantified Horn clauses into non-quantified clauses using
+//    instantiation.
+//
+// Author:
+//
+//    Ken McMillan
+//    Andrey Rybalchenko
+//    Nikolaj Bjorner (nbjorner) 2013-04-02
+//
+// Revision History:
+//
+//    Based on approach suggested in the SAS 2013 paper
+//    "On Solving Universally Quantified Horn Clauses"
+//
+// --
+@overflow(wrap) pub fn datalog.mk_quantifier_instantiation.ctor(this: u64, ctx: u64, priority: u32, mut mem: [u8], sp: u64) needs { Os } {
+    datalog.rule_transformer.plugin.ctor(this, priority, false, mut mem[..])
+    mem.set_u64(this, 0, T_datalog.mk_quantifier_instantiation + 16)
+    mem.set_u64(this, datalog.mk_quantifier_instantiation.m, datalog.context.get_manager(ctx, mem))
+    mem.set_u64(this, datalog.mk_quantifier_instantiation.m_ctx, ctx)
+    expr_safe_replace.ctor(this + datalog.mk_quantifier_instantiation.m_var2cnst, mem.u64(this, datalog.mk_quantifier_instantiation.m), mut mem[..], sp)
+    expr_safe_replace.ctor(this + datalog.mk_quantifier_instantiation.m_cnst2var, mem.u64(this, datalog.mk_quantifier_instantiation.m), mut mem[..], sp)
+    basic_union_find.ctor(this + datalog.mk_quantifier_instantiation.m_uf, mut mem[..], sp)
+    ptr_vector_expr.ctor(this + datalog.mk_quantifier_instantiation.m_todo, mut mem[..], sp)
+    ptr_vector_expr.ctor(this + datalog.mk_quantifier_instantiation.m_terms, mut mem[..], sp)
+    ptr_vector_expr.ctor(this + datalog.mk_quantifier_instantiation.m_binding, mut mem[..], sp)
+    obj_map_func_decl_ptr_vector_expr_p.ctor(this + datalog.mk_quantifier_instantiation.m_funs, 8, mut mem[..], sp)
+}
+
+@overflow(wrap) pub fn datalog.mk_quantifier_instantiation.extract_quantifiers(this: u64, r: u64, conjs: u64, qs: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reset(conjs, mut mem[..], fp)
+    ref_vector_core_quantifier_ref_manager_wrapper_quantifier_ast_manager.reset(qs, mut mem[..], fp)
+    let tsz: u32 = datalog.rule.get_tail_size(r, mem)
+    {
+        let j: u32 = 0
+        while j < tsz {
+            let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(conjs, datalog.rule.get_tail(r, j, mem), mut mem[..], fp)
+            j += 1
+        }
+    }
+    flatten_and_expr_ref_vector_r(conjs, mut mem[..], fp)?
+    {
+        let j: u32 = 0
+        while j < ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(conjs, mem) {
+            ref_vector_expr_ast_manager.op_index_unsigned_int(fp, conjs, j, mut mem[..])
+            let e: u64 = ref_vector_expr_ast_manager.element_ref.get(fp, mem)
+            let q = fp
+            if datalog.rule_manager.is_forall(mem.u64(this, datalog.mk_quantifier_instantiation.m), e, q, mut mem[..], fp) {
+                let _ = ref_vector_core_quantifier_ref_manager_wrapper_quantifier_ast_manager.push_back(qs, mem.u64(q), mut mem[..], fp)
+                let t1: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.back(conjs, mem)
+                ref_vector_expr_ast_manager.op_index_unsigned_int(fp + 8, conjs, j, mut mem[..])
+                let _ = ref_vector_expr_ast_manager.element_ref.op_assign(fp + 8, t1, mut mem[..], fp)
+                ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.pop_back(conjs, mut mem[..], fp)
+                j -= 1
+            }
+            j += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn datalog.mk_quantifier_instantiation.instantiate_quantifier_quantifier_p_expr_ref_vector_r(this: u64, q: u64, conjs: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 1120
+    let q: u64 = q
+    let qe = fp
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(qe, mem.u64(this, datalog.mk_quantifier_instantiation.m), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(qe, mut mem[..], fp)
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(qe, q, mut mem[..], fp)
+    expr_safe_replace.op_call_expr_ref_r(this + datalog.mk_quantifier_instantiation.m_var2cnst, qe, mut mem[..], fp)?
+    q = to_quantifier_ast_p(obj_ref_expr_ast_manager.to_expr_p(qe, mem))
+    if quantifier.get_num_patterns(q, mem) == 0 {
+        let new_pr = fp + 16
+        obj_ref_app_ast_manager.ctor_ast_manager_r(new_pr, mem.u64(this, datalog.mk_quantifier_instantiation.m), mut mem[..])
+        defer obj_ref_app_ast_manager.dtor(new_pr, mut mem[..], fp)
+        let params_ = fp + 32
+        {
+            mem.zero(fp + 72, params_ref.sizeof)
+            params_ref.ctor(fp + 72, mut mem[..])
+            defer params_ref.dtor(fp + 72, mut mem[..], fp)
+            pattern_inference_params.ctor(params_, fp + 72, mut mem[..], fp)
+        }
+        let infer = fp + 72
+        pattern_inference_rw.ctor(infer, mem.u64(this, datalog.mk_quantifier_instantiation.m), params_, mut mem[..], fp)
+        defer pattern_inference_rw.dtor(infer, mut mem[..], fp)
+        rewriter_tpl_pattern_inference_cfg.op_call_expr_p_expr_ref_r_proof_ref_r(infer, q, qe, new_pr, mut mem[..], fp)?
+        q = to_quantifier_ast_p(obj_ref_expr_ast_manager.to_expr_p(qe, mem))
+    }
+    let num_patterns: u32 = quantifier.get_num_patterns(q, mem)
+    {
+        let i: u32 = 0
+        while i < num_patterns {
+            let pat: u64 = quantifier.get_pattern(q, i, mem)
+            datalog.mk_quantifier_instantiation.instantiate_quantifier_quantifier_p_app_p_expr_ref_vector_r(this, q, to_app_ast_p(pat), conjs, mut mem[..], fp)?
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn datalog.mk_quantifier_instantiation.instantiate_quantifier_quantifier_p_app_p_expr_ref_vector_r(this: u64, q: u64, pat: u64, conjs: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    vector_expr_p_false.reset(this + datalog.mk_quantifier_instantiation.m_binding, mut mem)
+    vector_expr_p_false.resize(this + datalog.mk_quantifier_instantiation.m_binding, quantifier.get_num_decls(q, mem), mut mem, fp)
+    let todo = fp
+    svector_pair_expr_p_expr_p.ctor(todo, mut mem, fp)
+    defer svector_pair_expr_p_expr_p.dtor(todo, mut mem, fp)
+    datalog.mk_quantifier_instantiation.match_(this, 0, pat, 0, todo, q, conjs, mut mem, fp)?
+}
+
+@overflow(wrap) pub fn datalog.mk_quantifier_instantiation.match_(this: u64, i: u32, pat: u64, j: u32, todo: u64, q: u64, conjs: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let j: u32 = j
+    while j < vector_pair_expr_p_expr_p_false.size(todo, mem) {
+        let p: u64 = mem.u64(vector_pair_expr_p_expr_p_false.op_index(todo, j, mem), cxx.pair_expr_p_expr_p.first)
+        let t: u64 = mem.u64(vector_pair_expr_p_expr_p_false.op_index(todo, j, mem), cxx.pair_expr_p_expr_p.second)
+        if is_var_ast_p(p, mem) {
+            let idx: u32 = var.get_idx(to_var_ast_p(p), mem)
+            if !(mem.u64(vector_expr_p_false.op_index_unsigned_int(this + datalog.mk_quantifier_instantiation.m_binding, idx, mem)) != 0) {
+                mem.set_u64(vector_expr_p_false.op_index_unsigned_int(this + datalog.mk_quantifier_instantiation.m_binding, idx, mem), 0, t)
+                datalog.mk_quantifier_instantiation.match_(this, i, pat, j + 1, todo, q, conjs, mut mem[..], fp)?
+                mem.set_u64(vector_expr_p_false.op_index_unsigned_int(this + datalog.mk_quantifier_instantiation.m_binding, idx, mem), 0, 0)
+                return
+            }
+            j += 1
+            continue
+        }
+        if !is_app(p, mem) {
+            return
+        }
+        let a1_: u64 = to_app_ast_p(p)
+        let id: u32 = ast.get_id(t, mem)
+        let next_id: u32 = id
+        let sz: u32 = vector_pair_expr_p_expr_p_false.size(todo, mem)
+        loop {
+            let t2_: u64 = mem.u64(vector_expr_p_false.op_index_unsigned_int(this + datalog.mk_quantifier_instantiation.m_terms, next_id, mem))
+            if is_app(t2_, mem) {
+                let a2_: u64 = to_app_ast_p(t2_)
+                if app.get_decl(a1_, mem) == app.get_decl(a2_, mem) && app.get_num_args(a1_, mem) == app.get_num_args(a2_, mem) {
+                    {
+                        let k: u32 = 0
+                        while k < app.get_num_args(a1_, mem) {
+                            mem.set_u64(fp, 0, app.get_arg(a1_, k, mem))
+                            mem.set_u64(fp, 8, app.get_arg(a2_, k, mem))
+                            cxx.pair_expr_p_expr_p.st(fp + 16, cxx.make_pair_expr_p_expr_p(mem.u64(fp), mem.u64(fp, 8)), mut mem)
+                            let _ = vector_pair_expr_p_expr_p_false.push_back_std.pair_expr_p_expr_p_r_2(todo, fp + 16, mut mem[..], fp)
+                            k += 1
+                        }
+                    }
+                    datalog.mk_quantifier_instantiation.match_(this, i, pat, j + 1, todo, q, conjs, mut mem[..], fp)?
+                    vector_pair_expr_p_expr_p_false.resize(todo, sz, mut mem[..], fp)
+                }
+            }
+            next_id = basic_union_find.next(this + datalog.mk_quantifier_instantiation.m_uf, next_id, mem)
+            if !(next_id != id) { break }
+        }
+        return
+    }
+    if i == app.get_num_args(pat, mem) {
+        datalog.mk_quantifier_instantiation.yield_binding(this, q, conjs, mut mem[..], fp)?
+        return
+    }
+    let arg = fp
+    mem.set_u64(arg, 0, app.get_arg(pat, i, mem))
+    let terms = fp + 8
+    mem.set_u64(terms, 0, 0)
+    if obj_map_func_decl_ptr_vector_expr_p.find(this + datalog.mk_quantifier_instantiation.m_funs, app.get_decl(to_app_ast_p(mem.u64(arg)), mem), terms, mut mem[..], fp) {
+        {
+            let k: u32 = 0
+            while k < vector_expr_p_false.size(mem.u64(terms), mem) {
+                cxx.pair_expr_p_expr_p.st(fp + 16, cxx.make_pair_expr_p_r_expr_p_r_expr_p_r_expr_p_r_2(arg, vector_expr_p_false.op_index_unsigned_int(mem.u64(terms), k, mem), mut mem[..], fp), mut mem)
+                let _ = vector_pair_expr_p_expr_p_false.push_back_std.pair_expr_p_expr_p_r_2(todo, fp + 16, mut mem[..], fp)
+                datalog.mk_quantifier_instantiation.match_(this, i + 1, pat, j, todo, q, conjs, mut mem[..], fp)?
+                vector_pair_expr_p_expr_p_false.pop_back(todo, mut mem[..])
+                k += 1
+            }
+        }
+    }
+}
+
+@overflow(wrap) pub fn datalog.mk_quantifier_instantiation.yield_binding(this: u64, q: u64, conjs: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    vector_expr_p_false.reverse(this + datalog.mk_quantifier_instantiation.m_binding, mut mem)
+    let res = fp
+    instantiate(res, mem.u64(this, datalog.mk_quantifier_instantiation.m), q, vector_expr_p_false.data(this + datalog.mk_quantifier_instantiation.m_binding, mem), mut mem, fp)?
+    defer obj_ref_expr_ast_manager.dtor(res, mut mem, fp)
+    vector_expr_p_false.reverse(this + datalog.mk_quantifier_instantiation.m_binding, mut mem)
+    expr_safe_replace.op_call_expr_ref_r(this + datalog.mk_quantifier_instantiation.m_cnst2var, res, mut mem, fp)?
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(conjs, obj_ref_expr_ast_manager.to_expr_p(res, mem), mut mem, fp)
+}
+
+@overflow(wrap) pub fn datalog.mk_quantifier_instantiation.collect_egraph(this: u64, e: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 176
+    let e: u64 = e
+    let e1_ = fp
+    let e2_ = fp + 8
+    mem.set_u64(fp, 16, e)
+    let _ = vector_expr_p_false.push_back_expr_p_r(this + datalog.mk_quantifier_instantiation.m_todo, fp + 16, mut mem[..], fp)
+    let visited = fp + 16
+    ast_fast_mark_1.ctor(visited, mut mem[..], fp)
+    defer ast_fast_mark_1.dtor(visited, mut mem[..], fp)
+    while !vector_expr_p_false.empty(this + datalog.mk_quantifier_instantiation.m_todo, mem) {
+        e = mem.u64(vector_expr_p_false.back(this + datalog.mk_quantifier_instantiation.m_todo, mem))
+        vector_expr_p_false.pop_back(this + datalog.mk_quantifier_instantiation.m_todo, mut mem[..])
+        if ast_fast_mark_1.is_marked(visited, e, mem) {
+            continue
+        }
+        let n: u32 = ast.get_id(e, mem)
+        if n >= vector_expr_p_false.size(this + datalog.mk_quantifier_instantiation.m_terms, mem) {
+            vector_expr_p_false.resize(this + datalog.mk_quantifier_instantiation.m_terms, n + 1, mut mem[..], fp)
+        }
+        mem.set_u64(vector_expr_p_false.op_index_unsigned_int(this + datalog.mk_quantifier_instantiation.m_terms, n, mem), 0, e)
+        ast_fast_mark_1.mark_ast_p(visited, e, mut mem[..], fp)
+        if ast_manager.is_eq_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, datalog.mk_quantifier_instantiation.m), e, e1_, e2_, mut mem[..]) {
+            basic_union_find.merge(this + datalog.mk_quantifier_instantiation.m_uf, ast.get_id(mem.u64(e1_), mem), ast.get_id(mem.u64(e2_), mem), mut mem[..], fp)
+        }
+        if is_app(e, mem) {
+            let ap: u64 = to_app_ast_p(e)
+            let terms = fp + 160
+            mem.set_u64(terms, 0, 0)
+            if !obj_map_func_decl_ptr_vector_expr_p.find(this + datalog.mk_quantifier_instantiation.m_funs, app.get_decl(ap, mem), terms, mut mem[..], fp) {
+                let t1: u64 = memory.allocate(8, mut mem[..], fp)
+                mem.zero(t1, ptr_vector_expr.sizeof)
+                ptr_vector_expr.ctor(t1, mut mem[..], fp)
+                mem.set_u64(terms, 0, t1)
+                obj_map_func_decl_ptr_vector_expr_p.insert(this + datalog.mk_quantifier_instantiation.m_funs, app.get_decl(ap, mem), terms, mut mem[..], fp)
+            }
+            let t2: u64 = mem.u64(terms)
+            mem.set_u64(fp, 168, e)
+            let _ = vector_expr_p_false.push_back_expr_p_r(t2, fp + 168, mut mem[..], fp)
+            vector_expr_p_false.append_unsigned_int_expr_p_p(this + datalog.mk_quantifier_instantiation.m_todo, app.get_num_args(ap, mem), app.get_args(ap), mut mem[..], fp)
+        }
+    }
+}
+
+@overflow(wrap) pub fn datalog.mk_quantifier_instantiation.instantiate_rule(this: u64, r: u64, conjs: u64, qs: u64, rules: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 320
+    let rm: u64 = datalog.context.get_rule_manager(mem.u64(this, datalog.mk_quantifier_instantiation.m_ctx))
+    let fml = fp
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(fml, mem.u64(this, datalog.mk_quantifier_instantiation.m), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(fml, mut mem[..], fp)
+    let cnst = fp + 16
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(cnst, mem.u64(this, datalog.mk_quantifier_instantiation.m), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(cnst, mut mem[..], fp)
+    let var_ = fp + 32
+    obj_ref_var_ast_manager.ctor_ast_manager_r(var_, mem.u64(this, datalog.mk_quantifier_instantiation.m), mut mem[..])
+    defer obj_ref_var_ast_manager.dtor(var_, mut mem[..], fp)
+    let sorts = fp + 48
+    ptr_vector_sort.ctor(sorts, mut mem[..], fp)
+    defer ptr_vector_sort.dtor(sorts, mut mem[..], fp)
+    datalog.rule.get_vars(r, mem.u64(this, datalog.mk_quantifier_instantiation.m), sorts, mut mem[..], fp)
+    basic_union_find.reset(this + datalog.mk_quantifier_instantiation.m_uf, mut mem[..])
+    vector_expr_p_false.reset(this + datalog.mk_quantifier_instantiation.m_terms, mut mem[..])
+    expr_safe_replace.reset(this + datalog.mk_quantifier_instantiation.m_var2cnst, mut mem[..], fp)
+    expr_safe_replace.reset(this + datalog.mk_quantifier_instantiation.m_cnst2var, mut mem[..], fp)
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(fml, ast_manager.mk_and_ref_vector_expr_ast_manager_r(mem.u64(this, datalog.mk_quantifier_instantiation.m), conjs, mut mem[..], fp)?, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < vector_sort_p_false.size(sorts, mem) {
+            let _ = obj_ref_var_ast_manager.op_assign(var_, ast_manager.mk_var(mem.u64(this, datalog.mk_quantifier_instantiation.m), i, mem.u64(vector_sort_p_false.op_index_unsigned_int(sorts, i, mem)), mut mem[..], fp)?, mut mem[..], fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(cnst, ast_manager.mk_fresh_const_char_p_sort_p_bool(mem.u64(this, datalog.mk_quantifier_instantiation.m), S_C_5ec0, mem.u64(vector_sort_p_false.op_index_unsigned_int(sorts, i, mem)), true, mut mem[..], fp)?, mut mem[..], fp)
+            expr_safe_replace.insert(this + datalog.mk_quantifier_instantiation.m_var2cnst, obj_ref_var_ast_manager.to_var_p(var_, mem), obj_ref_expr_ast_manager.to_expr_p(cnst, mem), mut mem[..], fp)
+            expr_safe_replace.insert(this + datalog.mk_quantifier_instantiation.m_cnst2var, obj_ref_expr_ast_manager.to_expr_p(cnst, mem), obj_ref_var_ast_manager.to_var_p(var_, mem), mut mem[..], fp)
+            i += 1
+        }
+    }
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(fml, ast_manager.mk_and_ref_vector_expr_ast_manager_r(mem.u64(this, datalog.mk_quantifier_instantiation.m), conjs, mut mem[..], fp)?, mut mem[..], fp)
+    expr_safe_replace.op_call_expr_ref_r(this + datalog.mk_quantifier_instantiation.m_var2cnst, fml, mut mem[..], fp)?
+    datalog.mk_quantifier_instantiation.collect_egraph(this, obj_ref_expr_ast_manager.to_expr_p(fml, mem), mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_quantifier_ref_manager_wrapper_quantifier_ast_manager.size(qs, mem) {
+            ref_vector_quantifier_ast_manager.op_index(fp + 56, qs, i, mut mem[..])
+            datalog.mk_quantifier_instantiation.instantiate_quantifier_quantifier_p_expr_ref_vector_r(this, ref_vector_quantifier_ast_manager.element_ref.get(fp + 56, mem), conjs, mut mem[..], fp)?
+            i += 1
+        }
+    }
+    {
+        let __range1: u64 = this + datalog.mk_quantifier_instantiation.m_funs
+        let __begin1 = fp + 56
+        core_hashtable_obj_map_func_decl_ptr_vector_obj_map_entry_obj_hash_obj_map_func_decl_ptr_vec_bc4aa087.st(__begin1, obj_map_func_decl_ptr_vector_expr_p.begin(__range1, mut mem[..], fp), mut mem)
+        let __end1: core_hashtable_obj_map_func_decl_ptr_vector_obj_map_entry_obj_hash_obj_map_func_decl_ptr_vec_bc4aa087 = obj_map_func_decl_ptr_vector_expr_p.end(__range1, mut mem[..], fp)
+        while core_hashtable_obj_map_func_decl_ptr_vector_obj_map_entry_obj_hash_obj_map_func_decl_ptr_vec_bc4aa087.op_ne(core_hashtable_obj_map_func_decl_ptr_vector_obj_map_entry_obj_hash_obj_map_func_decl_ptr_vec_bc4aa087.ld(__begin1, mem), __end1) {
+            let kv: u64 = core_hashtable_obj_map_func_decl_ptr_vector_obj_map_entry_obj_hash_obj_map_func_decl_ptr_vec_bc4aa087.op_deref(__begin1, mem)
+            dealloc_ptr_vector_expr(mem.u64(kv, obj_map_func_decl_ptr_vector_expr_p.key_data.m_value), mut mem[..], fp)
+            let _ = core_hashtable_obj_map_func_decl_ptr_vector_obj_map_entry_obj_hash_obj_map_func_decl_ptr_vec_bc4aa087.op_inc(__begin1, mut mem[..])
+        }
+    }
+    obj_map_func_decl_ptr_vector_expr_p.reset(this + datalog.mk_quantifier_instantiation.m_funs, mut mem[..], fp)
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(fml, ast_manager.mk_and_ref_vector_expr_ast_manager_r(mem.u64(this, datalog.mk_quantifier_instantiation.m), conjs, mut mem[..], fp)?, mut mem[..], fp)
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(fml, ast_manager.mk_implies(mem.u64(this, datalog.mk_quantifier_instantiation.m), obj_ref_expr_ast_manager.to_expr_p(fml, mem), datalog.rule.get_head(r, mem), mut mem[..], fp)?, mut mem[..], fp)
+    let added_rules = fp + 56
+    datalog.rule_set.ctor_context_r(added_rules, mem.u64(this, datalog.mk_quantifier_instantiation.m_ctx), mut mem[..], fp)
+    defer datalog.rule_set.dtor(added_rules, mut mem[..], fp)
+    let pr = fp + 304
+    obj_ref_app_ast_manager.ctor_ast_manager_r(pr, mem.u64(this, datalog.mk_quantifier_instantiation.m), mut mem[..])
+    defer obj_ref_app_ast_manager.dtor(pr, mut mem[..], fp)
+    datalog.rule_manager.mk_rule(rm, obj_ref_expr_ast_manager.to_expr_p(fml, mem), obj_ref_app_ast_manager.to_app_p(pr, mem), added_rules, datalog.rule.name(r), mut mem[..], fp)?
+    if datalog.rule.get_proof(r, mem) != 0 {
+        // use def-axiom to encode that new rule is a weakening of the original.
+        let p1_: u64 = datalog.rule.get_proof(r, mem)
+        {
+            let i: u32 = 0
+            while i < datalog.rule_set.get_num_rules(added_rules, mem) {
+                let r2_: u64 = datalog.rule_set.get_rule(added_rules, i, mem)
+                datalog.rule_manager.to_formula(rm, r2_, fml, mut mem[..], fp)?
+                let _ = obj_ref_app_ast_manager.op_assign_app_p(pr, ast_manager.mk_modus_ponens(mem.u64(this, datalog.mk_quantifier_instantiation.m), ast_manager.mk_def_axiom(mem.u64(this, datalog.mk_quantifier_instantiation.m), ast_manager.mk_implies(mem.u64(this, datalog.mk_quantifier_instantiation.m), ast_manager.get_fact(mem.u64(this, datalog.mk_quantifier_instantiation.m), p1_, mem), obj_ref_expr_ast_manager.to_expr_p(fml, mem), mut mem[..], fp)?, mut mem[..], fp)?, p1_, mut mem[..], fp)?, mut mem[..], fp)
+                datalog.rule.set_proof(r2_, mem.u64(this, datalog.mk_quantifier_instantiation.m), obj_ref_app_ast_manager.to_app_p(pr, mem), mut mem[..], fp)
+                i += 1
+            }
+        }
+    }
+    datalog.rule_set.add_rules(rules, added_rules, mut mem[..], fp)
+}
+
+@overflow(wrap) pub fn datalog.mk_quantifier_instantiation.op_call(this: u64, source: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 48
+    if !datalog.context.instantiate_quantifiers(mem.u64(this, datalog.mk_quantifier_instantiation.m_ctx), mut mem[..], fp) {
+        return 0
+    }
+    let has_quantifiers_: bool = false
+    let sz: u32 = datalog.rule_set.get_num_rules(source, mem)
+    let rm: u64 = datalog.context.get_rule_manager(mem.u64(this, datalog.mk_quantifier_instantiation.m_ctx))
+    {
+        let i: u32 = 0
+        while !has_quantifiers_ && i < sz {
+            let r: u64 = datalog.rule_set.get_rule(source, i, mem)
+            has_quantifiers_ = has_quantifiers_ || datalog.rule_manager.has_quantifiers_rule_r_c(rm, r, mut mem[..], fp)
+            if datalog.rule.has_negation(r, mem) {
+                return 0
+            }
+            i += 1
+        }
+    }
+    if !has_quantifiers_ {
+        return 0
+    }
+    let conjs = fp
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(conjs, mem.u64(this, datalog.mk_quantifier_instantiation.m), mut mem[..], fp)
+    defer ref_vector_expr_ast_manager.dtor(conjs, mut mem[..], fp)
+    let qs = fp + 16
+    ref_vector_quantifier_ast_manager.ctor(qs, mem.u64(this, datalog.mk_quantifier_instantiation.m), mut mem[..], fp)
+    defer ref_vector_quantifier_ast_manager.dtor(qs, mut mem[..], fp)
+    let result = fp + 32
+    let t1: u64 = memory.allocate(248, mut mem[..], fp)
+    datalog.rule_set.ctor_context_r(t1, mem.u64(this, datalog.mk_quantifier_instantiation.m_ctx), mut mem[..], fp)
+    scoped_ptr_rule_set.ctor(result, t1, mut mem[..])
+    defer scoped_ptr_rule_set.dtor(result, mut mem[..], fp)
+    let instantiated: bool = false
+    {
+        let i: u32 = 0
+        while i < sz {
+            let r: u64 = datalog.rule_set.get_rule(source, i, mem)
+            datalog.mk_quantifier_instantiation.extract_quantifiers(this, r, conjs, qs, mut mem[..], fp)?
+            if ref_vector_core_quantifier_ref_manager_wrapper_quantifier_ast_manager.empty(qs, mem) {
+                datalog.rule_set.add_rule(scoped_ptr_rule_set.op_arrow(result, mem), r, mut mem[..], fp)
+            } else {
+                datalog.mk_quantifier_instantiation.instantiate_rule(this, r, conjs, qs, scoped_ptr_rule_set.op_deref(result, mem), mut mem[..], fp)?
+                instantiated = true
+            }
+            i += 1
+        }
+    }
+    // model conversion: identity function.
+    if instantiated {
+        datalog.rule_set.inherit_predicates(scoped_ptr_rule_set.op_arrow(result, mem), source, mut mem[..], fp)
+    } else {
+        let _ = scoped_ptr_rule_set.op_assign(result, 0, mut mem[..], fp)
+    }
+    return scoped_ptr_rule_set.detach(result, mut mem[..])
+}

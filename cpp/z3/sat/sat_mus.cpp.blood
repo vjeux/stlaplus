@@ -1,0 +1,393 @@
+namespace z3
+
+// Translated from sat/sat_mus.cpp
+
+// ++
+// Copyright (c) 2014 Microsoft Corporation
+//
+// Module Name:
+//
+//    sat_mus.cpp
+//
+// Abstract:
+//
+//    Faster MUS extraction
+//
+// Author:
+//
+//    Nikolaj Bjorner (nbjorner) 2014-20-7
+//
+// Notes:
+//
+//
+// --
+@overflow(wrap) pub fn sat.mus.ctor(this: u64, s: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, sat.mus.s, s)
+    svector_literal.ctor(this + sat.mus.m_core, mut mem[..], sp)
+    svector_literal.ctor(this + sat.mus.m_mus, mut mem[..], sp)
+    mem.set_bool(this, sat.mus.m_is_active, false)
+    svector_lbool.ctor(this + sat.mus.m_model, mut mem[..], sp)
+    mem.set_u32(this, sat.mus.m_max_num_restarts, 4294967295)
+}
+
+@overflow(wrap) pub fn sat.mus.reset(this: u64, mut mem: [u8]) {
+    vector_literal_false.reset(this + sat.mus.m_core, mut mem)
+    vector_literal_false.reset(this + sat.mus.m_mus, mut mem)
+    vector_lbool_false.reset(this + sat.mus.m_model, mut mem)
+}
+
+@overflow(wrap) pub fn sat.mus.set_core(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    vector_literal_false.append_vector_literal_false_r(this + sat.mus.m_mus, this + sat.mus.m_core, mut mem, sp)
+    vector_literal_false.reset(mem.u64(this, sat.mus.s) + sat.solver.m_core, mut mem)
+    vector_literal_false.append_vector_literal_false_r(mem.u64(this, sat.mus.s) + sat.solver.m_core, this + sat.mus.m_mus, mut mem, sp)
+}
+
+@overflow(wrap) pub fn sat.mus.update_model(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    if vector_lbool_false.empty(this + sat.mus.m_model, mem) {
+        vector_lbool_false.append(this + sat.mus.m_model, mem.u64(this, sat.mus.s) + sat.solver.m_model, mut mem, sp)
+    }
+}
+
+@overflow(wrap) pub fn sat.mus.op_call(this: u64, mut mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 48
+    mem.set_u32(this, sat.mus.m_max_num_restarts, if mem.bool(mem.u64(this, sat.mus.s), sat.solver.m_config + sat.config.m_core_minimize_partial) { sat.solver.num_restarts(mem.u64(this, sat.mus.s), mem) + 10 } else { 4294967295u32 })
+    let _disable_min = fp
+    let t1: u64 = mem.u64(this, sat.mus.s) + sat.solver.m_config + sat.config.m_core_minimize
+    mem.set_bool(fp, 16, false)
+    flet_bool.ctor(_disable_min, t1, fp + 16, mut mem[..])
+    defer flet_bool.dtor(_disable_min, mut mem[..])
+    let _is_active = fp + 16
+    mem.set_bool(fp, 32, true)
+    flet_bool.ctor(_is_active, this + sat.mus.m_is_active, fp + 32, mut mem[..])
+    defer flet_bool.dtor(_is_active, mut mem[..])
+    {
+        if get_verbosity_level(mem) >= 3 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_literal_vector_r(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_sat_mus_size_3f9b, mut mem[..]), vector_literal_false.size(sat.solver.get_core(mem.u64(this, sat.mus.s)), mem), mut mem[..], fp), S_core_9cf7, mut mem[..]), sat.solver.get_core(mem.u64(this, sat.mus.s)), mut mem[..], fp), S_x_d1da, mut mem[..])
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_literal_vector_r(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_sat_mus_size_3f9b, mut mem[..]), vector_literal_false.size(sat.solver.get_core(mem.u64(this, sat.mus.s)), mem), mut mem[..], fp), S_core_9cf7, mut mem[..]), sat.solver.get_core(mem.u64(this, sat.mus.s)), mut mem[..], fp), S_x_d1da, mut mem[..])
+            }
+        }
+    }
+    sat.mus.reset(this, mut mem[..])
+    let r: i32 = sat.mus.mus1(this, mut mem[..], fp)?
+    return r
+}
+
+@overflow(wrap) pub fn sat.mus.mus1(this: u64, mut mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let minimize_partial: bool = mem.bool(mem.u64(this, sat.mus.s), sat.solver.m_config + sat.config.m_core_minimize_partial)
+    let core: u64 = sat.mus.get_core(this, mut mem[..], fp)
+    let mus: u64 = this + sat.mus.m_mus
+    if !minimize_partial && vector_literal_false.size(core, mem) > 64 {
+        return sat.mus.mus2(this, mut mem[..], fp)?
+    }
+    while !vector_literal_false.empty(core, mem) {
+        {
+            if get_verbosity_level(mem) >= 1 {
+                if is_threaded(mut mem[..]) {
+                    {
+                        verbose_lock()
+                        let _ = cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_sat_mus_num_to_process_a556, mut mem[..]), vector_literal_false.size(core, mem), mut mem[..], fp), S_mus_6b4a, mut mem[..]), vector_literal_false.size(mus, mem), mut mem[..], fp)
+                        if minimize_partial {
+                            let _ = cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_max_restarts_e020, mut mem[..]), mem.u32(this, sat.mus.m_max_num_restarts), mut mem[..], fp)
+                        }
+                        let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_x_0339, mut mem[..])
+                        verbose_unlock()
+                    }
+                } else {
+                    let _ = cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_sat_mus_num_to_process_a556, mut mem[..]), vector_literal_false.size(core, mem), mut mem[..], fp), S_mus_6b4a, mut mem[..]), vector_literal_false.size(mus, mem), mut mem[..], fp)
+                    if minimize_partial {
+                        let _ = cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_max_restarts_e020, mut mem[..]), mem.u32(this, sat.mus.m_max_num_restarts), mut mem[..], fp)
+                    }
+                    let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_x_0339, mut mem[..])
+                }
+            }
+        }
+        if sat.solver.canceled(mem.u64(this, sat.mus.s), mut mem[..], fp) {
+            sat.mus.set_core(this, mut mem[..], fp)
+            return l_undef
+        }
+        let num_literals: u32 = vector_literal_false.size(core, mem) + vector_literal_false.size(mus, mem)
+        if num_literals <= 2 {
+            // IF_VERBOSE(0, verbose_stream() << "num literals: " << core << " " << mus << "\n";);
+            break
+        }
+        let lit: u32 = mem.u32(vector_literal_false.back(core, mem))
+        vector_literal_false.pop_back(core, mut mem[..])
+        let is_sat: i32 = 0
+        {
+            let _restart_bound = fp
+            flet_unsigned_int.ctor(_restart_bound, mem.u64(this, sat.mus.s) + sat.solver.m_config + sat.config.m_restart_max, this + sat.mus.m_max_num_restarts, mut mem[..])
+            defer flet_unsigned_int.dtor(_restart_bound, mut mem[..])
+            let _sa = fp + 16
+            sat.mus.scoped_append.ctor(_sa, mus, core, mut mem[..], fp)
+            defer sat.mus.scoped_append.dtor(_sa, mut mem[..], fp)
+            mem.set_u32(fp, 32, sat.op_compl(lit))
+            let _ = vector_literal_false.push_back_sat.literal_r_2(mus, fp + 32, mut mem[..], fp)
+            is_sat = sat.solver.check(mem.u64(this, sat.mus.s), vector_literal_false.size(mus, mem), vector_literal_false.data(mus, mem), mut mem[..], fp)?
+        }
+        {
+            if get_verbosity_level(mem) >= 1 {
+                if is_threaded(mut mem[..]) {
+                    {
+                        verbose_lock()
+                        let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_lbool(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_sat_mus_a98a, mut mem[..]), is_sat, mut mem[..]), S_x_0339, mut mem[..])
+                        verbose_unlock()
+                    }
+                } else {
+                    let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_lbool(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_sat_mus_a98a, mut mem[..]), is_sat, mut mem[..]), S_x_0339, mut mem[..])
+                }
+            }
+        }
+        match is_sat {
+            z3.l_undef => {
+                if !sat.solver.canceled(mem.u64(this, sat.mus.s), mut mem[..], fp) {
+                    // treat restart max as sat, so literal is in the mus
+                    mem.set_u32(fp, 0, lit)
+                    let _ = vector_literal_false.push_back_sat.literal_r(mus, fp, mut mem[..], fp)
+                } else {
+                    mem.set_u32(fp, 0, lit)
+                    let _ = vector_literal_false.push_back_sat.literal_r(core, fp, mut mem[..], fp)
+                    sat.mus.set_core(this, mut mem[..], fp)
+                    return l_undef
+                }
+            }
+            z3.l_true => {
+                {
+                    mem.set_u32(fp, 0, lit)
+                    let _ = vector_literal_false.push_back_sat.literal_r(mus, fp, mut mem[..], fp)
+                    sat.mus.update_model(this, mut mem[..], fp)
+                }
+            }
+            z3.l_false => {
+                let new_core: u64 = sat.solver.get_core(mem.u64(this, sat.mus.s))
+                mem.set_u32(fp, 0, sat.op_compl(lit))
+                if vector_literal_false.contains(new_core, fp, mem) {
+                    {
+                        if get_verbosity_level(mem) >= 3 {
+                            if is_threaded(mut mem[..]) {
+                                {
+                                    verbose_lock()
+                                    let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_sat.literal(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_sat_mus_unit_reduction_literal_is_3dce, mut mem[..]), lit, mut mem[..], fp), S_x_0339, mut mem[..])
+                                    verbose_unlock()
+                                }
+                            } else {
+                                let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_sat.literal(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_sat_mus_unit_reduction_literal_is_3dce, mut mem[..]), lit, mut mem[..], fp), S_x_0339, mut mem[..])
+                            }
+                        }
+                    }
+                } else {
+                    vector_literal_false.reset(core, mut mem[..])
+                    {
+                        let i: u32 = 0
+                        while i < vector_literal_false.size(new_core, mem) {
+                            let lit: u32 = mem.u32(vector_literal_false.op_index_unsigned_int_c(new_core, i, mem))
+                            mem.set_u32(fp, 0, lit)
+                            if !vector_literal_false.contains(mus, fp, mem) {
+                                mem.set_u32(fp, 0, lit)
+                                let _ = vector_literal_false.push_back_sat.literal_r(core, fp, mut mem[..], fp)
+                            }
+                            i += 1
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    sat.mus.set_core(this, mut mem[..], fp)
+    {
+        if get_verbosity_level(mem) >= 3 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_literal_vector_r(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_sat_mus_new_5823, mut mem[..]), mem.u64(this, sat.mus.s) + sat.solver.m_core, mut mem[..], fp), S_x_0339, mut mem[..])
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_literal_vector_r(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_sat_mus_new_5823, mut mem[..]), mem.u64(this, sat.mus.s) + sat.solver.m_core, mut mem[..], fp), S_x_0339, mut mem[..])
+            }
+        }
+    }
+    return l_true
+}
+
+// bisection search.
+@overflow(wrap) pub fn sat.mus.mus2(this: u64, mut mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let core = fp
+    sat.literal_set.ctor_literal_vector_r(core, sat.mus.get_core(this, mut mem[..], fp), mut mem[..], fp)
+    defer sat.literal_set.dtor(core, mut mem[..], fp)
+    let support = fp + 16
+    sat.literal_set.ctor(support, mut mem[..], fp)
+    defer sat.literal_set.dtor(support, mut mem[..], fp)
+    let is_sat: i32 = sat.mus.qx(this, core, support, false, mut mem[..], fp)?
+    vector_literal_false.reset(mem.u64(this, sat.mus.s) + sat.solver.m_core, mut mem[..])
+    {
+        let t1: u64 = mem.u64(this, sat.mus.s) + sat.solver.m_core
+        sat.literal_set.to_vector(fp + 32, core, mut mem[..], fp)
+        defer svector_literal.dtor(fp + 32, mut mem[..], fp)
+        vector_literal_false.append_vector_literal_false_r(t1, fp + 32, mut mem[..], fp)
+    }
+    {
+        if get_verbosity_level(mem) >= 3 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_literal_vector_r(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_sat_mus_new_5823, mut mem[..]), mem.u64(this, sat.mus.s) + sat.solver.m_core, mut mem[..], fp), S_x_0339, mut mem[..])
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_literal_vector_r(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_sat_mus_new_5823, mut mem[..]), mem.u64(this, sat.mus.s) + sat.solver.m_core, mut mem[..], fp), S_x_0339, mut mem[..])
+            }
+        }
+    }
+    return is_sat
+}
+
+@overflow(wrap) pub fn sat.mus.qx(this: u64, assignment: u64, support: u64, has_support: bool, mut mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let is_sat: i32 = l_true
+    if has_support {
+        let _sa = fp
+        {
+            sat.literal_set.to_vector(fp + 16, support, mut mem, fp)
+            defer svector_literal.dtor(fp + 16, mut mem, fp)
+            sat.mus.scoped_append.ctor(_sa, this + sat.mus.m_mus, fp + 16, mut mem, fp)
+        }
+        defer sat.mus.scoped_append.dtor(_sa, mut mem, fp)
+        is_sat = sat.solver.check(mem.u64(this, sat.mus.s), vector_literal_false.size(this + sat.mus.m_mus, mem), vector_literal_false.data(this + sat.mus.m_mus, mem), mut mem, fp)?
+        match is_sat {
+            z3.l_false => {
+                {
+                    let core = fp + 16
+                    sat.literal_set.ctor_literal_vector_r(core, sat.solver.get_core(mem.u64(this, sat.mus.s)), mut mem, fp)
+                    defer sat.literal_set.dtor(core, mut mem, fp)
+                    let _ = sat.literal_set.op_and_assign(support, core, mut mem, fp)
+                    sat.literal_set.reset(assignment, mut mem)
+                    return l_true
+                }
+            }
+            z3.l_undef => {
+                return l_undef
+            }
+            z3.l_true => {
+                sat.mus.update_model(this, mut mem, fp)
+            }
+            _ => {}
+        }
+    }
+    if sat.literal_set.size(assignment, mem) == 1 {
+        return l_true
+    }
+    let assign2 = fp
+    sat.literal_set.ctor(assign2, mut mem, fp)
+    defer sat.literal_set.dtor(assign2, mut mem, fp)
+    sat.mus.split(this, assignment, assign2, mut mem, fp)
+    let _ = sat.literal_set.op_or_assign(support, assignment, mut mem, fp)
+    is_sat = sat.mus.qx(this, assign2, support, !sat.literal_set.empty(assignment, mem), mut mem, fp)?
+    sat.mus.unsplit(this, support, assignment, mut mem, fp)
+    if is_sat != l_true {
+        return is_sat
+    }
+    let _ = sat.literal_set.op_or_assign(support, assign2, mut mem, fp)
+    is_sat = sat.mus.qx(this, assignment, support, !sat.literal_set.empty(assign2, mem), mut mem, fp)?
+    let _ = sat.literal_set.op_or_assign(assignment, assign2, mut mem, fp)
+    sat.mus.unsplit(this, support, assign2, mut mem, fp)
+    return is_sat
+}
+
+@overflow(wrap) pub fn sat.mus.unsplit(this: u64, A: u64, B: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 48
+    let A1_ = fp
+    sat.literal_set.ctor(A1_, mut mem[..], fp)
+    defer sat.literal_set.dtor(A1_, mut mem[..], fp)
+    let B1_ = fp + 16
+    sat.literal_set.ctor(B1_, mut mem[..], fp)
+    defer sat.literal_set.dtor(B1_, mut mem[..], fp)
+    let it = fp + 32
+    mem.set_u64(it, 0, sat.literal_set.begin(A, mem))
+    let end: u64 = sat.literal_set.end(A, mem)
+    while sat.literal_set.iterator.op_ne(mem.u64(it), end) {
+        if sat.literal_set.contains(B, sat.literal_set.iterator.op_deref(it, mem), mem) {
+            sat.literal_set.insert(B1_, sat.literal_set.iterator.op_deref(it, mem), mut mem[..], fp)
+        } else {
+            sat.literal_set.insert(A1_, sat.literal_set.iterator.op_deref(it, mem), mut mem[..], fp)
+        }
+        let t1: u64 = mem.u64(it)
+        sat.literal_set.iterator.op_inc(mut t1)
+        mem.set_u64(it, 0, t1)
+    }
+    let _ = sat.literal_set.op_assign_literal_set_r_2(A, A1_, mut mem[..], fp)
+    let _ = sat.literal_set.op_assign_literal_set_r_2(B, B1_, mut mem[..], fp)
+}
+
+@overflow(wrap) pub fn sat.mus.split(this: u64, lits1: u64, lits2: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 32
+    let half: u32 = sat.literal_set.size(lits1, mem) / 2
+    let lits3 = fp
+    sat.literal_set.ctor(lits3, mut mem[..], fp)
+    defer sat.literal_set.dtor(lits3, mut mem[..], fp)
+    let it = fp + 16
+    mem.set_u64(it, 0, sat.literal_set.begin(lits1, mem))
+    let end: u64 = sat.literal_set.end(lits1, mem)
+    {
+        let i: u32 = 0
+        while sat.literal_set.iterator.op_ne(mem.u64(it), end) {
+            if i < half {
+                sat.literal_set.insert(lits3, sat.literal_set.iterator.op_deref(it, mem), mut mem[..], fp)
+            } else {
+                sat.literal_set.insert(lits2, sat.literal_set.iterator.op_deref(it, mem), mut mem[..], fp)
+            }
+            let t1: u64 = mem.u64(it)
+            sat.literal_set.iterator.op_inc(mut t1)
+            mem.set_u64(it, 0, t1)
+            i += 1
+        }
+    }
+    let _ = sat.literal_set.op_assign_literal_set_r(lits1, lits3, mut mem[..], fp)
+}
+
+@overflow(wrap) pub fn sat.mus.get_core(this: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    vector_literal_false.reset(this + sat.mus.m_core, mut mem[..])
+    vector_literal_false.reset(this + sat.mus.m_mus, mut mem[..])
+    let core: u64 = this + sat.mus.m_core
+    vector_literal_false.append_vector_literal_false_r(core, sat.solver.get_core(mem.u64(this, sat.mus.s)), mut mem[..], sp)
+    {
+        let i: u32 = 0
+        while i < vector_literal_false.size(core, mem) {
+            if vector_literal_false.contains(mem.u64(this, sat.mus.s) + sat.solver.m_user_scope_literals, vector_literal_false.op_index_unsigned_int(core, i, mem), mem) {
+                let _ = vector_literal_false.push_back_sat.literal_r(this + sat.mus.m_mus, vector_literal_false.op_index_unsigned_int(core, i, mem), mut mem[..], sp)
+                let t1: u64 = vector_literal_false.back(core, mem)
+                let t2: u64 = vector_literal_false.op_index_unsigned_int(core, i, mem)
+                mem.set_u32(t2, 0, mem.u32(t1))
+                vector_literal_false.pop_back(core, mut mem[..])
+                i -= 1
+            }
+            i += 1
+        }
+    }
+    return core
+}
+
+@overflow(wrap) pub fn sat.mus.verify_core(this: u64, core: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let is_sat: i32 = sat.solver.check(mem.u64(this, sat.mus.s), vector_literal_false.size(core, mem), vector_literal_false.data(core, mem), mut mem, sp)?
+    {
+        if get_verbosity_level(mem) >= 3 {
+            if is_threaded(mut mem) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_literal_vector_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_lbool(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_core_verification_b45b, mut mem), is_sat, mut mem), S_x_5f70, mut mem), core, mut mem, sp), S_x_5f27, mut mem)
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_literal_vector_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_lbool(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_core_verification_b45b, mut mem), is_sat, mut mem), S_x_5f70, mut mem), core, mut mem, sp), S_x_5f27, mut mem)
+            }
+        }
+    }
+}

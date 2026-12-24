@@ -446,11 +446,12 @@ LV Body::lv(const Expr *E) {
       const Expr *S = M->getSubExpr();
       bool extended = M->getStorageDuration() != SD_FullExpression;
       if (M->getStorageDuration() == SD_Static) u.fail(E->getExprLoc(), "temporary object of a static variable");
-      if (u.isMem(S->getType())) { l.a = atom(tmp(S, extended), "u64"); return l; }
+      if (u.isMem(S->getType())) { l.a = atom(tmp(S, extended, M), "u64"); return l; }
       if (value) { l.k = LV::Reg; l.a = rv(S); return l; }
       Val v = rv(S);
       LV p;
-      p.a = atom(slot(u.size(S->getType()), u.alignOf(S->getType())), "u64");
+      auto k = kept.find(M);
+      p.a = atom(k != kept.end() ? k->second.first : slot(u.size(S->getType()), u.alignOf(S->getType())), "u64");
       store(p, v, S->getType());
       return p;
     }

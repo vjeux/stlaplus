@@ -1,0 +1,196 @@
+namespace z3
+
+// Translated from muz/transforms/dl_mk_magic_symbolic.cpp
+
+// ++
+// Copyright (c) 2013 Microsoft Corporation
+//
+// Module Name:
+//
+//    dl_mk_magic_symbolic.cpp
+//
+// Abstract:
+//
+//    Create Horn clauses for magic symbolic flow.
+//
+//    Q(x)  :- A(y), B(z), phi1(x,y,z).
+//    Q(x)  :- C(y), phi2(x,y).
+//    A(x)  :- C(y), phi3(x,y).
+//    A(x)  :- A(y), phi3(x,y).
+//    B(x)  :- C(y), A(z), phi4(x,y,z).
+//    C(x)  :- phi5(x).
+//
+//    Transformed clauses:
+//
+//    Q_ans(x)   :- Q_query(x), A_ans(y), B_ans(z), phi1(x,y,z).
+//    Q_ans(x)   :- Q_query(x), C_ans(y), phi2(x,y).
+//    Q_query(x) :- true.
+//
+//    A_ans(x)   :- A_query(x), C_ans(y), phi2(x,y)
+//    A_ans(x)   :- A_query(x), A_ans(y), phi3(x,y).
+//    A_query(y) :- Q_query(x), phi1(x,y,z).
+//    A_query(y) :- A_query(x), phi3(x,y).
+//    A_query(z) :- B_query(x), C_ans(y), phi4(x,y,z).
+//
+//    B_ans(x)   :- B_query(x), C_ans(y), A_ans(z), phi4(x,y,z).
+//    B_query(z) :- Q_query(x), A_ans(y), phi1(x,y,z).
+//
+//    C_ans(x)   :- C_query(x), phi5(x).
+//    C_query(y) :- Q_query(x), phi2(x,y).
+//    C_query(y) :- Q_query(x), phi3(x,y).
+//    C_query(y) :- B_query(x), phi4(x,y,z).
+//
+// General scheme:
+//    A(x) :- P1(x_1), ..., Pn(x_n), phi(x,x1,..,x_n).
+//
+//    P(x) :- Prefix(x,y,z), A(z) ...
+//
+//    A_ans(x) :- A_query(x), P_i_ans(x_i), phi(x,..).
+//    A_query(z) :- P_query(x), Prefix_ans(x,y,z).
+//
+// Author:
+//
+//    Nikolaj Bjorner (nbjorner) 2013-06-19
+//
+// Revision History:
+//
+// --
+@overflow(wrap) pub fn datalog.mk_magic_symbolic.ctor(this: u64, ctx: u64, priority: u32, mut mem: [u8]) {
+    datalog.rule_transformer.plugin.ctor(this, priority, false, mut mem[..])
+    mem.set_u64(this, 0, T_datalog.mk_magic_symbolic + 16)
+    mem.set_u64(this, datalog.mk_magic_symbolic.m, datalog.context.get_manager(ctx, mem))
+    mem.set_u64(this, datalog.mk_magic_symbolic.m_ctx, ctx)
+}
+
+@overflow(wrap) pub fn datalog.mk_magic_symbolic.op_call(this: u64, source: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 80
+    if !datalog.context.magic(mem.u64(this, datalog.mk_magic_symbolic.m_ctx), mut mem[..], fp) {
+        return 0
+    }
+    let ctx: u64 = datalog.rule_set.get_context(source, mem)
+    let rm: u64 = datalog.rule_set.get_rule_manager(source, mem)
+    let result = fp
+    let t1: u64 = memory.allocate(248, mut mem[..], fp)
+    datalog.rule_set.ctor_context_r(t1, ctx, mut mem[..], fp)
+    scoped_ptr_rule_set.ctor(result, t1, mut mem[..])
+    defer scoped_ptr_rule_set.dtor(result, mut mem[..], fp)
+    let sz: u32 = datalog.rule_set.get_num_rules(source, mem)
+    let new_rule = fp + 8
+    obj_ref_rule_rule_manager.ctor_datalog.rule_manager_r(new_rule, rm, mut mem[..])
+    defer obj_ref_rule_rule_manager.dtor(new_rule, mut mem[..], fp)
+    let tail = fp + 24
+    ref_vector_app_ast_manager.ctor_ast_manager_r(tail, mem.u64(this, datalog.mk_magic_symbolic.m), mut mem[..], fp)
+    defer ref_vector_app_ast_manager.dtor(tail, mut mem[..], fp)
+    let head = fp + 40
+    obj_ref_app_ast_manager.ctor_ast_manager_r(head, mem.u64(this, datalog.mk_magic_symbolic.m), mut mem[..])
+    defer obj_ref_app_ast_manager.dtor(head, mut mem[..], fp)
+    let neg = fp + 56
+    svector_bool.ctor(neg, mut mem[..], fp)
+    defer svector_bool.dtor(neg, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < sz {
+            let r: u64 = datalog.rule_set.get_rule(source, i, mem)
+            let utsz: u32 = datalog.rule.get_uninterpreted_tail_size(r, mem)
+            let tsz: u32 = datalog.rule.get_tail_size(r, mem)
+            ref_vector_core_app_ref_manager_wrapper_app_ast_manager.reset(tail, mut mem[..], fp)
+            vector_bool_false.reset(neg, mut mem[..])
+            {
+                let j: u32 = utsz
+                while j < tsz {
+                    let _ = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.push_back(tail, datalog.rule.get_tail(r, j, mem), mut mem[..], fp)
+                    mem.set_bool(fp, 64, false)
+                    let _ = vector_bool_false.push_back_bool_r_2(neg, fp + 64, mut mem[..], fp)
+                    j += 1
+                }
+            }
+            {
+                datalog.mk_magic_symbolic.mk_query(fp + 64, this, datalog.rule.get_head(r, mem), mut mem[..], fp)?
+                defer obj_ref_app_ast_manager.dtor(fp + 64, mut mem[..], fp)
+                let _ = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.push_back_ast_manager(tail, fp + 64, mut mem[..], fp)
+            }
+            mem.set_bool(fp, 64, false)
+            let _ = vector_bool_false.push_back_bool_r_2(neg, fp + 64, mut mem[..], fp)
+            {
+                let j: u32 = 0
+                while j < utsz {
+                    {
+                        datalog.mk_magic_symbolic.mk_ans(fp + 64, this, datalog.rule.get_tail(r, j, mem), mut mem[..], fp)?
+                        defer obj_ref_app_ast_manager.dtor(fp + 64, mut mem[..], fp)
+                        let _ = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.push_back_ast_manager(tail, fp + 64, mut mem[..], fp)
+                    }
+                    mem.set_bool(fp, 64, false)
+                    let _ = vector_bool_false.push_back_bool_r_2(neg, fp + 64, mut mem[..], fp)
+                    j += 1
+                }
+            }
+            {
+                datalog.mk_magic_symbolic.mk_ans(fp + 64, this, datalog.rule.get_head(r, mem), mut mem[..], fp)?
+                defer obj_ref_app_ast_manager.dtor(fp + 64, mut mem[..], fp)
+                let _ = obj_ref_rule_rule_manager.op_assign_datalog.rule_p(new_rule, datalog.rule_manager.mk_app_p_unsigned_int_app_p_p_bool_p_symbol_r_bool(rm, obj_ref_app_ast_manager.to_app_p(fp + 64, mem), ref_vector_core_app_ref_manager_wrapper_app_ast_manager.size(tail, mem), ref_vector_core_app_ref_manager_wrapper_app_ast_manager.data(tail, mem), vector_bool_false.data(neg, mem), datalog.rule.name(r), true, mut mem[..], fp)?, mut mem[..], fp)
+            }
+            datalog.rule_set.add_rule(scoped_ptr_rule_set.op_arrow(result, mem), obj_ref_rule_rule_manager.to_datalog.rule_p(new_rule, mem), mut mem[..], fp)
+            if datalog.rule_set.is_output_predicate(source, datalog.rule.get_decl_c(r, mem), mut mem[..], fp) {
+                datalog.rule_set.set_output_predicate(scoped_ptr_rule_set.op_arrow(result, mem), datalog.rule.get_decl_c(obj_ref_rule_rule_manager.op_arrow(new_rule, mem), mem), mut mem[..], fp)
+                {
+                    datalog.mk_magic_symbolic.mk_query(fp + 64, this, datalog.rule.get_head(r, mem), mut mem[..], fp)?
+                    defer obj_ref_app_ast_manager.dtor(fp + 64, mut mem[..], fp)
+                    let _ = obj_ref_rule_rule_manager.op_assign_datalog.rule_p(new_rule, datalog.rule_manager.mk_app_p_unsigned_int_app_p_p_bool_p_symbol_r_bool(rm, obj_ref_app_ast_manager.to_app_p(fp + 64, mem), 0, 0, 0, datalog.rule.name(r), true, mut mem[..], fp)?, mut mem[..], fp)
+                }
+                datalog.rule_set.add_rule(scoped_ptr_rule_set.op_arrow(result, mem), obj_ref_rule_rule_manager.to_datalog.rule_p(new_rule, mem), mut mem[..], fp)
+            }
+            {
+                let j: u32 = 0
+                while j < utsz {
+                    {
+                        datalog.mk_magic_symbolic.mk_query(fp + 64, this, datalog.rule.get_tail(r, j, mem), mut mem[..], fp)?
+                        defer obj_ref_app_ast_manager.dtor(fp + 64, mut mem[..], fp)
+                        let _ = obj_ref_rule_rule_manager.op_assign_datalog.rule_p(new_rule, datalog.rule_manager.mk_app_p_unsigned_int_app_p_p_bool_p_symbol_r_bool(rm, obj_ref_app_ast_manager.to_app_p(fp + 64, mem), ref_vector_core_app_ref_manager_wrapper_app_ast_manager.size(tail, mem) - utsz + j, ref_vector_core_app_ref_manager_wrapper_app_ast_manager.data(tail, mem), vector_bool_false.data(neg, mem), datalog.rule.name(r), true, mut mem[..], fp)?, mut mem[..], fp)
+                    }
+                    datalog.rule_set.add_rule(scoped_ptr_rule_set.op_arrow(result, mem), obj_ref_rule_rule_manager.to_datalog.rule_p(new_rule, mem), mut mem[..], fp)
+                    j += 1
+                }
+            }
+            i += 1
+        }
+    }
+    return scoped_ptr_rule_set.detach(result, mut mem[..])
+}
+
+@overflow(wrap) pub fn datalog.mk_magic_symbolic.mk_query(ret: u64, this: u64, q: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 128
+    let name = fp
+    string_buffer.ctor(name, mut mem[..])
+    defer string_buffer.dtor(name, mut mem[..], fp)
+    let f: u64 = app.get_decl(q, mem)
+    let _ = op_shl_64_string_buffer_64U_r_char_p(op_shl_64_string_buffer_64U_r_symbol(name, mem.u64(decl.get_name(f)), mut mem[..], fp), S_query_fc35, mut mem[..], fp)
+    let g = fp + 88
+    obj_ref_func_decl_ast_manager.ctor_ast_manager_r(g, mem.u64(this, datalog.mk_magic_symbolic.m), mut mem[..])
+    defer obj_ref_func_decl_ast_manager.dtor(g, mut mem[..], fp)
+    let t1: u64 = mem.u64(this, datalog.mk_magic_symbolic.m)
+    symbol.ctor_char_p(fp + 104, string_buffer.c_str(name, mut mem[..], fp), mut mem[..], fp)
+    mem.set_u64(fp, 112, mem.u64(fp, 104))
+    let _ = obj_ref_func_decl_ast_manager.op_assign_func_decl_p(g, ast_manager.mk_func_decl_symbol_r_unsigned_int_sort_p_p_sort_p(t1, fp + 112, func_decl.get_arity(f, mem), func_decl.get_domain_c(f), func_decl.get_range(f, mem), mut mem[..], fp)?, mut mem[..], fp)
+    datalog.context.register_predicate(mem.u64(this, datalog.mk_magic_symbolic.m_ctx), obj_ref_func_decl_ast_manager.to_func_decl_p(g, mem), false, mut mem[..], fp)
+    obj_ref_app_ast_manager.ctor_app_p_ast_manager_r(ret, ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(mem.u64(this, datalog.mk_magic_symbolic.m), obj_ref_func_decl_ast_manager.to_func_decl_p(g, mem), app.get_num_args(q, mem), app.get_args(q), mut mem[..], fp)?, mem.u64(this, datalog.mk_magic_symbolic.m), mut mem[..])
+    return
+}
+
+@overflow(wrap) pub fn datalog.mk_magic_symbolic.mk_ans(ret: u64, this: u64, q: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 128
+    let name = fp
+    string_buffer.ctor(name, mut mem[..])
+    defer string_buffer.dtor(name, mut mem[..], fp)
+    let f: u64 = app.get_decl(q, mem)
+    let g = fp + 88
+    obj_ref_func_decl_ast_manager.ctor_ast_manager_r(g, mem.u64(this, datalog.mk_magic_symbolic.m), mut mem[..])
+    defer obj_ref_func_decl_ast_manager.dtor(g, mut mem[..], fp)
+    let _ = op_shl_64_string_buffer_64U_r_char_p(op_shl_64_string_buffer_64U_r_symbol(name, mem.u64(decl.get_name(f)), mut mem[..], fp), S_ans_bd1b, mut mem[..], fp)
+    let t1: u64 = mem.u64(this, datalog.mk_magic_symbolic.m)
+    symbol.ctor_char_p(fp + 104, string_buffer.c_str(name, mut mem[..], fp), mut mem[..], fp)
+    mem.set_u64(fp, 112, mem.u64(fp, 104))
+    let _ = obj_ref_func_decl_ast_manager.op_assign_func_decl_p(g, ast_manager.mk_func_decl_symbol_r_unsigned_int_sort_p_p_sort_p(t1, fp + 112, func_decl.get_arity(f, mem), func_decl.get_domain_c(f), func_decl.get_range(f, mem), mut mem[..], fp)?, mut mem[..], fp)
+    datalog.context.register_predicate(mem.u64(this, datalog.mk_magic_symbolic.m_ctx), obj_ref_func_decl_ast_manager.to_func_decl_p(g, mem), false, mut mem[..], fp)
+    obj_ref_app_ast_manager.ctor_app_p_ast_manager_r(ret, ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(mem.u64(this, datalog.mk_magic_symbolic.m), obj_ref_func_decl_ast_manager.to_func_decl_p(g, mem), app.get_num_args(q, mem), app.get_args(q), mut mem[..], fp)?, mem.u64(this, datalog.mk_magic_symbolic.m), mut mem[..])
+    return
+}

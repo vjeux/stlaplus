@@ -1,0 +1,411 @@
+namespace z3
+
+// Translated from sat/sat_elim_eqs.cpp
+
+// ++
+// Copyright (c) 2011 Microsoft Corporation
+//
+// Module Name:
+//
+//    sat_elim_eqs.cpp
+//
+// Abstract:
+//
+//    Helper class for eliminating eqs.
+//
+// Author:
+//
+//    Leonardo de Moura (leonardo) 2011-05-27.
+//
+// Revision History:
+//
+// --
+@overflow(wrap) pub fn sat.elim_eqs.ctor(this: u64, s: u64, mut mem: [u8], sp: u64) needs { Os } {
+    svector_bin.ctor(this + sat.elim_eqs.m_new_bin, mut mem, sp)
+    mem.set_u64(this, sat.elim_eqs.m_solver, s)
+    mem.set_u64(this, sat.elim_eqs.m_to_delete, 0)
+}
+
+@overflow(wrap) pub fn sat.elim_eqs.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer svector_bin.dtor(this + sat.elim_eqs.m_new_bin, mut mem, sp)
+    dealloc_tmp_clause(mem.u64(this, sat.elim_eqs.m_to_delete), mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn sat.norm(roots: u64, l: u32, mem: [u8]) -> u32 {
+    if sat.literal.sign(l) {
+        return sat.op_compl(mem.u32(vector_literal_false.op_index_unsigned_int_c(roots, sat.literal.var(l), mem)))
+    } else {
+        return mem.u32(vector_literal_false.op_index_unsigned_int_c(roots, sat.literal.var(l), mem))
+    }
+}
+
+@overflow(wrap) pub fn sat.elim_eqs.cleanup_bin_watches(this: u64, roots: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let l_idx: u32 = 0
+    vector_bin_false.reset(this + sat.elim_eqs.m_new_bin, mut mem[..])
+    {
+        let __range1: u64 = mem.u64(this, sat.elim_eqs.m_solver) + sat.solver.m_watches
+        let __begin1: u64 = vector_vector_watched.begin(__range1, mem)
+        let __end1: u64 = vector_vector_watched.end(__range1, mem)
+        while __begin1 != __end1 {
+            let wlist: u64 = __begin1
+            let t1: u32 = l_idx
+            l_idx = t1 + 1
+            let l1_: u32 = sat.op_compl(sat.to_literal(t1))
+            let r1_: u32 = sat.norm(roots, l1_, mem)
+            let it: u64 = vector_watched.begin(wlist, mem)
+            let itprev: u64 = it
+            let end: u64 = vector_watched.end(wlist, mem)
+            while it != end {
+                if sat.watched.is_binary_clause(sat.watched.ld(it, mem)) {
+                    let l2_: u32 = sat.watched.get_literal(sat.watched.ld(it, mem))
+                    let r2_: u32 = sat.norm(roots, l2_, mem)
+                    if sat.op_eq(r1_, r2_) {
+                        sat.solver.assign_unit(mem.u64(this, sat.elim_eqs.m_solver), r1_, mut mem[..], fp)?
+                        if sat.solver.inconsistent(mem.u64(this, sat.elim_eqs.m_solver), mem) {
+                            it += sat.watched.sizeof
+                            while it != end {
+                                sat.watched.st(itprev, sat.watched.ld(it, mem), mut mem)
+                                it += sat.watched.sizeof
+                                itprev += sat.watched.sizeof
+                            }
+                            vector_watched.set_end(wlist, itprev, mut mem[..])
+                            return
+                        }
+                        // consume unit
+                        it += sat.watched.sizeof
+                        continue
+                    }
+                    mem.set_u32(fp, 0, sat.op_compl(r2_))
+                    if sat.op_eq(r1_, mem.u32(fp)) {
+                        // consume tautology
+                        it += sat.watched.sizeof
+                        continue
+                    }
+                    if sat.op_ne(l1_, r1_) || sat.op_ne(l2_, r2_) {
+                        if sat.literal.index(r1_) < sat.literal.index(r2_) {
+                            sat.elim_eqs.bin.st(fp, sat.elim_eqs.bin.ctor(r1_, r2_, sat.watched.is_learned(sat.watched.ld(it, mem))), mut mem)
+                            let _ = vector_bin_false.push_back(this + sat.elim_eqs.m_new_bin, fp, mut mem[..], fp)
+                        }
+                        it += sat.watched.sizeof
+                        continue
+                    }
+                    // keep it
+                }
+                sat.watched.st(itprev, sat.watched.ld(it, mem), mut mem)
+                itprev += sat.watched.sizeof
+                it += sat.watched.sizeof
+            }
+            vector_watched.set_end(wlist, itprev, mut mem[..])
+            __begin1 += vector_watched.sizeof
+        }
+    }
+    {
+        let __range1: u64 = this + sat.elim_eqs.m_new_bin
+        let __begin1: u64 = vector_bin_false.begin(__range1, mem)
+        let __end1: u64 = vector_bin_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let b: u64 = __begin1
+            sat.solver.mk_bin_clause_literal_literal_bool(mem.u64(this, sat.elim_eqs.m_solver), mem.u32(b, sat.elim_eqs.bin.l1), mem.u32(b, sat.elim_eqs.bin.l2), mem.bool(b, sat.elim_eqs.bin.learned), mut mem[..], fp)?
+            __begin1 += sat.elim_eqs.bin.sizeof
+        }
+    }
+    vector_bin_false.reset(this + sat.elim_eqs.m_new_bin, mut mem[..])
+}
+
+@overflow(wrap) pub fn sat.elim_eqs.drat_delete_clause(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if mem.bool(mem.u64(this, sat.elim_eqs.m_solver), sat.solver.m_config + sat.config.m_drat) {
+        sat.drat.del_clause_r(mem.u64(this, sat.elim_eqs.m_solver) + sat.solver.m_drat, sat.tmp_clause.get(mem.u64(this, sat.elim_eqs.m_to_delete), mem), mut mem[..], sp)?
+    }
+}
+
+@overflow(wrap) pub fn sat.elim_eqs.cleanup_clauses(this: u64, roots: u64, cs: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let it: u64 = vector_clause_p_false_2.begin(cs, mem)
+    let it2_: u64 = it
+    let end: u64 = vector_clause_p_false_2.end(cs, mem)
+    while it != end {
+        let c_: u64 = mem.u64(it)
+        let sz: u32 = sat.clause.size(c_, mem)
+        let i: u32 = 0
+        i = 0
+        while i < sz {
+            let l: u32 = mem.u32(sat.clause.op_index_unsigned_int(c_, i))
+            let r: u32 = sat.norm(roots, l, mem)
+            if sat.op_ne(l, r) {
+                break
+            }
+            i += 1
+        }
+        if i == sz {
+            // clause was not affected
+            mem.set_u64(it2_, 0, mem.u64(it))
+            it2_ += 8
+            it += 8
+            continue
+        }
+        if !sat.clause.frozen(c_, mem) {
+            sat.solver.detach_clause(mem.u64(this, sat.elim_eqs.m_solver), c_, mut mem[..])
+        }
+        // save clause to be deleted for drat
+        if mem.bool(mem.u64(this, sat.elim_eqs.m_solver), sat.solver.m_config + sat.config.m_drat) {
+            if !(mem.u64(this, sat.elim_eqs.m_to_delete) != 0) {
+                let t1: u64 = memory.allocate(8, mut mem[..], fp)
+                sat.tmp_clause.ctor(t1, mut mem[..])
+                mem.set_u64(this, sat.elim_eqs.m_to_delete, t1)
+            }
+            sat.tmp_clause.set_unsigned_int_literal_p_bool(mem.u64(this, sat.elim_eqs.m_to_delete), sz, sat.clause.begin(c_), sat.clause.is_learned(c_, mem), mut mem[..], fp)
+        }
+        // apply substitution
+        i = 0
+        while i < sz {
+            let lit: u32 = mem.u32(sat.clause.op_index_unsigned_int(c_, i))
+            mem.set_u32(fp, 0, sat.norm(roots, lit, mem))
+            let t2: u64 = sat.clause.op_index_unsigned_int(c_, i)
+            mem.set_u32(t2, 0, mem.u32(fp))
+            let t3: u64 = sat.clause.op_index_unsigned_int(c_, i)
+            mem.set_u32(fp, 0, sat.norm(roots, mem.u32(sat.clause.op_index_unsigned_int(c_, i)), mem))
+            if !sat.op_eq(mem.u32(t3), mem.u32(fp)) {
+                rt.notify_assertion_violation(S_sat_sat_elim_eqs_cpp_c578, 133, S_Failed_to_verify_c_i_norm_roots_c_4c8c, mem)
+                rt.invoke_exit_action(114, mem)
+            }
+            if !(!sat.solver.was_eliminated_bool_var_c(mem.u64(this, sat.elim_eqs.m_solver), sat.literal.var(mem.u32(sat.clause.op_index_unsigned_int(c_, i))), mem) || sat.op_eq(lit, mem.u32(sat.clause.op_index_unsigned_int(c_, i)))) {
+                rt.notify_assertion_violation(S_sat_sat_elim_eqs_cpp_c578, 134, S_Failed_to_verify_m_solver_was_eli_fa3d, mem)
+                rt.invoke_exit_action(114, mem)
+            }
+            i += 1
+        }
+        cxx.sort_literal_p(sat.clause.begin(c_), sat.clause.end(c_, mem), mut mem[..], fp)
+        {
+            let __range2: u64 = c_
+            let __begin2: u64 = sat.clause.begin(__range2)
+            let __end2: u64 = sat.clause.end(__range2, mem)
+            while __begin2 != __end2 {
+                let l: u32 = mem.u32(__begin2)
+                mem.set_u32(fp, 0, sat.norm(roots, l, mem))
+                if !sat.op_eq(l, mem.u32(fp)) {
+                    rt.notify_assertion_violation(S_sat_sat_elim_eqs_cpp_c578, 137, S_Failed_to_verify_l_norm_roots_l_e6d5, mem)
+                    rt.invoke_exit_action(114, mem)
+                }
+                __begin2 += sat.literal.sizeof
+            }
+        }
+        // remove duplicates, and check if it is a tautology
+        let j: u32 = 0
+        let l_prev: u32 = mem.u32(sat.null_literal)
+        i = 0
+        while i < sz {
+            let l: u32 = mem.u32(sat.clause.op_index_unsigned_int(c_, i))
+            mem.set_u32(fp, 0, sat.op_compl(l_prev))
+            if sat.op_eq(l, mem.u32(fp)) {
+                break
+            }
+            if sat.op_eq(l, l_prev) {
+                i += 1
+                continue
+            }
+            l_prev = l
+            let val: i32 = sat.solver.value_literal_c(mem.u64(this, sat.elim_eqs.m_solver), l, mem)
+            if val == l_true {
+                break
+            }
+            if val == l_false {
+                i += 1
+                continue // skip
+            }
+            let t4: u64 = sat.clause.op_index_unsigned_int(c_, j)
+            mem.set_u32(t4, 0, l)
+            j += 1
+            i += 1
+        }
+        if i < sz {
+            sat.elim_eqs.drat_delete_clause(this, mut mem[..], fp)?
+            sat.clause.set_removed(c_, true, mut mem[..])
+            sat.solver.del_clause(mem.u64(this, sat.elim_eqs.m_solver), c_, mut mem[..], fp)?
+            it += 8
+            continue
+        }
+        match j {
+            0 => {
+                sat.solver.set_conflict(mem.u64(this, sat.elim_eqs.m_solver), mut mem[..])
+                while it != end {
+                    mem.set_u64(it2_, 0, mem.u64(it))
+                    it2_ += 8
+                    it += 8
+                }
+                vector_clause_p_false_2.set_end(cs, it2_, mut mem[..])
+                return
+            }
+            1 => {
+                sat.solver.assign_unit(mem.u64(this, sat.elim_eqs.m_solver), mem.u32(sat.clause.op_index_unsigned_int(c_, 0)), mut mem[..], fp)?
+                sat.elim_eqs.drat_delete_clause(this, mut mem[..], fp)?
+                sat.clause.set_removed(c_, true, mut mem[..])
+                sat.solver.del_clause(mem.u64(this, sat.elim_eqs.m_solver), c_, mut mem[..], fp)?
+            }
+            2 => {
+                sat.solver.mk_bin_clause_literal_literal_bool(mem.u64(this, sat.elim_eqs.m_solver), mem.u32(sat.clause.op_index_unsigned_int(c_, 0)), mem.u32(sat.clause.op_index_unsigned_int(c_, 1)), sat.clause.is_learned(c_, mem), mut mem[..], fp)?
+                sat.elim_eqs.drat_delete_clause(this, mut mem[..], fp)?
+                sat.clause.set_removed(c_, true, mut mem[..])
+                sat.solver.del_clause(mem.u64(this, sat.elim_eqs.m_solver), c_, mut mem[..], fp)?
+            }
+            _ => {
+                if j < sz {
+                    sat.clause.shrink(c_, j, mut mem[..], fp)
+                } else {
+                    sat.clause.update_approx(c_, mut mem[..], fp)
+                }
+                if mem.bool(mem.u64(this, sat.elim_eqs.m_solver), sat.solver.m_config + sat.config.m_drat) {
+                    let t5: u64 = mem.u64(this, sat.elim_eqs.m_solver) + sat.solver.m_drat
+                    sat.status.redundant(fp, mut mem[..])
+                    sat.drat.add_clause_r_status(t5, c_, fp, mut mem[..], fp)?
+                    sat.elim_eqs.drat_delete_clause(this, mut mem[..], fp)?
+                }
+                mem.set_u64(it2_, 0, mem.u64(it))
+                it2_ += 8
+                if !sat.clause.frozen(c_, mem) {
+                    sat.solver.attach_clause_clause_r(mem.u64(this, sat.elim_eqs.m_solver), c_, mut mem[..], fp)?
+                }
+            }
+        }
+        it += 8
+    }
+    vector_clause_p_false_2.set_end(cs, it2_, mut mem[..])
+}
+
+@overflow(wrap) pub fn sat.elim_eqs.save_elim(this: u64, roots: u64, to_elim: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let mc: u64 = mem.u64(this, sat.elim_eqs.m_solver) + sat.solver.m_mc
+    {
+        let __range1: u64 = to_elim
+        let __begin1: u64 = vector_unsigned_int_false.begin_c(__range1, mem)
+        let __end1: u64 = vector_unsigned_int_false.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let v: u32 = mem.u32(__begin1)
+            let l: u32 = sat.literal.ctor_bool_var_bool(v, false)
+            let r: u32 = mem.u32(vector_literal_false.op_index_unsigned_int_c(roots, v, mem))
+            let set_root: bool = sat.solver.set_root(mem.u64(this, sat.elim_eqs.m_solver), l, r, mem)
+            if sat.solver.is_assumption_bool_var_c(mem.u64(this, sat.elim_eqs.m_solver), v, mem) || sat.solver.is_external(mem.u64(this, sat.elim_eqs.m_solver), v, mem) && (sat.solver.is_incremental(mem.u64(this, sat.elim_eqs.m_solver), mem) || !set_root) {
+                // cannot really eliminate v, since we have to notify extension of future assignments
+                if mem.bool(mem.u64(this, sat.elim_eqs.m_solver), sat.solver.m_config + sat.config.m_drat) {
+                    let t1: u64 = mem.u64(this, sat.elim_eqs.m_solver) + sat.solver.m_drat
+                    sat.status.redundant(fp, mut mem[..])
+                    sat.drat.add_literal_literal_status(t1, sat.op_compl(l), r, fp, mut mem[..], fp)?
+                    let t2: u64 = mem.u64(this, sat.elim_eqs.m_solver) + sat.solver.m_drat
+                    sat.status.redundant(fp, mut mem[..])
+                    sat.drat.add_literal_literal_status(t2, l, sat.op_compl(r), fp, mut mem[..], fp)?
+                }
+                sat.solver.mk_bin_clause_literal_literal_bool(mem.u64(this, sat.elim_eqs.m_solver), sat.op_compl(l), r, false, mut mem[..], fp)?
+                sat.solver.mk_bin_clause_literal_literal_bool(mem.u64(this, sat.elim_eqs.m_solver), l, sat.op_compl(r), false, mut mem[..], fp)?
+            } else {
+                let e: u64 = sat.model_converter.mk(mc, sat.model_converter.ELIM_VAR, v, mut mem[..], fp)?
+                sat.solver.set_eliminated(mem.u64(this, sat.elim_eqs.m_solver), v, true, mut mem[..], fp)
+                sat.model_converter.insert_entry_r_literal_literal(mc, e, sat.op_compl(l), r, mut mem[..], fp)
+                sat.model_converter.insert_entry_r_literal_literal(mc, e, l, sat.op_compl(r), mut mem[..], fp)
+            }
+            __begin1 += 4
+        }
+    }
+    sat.solver.flush_roots(mem.u64(this, sat.elim_eqs.m_solver), mem)
+}
+
+@overflow(wrap) pub fn sat.elim_eqs.check_clause(this: u64, c_: u64, roots: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    {
+        let __range1: u64 = c_
+        let __begin1: u64 = sat.clause.begin_c(__range1)
+        let __end1: u64 = sat.clause.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let l: u32 = mem.u32(__begin1)
+            if sat.solver.was_eliminated_bool_var_c(mem.u64(this, sat.elim_eqs.m_solver), sat.literal.var(l), mem) {
+                {
+                    if get_verbosity_level(mem) >= 0 {
+                        if is_threaded(mut mem[..]) {
+                            {
+                                verbose_lock()
+                                let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_sat.literal(cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_sat.literal(cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_clause_r(verbose_stream(mem), c_, mut mem[..], sp), S_contains_eliminated_literal_0040, mut mem[..]), l, mut mem[..], sp), S_x_5f70, mut mem[..]), sat.norm(roots, l, mem), mut mem[..], sp), S_x_5f27, mut mem[..])
+                                verbose_unlock()
+                            }
+                        } else {
+                            let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_sat.literal(cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_sat.literal(cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_clause_r(verbose_stream(mem), c_, mut mem[..], sp), S_contains_eliminated_literal_0040, mut mem[..]), l, mut mem[..], sp), S_x_5f70, mut mem[..]), sat.norm(roots, l, mem), mut mem[..], sp), S_x_5f27, mut mem[..])
+                        }
+                    }
+                }
+                {
+                    rt.notify_assertion_violation(S_sat_sat_elim_eqs_cpp_c578, 260, S_UNEXPECTED_CODE_WAS_REACHED_cda4, mem)
+                    rt.invoke_exit_action(114, mem)
+                }
+            }
+            __begin1 += sat.literal.sizeof
+        }
+    }
+    return true
+}
+
+@overflow(wrap) pub fn sat.elim_eqs.check_clauses(this: u64, roots: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    {
+        let __range1: u64 = mem.u64(this, sat.elim_eqs.m_solver) + sat.solver.m_clauses
+        let __begin1: u64 = vector_clause_p_false_2.begin(__range1, mem)
+        let __end1: u64 = vector_clause_p_false_2.end(__range1, mem)
+        while __begin1 != __end1 {
+            let cp: u64 = mem.u64(__begin1)
+            if !sat.elim_eqs.check_clause(this, cp, roots, mut mem[..], sp) {
+                return false
+            }
+            __begin1 += 8
+        }
+    }
+    {
+        let __range1: u64 = mem.u64(this, sat.elim_eqs.m_solver) + sat.solver.m_learned
+        let __begin1: u64 = vector_clause_p_false_2.begin(__range1, mem)
+        let __end1: u64 = vector_clause_p_false_2.end(__range1, mem)
+        while __begin1 != __end1 {
+            let cp: u64 = mem.u64(__begin1)
+            if !sat.elim_eqs.check_clause(this, cp, roots, mut mem[..], sp) {
+                return false
+            }
+            __begin1 += 8
+        }
+    }
+    return true
+}
+
+@overflow(wrap) pub fn sat.elim_eqs.op_call_literal_vector_r_bool_var_vector_r(this: u64, roots: u64, to_elim: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    sat.elim_eqs.cleanup_bin_watches(this, roots, mut mem[..], sp)?
+    sat.elim_eqs.cleanup_clauses(this, roots, mem.u64(this, sat.elim_eqs.m_solver) + sat.solver.m_clauses, mut mem[..], sp)?
+    if sat.solver.inconsistent(mem.u64(this, sat.elim_eqs.m_solver), mem) {
+        return
+    }
+    sat.elim_eqs.cleanup_clauses(this, roots, mem.u64(this, sat.elim_eqs.m_solver) + sat.solver.m_learned, mut mem[..], sp)?
+    if sat.solver.inconsistent(mem.u64(this, sat.elim_eqs.m_solver), mem) {
+        return
+    }
+    sat.elim_eqs.save_elim(this, roots, to_elim, mut mem[..], sp)?
+    let _ = sat.solver.propagate(mem.u64(this, sat.elim_eqs.m_solver), false, mut mem[..], sp)?
+}
+
+@overflow(wrap) pub fn sat.elim_eqs.op_call_union_find__r(this: u64, uf: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let roots = fp
+    svector_literal.ctor_unsigned_int_sat.literal_r(roots, sat.solver.num_vars(mem.u64(this, sat.elim_eqs.m_solver), mem), sat.null_literal, mut mem[..], fp)
+    defer svector_literal.dtor(roots, mut mem[..], fp)
+    let to_elim = fp + 8
+    svector_unsigned_int.ctor(to_elim, mut mem[..], fp)
+    defer svector_unsigned_int.dtor(to_elim, mut mem[..], fp)
+    {
+        let i: u32 = sat.solver.num_vars(mem.u64(this, sat.elim_eqs.m_solver), mem)
+        while ({ let t1: u32 = i; i = t1 - 1; t1 > 0 }) {
+            let l1_: u32 = sat.literal.ctor_bool_var_bool(i, false)
+            let idx: u32 = union_find.find(uf, sat.literal.index(l1_), mem)
+            if idx != sat.literal.index(l1_) {
+                mem.set_u32(fp, 16, sat.to_literal(idx))
+                let t2: u64 = vector_literal_false.op_index_unsigned_int(roots, i, mem)
+                mem.set_u32(t2, 0, mem.u32(fp, 16))
+                mem.set_u32(fp, 16, i)
+                let _ = vector_unsigned_int_false.push_back_unsigned_int_r(to_elim, fp + 16, mut mem[..], fp)
+            } else {
+                let t3: u64 = vector_literal_false.op_index_unsigned_int(roots, i, mem)
+                mem.set_u32(t3, 0, l1_)
+            }
+        }
+    }
+    sat.elim_eqs.op_call_literal_vector_r_bool_var_vector_r(this, roots, to_elim, mut mem[..], fp)?
+}

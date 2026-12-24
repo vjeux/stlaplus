@@ -1,0 +1,1401 @@
+namespace z3
+
+// Translated from tactic/arith/purify_arith_tactic.cpp
+
+// ++
+// Copyright (c) 2011 Microsoft Corporation
+//
+// Module Name:
+//
+//    purify_arith_tactic.h
+//
+// Abstract:
+//
+//    Tactic for eliminating arithmetic operators: DIV, IDIV, MOD,
+//    TO_INT, and optionally (OP_IRRATIONAL_ALGEBRAIC_NUM).
+//
+//    This tactic uses the simplifier for also eliminating:
+//    OP_SUB, OP_UMINUS, OP_POWER (optionally), OP_REM, OP_IS_INT.
+//
+// Author:
+//
+//    Leonardo de Moura (leonardo) 2011-12-30.
+//
+// Revision History:
+//
+// --
+// ----
+// Some of the rules needed in the conversion are implemented in
+// arith_rewriter.cpp. Here is a summary of these rules:
+//
+//  (^ t (/ p q)) --> (^ (^ t (/ 1 q)) p)
+//
+//  (^ t n) --> t*...*t
+//  when integer power expansion is requested
+//
+//  (is-int t) --> t = (to-real (to-int t))
+//
+//  (rem t1 t2) --> ite(t2 >= 0, (mod t1 t2), -(mod t1 t2))
+//
+// ----
+// The tactic implements a set of transformation rules.  These rules
+// create fresh constants or (existential) variables, and add new
+// constraints to the context.
+// The context is the set of asserted formulas or a quantifier.
+//
+// A rule is represented as:
+//
+//        From --> To | C
+//
+// It means, any expression that matches From is replaced by To,
+// and the constraints C are added to the context.
+// For clarity reasons, I write the constraints using ad-hoc notation.
+//
+//
+// Rules
+//  (^ t 0) --> 1
+//
+//  (^ t (/ 1 n)) --> k  | t = k^n
+//  when n is odd
+//  where k is fresh
+//
+//  (^ t (/ 1 n)) --> k  |  t >= 0 implies t = k^n, t < 0 implies t = neg-root(t, n)
+//  when n is even
+//  where k is fresh
+//  neg-root is a function symbol used to capture the meaning of a negative root
+//
+//  (root-obj p(x) i) -->  k  |  p(k) = 0,  l < k < u
+//  when root object elimination is requested
+//  where k is fresh
+//  (l, u) is an isolating interval for the i-th root of p.
+//
+//  (to-int t) --> k  |  0 <= to-real(k) - t < 1
+//  where k is a fresh integer constant/variable
+//
+//  (/ t1 t2) --> k |  t2 != 0 implies k*t2 = t1,  t2 = 0 implies k = div-0(t1)
+//  where k is fresh
+//  div-0 is a function symbol used to capture the meaning of division by 0.
+//
+//  Remark: If it can be shown that t2 != 0, then the div-0(t1) function application
+//  vanishes from the formula.
+//
+//  (div t1 t2) --> k1  |  t2 = 0  \/ t1 = k1 * t2 + k2,
+//                         t2 = 0  \/ 0 <= k2,
+//                         t2 = 0  \/ k2 < |t2|,
+//                         t2 != 0 \/ k1 = idiv-0(t1),
+//                         t2 != 0 \/ k2 = mod-0(t1)
+//  k1 is a fresh name for (div t1 t2)
+//  k2 is a fresh name for (mod t1 t2)
+//
+//  (mod t1 t2) --> k2 |  same constraints as above
+// struct purify_arith_proc
+pub const purify_arith_proc.sizeof: u64 = 128
+pub const purify_arith_proc.m_util: u64 = 0  // u64
+pub const purify_arith_proc.m_goal: u64 = 8  // u64
+pub const purify_arith_proc.m_produce_proofs: u64 = 16  // bool
+pub const purify_arith_proc.m_elim_root_objs: u64 = 17  // bool
+pub const purify_arith_proc.m_elim_inverses: u64 = 18  // bool
+pub const purify_arith_proc.m_complete: u64 = 19  // bool
+pub const purify_arith_proc.m_unsafe_exprs: u64 = 24  // ast_mark
+pub const purify_arith_proc.m_unsafe_found: u64 = 80  // bool
+pub const purify_arith_proc.m_sin_cos: u64 = 88  // obj_map<app, std::pair<expr *, expr *>>
+pub const purify_arith_proc.m_pinned: u64 = 112  // expr_ref_vector
+@inline @overflow(wrap) pub fn purify_arith_proc.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer ast_mark.dtor(this + purify_arith_proc.m_unsafe_exprs, mut mem, sp)
+    defer obj_map_app_pair_expr_p_expr_p.dtor(this + purify_arith_proc.m_sin_cos, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + purify_arith_proc.m_pinned, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.ctor(this: u64, g: u64, u: u64, produce_proofs: bool, elim_root_objs: bool, elim_inverses: bool, complete: bool, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, purify_arith_proc.m_util, u)
+    mem.set_u64(this, purify_arith_proc.m_goal, g)
+    mem.set_bool(this, purify_arith_proc.m_produce_proofs, produce_proofs)
+    mem.set_bool(this, purify_arith_proc.m_elim_root_objs, elim_root_objs)
+    mem.set_bool(this, purify_arith_proc.m_elim_inverses, elim_inverses)
+    mem.set_bool(this, purify_arith_proc.m_complete, complete)
+    ast_mark.ctor(this + purify_arith_proc.m_unsafe_exprs, mut mem[..], sp)
+    mem.set_bool(this, purify_arith_proc.m_unsafe_found, false)
+    obj_map_app_pair_expr_p_expr_p.ctor(this + purify_arith_proc.m_sin_cos, 8, mut mem[..], sp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + purify_arith_proc.m_pinned, purify_arith_proc.m(this, mem), mut mem[..], sp)
+}
+
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.u(this: u64, mem: [u8]) -> u64 {
+    return mem.u64(this, purify_arith_proc.m_util)
+}
+
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.m(this: u64, mem: [u8]) -> u64 {
+    return arith_util.get_manager(purify_arith_proc.u(this, mem), mem)
+}
+
+// struct purify_arith_proc.find_unsafe_proc
+pub const purify_arith_proc.find_unsafe_proc.sizeof: u64 = 8
+pub const purify_arith_proc.find_unsafe_proc.m_owner: u64 = 0  // u64
+
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.find_unsafe_proc.ctor(this: u64, o: u64, mut mem: [u8]) {
+    mem.set_u64(this, purify_arith_proc.find_unsafe_proc.m_owner, o)
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.find_unsafe_proc.op_call_app_p(this: u64, a: u64, mut mem: [u8], sp: u64) needs { Os } {
+    if !arith_recognizers.is_sin_expr_p_c(purify_arith_proc.u(mem.u64(this, purify_arith_proc.find_unsafe_proc.m_owner), mem), a, mem) && !arith_recognizers.is_cos_expr_p_c(purify_arith_proc.u(mem.u64(this, purify_arith_proc.find_unsafe_proc.m_owner), mem), a, mem) {
+        {
+            let i: u32 = 0
+            while i < app.get_num_args(a, mem) {
+                ast_mark.mark(mem.u64(this, purify_arith_proc.find_unsafe_proc.m_owner) + purify_arith_proc.m_unsafe_exprs, app.get_arg(a, i, mem), true, mut mem[..], sp)
+                i += 1
+            }
+        }
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.find_unsafe_proc.op_call_quantifier_p(this: u64, q: u64) {
+}
+
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.find_unsafe_proc.op_call_var_p(this: u64, v: u64) {
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.find_unsafe(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 160
+    if mem.bool(this, purify_arith_proc.m_unsafe_found) {
+        return
+    }
+    let proc = fp
+    purify_arith_proc.find_unsafe_proc.ctor(proc, this, mut mem[..])
+    let visited = fp + 8
+    ast_fast_mark_1.ctor(visited, mut mem[..], fp)
+    defer ast_fast_mark_1.dtor(visited, mut mem[..], fp)
+    let sz: u32 = goal.size(mem.u64(this, purify_arith_proc.m_goal), mem)
+    {
+        let i: u32 = 0
+        while i < sz {
+            let curr: u64 = goal.form(mem.u64(this, purify_arith_proc.m_goal), i, mut mem[..], fp)
+            for_each_expr_core_find_unsafe_proc_ast_fast_mark_1_true_true(proc, visited, curr, mut mem[..], fp)
+            i += 1
+        }
+    }
+    mem.set_bool(this, purify_arith_proc.m_unsafe_found, true)
+}
+
+@overflow(wrap) pub fn purify_arith_proc.convert_basis(this: u64, theta: u64, x: u64, y: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if !is_uninterp_const(theta, mem) {
+        return false
+    }
+    purify_arith_proc.find_unsafe(this, mut mem[..], fp)
+    if ast_mark.is_marked(this + purify_arith_proc.m_unsafe_exprs, theta, mem) {
+        return false
+    }
+    let pair = fp
+    cxx.pair_expr_p_expr_p.st(pair, cxx.pair_expr_p_expr_p.ctor(), mut mem)
+    if !obj_map_app_pair_expr_p_expr_p.find(this + purify_arith_proc.m_sin_cos, to_app_ast_p(theta), pair, mut mem[..], fp) {
+        { let v = ast_manager.mk_fresh_const_char_p_sort_p_bool(purify_arith_proc.m(this, mem), 0, arith_util.mk_real(purify_arith_proc.u(this, mem), mut mem[..], fp)?, true, mut mem[..], fp)?; mem.set_u64(pair, cxx.pair_expr_p_expr_p.first, v) }
+        { let v = ast_manager.mk_fresh_const_char_p_sort_p_bool(purify_arith_proc.m(this, mem), 0, arith_util.mk_real(purify_arith_proc.u(this, mem), mut mem[..], fp)?, true, mut mem[..], fp)?; mem.set_u64(pair, cxx.pair_expr_p_expr_p.second, v) }
+        obj_map_app_pair_expr_p_expr_p.insert(this + purify_arith_proc.m_sin_cos, to_app_ast_p(theta), pair, mut mem[..], fp)
+        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + purify_arith_proc.m_pinned, mem.u64(pair, cxx.pair_expr_p_expr_p.first), mut mem[..], fp)
+        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + purify_arith_proc.m_pinned, mem.u64(pair, cxx.pair_expr_p_expr_p.second), mut mem[..], fp)
+        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + purify_arith_proc.m_pinned, theta, mut mem[..], fp)
+        // TBD for model conversion
+    }
+    mem.set_u64(x, 0, mem.u64(pair, cxx.pair_expr_p_expr_p.first))
+    mem.set_u64(y, 0, mem.u64(pair, cxx.pair_expr_p_expr_p.second))
+    return true
+}
+
+// struct purify_arith_proc.bin_def
+@derive(Copy, Eq) pub struct purify_arith_proc.bin_def { pub x: u64, pub y: u64, pub d: u64 }
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.bin_def.ld(a: u64, mem: [u8]) -> purify_arith_proc.bin_def { purify_arith_proc.bin_def { x: mem.u64(a), y: mem.u64(a, 8), d: mem.u64(a, 16) } }
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.bin_def.st(a: u64, v: purify_arith_proc.bin_def, mut mem: [u8]) { mem.set_u64(a, 0, v.x); mem.set_u64(a, 8, v.y); mem.set_u64(a, 16, v.d) }
+pub const purify_arith_proc.bin_def.zero: purify_arith_proc.bin_def = purify_arith_proc.bin_def { x: 0, y: 0, d: 0 }
+pub const purify_arith_proc.bin_def.sizeof: u64 = 24
+pub const purify_arith_proc.bin_def.x: u64 = 0  // u64
+pub const purify_arith_proc.bin_def.y: u64 = 8  // u64
+pub const purify_arith_proc.bin_def.d: u64 = 16  // u64
+
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.bin_def.ctor(x: u64, y: u64, d: u64) -> purify_arith_proc.bin_def {
+    let this: purify_arith_proc.bin_def = purify_arith_proc.bin_def { x: 0, y: 0, d: 0 }
+    this.x = x
+    this.y = y
+    this.d = d
+    this
+}
+
+// struct purify_arith_proc.rw_cfg
+pub const purify_arith_proc.rw_cfg.sizeof: u64 = 200
+pub const purify_arith_proc.rw_cfg.m_owner: u64 = 0  // u64
+pub const purify_arith_proc.rw_cfg.m_cannot_purify: u64 = 8  // obj_hashtable<func_decl>
+pub const purify_arith_proc.rw_cfg.m_app2fresh: u64 = 32  // obj_map<app, expr *>
+pub const purify_arith_proc.rw_cfg.m_app2pr: u64 = 56  // obj_map<app, proof *>
+pub const purify_arith_proc.rw_cfg.m_pinned: u64 = 80  // expr_ref_vector
+pub const purify_arith_proc.rw_cfg.m_new_cnstrs: u64 = 96  // expr_ref_vector
+pub const purify_arith_proc.rw_cfg.m_new_cnstr_prs: u64 = 112  // proof_ref_vector
+pub const purify_arith_proc.rw_cfg.m_divs: u64 = 128  // svector<bin_def>
+pub const purify_arith_proc.rw_cfg.m_idivs: u64 = 136  // svector<bin_def>
+pub const purify_arith_proc.rw_cfg.m_mods: u64 = 144  // svector<bin_def>
+pub const purify_arith_proc.rw_cfg.m_subst: u64 = 152  // expr_ref
+pub const purify_arith_proc.rw_cfg.m_subst_pr: u64 = 168  // proof_ref
+pub const purify_arith_proc.rw_cfg.m_new_vars: u64 = 184  // expr_ref_vector
+@inline @overflow(wrap) pub fn purify_arith_proc.rw_cfg.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer obj_hashtable_func_decl.dtor(this + purify_arith_proc.rw_cfg.m_cannot_purify, mut mem, sp)
+    defer obj_map_app_expr_p.dtor(this + purify_arith_proc.rw_cfg.m_app2fresh, mut mem, sp)
+    defer obj_map_app_app_p.dtor(this + purify_arith_proc.rw_cfg.m_app2pr, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + purify_arith_proc.rw_cfg.m_pinned, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + purify_arith_proc.rw_cfg.m_new_cnstrs, mut mem, sp)
+    defer ref_vector_app_ast_manager.dtor(this + purify_arith_proc.rw_cfg.m_new_cnstr_prs, mut mem, sp)
+    defer svector_bin_def.dtor(this + purify_arith_proc.rw_cfg.m_divs, mut mem, sp)
+    defer svector_bin_def.dtor(this + purify_arith_proc.rw_cfg.m_idivs, mut mem, sp)
+    defer svector_bin_def.dtor(this + purify_arith_proc.rw_cfg.m_mods, mut mem, sp)
+    defer obj_ref_expr_ast_manager.dtor(this + purify_arith_proc.rw_cfg.m_subst, mut mem, sp)
+    defer obj_ref_app_ast_manager.dtor(this + purify_arith_proc.rw_cfg.m_subst_pr, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + purify_arith_proc.rw_cfg.m_new_vars, mut mem, sp)
+}
+
+@overflow(wrap) pub fn purify_arith_proc.rw_cfg.ctor(this: u64, o: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, purify_arith_proc.rw_cfg.m_owner, o)
+    obj_hashtable_func_decl.ctor_unsigned_int(this + purify_arith_proc.rw_cfg.m_cannot_purify, 8, mut mem, sp)
+    obj_map_app_expr_p.ctor(this + purify_arith_proc.rw_cfg.m_app2fresh, 8, mut mem, sp)
+    obj_map_app_app_p.ctor_unsigned_int(this + purify_arith_proc.rw_cfg.m_app2pr, 8, mut mem, sp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + purify_arith_proc.rw_cfg.m_pinned, purify_arith_proc.m(o, mem), mut mem, sp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + purify_arith_proc.rw_cfg.m_new_cnstrs, purify_arith_proc.m(o, mem), mut mem, sp)
+    ref_vector_app_ast_manager.ctor_ast_manager_r(this + purify_arith_proc.rw_cfg.m_new_cnstr_prs, purify_arith_proc.m(o, mem), mut mem, sp)
+    svector_bin_def.ctor(this + purify_arith_proc.rw_cfg.m_divs, mut mem, sp)
+    svector_bin_def.ctor(this + purify_arith_proc.rw_cfg.m_idivs, mut mem, sp)
+    svector_bin_def.ctor(this + purify_arith_proc.rw_cfg.m_mods, mut mem, sp)
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(this + purify_arith_proc.rw_cfg.m_subst, purify_arith_proc.m(o, mem), mut mem)
+    obj_ref_app_ast_manager.ctor_ast_manager_r(this + purify_arith_proc.rw_cfg.m_subst_pr, purify_arith_proc.m(o, mem), mut mem)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + purify_arith_proc.rw_cfg.m_new_vars, purify_arith_proc.m(o, mem), mut mem, sp)
+    purify_arith_proc.rw_cfg.init_cannot_purify(this, mut mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.rw_cfg.m(this: u64, mem: [u8]) -> u64 {
+    return purify_arith_proc.m(mem.u64(this, purify_arith_proc.rw_cfg.m_owner), mem)
+}
+
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.rw_cfg.u(this: u64, mem: [u8]) -> u64 {
+    return purify_arith_proc.u(mem.u64(this, purify_arith_proc.rw_cfg.m_owner), mem)
+}
+
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.rw_cfg.produce_proofs(this: u64, mem: [u8]) -> bool {
+    return mem.bool(mem.u64(this, purify_arith_proc.rw_cfg.m_owner), purify_arith_proc.m_produce_proofs)
+}
+
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.rw_cfg.complete(this: u64, mem: [u8]) -> bool {
+    return mem.bool(mem.u64(this, purify_arith_proc.rw_cfg.m_owner), purify_arith_proc.m_complete)
+}
+
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.rw_cfg.elim_root_objs(this: u64, mem: [u8]) -> bool {
+    return mem.bool(mem.u64(this, purify_arith_proc.rw_cfg.m_owner), purify_arith_proc.m_elim_root_objs)
+}
+
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.rw_cfg.elim_inverses(this: u64, mem: [u8]) -> bool {
+    return mem.bool(mem.u64(this, purify_arith_proc.rw_cfg.m_owner), purify_arith_proc.m_elim_inverses)
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.rw_cfg.init_cannot_purify(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 160
+    let visited = fp
+    ast_fast_mark_1.ctor(visited, mut mem[..], fp)
+    defer ast_fast_mark_1.dtor(visited, mut mem[..], fp)
+    let p = fp + 144
+    purify_arith_proc.rw_cfg.init_cannot_purify.proc.ctor(p, this, mut mem[..])
+    let sz: u32 = goal.size(mem.u64(mem.u64(this, purify_arith_proc.rw_cfg.m_owner), purify_arith_proc.m_goal), mem)
+    {
+        let i: u32 = 0
+        while i < sz {
+            let f: u64 = goal.form(mem.u64(mem.u64(this, purify_arith_proc.rw_cfg.m_owner), purify_arith_proc.m_goal), i, mut mem[..], fp)
+            for_each_expr_core_proc_ast_fast_mark_1_true_true_proc_r_ast_fast_mark_1_r_expr_p(p, visited, f, mut mem[..], fp)
+            i += 1
+        }
+    }
+}
+
+// struct purify_arith_proc.rw_cfg.init_cannot_purify.proc
+pub const purify_arith_proc.rw_cfg.init_cannot_purify.proc.sizeof: u64 = 8
+pub const purify_arith_proc.rw_cfg.init_cannot_purify.proc.o: u64 = 0  // u64
+
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.rw_cfg.init_cannot_purify.proc.ctor(this: u64, o: u64, mut mem: [u8]) {
+    mem.set_u64(this, purify_arith_proc.rw_cfg.init_cannot_purify.proc.o, o)
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.rw_cfg.init_cannot_purify.proc.op_call_app_p(this: u64, a: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    {
+        let __range3: u64 = a
+        let __begin3: u64 = app.begin(__range3)
+        let __end3: u64 = app.end(__range3, mem)
+        while __begin3 != __end3 {
+            let arg: u64 = mem.u64(__begin3)
+            if !is_ground(arg, mem) {
+                let f: u64 = app.get_decl(a, mem)
+                let t1: u64 = mem.u64(this, purify_arith_proc.rw_cfg.init_cannot_purify.proc.o) + purify_arith_proc.rw_cfg.m_cannot_purify
+                mem.set_u64(fp, 0, f)
+                core_hashtable_obj_hash_entry_func_decl_obj_ptr_hash_func_decl_ptr_eq_func_decl.insert_data_r_2(t1, fp, mut mem[..], fp)
+                break
+            }
+            __begin3 += 8
+        }
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.rw_cfg.init_cannot_purify.proc.op_call_expr_p(this: u64, a0: u64) {
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.rw_cfg.mk_fresh_var(this: u64, is_int_: bool, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let r: u64 = ast_manager.mk_fresh_const_char_p_sort_p_bool(purify_arith_proc.rw_cfg.m(this, mem), 0, if is_int_ { arith_util.mk_int(purify_arith_proc.rw_cfg.u(this, mem), mut mem, sp)? } else { arith_util.mk_real(purify_arith_proc.rw_cfg.u(this, mem), mut mem, sp)? }, true, mut mem, sp)?
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + purify_arith_proc.rw_cfg.m_new_vars, r, mut mem, sp)
+    return r
+}
+
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.rw_cfg.mk_fresh_real_var(this: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    return purify_arith_proc.rw_cfg.mk_fresh_var(this, false, mut mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.rw_cfg.mk_fresh_int_var(this: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    return purify_arith_proc.rw_cfg.mk_fresh_var(this, true, mut mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.rw_cfg.mk_int_zero(this: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let t1: u64 = purify_arith_proc.rw_cfg.u(this, mem)
+    rational.ctor_int(fp, 0, mut mem, fp)
+    defer rational.dtor(fp, mut mem, fp)
+    return arith_util.mk_numeral_rational_r_bool_c(t1, fp, true, mut mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.rw_cfg.mk_real_zero(this: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let t1: u64 = purify_arith_proc.rw_cfg.u(this, mem)
+    rational.ctor_int(fp, 0, mut mem, fp)
+    defer rational.dtor(fp, mut mem, fp)
+    return arith_util.mk_numeral_rational_r_bool_c(t1, fp, false, mut mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.rw_cfg.mk_real_one(this: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let t1: u64 = purify_arith_proc.rw_cfg.u(this, mem)
+    rational.ctor_int(fp, 1, mut mem, fp)
+    defer rational.dtor(fp, mut mem, fp)
+    return arith_util.mk_numeral_rational_r_bool_c(t1, fp, false, mut mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.rw_cfg.already_processed(this: u64, t: u64, result: u64, result_pr: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    let fp = sp - 16
+    let r = fp
+    if obj_map_app_expr_p.find(this + purify_arith_proc.rw_cfg.m_app2fresh, t, r, mut mem, fp) {
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, mem.u64(r), mut mem, fp)
+        if purify_arith_proc.rw_cfg.produce_proofs(this, mem) {
+            let _ = obj_ref_app_ast_manager.op_assign_app_p(result_pr, ({ let p = obj_map_app_app_p.find_key_p(this + purify_arith_proc.rw_cfg.m_app2pr, t, mut mem, fp); mem.u64(p) }), mut mem, fp)
+        }
+        return true
+    }
+    return false
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.rw_cfg.mk_def_proof(this: u64, k: u64, def: u64, result_pr: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let _ = obj_ref_app_ast_manager.op_assign_app_p(result_pr, 0, mut mem, sp)
+    if purify_arith_proc.rw_cfg.produce_proofs(this, mem) {
+        let eq_: u64 = ast_manager.mk_eq(purify_arith_proc.rw_cfg.m(this, mem), def, k, mut mem, sp)?
+        let pr1_: u64 = ast_manager.mk_def_intro(purify_arith_proc.rw_cfg.m(this, mem), eq_, mut mem, sp)?
+        let _ = obj_ref_app_ast_manager.op_assign_app_p(result_pr, ast_manager.mk_apply_def(purify_arith_proc.rw_cfg.m(this, mem), def, k, pr1_, mut mem, sp)?, mut mem, sp)
+    }
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this: u64, def_pr0: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let def_pr = fp
+    mem.set_u64(def_pr, 0, def_pr0)
+    if purify_arith_proc.rw_cfg.produce_proofs(this, mem) {
+        let _ = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.push_back(this + purify_arith_proc.rw_cfg.m_new_cnstr_prs, ast_manager.mk_th_lemma(purify_arith_proc.rw_cfg.m(this, mem), arith_recognizers.get_family_id(), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.back(this + purify_arith_proc.rw_cfg.m_new_cnstrs, mem), 1, def_pr, 0, 0, mut mem, fp)?, mut mem, fp)
+    }
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p_proof_p(this: u64, def_pr1: u64, def_pr2: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if purify_arith_proc.rw_cfg.produce_proofs(this, mem) {
+        let prs = fp
+        mem.set_u64(prs, 0, def_pr1)
+        mem.set_u64(prs, 8, def_pr2)
+        let _ = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.push_back(this + purify_arith_proc.rw_cfg.m_new_cnstr_prs, ast_manager.mk_th_lemma(purify_arith_proc.rw_cfg.m(this, mem), arith_recognizers.get_family_id(), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.back(this + purify_arith_proc.rw_cfg.m_new_cnstrs, mem), 2, prs, 0, 0, mut mem, fp)?, mut mem, fp)
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.rw_cfg.push_cnstr(this: u64, cnstr: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + purify_arith_proc.rw_cfg.m_new_cnstrs, cnstr, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.rw_cfg.cache_result(this: u64, t: u64, r: u64, pr: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    mem.set_u64(fp, 0, r)
+    obj_map_app_expr_p.insert_app_p_expr_p_r(this + purify_arith_proc.rw_cfg.m_app2fresh, t, fp, mut mem, fp)
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + purify_arith_proc.rw_cfg.m_pinned, t, mut mem, fp)
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + purify_arith_proc.rw_cfg.m_pinned, r, mut mem, fp)
+    if purify_arith_proc.rw_cfg.produce_proofs(this, mem) {
+        mem.set_u64(fp, 0, pr)
+        obj_map_app_app_p.insert_app_p_app_p_r(this + purify_arith_proc.rw_cfg.m_app2pr, t, fp, mut mem, fp)
+        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + purify_arith_proc.rw_cfg.m_pinned, pr, mut mem, fp)
+    }
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.rw_cfg.OR(this: u64, arg1: u64, arg2: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    return ast_manager.mk_or_expr_p_expr_p(purify_arith_proc.rw_cfg.m(this, mem), arg1, arg2, mut mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.rw_cfg.AND(this: u64, arg1: u64, arg2: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    return ast_manager.mk_and_expr_p_expr_p(purify_arith_proc.rw_cfg.m(this, mem), arg1, arg2, mut mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.rw_cfg.EQ(this: u64, lhs: u64, rhs: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    return ast_manager.mk_eq(purify_arith_proc.rw_cfg.m(this, mem), lhs, rhs, mut mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.rw_cfg.NOT(this: u64, arg: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    return ast_manager.mk_not(purify_arith_proc.rw_cfg.m(this, mem), arg, mut mem, sp)?
+}
+
+@overflow(wrap) pub fn purify_arith_proc.rw_cfg.process_div(this: u64, f: u64, num: u32, args: u64, result: u64, result_pr: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 96
+    let t = fp
+    obj_ref_app_ast_manager.ctor_ast_manager_r(t, purify_arith_proc.rw_cfg.m(this, mem), mut mem[..])
+    defer obj_ref_app_ast_manager.dtor(t, mut mem[..], fp)
+    let _ = obj_ref_app_ast_manager.op_assign_app_p(t, ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(purify_arith_proc.rw_cfg.m(this, mem), f, num, args, mut mem[..], fp)?, mut mem[..], fp)
+    if purify_arith_proc.rw_cfg.already_processed(this, obj_ref_app_ast_manager.to_app_p(t, mem), result, result_pr, mut mem[..], fp) {
+        return
+    }
+    let k: u64 = purify_arith_proc.rw_cfg.mk_fresh_real_var(this, mut mem[..], fp)?
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, k, mut mem[..], fp)
+    purify_arith_proc.rw_cfg.mk_def_proof(this, k, obj_ref_app_ast_manager.to_app_p(t, mem), result_pr, mut mem[..], fp)?
+    purify_arith_proc.rw_cfg.cache_result(this, obj_ref_app_ast_manager.to_app_p(t, mem), obj_ref_expr_ast_manager.to_expr_p(result, mem), obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem[..], fp)
+    let x: u64 = mem.u64(args)
+    let y: u64 = mem.u64(args, 8)
+    // y = 0 \/ y*k = x
+    let y_is_zero = fp + 16
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(y_is_zero, purify_arith_proc.rw_cfg.EQ(this, y, purify_arith_proc.rw_cfg.mk_real_zero(this, mut mem[..], fp)?, mut mem[..], fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(y_is_zero, mut mem[..], fp)
+    purify_arith_proc.rw_cfg.push_cnstr(this, purify_arith_proc.rw_cfg.OR(this, obj_ref_expr_ast_manager.to_expr_p(y_is_zero, mem), purify_arith_proc.rw_cfg.EQ(this, arith_util.mk_mul_expr_p_expr_p_c(purify_arith_proc.rw_cfg.u(this, mem), y, k, mut mem[..], fp)?, x, mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)
+    purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem[..], fp)?
+    let r = fp + 32
+    rational.ctor(r, mut mem[..])
+    defer rational.dtor(r, mut mem[..], fp)
+    if purify_arith_proc.rw_cfg.complete(this, mem) {
+        // y != 0 \/ k = div-0(x)
+        let y_is_nonzero = fp + 64
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(y_is_nonzero, purify_arith_proc.rw_cfg.NOT(this, obj_ref_expr_ast_manager.to_expr_p(y_is_zero, mem), mut mem[..], fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(y_is_nonzero, mut mem[..], fp)
+        purify_arith_proc.rw_cfg.push_cnstr(this, purify_arith_proc.rw_cfg.OR(this, obj_ref_expr_ast_manager.to_expr_p(y_is_nonzero, mem), purify_arith_proc.rw_cfg.EQ(this, k, arith_util.mk_div(purify_arith_proc.rw_cfg.u(this, mem), x, purify_arith_proc.rw_cfg.mk_real_zero(this, mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)
+        purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem[..], fp)?
+    }
+    purify_arith_proc.bin_def.st(fp + 64, purify_arith_proc.bin_def.ctor(x, y, k), mut mem)
+    let _ = vector_bin_def_false.push_back(this + purify_arith_proc.rw_cfg.m_divs, fp + 64, mut mem[..], fp)
+}
+
+@overflow(wrap) pub fn purify_arith_proc.rw_cfg.process_idiv(this: u64, f: u64, num: u32, args: u64, result: u64, result_pr: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 160
+    let div_app = fp
+    obj_ref_app_ast_manager.ctor_ast_manager_r(div_app, purify_arith_proc.rw_cfg.m(this, mem), mut mem[..])
+    defer obj_ref_app_ast_manager.dtor(div_app, mut mem[..], fp)
+    let _ = obj_ref_app_ast_manager.op_assign_app_p(div_app, ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(purify_arith_proc.rw_cfg.m(this, mem), f, num, args, mut mem[..], fp)?, mut mem[..], fp)
+    if purify_arith_proc.rw_cfg.already_processed(this, obj_ref_app_ast_manager.to_app_p(div_app, mem), result, result_pr, mut mem[..], fp) {
+        return
+    }
+    let k1_: u64 = purify_arith_proc.rw_cfg.mk_fresh_int_var(this, mut mem[..], fp)?
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, k1_, mut mem[..], fp)
+    purify_arith_proc.rw_cfg.mk_def_proof(this, k1_, obj_ref_app_ast_manager.to_app_p(div_app, mem), result_pr, mut mem[..], fp)?
+    purify_arith_proc.rw_cfg.cache_result(this, obj_ref_app_ast_manager.to_app_p(div_app, mem), obj_ref_expr_ast_manager.to_expr_p(result, mem), obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem[..], fp)
+    let k2_: u64 = purify_arith_proc.rw_cfg.mk_fresh_int_var(this, mut mem[..], fp)?
+    let mod_app = fp + 16
+    obj_ref_app_ast_manager.ctor_ast_manager_r(mod_app, purify_arith_proc.rw_cfg.m(this, mem), mut mem[..])
+    defer obj_ref_app_ast_manager.dtor(mod_app, mut mem[..], fp)
+    let mod_pr = fp + 32
+    obj_ref_app_ast_manager.ctor_ast_manager_r(mod_pr, purify_arith_proc.rw_cfg.m(this, mem), mut mem[..])
+    defer obj_ref_app_ast_manager.dtor(mod_pr, mut mem[..], fp)
+    let x: u64 = mem.u64(args)
+    let y: u64 = mem.u64(args, 8)
+    let _ = obj_ref_app_ast_manager.op_assign_app_p(mod_app, arith_util.mk_mod(purify_arith_proc.rw_cfg.u(this, mem), x, y, mut mem[..], fp)?, mut mem[..], fp)
+    purify_arith_proc.rw_cfg.mk_def_proof(this, k2_, obj_ref_app_ast_manager.to_app_p(mod_app, mem), mod_pr, mut mem[..], fp)?
+    purify_arith_proc.rw_cfg.cache_result(this, obj_ref_app_ast_manager.to_app_p(mod_app, mem), k2_, obj_ref_app_ast_manager.to_app_p(mod_pr, mem), mut mem[..], fp)
+    purify_arith_proc.bin_def.st(fp + 48, purify_arith_proc.bin_def.ctor(x, y, k2_), mut mem)
+    let _ = vector_bin_def_false.push_back(this + purify_arith_proc.rw_cfg.m_mods, fp + 48, mut mem[..], fp)
+    //  (div x y) --> k1  |  y = 0  \/ x = k1 * y + k2,
+    //                       y = 0  \/ 0 <= k2,
+    //                       y = 0  \/ k2 < |y|,
+    //                       y != 0 \/ k1 = idiv-0(x),
+    //                       y != 0 \/ k2 = mod-0(x)
+    //  We can write y = 0  \/ k2 < |y| as:
+    //       y > 0 implies k2 < y   --->  y <= 0 \/ k2 < y
+    //       y < 0 implies k2 < -y  --->  y >= 0 \/ k2 < -y
+    //
+    let zero: u64 = purify_arith_proc.rw_cfg.mk_int_zero(this, mut mem[..], fp)?
+    let y_is_zero = fp + 48
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(y_is_zero, purify_arith_proc.rw_cfg.EQ(this, y, zero, mut mem[..], fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(y_is_zero, mut mem[..], fp)
+    purify_arith_proc.rw_cfg.push_cnstr(this, purify_arith_proc.rw_cfg.OR(this, obj_ref_expr_ast_manager.to_expr_p(y_is_zero, mem), purify_arith_proc.rw_cfg.EQ(this, x, arith_util.mk_add_expr_p_expr_p_c(purify_arith_proc.rw_cfg.u(this, mem), arith_util.mk_mul_expr_p_expr_p_c(purify_arith_proc.rw_cfg.u(this, mem), k1_, y, mut mem[..], fp)?, k2_, mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)
+    purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p_proof_p(this, obj_ref_app_ast_manager.to_app_p(result_pr, mem), obj_ref_app_ast_manager.to_app_p(mod_pr, mem), mut mem[..], fp)?
+    purify_arith_proc.rw_cfg.push_cnstr(this, purify_arith_proc.rw_cfg.OR(this, obj_ref_expr_ast_manager.to_expr_p(y_is_zero, mem), arith_util.mk_le(purify_arith_proc.rw_cfg.u(this, mem), zero, k2_, mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)
+    purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, obj_ref_app_ast_manager.to_app_p(mod_pr, mem), mut mem[..], fp)?
+    let y_le_zero = fp + 64
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(y_le_zero, arith_util.mk_le(purify_arith_proc.rw_cfg.u(this, mem), y, zero, mut mem[..], fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(y_le_zero, mut mem[..], fp)
+    purify_arith_proc.rw_cfg.push_cnstr(this, purify_arith_proc.rw_cfg.OR(this, obj_ref_expr_ast_manager.to_expr_p(y_le_zero, mem), arith_util.mk_lt(purify_arith_proc.rw_cfg.u(this, mem), k2_, y, mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)
+    purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, obj_ref_app_ast_manager.to_app_p(mod_pr, mem), mut mem[..], fp)?
+    let y_ge_zero = fp + 80
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(y_ge_zero, arith_util.mk_ge(purify_arith_proc.rw_cfg.u(this, mem), y, zero, mut mem[..], fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(y_ge_zero, mut mem[..], fp)
+    {
+        let t1: u64 = obj_ref_expr_ast_manager.to_expr_p(y_ge_zero, mem)
+        let t2: u64 = purify_arith_proc.rw_cfg.u(this, mem)
+        let t3: u64 = purify_arith_proc.rw_cfg.u(this, mem)
+        let t4: u64 = purify_arith_proc.rw_cfg.u(this, mem)
+        rational.ctor_int(fp + 96, -1, mut mem[..], fp)
+        defer rational.dtor(fp + 96, mut mem[..], fp)
+        purify_arith_proc.rw_cfg.push_cnstr(this, purify_arith_proc.rw_cfg.OR(this, t1, arith_util.mk_lt(t2, k2_, arith_util.mk_mul_expr_p_expr_p_c(t3, arith_util.mk_numeral_rational_r_bool_c(t4, fp + 96, true, mut mem[..], fp)?, y, mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)
+    }
+    purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, obj_ref_app_ast_manager.to_app_p(mod_pr, mem), mut mem[..], fp)?
+    let r = fp + 96
+    rational.ctor(r, mut mem[..])
+    defer rational.dtor(r, mut mem[..], fp)
+    if purify_arith_proc.rw_cfg.complete(this, mem) && (!arith_util.is_numeral_expr_p_rational_r_c(purify_arith_proc.rw_cfg.u(this, mem), y, r, mut mem[..], fp)? || rational.is_zero(r, mem)) {
+        let y_is_nonzero = fp + 128
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(y_is_nonzero, purify_arith_proc.rw_cfg.NOT(this, obj_ref_expr_ast_manager.to_expr_p(y_is_zero, mem), mut mem[..], fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(y_is_nonzero, mut mem[..], fp)
+        purify_arith_proc.rw_cfg.push_cnstr(this, purify_arith_proc.rw_cfg.OR(this, obj_ref_expr_ast_manager.to_expr_p(y_is_nonzero, mem), purify_arith_proc.rw_cfg.EQ(this, k1_, arith_util.mk_idiv(purify_arith_proc.rw_cfg.u(this, mem), x, zero, mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)
+        purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem[..], fp)?
+        purify_arith_proc.rw_cfg.push_cnstr(this, purify_arith_proc.rw_cfg.OR(this, obj_ref_expr_ast_manager.to_expr_p(y_is_nonzero, mem), purify_arith_proc.rw_cfg.EQ(this, k2_, arith_util.mk_mod(purify_arith_proc.rw_cfg.u(this, mem), x, zero, mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)
+        purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, obj_ref_app_ast_manager.to_app_p(mod_pr, mem), mut mem[..], fp)?
+    }
+    purify_arith_proc.bin_def.st(fp + 128, purify_arith_proc.bin_def.ctor(x, y, k1_), mut mem)
+    let _ = vector_bin_def_false.push_back(this + purify_arith_proc.rw_cfg.m_idivs, fp + 128, mut mem[..], fp)
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.rw_cfg.process_mod(this: u64, f: u64, num: u32, args: u64, result: u64, result_pr: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let t = fp
+    obj_ref_app_ast_manager.ctor_ast_manager_r(t, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_app_ast_manager.dtor(t, mut mem, fp)
+    let _ = obj_ref_app_ast_manager.op_assign_app_p(t, ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(purify_arith_proc.rw_cfg.m(this, mem), f, num, args, mut mem, fp)?, mut mem, fp)
+    if purify_arith_proc.rw_cfg.already_processed(this, obj_ref_app_ast_manager.to_app_p(t, mem), result, result_pr, mut mem, fp) {
+        return
+    }
+    purify_arith_proc.rw_cfg.process_idiv(this, f, num, args, result, result_pr, mut mem, fp)? // it will create mod
+    if !purify_arith_proc.rw_cfg.already_processed(this, obj_ref_app_ast_manager.to_app_p(t, mem), result, result_pr, mut mem, fp) {
+        rt.notify_assertion_violation(S_tactic_arith_purify_arith_tactic_dc78, 408, S_Failed_to_verify_already_processe_06f3, mem)
+        rt.invoke_exit_action(114, mem)
+    }
+}
+
+@overflow(wrap) pub fn purify_arith_proc.rw_cfg.process_to_int(this: u64, f: u64, num: u32, args: u64, result: u64, result_pr: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 80
+    let t = fp
+    obj_ref_app_ast_manager.ctor_ast_manager_r(t, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_app_ast_manager.dtor(t, mut mem, fp)
+    let _ = obj_ref_app_ast_manager.op_assign_app_p(t, ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(purify_arith_proc.rw_cfg.m(this, mem), f, num, args, mut mem, fp)?, mut mem, fp)
+    if purify_arith_proc.rw_cfg.already_processed(this, obj_ref_app_ast_manager.to_app_p(t, mem), result, result_pr, mut mem, fp) {
+        return
+    }
+    let k: u64 = purify_arith_proc.rw_cfg.mk_fresh_int_var(this, mut mem, fp)?
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, k, mut mem, fp)
+    purify_arith_proc.rw_cfg.mk_def_proof(this, k, obj_ref_app_ast_manager.to_app_p(t, mem), result_pr, mut mem, fp)?
+    purify_arith_proc.rw_cfg.cache_result(this, obj_ref_app_ast_manager.to_app_p(t, mem), obj_ref_expr_ast_manager.to_expr_p(result, mem), obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem, fp)
+    let x: u64 = mem.u64(args)
+    // x - to-real(k) >= 0
+    let minus_one = fp + 16
+    {
+        let t1: u64 = purify_arith_proc.rw_cfg.u(this, mem)
+        rational.ctor_int(fp + 32, -1, mut mem, fp)
+        defer rational.dtor(fp + 32, mut mem, fp)
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(minus_one, arith_util.mk_numeral_rational_r_bool_c(t1, fp + 32, false, mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    }
+    defer obj_ref_expr_ast_manager.dtor(minus_one, mut mem, fp)
+    let real_k = fp + 32
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(real_k, arith_util.mk_to_real(purify_arith_proc.rw_cfg.u(this, mem), k, mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(real_k, mut mem, fp)
+    let diff: u64 = arith_util.mk_add_expr_p_expr_p_c(purify_arith_proc.rw_cfg.u(this, mem), x, arith_util.mk_mul_expr_p_expr_p_c(purify_arith_proc.rw_cfg.u(this, mem), obj_ref_expr_ast_manager.to_expr_p(minus_one, mem), obj_ref_expr_ast_manager.to_expr_p(real_k, mem), mut mem, fp)?, mut mem, fp)?
+    purify_arith_proc.rw_cfg.push_cnstr(this, arith_util.mk_ge(purify_arith_proc.rw_cfg.u(this, mem), diff, purify_arith_proc.rw_cfg.mk_real_zero(this, mut mem, fp)?, mut mem, fp)?, mut mem, fp)
+    purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem, fp)?
+    // not(x - to-real(k) >= 1)
+    {
+        let t2: u64 = purify_arith_proc.rw_cfg.u(this, mem)
+        let t3: u64 = purify_arith_proc.rw_cfg.u(this, mem)
+        rational.ctor_int(fp + 48, 1, mut mem, fp)
+        defer rational.dtor(fp + 48, mut mem, fp)
+        purify_arith_proc.rw_cfg.push_cnstr(this, purify_arith_proc.rw_cfg.NOT(this, arith_util.mk_ge(t2, diff, arith_util.mk_numeral_rational_r_bool_c(t3, fp + 48, false, mut mem, fp)?, mut mem, fp)?, mut mem, fp)?, mut mem, fp)
+    }
+    purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem, fp)?
+}
+
+@overflow(wrap) pub fn purify_arith_proc.rw_cfg.process_power(this: u64, f: u64, num: u32, args: u64, result: u64, result_pr: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 224
+    if arith_recognizers.is_int_sort_p_c(purify_arith_proc.rw_cfg.u(this, mem), func_decl.get_range(f, mem), mem) {
+        return BR_FAILED
+    }
+    let x: u64 = mem.u64(args)
+    let y = fp
+    rational.ctor(y, mut mem)
+    defer rational.dtor(y, mut mem, fp)
+    if !arith_util.is_numeral_expr_p_rational_r_c(purify_arith_proc.rw_cfg.u(this, mem), mem.u64(args, 8), y, mut mem, fp)? {
+        return BR_FAILED
+    }
+    if rational.is_zero(y, mem) {
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, arith_util.mk_real_int(purify_arith_proc.rw_cfg.u(this, mem), 1, mut mem, fp)?, mut mem, fp)
+        if ast_manager.proofs_enabled(purify_arith_proc.rw_cfg.m(this, mem), mem) {
+            let _ = obj_ref_app_ast_manager.op_assign_app_p(result_pr, ast_manager.mk_rewrite_expr_p_expr_p(purify_arith_proc.rw_cfg.m(this, mem), ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(purify_arith_proc.rw_cfg.m(this, mem), f, num, args, mut mem, fp)?, obj_ref_expr_ast_manager.to_expr_p(result, mem), mut mem, fp)?, mut mem, fp)
+        }
+        return BR_DONE
+    }
+    // Only normalized roots are supported; reject before creating a definition.
+    let c2: bool = { let c1 = false; defer { if c1 { rational.dtor(fp + 32, mut mem, fp) } }; rational.is_int(y, mem) || ({ numerator(fp + 32, y, mut mem, fp); c1 = true; !rational.is_one(fp + 32, mem) }) }
+    if c2 {
+        return BR_FAILED
+    }
+    let n = fp + 32
+    denominator(n, y, mut mem, fp)
+    defer rational.dtor(n, mut mem, fp)
+    let t = fp + 64
+    obj_ref_app_ast_manager.ctor_ast_manager_r(t, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_app_ast_manager.dtor(t, mut mem, fp)
+    let _ = obj_ref_app_ast_manager.op_assign_app_p(t, ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(purify_arith_proc.rw_cfg.m(this, mem), f, num, args, mut mem, fp)?, mut mem, fp)
+    if purify_arith_proc.rw_cfg.already_processed(this, obj_ref_app_ast_manager.to_app_p(t, mem), result, result_pr, mut mem, fp) {
+        return BR_DONE
+    }
+    let k: u64 = purify_arith_proc.rw_cfg.mk_fresh_real_var(this, mut mem, fp)?
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, k, mut mem, fp)
+    purify_arith_proc.rw_cfg.mk_def_proof(this, k, obj_ref_app_ast_manager.to_app_p(t, mem), result_pr, mut mem, fp)?
+    purify_arith_proc.rw_cfg.cache_result(this, obj_ref_app_ast_manager.to_app_p(t, mem), obj_ref_expr_ast_manager.to_expr_p(result, mem), obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem, fp)
+    let degree_ = fp + 80
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(degree_, arith_util.mk_real_rational_r(purify_arith_proc.rw_cfg.u(this, mem), n, mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(degree_, mut mem, fp)
+    let power_ = fp + 96
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(power_, arith_util.mk_power(purify_arith_proc.rw_cfg.u(this, mem), k, obj_ref_expr_ast_manager.to_expr_p(degree_, mem), mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(power_, mut mem, fp)
+    let root_eq = fp + 112
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(root_eq, purify_arith_proc.rw_cfg.EQ(this, x, obj_ref_expr_ast_manager.to_expr_p(power_, mem), mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(root_eq, mut mem, fp)
+    if !rational.is_even(n, mem) {
+        // Odd roots are uniquely defined by x = k^n.
+        purify_arith_proc.rw_cfg.push_cnstr(this, obj_ref_expr_ast_manager.to_expr_p(root_eq, mem), mut mem, fp)
+        purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem, fp)?
+    } else {
+        // Even roots are nonnegative; negative bases have value zero.
+        let zero = fp + 128
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(zero, purify_arith_proc.rw_cfg.mk_real_zero(this, mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+        defer obj_ref_expr_ast_manager.dtor(zero, mut mem, fp)
+        let x_ge_zero = fp + 144
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(x_ge_zero, arith_util.mk_ge(purify_arith_proc.rw_cfg.u(this, mem), x, obj_ref_expr_ast_manager.to_expr_p(zero, mem), mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+        defer obj_ref_expr_ast_manager.dtor(x_ge_zero, mut mem, fp)
+        let x_lt_zero = fp + 160
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(x_lt_zero, purify_arith_proc.rw_cfg.NOT(this, obj_ref_expr_ast_manager.to_expr_p(x_ge_zero, mem), mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+        defer obj_ref_expr_ast_manager.dtor(x_lt_zero, mut mem, fp)
+        let k_ge_zero = fp + 176
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(k_ge_zero, arith_util.mk_ge(purify_arith_proc.rw_cfg.u(this, mem), k, obj_ref_expr_ast_manager.to_expr_p(zero, mem), mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+        defer obj_ref_expr_ast_manager.dtor(k_ge_zero, mut mem, fp)
+        let nonnegative_root = fp + 192
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(nonnegative_root, purify_arith_proc.rw_cfg.AND(this, obj_ref_expr_ast_manager.to_expr_p(root_eq, mem), obj_ref_expr_ast_manager.to_expr_p(k_ge_zero, mem), mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+        defer obj_ref_expr_ast_manager.dtor(nonnegative_root, mut mem, fp)
+        purify_arith_proc.rw_cfg.push_cnstr(this, purify_arith_proc.rw_cfg.OR(this, obj_ref_expr_ast_manager.to_expr_p(x_lt_zero, mem), obj_ref_expr_ast_manager.to_expr_p(nonnegative_root, mem), mut mem, fp)?, mut mem, fp)
+        purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem, fp)?
+        let value_eq = fp + 208
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(value_eq, purify_arith_proc.rw_cfg.EQ(this, k, obj_ref_expr_ast_manager.to_expr_p(zero, mem), mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+        defer obj_ref_expr_ast_manager.dtor(value_eq, mut mem, fp)
+        purify_arith_proc.rw_cfg.push_cnstr(this, purify_arith_proc.rw_cfg.OR(this, obj_ref_expr_ast_manager.to_expr_p(x_ge_zero, mem), obj_ref_expr_ast_manager.to_expr_p(value_eq, mem), mut mem, fp)?, mut mem, fp)
+        purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem, fp)?
+    }
+    return BR_DONE
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.rw_cfg.process_irrat(this: u64, s: u64, result: u64, result_pr: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if purify_arith_proc.rw_cfg.already_processed(this, s, result, result_pr, mut mem, fp) {
+        return
+    }
+    let k: u64 = purify_arith_proc.rw_cfg.mk_fresh_real_var(this, mut mem, fp)?
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, k, mut mem, fp)
+    purify_arith_proc.rw_cfg.mk_def_proof(this, k, s, result_pr, mut mem, fp)?
+    purify_arith_proc.rw_cfg.cache_result(this, s, obj_ref_expr_ast_manager.to_expr_p(result, mem), obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem, fp)
+    let definition = fp
+    arith_util.mk_algebraic_eq(definition, purify_arith_proc.rw_cfg.u(this, mem), k, s, mut mem, fp)?
+    defer obj_ref_expr_ast_manager.dtor(definition, mut mem, fp)
+    purify_arith_proc.rw_cfg.push_cnstr(this, obj_ref_expr_ast_manager.to_expr_p(definition, mem), mut mem, fp)
+    purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem, fp)?
+}
+
+@overflow(wrap) pub fn purify_arith_proc.rw_cfg.process_sin_cos(this: u64, first: bool, f: u64, theta: u64, result: u64, result_pr: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 112
+    let x = fp
+    let y = fp + 8
+    if purify_arith_proc.convert_basis(mem.u64(this, purify_arith_proc.rw_cfg.m_owner), theta, x, y, mut mem[..], fp)? {
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, if first { mem.u64(x) } else { mem.u64(y) }, mut mem[..], fp)
+        let t = fp + 16
+        obj_ref_app_ast_manager.ctor_app_p_ast_manager_r(t, ast_manager.mk_app_func_decl_p_expr_p(purify_arith_proc.rw_cfg.m(this, mem), f, theta, mut mem[..], fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem[..])
+        defer obj_ref_app_ast_manager.dtor(t, mut mem[..], fp)
+        purify_arith_proc.rw_cfg.mk_def_proof(this, obj_ref_expr_ast_manager.to_expr_p(result, mem), obj_ref_app_ast_manager.to_app_p(t, mem), result_pr, mut mem[..], fp)?
+        purify_arith_proc.rw_cfg.cache_result(this, obj_ref_app_ast_manager.to_app_p(t, mem), obj_ref_expr_ast_manager.to_expr_p(result, mem), obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem[..], fp)
+        let one = fp + 32
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(one, purify_arith_proc.rw_cfg.mk_real_one(this, mut mem[..], fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(one, mut mem[..], fp)
+        let x_squared = fp + 48
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(x_squared, arith_util.mk_mul_expr_p_expr_p_c(purify_arith_proc.rw_cfg.u(this, mem), mem.u64(x), mem.u64(x), mut mem[..], fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(x_squared, mut mem[..], fp)
+        let y_squared = fp + 64
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(y_squared, arith_util.mk_mul_expr_p_expr_p_c(purify_arith_proc.rw_cfg.u(this, mem), mem.u64(y), mem.u64(y), mut mem[..], fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(y_squared, mut mem[..], fp)
+        purify_arith_proc.rw_cfg.push_cnstr(this, purify_arith_proc.rw_cfg.EQ(this, obj_ref_expr_ast_manager.to_expr_p(one, mem), arith_util.mk_add_expr_p_expr_p_c(purify_arith_proc.rw_cfg.u(this, mem), obj_ref_expr_ast_manager.to_expr_p(x_squared, mem), obj_ref_expr_ast_manager.to_expr_p(y_squared, mem), mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)
+        purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem[..], fp)?
+        return BR_DONE
+    } else {
+        let s = fp + 16
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(s, arith_util.mk_sin(purify_arith_proc.rw_cfg.u(this, mem), theta, mut mem[..], fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(s, mut mem[..], fp)
+        let c_ = fp + 32
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(c_, arith_util.mk_cos(purify_arith_proc.rw_cfg.u(this, mem), theta, mut mem[..], fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(c_, mut mem[..], fp)
+        let one = fp + 48
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(one, purify_arith_proc.rw_cfg.mk_real_one(this, mut mem[..], fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(one, mut mem[..], fp)
+        let s_squared = fp + 64
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(s_squared, arith_util.mk_mul_expr_p_expr_p_c(purify_arith_proc.rw_cfg.u(this, mem), obj_ref_expr_ast_manager.to_expr_p(s, mem), obj_ref_expr_ast_manager.to_expr_p(s, mem), mut mem[..], fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(s_squared, mut mem[..], fp)
+        let c_squared = fp + 80
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(c_squared, arith_util.mk_mul_expr_p_expr_p_c(purify_arith_proc.rw_cfg.u(this, mem), obj_ref_expr_ast_manager.to_expr_p(c_, mem), obj_ref_expr_ast_manager.to_expr_p(c_, mem), mut mem[..], fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(c_squared, mut mem[..], fp)
+        let axm = fp + 96
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(axm, purify_arith_proc.rw_cfg.EQ(this, obj_ref_expr_ast_manager.to_expr_p(one, mem), arith_util.mk_add_expr_p_expr_p_c(purify_arith_proc.rw_cfg.u(this, mem), obj_ref_expr_ast_manager.to_expr_p(s_squared, mem), obj_ref_expr_ast_manager.to_expr_p(c_squared, mem), mut mem[..], fp)?, mut mem[..], fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(axm, mut mem[..], fp)
+        purify_arith_proc.rw_cfg.push_cnstr(this, obj_ref_expr_ast_manager.to_expr_p(axm, mem), mut mem[..], fp)
+        purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, ast_manager.mk_asserted(purify_arith_proc.rw_cfg.m(this, mem), obj_ref_expr_ast_manager.to_expr_p(axm, mem), mut mem[..], fp)?, mut mem[..], fp)?
+        return BR_FAILED
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.rw_cfg.process_sin(this: u64, f: u64, theta: u64, result: u64, result_pr: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    return purify_arith_proc.rw_cfg.process_sin_cos(this, true, f, theta, result, result_pr, mut mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.rw_cfg.process_cos(this: u64, f: u64, theta: u64, result: u64, result_pr: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    return purify_arith_proc.rw_cfg.process_sin_cos(this, false, f, theta, result, result_pr, mut mem, sp)?
+}
+
+@overflow(wrap) pub fn purify_arith_proc.rw_cfg.process_asin(this: u64, f: u64, x: u64, result: u64, result_pr: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 112
+    if !purify_arith_proc.rw_cfg.elim_inverses(this, mem) {
+        return BR_FAILED
+    }
+    let t = fp
+    obj_ref_app_ast_manager.ctor_ast_manager_r(t, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_app_ast_manager.dtor(t, mut mem, fp)
+    let _ = obj_ref_app_ast_manager.op_assign_app_p(t, ast_manager.mk_app_func_decl_p_expr_p(purify_arith_proc.rw_cfg.m(this, mem), f, x, mut mem, fp)?, mut mem, fp)
+    if purify_arith_proc.rw_cfg.already_processed(this, obj_ref_app_ast_manager.to_app_p(t, mem), result, result_pr, mut mem, fp) {
+        return BR_DONE
+    }
+    let k: u64 = purify_arith_proc.rw_cfg.mk_fresh_var(this, false, mut mem, fp)?
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, k, mut mem, fp)
+    purify_arith_proc.rw_cfg.mk_def_proof(this, k, obj_ref_app_ast_manager.to_app_p(t, mem), result_pr, mut mem, fp)?
+    purify_arith_proc.rw_cfg.cache_result(this, obj_ref_app_ast_manager.to_app_p(t, mem), obj_ref_expr_ast_manager.to_expr_p(result, mem), obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem, fp)
+    // Constraints:
+    // -1 <= x <= 1 implies sin(k) = x, -pi/2 <= k <= pi/2
+    // If complete()
+    // x < -1       implies k = asin_u(x)
+    // x >  1       implies k = asin_u(x)
+    let one: u64 = { let t1: u64 = purify_arith_proc.rw_cfg.u(this, mem); rational.ctor_int(fp + 16, 1, mut mem, fp); defer rational.dtor(fp + 16, mut mem, fp); arith_util.mk_numeral_rational_r_bool_c(t1, fp + 16, false, mut mem, fp)? }
+    let mone: u64 = { let t2: u64 = purify_arith_proc.rw_cfg.u(this, mem); rational.ctor_int(fp + 16, -1, mut mem, fp); defer rational.dtor(fp + 16, mut mem, fp); arith_util.mk_numeral_rational_r_bool_c(t2, fp + 16, false, mut mem, fp)? }
+    let pi2_: u64 = { let t3: u64 = purify_arith_proc.rw_cfg.u(this, mem); let t4: u64 = purify_arith_proc.rw_cfg.u(this, mem); rational.ctor_int_int(fp + 16, 1, 2, mut mem, fp)?; defer rational.dtor(fp + 16, mut mem, fp); arith_util.mk_mul_expr_p_expr_p_c(t3, arith_util.mk_numeral_rational_r_bool_c(t4, fp + 16, false, mut mem, fp)?, arith_util.mk_pi(purify_arith_proc.rw_cfg.u(this, mem), mut mem, fp), mut mem, fp)? }
+    let mpi2: u64 = { let t5: u64 = purify_arith_proc.rw_cfg.u(this, mem); let t6: u64 = purify_arith_proc.rw_cfg.u(this, mem); rational.ctor_int_int(fp + 16, -1, 2, mut mem, fp)?; defer rational.dtor(fp + 16, mut mem, fp); arith_util.mk_mul_expr_p_expr_p_c(t5, arith_util.mk_numeral_rational_r_bool_c(t6, fp + 16, false, mut mem, fp)?, arith_util.mk_pi(purify_arith_proc.rw_cfg.u(this, mem), mut mem, fp), mut mem, fp)? }
+    // -1 <= x <= 1 implies sin(k) = x, -pi/2 <= k <= pi/2
+    let x_ge_mone = fp + 16
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(x_ge_mone, arith_util.mk_ge(purify_arith_proc.rw_cfg.u(this, mem), x, mone, mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(x_ge_mone, mut mem, fp)
+    let x_lt_mone = fp + 32
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(x_lt_mone, purify_arith_proc.rw_cfg.NOT(this, obj_ref_expr_ast_manager.to_expr_p(x_ge_mone, mem), mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(x_lt_mone, mut mem, fp)
+    let x_le_one = fp + 48
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(x_le_one, arith_util.mk_le(purify_arith_proc.rw_cfg.u(this, mem), x, one, mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(x_le_one, mut mem, fp)
+    let outside_domain = fp + 64
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(outside_domain, purify_arith_proc.rw_cfg.OR(this, obj_ref_expr_ast_manager.to_expr_p(x_lt_mone, mem), purify_arith_proc.rw_cfg.NOT(this, obj_ref_expr_ast_manager.to_expr_p(x_le_one, mem), mut mem, fp)?, mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(outside_domain, mut mem, fp)
+    let sin_eq = fp + 80
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(sin_eq, purify_arith_proc.rw_cfg.EQ(this, x, arith_util.mk_sin(purify_arith_proc.rw_cfg.u(this, mem), k, mut mem, fp)?, mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(sin_eq, mut mem, fp)
+    let k_ge_mpi2 = fp + 96
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(k_ge_mpi2, arith_util.mk_ge(purify_arith_proc.rw_cfg.u(this, mem), k, mpi2, mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(k_ge_mpi2, mut mem, fp)
+    purify_arith_proc.rw_cfg.push_cnstr(this, purify_arith_proc.rw_cfg.OR(this, obj_ref_expr_ast_manager.to_expr_p(outside_domain, mem), purify_arith_proc.rw_cfg.AND(this, obj_ref_expr_ast_manager.to_expr_p(sin_eq, mem), purify_arith_proc.rw_cfg.AND(this, obj_ref_expr_ast_manager.to_expr_p(k_ge_mpi2, mem), arith_util.mk_le(purify_arith_proc.rw_cfg.u(this, mem), k, pi2_, mut mem, fp)?, mut mem, fp)?, mut mem, fp)?, mut mem, fp)?, mut mem, fp)
+    purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem, fp)?
+    if purify_arith_proc.rw_cfg.complete(this, mem) {
+        // x < -1       implies k = asin_u(x)
+        // x >  1       implies k = asin_u(x)
+        purify_arith_proc.rw_cfg.push_cnstr(this, purify_arith_proc.rw_cfg.OR(this, obj_ref_expr_ast_manager.to_expr_p(x_ge_mone, mem), purify_arith_proc.rw_cfg.EQ(this, k, arith_util.mk_u_asin(purify_arith_proc.rw_cfg.u(this, mem), x, mut mem, fp)?, mut mem, fp)?, mut mem, fp)?, mut mem, fp)
+        purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem, fp)?
+        purify_arith_proc.rw_cfg.push_cnstr(this, purify_arith_proc.rw_cfg.OR(this, obj_ref_expr_ast_manager.to_expr_p(x_le_one, mem), purify_arith_proc.rw_cfg.EQ(this, k, arith_util.mk_u_asin(purify_arith_proc.rw_cfg.u(this, mem), x, mut mem, fp)?, mut mem, fp)?, mut mem, fp)?, mut mem, fp)
+        purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem, fp)?
+    }
+    return BR_DONE
+}
+
+@overflow(wrap) pub fn purify_arith_proc.rw_cfg.process_acos(this: u64, f: u64, x: u64, result: u64, result_pr: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 112
+    if !purify_arith_proc.rw_cfg.elim_inverses(this, mem) {
+        return BR_FAILED
+    }
+    let t = fp
+    obj_ref_app_ast_manager.ctor_ast_manager_r(t, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_app_ast_manager.dtor(t, mut mem, fp)
+    let _ = obj_ref_app_ast_manager.op_assign_app_p(t, ast_manager.mk_app_func_decl_p_expr_p(purify_arith_proc.rw_cfg.m(this, mem), f, x, mut mem, fp)?, mut mem, fp)
+    if purify_arith_proc.rw_cfg.already_processed(this, obj_ref_app_ast_manager.to_app_p(t, mem), result, result_pr, mut mem, fp) {
+        return BR_DONE
+    }
+    let k: u64 = purify_arith_proc.rw_cfg.mk_fresh_var(this, false, mut mem, fp)?
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, k, mut mem, fp)
+    purify_arith_proc.rw_cfg.mk_def_proof(this, k, obj_ref_app_ast_manager.to_app_p(t, mem), result_pr, mut mem, fp)?
+    purify_arith_proc.rw_cfg.cache_result(this, obj_ref_app_ast_manager.to_app_p(t, mem), obj_ref_expr_ast_manager.to_expr_p(result, mem), obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem, fp)
+    // Constraints:
+    // -1 <= x <= 1 implies cos(k) = x, 0 <= k <= pi
+    // If complete()
+    // x < -1       implies k = acos_u(x)
+    // x >  1       implies k = acos_u(x)
+    let one: u64 = { let t1: u64 = purify_arith_proc.rw_cfg.u(this, mem); rational.ctor_int(fp + 16, 1, mut mem, fp); defer rational.dtor(fp + 16, mut mem, fp); arith_util.mk_numeral_rational_r_bool_c(t1, fp + 16, false, mut mem, fp)? }
+    let mone: u64 = { let t2: u64 = purify_arith_proc.rw_cfg.u(this, mem); rational.ctor_int(fp + 16, -1, mut mem, fp); defer rational.dtor(fp + 16, mut mem, fp); arith_util.mk_numeral_rational_r_bool_c(t2, fp + 16, false, mut mem, fp)? }
+    let pi: u64 = arith_util.mk_pi(purify_arith_proc.rw_cfg.u(this, mem), mut mem, fp)
+    let zero: u64 = { let t3: u64 = purify_arith_proc.rw_cfg.u(this, mem); rational.ctor_int(fp + 16, 0, mut mem, fp); defer rational.dtor(fp + 16, mut mem, fp); arith_util.mk_numeral_rational_r_bool_c(t3, fp + 16, false, mut mem, fp)? }
+    // -1 <= x <= 1 implies cos(k) = x, 0 <= k <= pi
+    let x_ge_mone = fp + 16
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(x_ge_mone, arith_util.mk_ge(purify_arith_proc.rw_cfg.u(this, mem), x, mone, mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(x_ge_mone, mut mem, fp)
+    let x_lt_mone = fp + 32
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(x_lt_mone, purify_arith_proc.rw_cfg.NOT(this, obj_ref_expr_ast_manager.to_expr_p(x_ge_mone, mem), mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(x_lt_mone, mut mem, fp)
+    let x_le_one = fp + 48
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(x_le_one, arith_util.mk_le(purify_arith_proc.rw_cfg.u(this, mem), x, one, mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(x_le_one, mut mem, fp)
+    let outside_domain = fp + 64
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(outside_domain, purify_arith_proc.rw_cfg.OR(this, obj_ref_expr_ast_manager.to_expr_p(x_lt_mone, mem), purify_arith_proc.rw_cfg.NOT(this, obj_ref_expr_ast_manager.to_expr_p(x_le_one, mem), mut mem, fp)?, mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(outside_domain, mut mem, fp)
+    let cos_eq = fp + 80
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(cos_eq, purify_arith_proc.rw_cfg.EQ(this, x, arith_util.mk_cos(purify_arith_proc.rw_cfg.u(this, mem), k, mut mem, fp)?, mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(cos_eq, mut mem, fp)
+    let k_ge_zero = fp + 96
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(k_ge_zero, arith_util.mk_ge(purify_arith_proc.rw_cfg.u(this, mem), k, zero, mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(k_ge_zero, mut mem, fp)
+    purify_arith_proc.rw_cfg.push_cnstr(this, purify_arith_proc.rw_cfg.OR(this, obj_ref_expr_ast_manager.to_expr_p(outside_domain, mem), purify_arith_proc.rw_cfg.AND(this, obj_ref_expr_ast_manager.to_expr_p(cos_eq, mem), purify_arith_proc.rw_cfg.AND(this, obj_ref_expr_ast_manager.to_expr_p(k_ge_zero, mem), arith_util.mk_le(purify_arith_proc.rw_cfg.u(this, mem), k, pi, mut mem, fp)?, mut mem, fp)?, mut mem, fp)?, mut mem, fp)?, mut mem, fp)
+    purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem, fp)?
+    if purify_arith_proc.rw_cfg.complete(this, mem) {
+        // x < -1       implies k = acos_u(x)
+        // x >  1       implies k = acos_u(x)
+        purify_arith_proc.rw_cfg.push_cnstr(this, purify_arith_proc.rw_cfg.OR(this, obj_ref_expr_ast_manager.to_expr_p(x_ge_mone, mem), purify_arith_proc.rw_cfg.EQ(this, k, arith_util.mk_u_acos(purify_arith_proc.rw_cfg.u(this, mem), x, mut mem, fp)?, mut mem, fp)?, mut mem, fp)?, mut mem, fp)
+        purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem, fp)?
+        purify_arith_proc.rw_cfg.push_cnstr(this, purify_arith_proc.rw_cfg.OR(this, obj_ref_expr_ast_manager.to_expr_p(x_le_one, mem), purify_arith_proc.rw_cfg.EQ(this, k, arith_util.mk_u_acos(purify_arith_proc.rw_cfg.u(this, mem), x, mut mem, fp)?, mut mem, fp)?, mut mem, fp)?, mut mem, fp)
+        purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem, fp)?
+    }
+    return BR_DONE
+}
+
+@overflow(wrap) pub fn purify_arith_proc.rw_cfg.process_atan(this: u64, f: u64, x: u64, result: u64, result_pr: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 48
+    if !purify_arith_proc.rw_cfg.elim_inverses(this, mem) {
+        return BR_FAILED
+    }
+    let t = fp
+    obj_ref_app_ast_manager.ctor_ast_manager_r(t, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_app_ast_manager.dtor(t, mut mem, fp)
+    let _ = obj_ref_app_ast_manager.op_assign_app_p(t, ast_manager.mk_app_func_decl_p_expr_p(purify_arith_proc.rw_cfg.m(this, mem), f, x, mut mem, fp)?, mut mem, fp)
+    if purify_arith_proc.rw_cfg.already_processed(this, obj_ref_app_ast_manager.to_app_p(t, mem), result, result_pr, mut mem, fp) {
+        return BR_DONE
+    }
+    let k: u64 = purify_arith_proc.rw_cfg.mk_fresh_var(this, false, mut mem, fp)?
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, k, mut mem, fp)
+    purify_arith_proc.rw_cfg.mk_def_proof(this, k, obj_ref_app_ast_manager.to_app_p(t, mem), result_pr, mut mem, fp)?
+    purify_arith_proc.rw_cfg.cache_result(this, obj_ref_app_ast_manager.to_app_p(t, mem), obj_ref_expr_ast_manager.to_expr_p(result, mem), obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem, fp)
+    // Constraints:
+    // tan(k) = x, -pi/2 < k < pi/2
+    let pi2_: u64 = { let t1: u64 = purify_arith_proc.rw_cfg.u(this, mem); let t2: u64 = purify_arith_proc.rw_cfg.u(this, mem); rational.ctor_int_int(fp + 16, 1, 2, mut mem, fp)?; defer rational.dtor(fp + 16, mut mem, fp); arith_util.mk_mul_expr_p_expr_p_c(t1, arith_util.mk_numeral_rational_r_bool_c(t2, fp + 16, false, mut mem, fp)?, arith_util.mk_pi(purify_arith_proc.rw_cfg.u(this, mem), mut mem, fp), mut mem, fp)? }
+    let mpi2: u64 = { let t3: u64 = purify_arith_proc.rw_cfg.u(this, mem); let t4: u64 = purify_arith_proc.rw_cfg.u(this, mem); rational.ctor_int_int(fp + 16, -1, 2, mut mem, fp)?; defer rational.dtor(fp + 16, mut mem, fp); arith_util.mk_mul_expr_p_expr_p_c(t3, arith_util.mk_numeral_rational_r_bool_c(t4, fp + 16, false, mut mem, fp)?, arith_util.mk_pi(purify_arith_proc.rw_cfg.u(this, mem), mut mem, fp), mut mem, fp)? }
+    let tan_eq = fp + 16
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(tan_eq, purify_arith_proc.rw_cfg.EQ(this, x, arith_util.mk_tan(purify_arith_proc.rw_cfg.u(this, mem), k, mut mem, fp)?, mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(tan_eq, mut mem, fp)
+    let k_gt_mpi2 = fp + 32
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(k_gt_mpi2, arith_util.mk_gt(purify_arith_proc.rw_cfg.u(this, mem), k, mpi2, mut mem, fp)?, purify_arith_proc.rw_cfg.m(this, mem), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(k_gt_mpi2, mut mem, fp)
+    purify_arith_proc.rw_cfg.push_cnstr(this, purify_arith_proc.rw_cfg.AND(this, obj_ref_expr_ast_manager.to_expr_p(tan_eq, mem), purify_arith_proc.rw_cfg.AND(this, obj_ref_expr_ast_manager.to_expr_p(k_gt_mpi2, mem), arith_util.mk_lt(purify_arith_proc.rw_cfg.u(this, mem), k, pi2_, mut mem, fp)?, mut mem, fp)?, mut mem, fp)?, mut mem, fp)
+    purify_arith_proc.rw_cfg.push_cnstr_pr_proof_p(this, obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem, fp)?
+    return BR_DONE
+}
+
+@overflow(wrap) pub fn purify_arith_proc.rw_cfg.reduce_app(this: u64, f: u64, num: u32, args: u64, result: u64, result_pr: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if decl.get_family_id(f, mem) != arith_recognizers.get_family_id() {
+        return BR_FAILED
+    }
+    mem.set_u64(fp, 0, f)
+    if core_hashtable_obj_hash_entry_func_decl_obj_ptr_hash_func_decl_ptr_eq_func_decl.contains(this + purify_arith_proc.rw_cfg.m_cannot_purify, fp, mem) {
+        return BR_FAILED
+    }
+    match decl.get_decl_kind(f, mem) {
+        10 => {
+            purify_arith_proc.rw_cfg.process_div(this, f, num, args, result, result_pr, mut mem[..], fp)?
+            return BR_DONE
+        }
+        11 => {
+            if !core_hashtable_obj_hash_entry_func_decl_obj_ptr_hash_func_decl_ptr_eq_func_decl.empty(this + purify_arith_proc.rw_cfg.m_cannot_purify, mem) {
+                return BR_FAILED
+            }
+            purify_arith_proc.rw_cfg.process_idiv(this, f, num, args, result, result_pr, mut mem[..], fp)?
+            return BR_DONE
+        }
+        16 => {
+            if !core_hashtable_obj_hash_entry_func_decl_obj_ptr_hash_func_decl_ptr_eq_func_decl.empty(this + purify_arith_proc.rw_cfg.m_cannot_purify, mem) {
+                return BR_FAILED
+            }
+            purify_arith_proc.rw_cfg.process_mod(this, f, num, args, result, result_pr, mut mem[..], fp)?
+            return BR_DONE
+        }
+        19 => {
+            purify_arith_proc.rw_cfg.process_to_int(this, f, num, args, result, result_pr, mut mem[..], fp)?
+            return BR_DONE
+        }
+        22 => {
+            return purify_arith_proc.rw_cfg.process_power(this, f, num, args, result, result_pr, mut mem[..], fp)?
+        }
+        26 => {
+            return purify_arith_proc.rw_cfg.process_asin(this, f, mem.u64(args), result, result_pr, mut mem[..], fp)?
+        }
+        27 => {
+            return purify_arith_proc.rw_cfg.process_acos(this, f, mem.u64(args), result, result_pr, mut mem[..], fp)?
+        }
+        23 => {
+            return purify_arith_proc.rw_cfg.process_sin(this, f, mem.u64(args), result, result_pr, mut mem[..], fp)?
+        }
+        24 => {
+            return purify_arith_proc.rw_cfg.process_cos(this, f, mem.u64(args), result, result_pr, mut mem[..], fp)?
+        }
+        28 => {
+            return purify_arith_proc.rw_cfg.process_atan(this, f, mem.u64(args), result, result_pr, mut mem[..], fp)?
+        }
+        _ => {
+            return BR_FAILED
+        }
+    }
+    return 0
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.rw_cfg.get_subst(this: u64, s: u64, t: u64, t_pr: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    if is_quantifier(s, mem) {
+        purify_arith_proc.process_quantifier(mem.u64(this, purify_arith_proc.rw_cfg.m_owner), this, to_quantifier_ast_p(s), this + purify_arith_proc.rw_cfg.m_subst, this + purify_arith_proc.rw_cfg.m_subst_pr, mut mem[..], sp)?
+        mem.set_u64(t, 0, obj_ref_expr_ast_manager.get(this + purify_arith_proc.rw_cfg.m_subst, mem))
+        mem.set_u64(t_pr, 0, obj_ref_app_ast_manager.get(this + purify_arith_proc.rw_cfg.m_subst_pr, mem))
+        return true
+    } else if arith_recognizers.is_irrational_algebraic_numeral(purify_arith_proc.rw_cfg.u(this, mem), s, mem) && purify_arith_proc.rw_cfg.elim_root_objs(this, mem) {
+        purify_arith_proc.rw_cfg.process_irrat(this, to_app_ast_p(s), this + purify_arith_proc.rw_cfg.m_subst, this + purify_arith_proc.rw_cfg.m_subst_pr, mut mem[..], sp)?
+        mem.set_u64(t, 0, obj_ref_expr_ast_manager.get(this + purify_arith_proc.rw_cfg.m_subst, mem))
+        mem.set_u64(t_pr, 0, obj_ref_app_ast_manager.get(this + purify_arith_proc.rw_cfg.m_subst_pr, mem))
+        return true
+    }
+    return false
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.mk_real_zero(this: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let t1: u64 = purify_arith_proc.u(this, mem)
+    rational.ctor_int(fp, 0, mut mem, fp)
+    defer rational.dtor(fp, mut mem, fp)
+    return arith_util.mk_numeral_rational_r_bool_c(t1, fp, false, mut mem, fp)?
+}
+
+// struct purify_arith_proc.rw
+pub const purify_arith_proc.rw.sizeof: u64 = 736
+pub const purify_arith_proc.rw.m_cfg: u64 = 536  // rw_cfg
+@inline @overflow(wrap) pub fn purify_arith_proc.rw.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_purify_arith_proc.rw + 16)
+    defer rewriter_tpl_rw_cfg_12.dtor(this, mut mem, sp)
+    defer purify_arith_proc.rw_cfg.dtor(this + purify_arith_proc.rw.m_cfg, mut mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.rw.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    purify_arith_proc.rw.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.rw.ctor(this: u64, o: u64, mut mem: [u8], sp: u64) needs { Os } {
+    rewriter_tpl_rw_cfg_12.ctor(this, purify_arith_proc.m(o, mem), mem.bool(o, purify_arith_proc.m_produce_proofs), this + purify_arith_proc.rw.m_cfg, mut mem, sp)
+    mem.set_u64(this, 0, T_purify_arith_proc.rw + 16)
+    purify_arith_proc.rw_cfg.ctor(this + purify_arith_proc.rw.m_cfg, o, mut mem, sp)
+}
+
+// struct purify_arith_proc.rw_rec
+pub const purify_arith_proc.rw_rec.sizeof: u64 = 544
+pub const purify_arith_proc.rw_rec.m_cfg: u64 = 536  // u64
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.rw_rec.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_purify_arith_proc.rw_rec + 16)
+    defer rewriter_tpl_rw_cfg_12.dtor(this, mut mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn purify_arith_proc.rw_rec.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    purify_arith_proc.rw_rec.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+@inline @overflow(wrap) pub fn purify_arith_proc.rw_rec.ctor(this: u64, cfg: u64, mut mem: [u8], sp: u64) needs { Os } {
+    rewriter_tpl_rw_cfg_12.ctor(this, purify_arith_proc.rw_cfg.m(cfg, mem), purify_arith_proc.rw_cfg.produce_proofs(cfg, mem), cfg, mut mem, sp)
+    mem.set_u64(this, 0, T_purify_arith_proc.rw_rec + 16)
+    mem.set_u64(this, purify_arith_proc.rw_rec.m_cfg, cfg)
+}
+
+@overflow(wrap) pub fn purify_arith_proc.process_quantifier(this: u64, cfg: u64, q: u64, result: u64, result_pr: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 576
+    let _ = obj_ref_app_ast_manager.op_assign_app_p(result_pr, 0, mut mem, fp)
+    let r = fp
+    purify_arith_proc.rw_rec.ctor(r, cfg, mut mem, fp)
+    defer purify_arith_proc.rw_rec.dtor(r, mut mem, fp)
+    let new_body = fp + 544
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(new_body, purify_arith_proc.m(this, mem), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(new_body, mut mem, fp)
+    let new_body_pr = fp + 560
+    obj_ref_app_ast_manager.ctor_ast_manager_r(new_body_pr, purify_arith_proc.m(this, mem), mut mem)
+    defer obj_ref_app_ast_manager.dtor(new_body_pr, mut mem, fp)
+    rewriter_tpl_rw_cfg_12.op_call(r, quantifier.get_expr(q, mem), new_body, new_body_pr, mut mem, fp)?
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, ast_manager.update_quantifier_quantifier_p_expr_p(purify_arith_proc.m(this, mem), q, obj_ref_expr_ast_manager.to_expr_p(new_body, mem), mut mem, fp)?, mut mem, fp)
+    if mem.bool(this, purify_arith_proc.m_produce_proofs) {
+        let _ = obj_ref_app_ast_manager.op_assign_app_p(result_pr, ast_manager.mk_rewrite_expr_p_expr_p(purify_arith_proc.m(this, mem), quantifier.get_expr(q, mem), obj_ref_expr_ast_manager.to_expr_p(new_body, mem), mut mem, fp)?, mut mem, fp)
+        let _ = obj_ref_app_ast_manager.op_assign_app_p(result_pr, ast_manager.mk_quant_intro(purify_arith_proc.m(this, mem), q, to_quantifier_ast_p(obj_ref_expr_ast_manager.get(result, mem)), obj_ref_app_ast_manager.to_app_p(result_pr, mem), mut mem, fp)?, mut mem, fp)
+    }
+}
+
+@overflow(wrap) pub fn purify_arith_proc.op_call(this: u64, mc: u64, produce_models: bool, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 832
+    let r = fp
+    purify_arith_proc.rw.ctor(r, this, mut mem[..], fp)
+    defer purify_arith_proc.rw.dtor(r, mut mem[..], fp)
+    // purify
+    let new_curr = fp + 736
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(new_curr, purify_arith_proc.m(this, mem), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(new_curr, mut mem[..], fp)
+    let new_pr = fp + 752
+    obj_ref_app_ast_manager.ctor_ast_manager_r(new_pr, purify_arith_proc.m(this, mem), mut mem[..])
+    defer obj_ref_app_ast_manager.dtor(new_pr, mut mem[..], fp)
+    let sz: u32 = goal.size(mem.u64(this, purify_arith_proc.m_goal), mem)
+    {
+        let i: u32 = 0
+        while !goal.inconsistent(mem.u64(this, purify_arith_proc.m_goal), mem) && i < sz {
+            let curr: u64 = goal.form(mem.u64(this, purify_arith_proc.m_goal), i, mut mem[..], fp)
+            rewriter_tpl_rw_cfg_12.op_call(r, curr, new_curr, new_pr, mut mem[..], fp)?
+            if mem.bool(this, purify_arith_proc.m_produce_proofs) {
+                let pr: u64 = goal.pr(mem.u64(this, purify_arith_proc.m_goal), i, mut mem[..], fp)
+                let _ = obj_ref_app_ast_manager.op_assign_app_p(new_pr, ast_manager.mk_modus_ponens(purify_arith_proc.m(this, mem), pr, obj_ref_app_ast_manager.to_app_p(new_pr, mem), mut mem[..], fp)?, mut mem[..], fp)
+            }
+            goal.update(mem.u64(this, purify_arith_proc.m_goal), i, obj_ref_expr_ast_manager.to_expr_p(new_curr, mem), obj_ref_app_ast_manager.to_app_p(new_pr, mem), goal.dep(mem.u64(this, purify_arith_proc.m_goal), i, mut mem[..], fp), mut mem[..], fp)?
+            i += 1
+        }
+    }
+    // add constraints
+    sz = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(rewriter_tpl_rw_cfg_12.cfg(r, mem) + purify_arith_proc.rw_cfg.m_new_cnstrs, mem)
+    {
+        let i: u32 = 0
+        while i < sz {
+            goal.assert_expr_expr_p_proof_p_expr_dependency_p(mem.u64(this, purify_arith_proc.m_goal), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(rewriter_tpl_rw_cfg_12.cfg(r, mem) + purify_arith_proc.rw_cfg.m_new_cnstrs, i, mem), if mem.bool(this, purify_arith_proc.m_produce_proofs) { ref_vector_core_app_ref_manager_wrapper_app_ast_manager.get(rewriter_tpl_rw_cfg_12.cfg(r, mem) + purify_arith_proc.rw_cfg.m_new_cnstr_prs, i, mem) } else { 0u64 }, 0, mut mem[..], fp)?
+            i += 1
+        }
+    }
+    let divs: u64 = rewriter_tpl_rw_cfg_12.cfg(r, mem) + purify_arith_proc.rw_cfg.m_divs
+    let idivs: u64 = rewriter_tpl_rw_cfg_12.cfg(r, mem) + purify_arith_proc.rw_cfg.m_idivs
+    let mods: u64 = rewriter_tpl_rw_cfg_12.cfg(r, mem) + purify_arith_proc.rw_cfg.m_mods
+    {
+        let i: u32 = 0
+        while i < vector_bin_def_false.size(divs, mem) {
+            {
+                let p1_: u64 = vector_bin_def_false.op_index(divs, i, mem)
+                {
+                    let j: u32 = i + 1
+                    while j < vector_bin_def_false.size(divs, mem) {
+                        {
+                            let p2_: u64 = vector_bin_def_false.op_index(divs, j, mem)
+                            let same_x = fp + 768
+                            obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(same_x, ast_manager.mk_eq(purify_arith_proc.m(this, mem), mem.u64(p1_, purify_arith_proc.bin_def.x), mem.u64(p2_, purify_arith_proc.bin_def.x), mut mem[..], fp)?, purify_arith_proc.m(this, mem), mut mem[..])
+                            defer obj_ref_expr_ast_manager.dtor(same_x, mut mem[..], fp)
+                            let same_args = fp + 784
+                            obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(same_args, ast_manager.mk_and_expr_p_expr_p(purify_arith_proc.m(this, mem), obj_ref_expr_ast_manager.to_expr_p(same_x, mem), ast_manager.mk_eq(purify_arith_proc.m(this, mem), mem.u64(p1_, purify_arith_proc.bin_def.y), mem.u64(p2_, purify_arith_proc.bin_def.y), mut mem[..], fp)?, mut mem[..], fp)?, purify_arith_proc.m(this, mem), mut mem[..])
+                            defer obj_ref_expr_ast_manager.dtor(same_args, mut mem[..], fp)
+                            goal.assert_expr_expr_p(mem.u64(this, purify_arith_proc.m_goal), ast_manager.mk_implies(purify_arith_proc.m(this, mem), obj_ref_expr_ast_manager.to_expr_p(same_args, mem), ast_manager.mk_eq(purify_arith_proc.m(this, mem), mem.u64(p1_, purify_arith_proc.bin_def.d), mem.u64(p2_, purify_arith_proc.bin_def.d), mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)?
+                        }
+                        j += 1
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+    {
+        let i: u32 = 0
+        while i < vector_bin_def_false.size(mods, mem) {
+            {
+                let p1_: u64 = vector_bin_def_false.op_index(mods, i, mem)
+                {
+                    let j: u32 = i + 1
+                    while j < vector_bin_def_false.size(mods, mem) {
+                        {
+                            let p2_: u64 = vector_bin_def_false.op_index(mods, j, mem)
+                            let same_x = fp + 768
+                            obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(same_x, ast_manager.mk_eq(purify_arith_proc.m(this, mem), mem.u64(p1_, purify_arith_proc.bin_def.x), mem.u64(p2_, purify_arith_proc.bin_def.x), mut mem[..], fp)?, purify_arith_proc.m(this, mem), mut mem[..])
+                            defer obj_ref_expr_ast_manager.dtor(same_x, mut mem[..], fp)
+                            let same_args = fp + 784
+                            obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(same_args, ast_manager.mk_and_expr_p_expr_p(purify_arith_proc.m(this, mem), obj_ref_expr_ast_manager.to_expr_p(same_x, mem), ast_manager.mk_eq(purify_arith_proc.m(this, mem), mem.u64(p1_, purify_arith_proc.bin_def.y), mem.u64(p2_, purify_arith_proc.bin_def.y), mut mem[..], fp)?, mut mem[..], fp)?, purify_arith_proc.m(this, mem), mut mem[..])
+                            defer obj_ref_expr_ast_manager.dtor(same_args, mut mem[..], fp)
+                            goal.assert_expr_expr_p(mem.u64(this, purify_arith_proc.m_goal), ast_manager.mk_implies(purify_arith_proc.m(this, mem), obj_ref_expr_ast_manager.to_expr_p(same_args, mem), ast_manager.mk_eq(purify_arith_proc.m(this, mem), mem.u64(p1_, purify_arith_proc.bin_def.d), mem.u64(p2_, purify_arith_proc.bin_def.d), mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)?
+                        }
+                        j += 1
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+    {
+        let i: u32 = 0
+        while i < vector_bin_def_false.size(idivs, mem) {
+            {
+                let p1_: u64 = vector_bin_def_false.op_index(idivs, i, mem)
+                {
+                    let j: u32 = i + 1
+                    while j < vector_bin_def_false.size(idivs, mem) {
+                        {
+                            let p2_: u64 = vector_bin_def_false.op_index(idivs, j, mem)
+                            let same_x = fp + 768
+                            obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(same_x, ast_manager.mk_eq(purify_arith_proc.m(this, mem), mem.u64(p1_, purify_arith_proc.bin_def.x), mem.u64(p2_, purify_arith_proc.bin_def.x), mut mem[..], fp)?, purify_arith_proc.m(this, mem), mut mem[..])
+                            defer obj_ref_expr_ast_manager.dtor(same_x, mut mem[..], fp)
+                            let same_args = fp + 784
+                            obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(same_args, ast_manager.mk_and_expr_p_expr_p(purify_arith_proc.m(this, mem), obj_ref_expr_ast_manager.to_expr_p(same_x, mem), ast_manager.mk_eq(purify_arith_proc.m(this, mem), mem.u64(p1_, purify_arith_proc.bin_def.y), mem.u64(p2_, purify_arith_proc.bin_def.y), mut mem[..], fp)?, mut mem[..], fp)?, purify_arith_proc.m(this, mem), mut mem[..])
+                            defer obj_ref_expr_ast_manager.dtor(same_args, mut mem[..], fp)
+                            goal.assert_expr_expr_p(mem.u64(this, purify_arith_proc.m_goal), ast_manager.mk_implies(purify_arith_proc.m(this, mem), obj_ref_expr_ast_manager.to_expr_p(same_args, mem), ast_manager.mk_eq(purify_arith_proc.m(this, mem), mem.u64(p1_, purify_arith_proc.bin_def.d), mem.u64(p2_, purify_arith_proc.bin_def.d), mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)?
+                        }
+                        j += 1
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+    // add generic_model_converter to eliminate auxiliary variables from model
+    if produce_models {
+        let t1: u64 = memory.allocate(80, mut mem[..], fp)
+        generic_model_converter.ctor(t1, purify_arith_proc.m(this, mem), S_purify_b4b7, mut mem[..], fp)
+        let fmc: u64 = t1
+        let _ = ref_model_converter.op_assign_model_converter_p(mc, fmc, mut mem[..], fp)
+        let f2v: u64 = rewriter_tpl_rw_cfg_12.cfg(r, mem) + purify_arith_proc.rw_cfg.m_app2fresh
+        {
+            let __range2: u64 = f2v
+            let __begin2 = fp + 768
+            core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_0d17d014.st(__begin2, obj_map_app_expr_p.begin(__range2, mut mem[..], fp), mut mem)
+            let __end2: core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_0d17d014 = obj_map_app_expr_p.end(__range2, mut mem[..], fp)
+            while core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_0d17d014.op_ne(core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_0d17d014.ld(__begin2, mem), __end2) {
+                let kv: u64 = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_0d17d014.op_deref(__begin2, mem)
+                let v: u64 = to_app_ast_p(mem.u64(kv, obj_map_app_expr_p.key_data.m_value))
+                generic_model_converter.hide_func_decl_p(fmc, app.get_decl(v, mem), mut mem[..], fp)
+                let _ = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_0d17d014.op_inc(__begin2, mut mem[..])
+            }
+        }
+        if !vector_bin_def_false.empty(divs, mem) {
+            let body = fp + 768
+            obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(body, arith_util.mk_real_int(purify_arith_proc.u(this, mem), 0, mut mem[..], fp)?, purify_arith_proc.m(this, mem), mut mem[..])
+            defer obj_ref_expr_ast_manager.dtor(body, mut mem[..], fp)
+            let v0_ = fp + 784
+            obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(v0_, ast_manager.mk_var(purify_arith_proc.m(this, mem), 0, arith_util.mk_real(purify_arith_proc.u(this, mem), mut mem[..], fp)?, mut mem[..], fp)?, purify_arith_proc.m(this, mem), mut mem[..])
+            defer obj_ref_expr_ast_manager.dtor(v0_, mut mem[..], fp)
+            let v1_ = fp + 800
+            obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(v1_, ast_manager.mk_var(purify_arith_proc.m(this, mem), 1, arith_util.mk_real(purify_arith_proc.u(this, mem), mut mem[..], fp)?, mut mem[..], fp)?, purify_arith_proc.m(this, mem), mut mem[..])
+            defer obj_ref_expr_ast_manager.dtor(v1_, mut mem[..], fp)
+            {
+                let __range3: u64 = divs
+                let __begin3: u64 = vector_bin_def_false.begin(__range3, mem)
+                let __end3: u64 = vector_bin_def_false.end(__range3, mem)
+                while __begin3 != __end3 {
+                    {
+                        let p: u64 = __begin3
+                        let same_x = fp + 816
+                        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(same_x, ast_manager.mk_eq(purify_arith_proc.m(this, mem), obj_ref_expr_ast_manager.to_expr_p(v0_, mem), mem.u64(p, purify_arith_proc.bin_def.x), mut mem[..], fp)?, purify_arith_proc.m(this, mem), mut mem[..])
+                        defer obj_ref_expr_ast_manager.dtor(same_x, mut mem[..], fp)
+                        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(body, ast_manager.mk_ite(purify_arith_proc.m(this, mem), ast_manager.mk_and_expr_p_expr_p(purify_arith_proc.m(this, mem), obj_ref_expr_ast_manager.to_expr_p(same_x, mem), ast_manager.mk_eq(purify_arith_proc.m(this, mem), obj_ref_expr_ast_manager.to_expr_p(v1_, mem), mem.u64(p, purify_arith_proc.bin_def.y), mut mem[..], fp)?, mut mem[..], fp)?, mem.u64(p, purify_arith_proc.bin_def.d), obj_ref_expr_ast_manager.to_expr_p(body, mem), mut mem[..], fp)?, mut mem[..], fp)
+                    }
+                    __begin3 += purify_arith_proc.bin_def.sizeof
+                }
+            }
+            generic_model_converter.add_func_decl_p_expr_p(fmc, arith_util.mk_div0(purify_arith_proc.u(this, mem), mut mem[..], fp)?, obj_ref_expr_ast_manager.to_expr_p(body, mem), mut mem[..], fp)
+        }
+        if !vector_bin_def_false.empty(mods, mem) {
+            let body = fp + 768
+            obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(body, arith_util.mk_int_int(purify_arith_proc.u(this, mem), 0, mut mem[..], fp)?, purify_arith_proc.m(this, mem), mut mem[..])
+            defer obj_ref_expr_ast_manager.dtor(body, mut mem[..], fp)
+            let v0_ = fp + 784
+            obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(v0_, ast_manager.mk_var(purify_arith_proc.m(this, mem), 0, arith_util.mk_int(purify_arith_proc.u(this, mem), mut mem[..], fp)?, mut mem[..], fp)?, purify_arith_proc.m(this, mem), mut mem[..])
+            defer obj_ref_expr_ast_manager.dtor(v0_, mut mem[..], fp)
+            let v1_ = fp + 800
+            obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(v1_, ast_manager.mk_var(purify_arith_proc.m(this, mem), 1, arith_util.mk_int(purify_arith_proc.u(this, mem), mut mem[..], fp)?, mut mem[..], fp)?, purify_arith_proc.m(this, mem), mut mem[..])
+            defer obj_ref_expr_ast_manager.dtor(v1_, mut mem[..], fp)
+            {
+                let __range3: u64 = mods
+                let __begin3: u64 = vector_bin_def_false.begin(__range3, mem)
+                let __end3: u64 = vector_bin_def_false.end(__range3, mem)
+                while __begin3 != __end3 {
+                    {
+                        let p: u64 = __begin3
+                        let same_x = fp + 816
+                        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(same_x, ast_manager.mk_eq(purify_arith_proc.m(this, mem), obj_ref_expr_ast_manager.to_expr_p(v0_, mem), mem.u64(p, purify_arith_proc.bin_def.x), mut mem[..], fp)?, purify_arith_proc.m(this, mem), mut mem[..])
+                        defer obj_ref_expr_ast_manager.dtor(same_x, mut mem[..], fp)
+                        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(body, ast_manager.mk_ite(purify_arith_proc.m(this, mem), ast_manager.mk_and_expr_p_expr_p(purify_arith_proc.m(this, mem), obj_ref_expr_ast_manager.to_expr_p(same_x, mem), ast_manager.mk_eq(purify_arith_proc.m(this, mem), obj_ref_expr_ast_manager.to_expr_p(v1_, mem), mem.u64(p, purify_arith_proc.bin_def.y), mut mem[..], fp)?, mut mem[..], fp)?, mem.u64(p, purify_arith_proc.bin_def.d), obj_ref_expr_ast_manager.to_expr_p(body, mem), mut mem[..], fp)?, mut mem[..], fp)
+                    }
+                    __begin3 += purify_arith_proc.bin_def.sizeof
+                }
+            }
+            generic_model_converter.add_func_decl_p_expr_p(fmc, arith_util.mk_mod0(purify_arith_proc.u(this, mem), mut mem[..], fp)?, obj_ref_expr_ast_manager.to_expr_p(body, mem), mut mem[..], fp)
+            let nonneg = fp + 816
+            obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(nonneg, arith_util.mk_ge(purify_arith_proc.u(this, mem), obj_ref_expr_ast_manager.to_expr_p(v1_, mem), arith_util.mk_int_int(purify_arith_proc.u(this, mem), 0, mut mem[..], fp)?, mut mem[..], fp)?, purify_arith_proc.m(this, mem), mut mem[..])
+            defer obj_ref_expr_ast_manager.dtor(nonneg, mut mem[..], fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(body, ast_manager.mk_ite(purify_arith_proc.m(this, mem), obj_ref_expr_ast_manager.to_expr_p(nonneg, mem), obj_ref_expr_ast_manager.to_expr_p(body, mem), arith_util.mk_uminus(purify_arith_proc.u(this, mem), obj_ref_expr_ast_manager.to_expr_p(body, mem), mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)
+            generic_model_converter.add_func_decl_p_expr_p(fmc, arith_util.mk_rem0(purify_arith_proc.u(this, mem), mut mem[..], fp)?, obj_ref_expr_ast_manager.to_expr_p(body, mem), mut mem[..], fp)
+        }
+        if !vector_bin_def_false.empty(idivs, mem) {
+            let body = fp + 768
+            obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(body, arith_util.mk_int_int(purify_arith_proc.u(this, mem), 0, mut mem[..], fp)?, purify_arith_proc.m(this, mem), mut mem[..])
+            defer obj_ref_expr_ast_manager.dtor(body, mut mem[..], fp)
+            let v0_ = fp + 784
+            obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(v0_, ast_manager.mk_var(purify_arith_proc.m(this, mem), 0, arith_util.mk_int(purify_arith_proc.u(this, mem), mut mem[..], fp)?, mut mem[..], fp)?, purify_arith_proc.m(this, mem), mut mem[..])
+            defer obj_ref_expr_ast_manager.dtor(v0_, mut mem[..], fp)
+            let v1_ = fp + 800
+            obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(v1_, ast_manager.mk_var(purify_arith_proc.m(this, mem), 1, arith_util.mk_int(purify_arith_proc.u(this, mem), mut mem[..], fp)?, mut mem[..], fp)?, purify_arith_proc.m(this, mem), mut mem[..])
+            defer obj_ref_expr_ast_manager.dtor(v1_, mut mem[..], fp)
+            {
+                let __range3: u64 = idivs
+                let __begin3: u64 = vector_bin_def_false.begin(__range3, mem)
+                let __end3: u64 = vector_bin_def_false.end(__range3, mem)
+                while __begin3 != __end3 {
+                    {
+                        let p: u64 = __begin3
+                        let same_x = fp + 816
+                        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(same_x, ast_manager.mk_eq(purify_arith_proc.m(this, mem), obj_ref_expr_ast_manager.to_expr_p(v0_, mem), mem.u64(p, purify_arith_proc.bin_def.x), mut mem[..], fp)?, purify_arith_proc.m(this, mem), mut mem[..])
+                        defer obj_ref_expr_ast_manager.dtor(same_x, mut mem[..], fp)
+                        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(body, ast_manager.mk_ite(purify_arith_proc.m(this, mem), ast_manager.mk_and_expr_p_expr_p(purify_arith_proc.m(this, mem), obj_ref_expr_ast_manager.to_expr_p(same_x, mem), ast_manager.mk_eq(purify_arith_proc.m(this, mem), obj_ref_expr_ast_manager.to_expr_p(v1_, mem), mem.u64(p, purify_arith_proc.bin_def.y), mut mem[..], fp)?, mut mem[..], fp)?, mem.u64(p, purify_arith_proc.bin_def.d), obj_ref_expr_ast_manager.to_expr_p(body, mem), mut mem[..], fp)?, mut mem[..], fp)
+                    }
+                    __begin3 += purify_arith_proc.bin_def.sizeof
+                }
+            }
+            generic_model_converter.add_func_decl_p_expr_p(fmc, arith_util.mk_idiv0(purify_arith_proc.u(this, mem), mut mem[..], fp)?, obj_ref_expr_ast_manager.to_expr_p(body, mem), mut mem[..], fp)
+        }
+    }
+    if produce_models && !obj_map_app_pair_expr_p_expr_p.empty(this + purify_arith_proc.m_sin_cos, mem) {
+        let t2: u64 = memory.allocate(80, mut mem[..], fp)
+        generic_model_converter.ctor(t2, purify_arith_proc.m(this, mem), S_purify_sin_cos_37cd, mut mem[..], fp)
+        let emc: u64 = t2
+        let _ = ref_model_converter.op_assign_model_converter_p(mc, concat_model_converter_p_model_converter_p(ref_model_converter.get(mc, mem), emc, mut mem[..], fp), mut mem[..], fp)
+        {
+            let __range2: u64 = this + purify_arith_proc.m_sin_cos
+            let __begin2 = fp + 768
+            core_hashtable_obj_map_app_pair_expr_p_obj_map_entry_obj_hash_obj_map_app_pair_expr_p_key_da_ad5ed678.st(__begin2, obj_map_app_pair_expr_p_expr_p.begin(__range2, mut mem[..], fp), mut mem)
+            let __end2: core_hashtable_obj_map_app_pair_expr_p_obj_map_entry_obj_hash_obj_map_app_pair_expr_p_key_da_ad5ed678 = obj_map_app_pair_expr_p_expr_p.end(__range2, mut mem[..], fp)
+            while core_hashtable_obj_map_app_pair_expr_p_obj_map_entry_obj_hash_obj_map_app_pair_expr_p_key_da_ad5ed678.op_ne(core_hashtable_obj_map_app_pair_expr_p_obj_map_entry_obj_hash_obj_map_app_pair_expr_p_key_da_ad5ed678.ld(__begin2, mem), __end2) {
+                {
+                    let kv: u64 = core_hashtable_obj_map_app_pair_expr_p_obj_map_entry_obj_hash_obj_map_app_pair_expr_p_key_da_ad5ed678.op_deref(__begin2, mem)
+                    let nonneg = fp + 784
+                    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(nonneg, arith_util.mk_ge(purify_arith_proc.u(this, mem), mem.u64(kv, obj_map_app_pair_expr_p_expr_p.key_data.m_value + cxx.pair_expr_p_expr_p.first), purify_arith_proc.mk_real_zero(this, mut mem[..], fp)?, mut mem[..], fp)?, purify_arith_proc.m(this, mem), mut mem[..])
+                    defer obj_ref_expr_ast_manager.dtor(nonneg, mut mem[..], fp)
+                    let acos = fp + 800
+                    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(acos, arith_util.mk_acos(purify_arith_proc.u(this, mem), mem.u64(kv, obj_map_app_pair_expr_p_expr_p.key_data.m_value + cxx.pair_expr_p_expr_p.second), mut mem[..], fp)?, purify_arith_proc.m(this, mem), mut mem[..])
+                    defer obj_ref_expr_ast_manager.dtor(acos, mut mem[..], fp)
+                    generic_model_converter.add_func_decl_p_expr_p(emc, app.get_decl(mem.u64(kv, obj_map_app_pair_expr_p_expr_p.key_data.m_key), mem), ast_manager.mk_ite(purify_arith_proc.m(this, mem), obj_ref_expr_ast_manager.to_expr_p(nonneg, mem), obj_ref_expr_ast_manager.to_expr_p(acos, mem), arith_util.mk_add_expr_p_expr_p_c(purify_arith_proc.u(this, mem), arith_util.mk_acos(purify_arith_proc.u(this, mem), arith_util.mk_uminus(purify_arith_proc.u(this, mem), mem.u64(kv, obj_map_app_pair_expr_p_expr_p.key_data.m_value + cxx.pair_expr_p_expr_p.second), mut mem[..], fp)?, mut mem[..], fp)?, arith_util.mk_pi(purify_arith_proc.u(this, mem), mut mem[..], fp), mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)
+                }
+                let _ = core_hashtable_obj_map_app_pair_expr_p_obj_map_entry_obj_hash_obj_map_app_pair_expr_p_key_da_ad5ed678.op_inc(__begin2, mut mem[..])
+            }
+        }
+    }
+}
+
+// class purify_arith_tactic
+pub const purify_arith_tactic.sizeof: u64 = 40
+pub const purify_arith_tactic.m_util: u64 = 16  // arith_util
+pub const purify_arith_tactic.m_params: u64 = 32  // params_ref
+@inline @overflow(wrap) pub fn purify_arith_tactic.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_purify_arith_tactic + 16)
+    defer tactic.dtor(this, mut mem)
+    defer params_ref.dtor(this + purify_arith_tactic.m_params, mut mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn purify_arith_tactic.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    purify_arith_tactic.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+@inline @overflow(wrap) pub fn purify_arith_tactic.ctor(this: u64, m: u64, p: u64, mut mem: [u8], sp: u64) needs { Os } {
+    tactic.ctor(this, mut mem)
+    mem.set_u64(this, 0, T_purify_arith_tactic + 16)
+    arith_util.ctor(this + purify_arith_tactic.m_util, m, mut mem)
+    params_ref.ctor_params_ref_r(this + purify_arith_tactic.m_params, p, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn purify_arith_tactic.translate(this: u64, m: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let t1: u64 = memory.allocate(40, mut mem, sp)
+    purify_arith_tactic.ctor(t1, m, this + purify_arith_tactic.m_params, mut mem, sp)
+    return t1
+}
+
+@inline(always) @overflow(wrap) pub fn purify_arith_tactic.name(this: u64) -> u64 {
+    return S_purify_arith_0953
+}
+
+@inline(always) @overflow(wrap) pub fn purify_arith_tactic.updt_params(this: u64, p: u64, mut mem: [u8], sp: u64) needs { Os } {
+    params_ref.append(this + purify_arith_tactic.m_params, p, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn purify_arith_tactic.collect_param_descrs(this: u64, r: u64, mut mem: [u8], sp: u64) needs { Os } {
+    param_descrs.insert_char_p_param_kind_char_p_char_p_char_p(r, S_complete_a287, CPK_BOOL, S_add_constraints_to_make_sure_that_b3d2, S_true_89c8, 0, mut mem, sp)
+    param_descrs.insert_char_p_param_kind_char_p_char_p_char_p(r, S_elim_root_objects_a746, CPK_BOOL, S_eliminate_root_objects_fd3f, S_true_89c8, 0, mut mem, sp)
+    param_descrs.insert_char_p_param_kind_char_p_char_p_char_p(r, S_elim_inverses_2262, CPK_BOOL, S_eliminate_inverse_trigonometric_f_84cd, S_true_89c8, 0, mut mem, sp)
+    th_rewriter.get_param_descrs(r, mut mem, sp)
+}
+
+@overflow(wrap) pub fn purify_arith_tactic.op_call(this: u64, g: u64, result: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 144
+    try {
+        let report = fp
+        tactic_report.ctor(report, S_purify_arith_b0e4, ref_goal.op_deref_c(g, mem), mut mem, fp)
+        defer tactic_report.dtor(report, mut mem, fp)
+        let produce_proofs: bool = goal.proofs_enabled(ref_goal.op_arrow(g, mem), mem)
+        let produce_models: bool = goal.models_enabled(ref_goal.op_arrow(g, mem), mem)
+        let elim_root_objs: bool = params_ref.get_bool_char_p_bool_c(this + purify_arith_tactic.m_params, S_elim_root_objects_a746, true, mut mem, fp)
+        let elim_inverses: bool = params_ref.get_bool_char_p_bool_c(this + purify_arith_tactic.m_params, S_elim_inverses_2262, true, mut mem, fp)
+        let complete: bool = params_ref.get_bool_char_p_bool_c(this + purify_arith_tactic.m_params, S_complete_a287, true, mut mem, fp)
+        let proc = fp + 8
+        purify_arith_proc.ctor(proc, ref_goal.get(g, mem), this + purify_arith_tactic.m_util, produce_proofs, elim_root_objs, elim_inverses, complete, mut mem, fp)
+        defer purify_arith_proc.dtor(proc, mut mem, fp)
+        let mc = fp + 136
+        ref_model_converter.ctor(mc, mut mem)
+        defer ref_model_converter.dtor(mc, mut mem, fp)
+        purify_arith_proc.op_call(proc, mc, produce_models, mut mem, fp)?
+        goal.add_model_converter_p(ref_goal.op_arrow(g, mem), ref_model_converter.get(mc, mem), mut mem, fp)
+        goal.inc_depth(ref_goal.op_arrow(g, mem), mut mem)
+        ref_buffer_core_goal_ref_unmanaged_wrapper_goal.push_back(result, ref_goal.get(g, mem), mut mem, fp)
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 99, mem) != 0 {
+            rt.begin_catch(e1, mut mem)
+            defer rt.end_catch(e1, mut mem, fp)
+            let ex: u64 = rt.catch_as(e1, 99, mem)
+            {
+                let e2 = rt.exception(tactic_exception.sizeof, 26, F_tactic_exception.dtor, mut mem)
+                cxx.string.ctor_char_p(fp, default_exception.what(ex, mem), mut mem)
+                defer cxx.string.dtor(fp, mut mem)
+                tactic_exception.ctor_std.string_r(e2, fp, mut mem)
+                fail Ex { v: e2 }
+            }
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+}
+
+@inline(always) @overflow(wrap) pub fn purify_arith_tactic.cleanup(this: u64) {
+}
+
+@overflow(wrap) pub fn mk_purify_arith_tactic(m: u64, p: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let elim_rem_p = fp
+    params_ref.ctor_params_ref_r(elim_rem_p, p, mut mem, fp)
+    defer params_ref.dtor(elim_rem_p, mut mem, fp)
+    params_ref.set_bool_char_p_bool(elim_rem_p, S_elim_rem_5ed4, true, mut mem, fp)
+    let skolemize_p = fp + 8
+    params_ref.ctor(skolemize_p, mut mem)
+    defer params_ref.dtor(skolemize_p, mut mem, fp)
+    params_ref.set_bool_char_p_bool(skolemize_p, S_skolemize_4c2e, false, mut mem, fp)
+    let t1: u64 = using_params(mk_snf_tactic(m, skolemize_p, mut mem, fp), skolemize_p, mut mem, fp)?
+    let t2: u64 = using_params(mk_simplify_tactic(m, elim_rem_p, mut mem, fp), elim_rem_p, mut mem, fp)?
+    let t3: u64 = memory.allocate(40, mut mem, fp)
+    purify_arith_tactic.ctor(t3, m, p, mut mem, fp)
+    return and_then_tactic_p_tactic_p_tactic_p_tactic_p(t1, t2, t3, mk_simplify_tactic(m, p, mut mem, fp), mut mem, fp)
+}

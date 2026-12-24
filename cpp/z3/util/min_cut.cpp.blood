@@ -1,0 +1,314 @@
+namespace z3
+
+// Translated from util/min_cut.cpp
+
+// ++
+// Copyright (c) 2017 Arie Gurfinkel
+//
+// Module Name:
+//
+//    min_cut.cpp
+//
+// Abstract:
+//    min cut solver
+//
+// Author:
+//    Bernhard Gleiss
+//
+// Revision History:
+//
+//
+// --
+@overflow(wrap) pub fn min_cut.ctor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    vector_svector_edge.ctor(this + min_cut.m_edges, mut mem)
+    svector_unsigned_int.ctor(this + min_cut.m_d, mut mem, fp)
+    svector_unsigned_int.ctor(this + min_cut.m_pred, mut mem, fp)
+    // push back two empty vectors for source and sink
+    {
+        mem.zero(fp, svector_edge.sizeof)
+        svector_edge.ctor(fp, mut mem, fp)
+        defer svector_edge.dtor(fp, mut mem, fp)
+        let _ = vector_svector_edge.push_back(this + min_cut.m_edges, fp, mut mem, fp)
+    }
+    {
+        mem.zero(fp, svector_edge.sizeof)
+        svector_edge.ctor(fp, mut mem, fp)
+        defer svector_edge.dtor(fp, mut mem, fp)
+        let _ = vector_svector_edge.push_back(this + min_cut.m_edges, fp, mut mem, fp)
+    }
+}
+
+@overflow(wrap) pub fn min_cut.new_node(this: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } {
+    let fp = sp - 16
+    {
+        mem.zero(fp, svector_edge.sizeof)
+        svector_edge.ctor(fp, mut mem, fp)
+        defer svector_edge.dtor(fp, mut mem, fp)
+        let _ = vector_svector_edge.push_back(this + min_cut.m_edges, fp, mut mem, fp)
+    }
+    return vector_svector_edge.size(this + min_cut.m_edges, mem) - 1
+}
+
+@overflow(wrap) pub fn min_cut.add_edge(this: u64, i: u32, j: u32, capacity: u32, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    vector_svector_edge.reserve(this + min_cut.m_edges, i + 1, mut mem, fp)
+    let t1: u64 = vector_svector_edge.op_index(this + min_cut.m_edges, i, mem)
+    min_cut.edge.st(fp, min_cut.edge.ctor(j, capacity), mut mem)
+    let _ = vector_edge_false.push_back(t1, fp, mut mem, fp)
+}
+
+@overflow(wrap) pub fn min_cut.compute_min_cut(this: u64, cut_nodes: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    if vector_svector_edge.size(this + min_cut.m_edges, mem) == 2 {
+        return
+    }
+    vector_unsigned_int_false.resize(this + min_cut.m_d, vector_svector_edge.size(this + min_cut.m_edges, mem), mut mem[..], fp)
+    vector_unsigned_int_false.resize(this + min_cut.m_pred, vector_svector_edge.size(this + min_cut.m_edges, mem), mut mem[..], fp)
+    // compute initial distances and number of nodes
+    min_cut.compute_initial_distances(this, mut mem[..], fp)
+    let i: u32 = 0
+    while mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + min_cut.m_d, 0, mem)) < vector_svector_edge.size(this + min_cut.m_edges, mem) {
+        let j: u32 = min_cut.get_admissible_edge(this, i, mem)
+        if j < vector_svector_edge.size(this + min_cut.m_edges, mem) {
+            // advance(i)
+            mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + min_cut.m_pred, j, mem), 0, i)
+            i = j
+            // if i is the sink, augment path
+            if i == 1 {
+                min_cut.augment_path(this, mut mem[..], fp)
+                i = 0
+            }
+        } else {
+            // retreat
+            min_cut.compute_distance(this, i, mut mem[..], fp)
+            if i != 0 {
+                i = mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + min_cut.m_pred, i, mem))
+            }
+        }
+    }
+    // split nodes into reachable and unreachable ones
+    let reachable = fp
+    svector_bool.ctor_unsigned_int(reachable, vector_svector_edge.size(this + min_cut.m_edges, mem), mut mem[..], fp)
+    defer svector_bool.dtor(reachable, mut mem[..], fp)
+    min_cut.compute_reachable_nodes(this, reachable, mut mem[..], fp)
+    // find all edges between reachable and unreachable nodes and
+    // for each such edge, add corresponding lemma to unsat-core
+    min_cut.compute_cut_and_add_lemmas(this, reachable, cut_nodes, mut mem[..], fp)
+}
+
+@overflow(wrap) pub fn min_cut.compute_initial_distances(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 32
+    let todo = fp
+    svector_unsigned_int.ctor(todo, mut mem[..], fp)
+    defer svector_unsigned_int.dtor(todo, mut mem[..], fp)
+    let visited = fp + 8
+    svector_bool.ctor_unsigned_int(visited, vector_svector_edge.size(this + min_cut.m_edges, mem), mut mem[..], fp)
+    defer svector_bool.dtor(visited, mut mem[..], fp)
+    mem.set_u32(fp, 16, 0)
+    let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(todo, fp + 16, mut mem[..], fp) // start at the source, since we do postorder traversel
+    while !vector_unsigned_int_false.empty(todo, mem) {
+        let current: u32 = mem.u32(vector_unsigned_int_false.back(todo, mem))
+        // if we haven't already visited current
+        if !mem.bool(vector_bool_false.op_index_unsigned_int(visited, current, mem)) {
+            let exists_unvisited_parent: bool = false
+            // add unprocessed parents to stack for DFS. If there is at least
+            // one unprocessed parent, don't compute the result
+            // for current now, but wait until those unprocessed parents are processed
+            {
+                let __range3: u64 = vector_svector_edge.op_index(this + min_cut.m_edges, current, mem)
+                let __begin3: u64 = vector_edge_false.begin(__range3, mem)
+                let __end3: u64 = vector_edge_false.end(__range3, mem)
+                while __begin3 != __end3 {
+                    let edge: u64 = __begin3
+                    let parent: u32 = mem.u32(edge, min_cut.edge.node)
+                    // if we haven't visited the current parent yet
+                    if !mem.bool(vector_bool_false.op_index_unsigned_int(visited, parent, mem)) {
+                        // add it to the stack
+                        mem.set_u32(fp, 16, parent)
+                        let _ = vector_unsigned_int_false.push_back_unsigned_int_r(todo, fp + 16, mut mem[..], fp)
+                        exists_unvisited_parent = true
+                    }
+                    __begin3 += min_cut.edge.sizeof
+                }
+            }
+            // if we already visited all parents, we can visit current too
+            if !exists_unvisited_parent {
+                mem.set_bool(vector_bool_false.op_index_unsigned_int(visited, current, mem), 0, true)
+                vector_unsigned_int_false.pop_back(todo, mut mem[..])
+                min_cut.compute_distance(this, current, mut mem[..], fp) // I.H. all parent distances are already computed
+            }
+        } else {
+            vector_unsigned_int_false.pop_back(todo, mut mem[..])
+        }
+    }
+}
+
+@overflow(wrap) pub fn min_cut.get_admissible_edge(this: u64, i: u32, mem: [u8]) -> u32 {
+    {
+        let __range1: u64 = vector_svector_edge.op_index(this + min_cut.m_edges, i, mem)
+        let __begin1: u64 = vector_edge_false.begin(__range1, mem)
+        let __end1: u64 = vector_edge_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let edge: u64 = __begin1
+            if mem.u32(edge, min_cut.edge.weight) > 0 && mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + min_cut.m_d, i, mem)) == mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + min_cut.m_d, mem.u32(edge, min_cut.edge.node), mem)) + 1 {
+                return mem.u32(edge, min_cut.edge.node)
+            }
+            __begin1 += min_cut.edge.sizeof
+        }
+    }
+    return vector_svector_edge.size(this + min_cut.m_edges, mem) // no element found
+}
+
+@overflow(wrap) pub fn min_cut.augment_path(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    // find bottleneck capacity
+    let max = fp
+    mem.set_u32(max, 0, cxx.numeric_limits_unsigned_int.max())
+    let k: u32 = 1
+    while k != 0 {
+        let l: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + min_cut.m_pred, k, mem))
+        {
+            let __range2: u64 = vector_svector_edge.op_index(this + min_cut.m_edges, l, mem)
+            let __begin2: u64 = vector_edge_false.begin(__range2, mem)
+            let __end2: u64 = vector_edge_false.end(__range2, mem)
+            while __begin2 != __end2 {
+                let edge: u64 = __begin2
+                if mem.u32(edge, min_cut.edge.node) == k {
+                    mem.set_u32(max, 0, mem.u32(cxx.min_unsigned_int(max, edge + min_cut.edge.weight, mem)))
+                }
+                __begin2 += min_cut.edge.sizeof
+            }
+        }
+        k = l
+    }
+    k = 1
+    while k != 0 {
+        let l: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + min_cut.m_pred, k, mem))
+        // decrease capacity
+        {
+            let __range2: u64 = vector_svector_edge.op_index(this + min_cut.m_edges, l, mem)
+            let __begin2: u64 = vector_edge_false.begin(__range2, mem)
+            let __end2: u64 = vector_edge_false.end(__range2, mem)
+            while __begin2 != __end2 {
+                let edge: u64 = __begin2
+                if mem.u32(edge, min_cut.edge.node) == k {
+                    mem.set_u32(edge, min_cut.edge.weight, mem.u32(edge, min_cut.edge.weight) - mem.u32(max))
+                }
+                __begin2 += min_cut.edge.sizeof
+            }
+        }
+        // increase reverse flow
+        let already_exists: bool = false
+        {
+            let __range2: u64 = vector_svector_edge.op_index(this + min_cut.m_edges, k, mem)
+            let __begin2: u64 = vector_edge_false.begin(__range2, mem)
+            let __end2: u64 = vector_edge_false.end(__range2, mem)
+            while __begin2 != __end2 {
+                let edge: u64 = __begin2
+                if mem.u32(edge, min_cut.edge.node) == l {
+                    already_exists = true
+                    mem.set_u32(edge, min_cut.edge.weight, mem.u32(edge, min_cut.edge.weight) + mem.u32(max))
+                }
+                __begin2 += min_cut.edge.sizeof
+            }
+        }
+        if !already_exists {
+            let t1: u64 = vector_svector_edge.op_index(this + min_cut.m_edges, k, mem)
+            min_cut.edge.st(fp + 4, min_cut.edge.ctor(l, mem.u32(max)), mut mem)
+            let _ = vector_edge_false.push_back(t1, fp + 4, mut mem[..], fp)
+        }
+        k = l
+    }
+}
+
+@overflow(wrap) pub fn min_cut.compute_distance(this: u64, i: u32, mut mem: [u8], sp: u64) {
+    let fp = sp - 16
+    if i == 1 {
+        // sink node
+        mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + min_cut.m_d, 1, mem), 0, 0)
+    } else {
+        let min = fp
+        mem.set_u32(min, 0, cxx.numeric_limits_unsigned_int.max())
+        // find edge (i,j) with positive residual capacity and smallest distance
+        {
+            let __range2: u64 = vector_svector_edge.op_index(this + min_cut.m_edges, i, mem)
+            let __begin2: u64 = vector_edge_false.begin(__range2, mem)
+            let __end2: u64 = vector_edge_false.end(__range2, mem)
+            while __begin2 != __end2 {
+                let edge: u64 = __begin2
+                if mem.u32(edge, min_cut.edge.weight) > 0 {
+                    mem.set_u32(fp, 4, mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + min_cut.m_d, mem.u32(edge, min_cut.edge.node), mem)) + 1)
+                    mem.set_u32(min, 0, mem.u32(cxx.min_unsigned_int(min, fp + 4, mem)))
+                }
+                __begin2 += min_cut.edge.sizeof
+            }
+        }
+        let t1: u32 = mem.u32(min)
+        mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + min_cut.m_d, i, mem), 0, t1)
+    }
+}
+
+@overflow(wrap) pub fn min_cut.compute_reachable_nodes(this: u64, reachable: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let todo = fp
+    svector_unsigned_int.ctor(todo, mut mem[..], fp)
+    defer svector_unsigned_int.dtor(todo, mut mem[..], fp)
+    mem.set_u32(fp, 8, 0)
+    let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(todo, fp + 8, mut mem[..], fp)
+    while !vector_unsigned_int_false.empty(todo, mem) {
+        let current: u32 = mem.u32(vector_unsigned_int_false.back(todo, mem))
+        vector_unsigned_int_false.pop_back(todo, mut mem[..])
+        if !mem.bool(vector_bool_false.op_index_unsigned_int(reachable, current, mem)) {
+            mem.set_bool(vector_bool_false.op_index_unsigned_int(reachable, current, mem), 0, true)
+            {
+                let __range3: u64 = vector_svector_edge.op_index(this + min_cut.m_edges, current, mem)
+                let __begin3: u64 = vector_edge_false.begin(__range3, mem)
+                let __end3: u64 = vector_edge_false.end(__range3, mem)
+                while __begin3 != __end3 {
+                    let edge: u64 = __begin3
+                    if mem.u32(edge, min_cut.edge.weight) > 0 {
+                        let _ = vector_unsigned_int_false.push_back_unsigned_int_r(todo, edge + min_cut.edge.node, mut mem[..], fp)
+                    }
+                    __begin3 += min_cut.edge.sizeof
+                }
+            }
+        }
+    }
+}
+
+@overflow(wrap) pub fn min_cut.compute_cut_and_add_lemmas(this: u64, reachable: u64, cut_nodes: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 32
+    let todo = fp
+    svector_unsigned_int.ctor(todo, mut mem[..], fp)
+    defer svector_unsigned_int.dtor(todo, mut mem[..], fp)
+    let visited = fp + 8
+    svector_bool.ctor_unsigned_int(visited, vector_svector_edge.size(this + min_cut.m_edges, mem), mut mem[..], fp)
+    defer svector_bool.dtor(visited, mut mem[..], fp)
+    mem.set_u32(fp, 16, 0)
+    let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(todo, fp + 16, mut mem[..], fp)
+    while !vector_unsigned_int_false.empty(todo, mem) {
+        let current: u32 = mem.u32(vector_unsigned_int_false.back(todo, mem))
+        vector_unsigned_int_false.pop_back(todo, mut mem[..])
+        if !mem.bool(vector_bool_false.op_index_unsigned_int(visited, current, mem)) {
+            mem.set_bool(vector_bool_false.op_index_unsigned_int(visited, current, mem), 0, true)
+            {
+                let __range3: u64 = vector_svector_edge.op_index(this + min_cut.m_edges, current, mem)
+                let __begin3: u64 = vector_edge_false.begin(__range3, mem)
+                let __end3: u64 = vector_edge_false.end(__range3, mem)
+                while __begin3 != __end3 {
+                    let edge: u64 = __begin3
+                    let successor: u32 = mem.u32(edge, min_cut.edge.node)
+                    if mem.bool(vector_bool_false.op_index_unsigned_int(reachable, successor, mem)) {
+                        mem.set_u32(fp, 16, successor)
+                        let _ = vector_unsigned_int_false.push_back_unsigned_int_r(todo, fp + 16, mut mem[..], fp)
+                    } else {
+                        mem.set_u32(fp, 16, successor)
+                        let _ = vector_unsigned_int_false.push_back_unsigned_int_r(cut_nodes, fp + 16, mut mem[..], fp)
+                    }
+                    __begin3 += min_cut.edge.sizeof
+                }
+            }
+        }
+    }
+}

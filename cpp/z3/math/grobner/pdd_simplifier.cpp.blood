@@ -1,0 +1,1285 @@
+namespace z3
+
+// Translated from math/grobner/pdd_simplifier.cpp
+
+// ++
+//  Copyright (c) 2020 Microsoft Corporation
+//
+//
+//  Abstract:
+//
+//    simplification routines for pdd polys
+//
+//  Author:
+//    Nikolaj Bjorner (nbjorner)
+//    Lev Nachmanson (levnach)
+//
+//  Notes:
+//
+//
+//        Linear Elimination:
+//        - comprises of a simplification pass that puts linear equations in to_processed
+//        - so before simplifying with respect to the variable ordering, eliminate linear equalities.
+//
+//        Extended Linear Simplification (as exploited in Bosphorus AAAI 2019):
+//        - multiply each polynomial by one variable from their orbits.
+//        - The orbit of a variable are the variables that occur in the same monomial as it in some polynomial.
+//        - The extended set of polynomials is fed to a linear Gauss Jordan Eliminator that extracts
+//          additional linear equalities.
+//        - Bosphorus uses M4RI to perform efficient GJE to scale on large bit-matrices.
+//
+//        Long distance vanishing polynomials (used by PolyCleaner ICCAD 2019):
+//        - identify polynomials p, q, such that p*q = 0
+//        - main case is half-adders and full adders (p := x + y, q := x * y) over GF2
+//          because (x+y)*x*y = 0 over GF2
+//          To work beyond GF2 we would need to rely on simplification with respect to asserted equalities.
+//          The method seems rather specific to hardware multipliers so not clear it is useful to
+//          generalize.
+//        - find monomials that contain pairs of vanishing polynomials, transitively
+//          without actually inlining.
+//          Then color polynomial variables w by p, resp, q if they occur in polynomial equalities
+//          w - r = 0, such that all paths in r contain a node colored by p, resp q.
+//          polynomial variables that get colored by both p and q can be set to 0.
+//          When some variable gets colored, other variables can be colored.
+//        - We can walk pdd nodes by level to perform coloring in a linear sweep.
+//          PDD nodes that are equal to 0 using some equality are marked as definitions.
+//          First walk definitions to search for vanishing polynomial pairs.
+//          Given two definition polynomials d1, d2, it must be the case that
+//          level(lo(d1)) = level(lo(d1)) for the polynomial lo(d1)*lo(d2) to be vanishing.
+//          Then starting from the lowest level examine pdd nodes.
+//          Let the current node be called p, check if the pdd node p is used in an equation
+//          w - r = 0. In which case, w inherits the labels from r.
+//          Otherwise, label the node by the intersection of vanishing polynomials from lo(p) and hi(p).
+//
+//       Eliminating multiplier variables, but not adders [Kaufmann et al FMCAD 2019 for GF2];
+//       - Only apply GB saturation with respect to variables that are part of multipliers.
+//       - Perhaps this amounts to figuring out whether a variable is used in an xor or more
+//
+//  --
+@overflow(wrap) pub fn dd.simplifier.op_call(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    try {
+        while !dd.solver.done(mem.u64(this, dd.simplifier.s), mut mem[..], sp) && (dd.simplifier.simplify_linear_step_bool(this, true, mut mem[..], sp)? || dd.simplifier.simplify_elim_pure_step(this, mut mem[..], sp) || dd.simplifier.simplify_cc_step(this, mut mem[..], sp)? || dd.simplifier.simplify_leaf_step(this, mut mem[..], sp)? || dd.simplifier.simplify_linear_step_bool(this, false, mut mem[..], sp)? || dd.simplifier.simplify_exlin(this, mut mem[..], sp)? || false) {
+            // simplify_elim_dual_step() ||
+        }
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 365, mem) != 0 {
+            rt.begin_catch(e1, mut mem)
+            defer rt.end_catch(e1, mut mem[..], sp)
+            {
+                if get_verbosity_level(mem) >= 1 {
+                    if is_threaded(mut mem[..]) {
+                        {
+                            verbose_lock()
+                            let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_simplifier_memout_69ed, mut mem[..])
+                            verbose_unlock()
+                        }
+                    } else {
+                        let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_simplifier_memout_69ed, mut mem[..])
+                    }
+                }
+            }
+            // done reduce
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+}
+
+@inline @overflow(wrap) pub fn dd.simplifier.compare_top_var.op_call(this: u64, a: u64, b: u64, mem: [u8]) -> bool {
+    return dd.pdd.var(dd.solver.equation.poly(a), mem) < dd.pdd.var(dd.solver.equation.poly(b), mem)
+}
+
+@overflow(wrap) pub fn dd.simplifier.simplify_linear_step_bool(this: u64, binary: bool, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 32
+    {
+        if get_verbosity_level(mem) >= 3 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_bool(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_binary_161e, mut mem[..]), binary, mut mem[..], fp), S_x_5f27, mut mem[..])
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_bool(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_binary_161e, mut mem[..]), binary, mut mem[..], fp), S_x_5f27, mut mem[..])
+            }
+        }
+    }
+    let linear_ = fp
+    ptr_vector_equation.ctor(linear_, mut mem[..], fp)
+    defer ptr_vector_equation.dtor(linear_, mut mem[..], fp)
+    {
+        let __range1: u64 = mem.u64(this, dd.simplifier.s) + dd.solver.m_to_simplify
+        let __begin1: u64 = vector_equation_p_false.begin(__range1, mem)
+        let __end1: u64 = vector_equation_p_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            {
+                let e: u64 = mem.u64(__begin1)
+                let p = fp + 8
+                dd.pdd.ctor_pdd_r(p, dd.solver.equation.poly(e), mut mem[..])
+                defer dd.pdd.dtor(p, mut mem[..])
+                if binary {
+                    if dd.pdd.is_binary(p, mem) {
+                        mem.set_u64(fp, 24, e)
+                        let _ = vector_equation_p_false.push_back_dd.solver.equation_p_r(linear_, fp + 24, mut mem[..], fp)
+                    }
+                } else if dd.pdd.is_linear(p, mut mem[..], fp) {
+                    mem.set_u64(fp, 24, e)
+                    let _ = vector_equation_p_false.push_back_dd.solver.equation_p_r(linear_, fp + 24, mut mem[..], fp)
+                }
+            }
+            __begin1 += 8
+        }
+    }
+    return dd.simplifier.simplify_linear_step_equation_vector_r(this, linear_, mut mem[..], fp)?
+}
+
+//       \brief simplify linear equations by using top variable as solution.
+//       The linear equation is moved to set of solved equations.
+@overflow(wrap) pub fn dd.simplifier.simplify_linear_step_equation_vector_r(this: u64, linear_: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 64
+    if vector_equation_p_false.empty(linear_, mem) {
+        return false
+    }
+    let use_list = fp
+    dd.simplifier.get_use_list(use_list, this, mut mem[..], fp)
+    defer vector_ptr_vector_equation.dtor(use_list, mut mem[..], fp)
+    let ctv = fp + 8
+    cxx.stable_sort_equation_p_p_compare_top_var(vector_equation_p_false.begin(linear_, mem), vector_equation_p_false.end(linear_, mem), fp + 9, mut mem[..], fp)
+    let trivial = fp + 16
+    dd.simplifier.simplify_linear_step.trivial.ctor(trivial, mem.u64(this, dd.simplifier.s), mut mem[..], fp)
+    defer dd.simplifier.simplify_linear_step.trivial.dtor(trivial, mut mem[..], fp)
+    let j: u32 = 0
+    let has_conflict: bool = false
+    {
+        let __range1: u64 = linear_
+        let __begin1: u64 = vector_equation_p_false.begin(__range1, mem)
+        let __end1: u64 = vector_equation_p_false.end(__range1, mem)
+        let go1 = true
+        while {
+            if go1 {
+                go1 = false
+            } else {
+                __begin1 += 8
+            }
+            __begin1 != __end1
+        } {
+            let src: u64 = mem.u64(__begin1)
+            if has_conflict {
+                break
+            }
+            if dd.solver.is_trivial(mem.u64(this, dd.simplifier.s), src, mem) {
+                continue
+            }
+            let v: u32 = dd.pdd.var(dd.solver.equation.poly(src), mem)
+            let uses: u64 = vector_ptr_vector_equation.op_index(use_list, v, mem)
+            let changed_leading_term = fp + 32
+            let all_reduced: bool = true
+            {
+                let __range2: u64 = uses
+                let __begin2: u64 = vector_equation_p_false.begin_c(__range2, mem)
+                let __end2: u64 = vector_equation_p_false.end_c(__range2, mem)
+                let go2 = true
+                while {
+                    if go2 {
+                        go2 = false
+                    } else {
+                        __begin2 += 8
+                    }
+                    __begin2 != __end2
+                } {
+                    let dst: u64 = mem.u64(__begin2)
+                    if src == dst || dd.solver.is_trivial(mem.u64(this, dd.simplifier.s), dst, mem) {
+                        continue
+                    }
+                    let q = fp + 40
+                    dd.pdd.ctor_pdd_r(q, dd.solver.equation.poly(dst), mut mem[..])
+                    defer dd.pdd.dtor(q, mut mem[..])
+                    if !dd.pdd.is_binary(dd.solver.equation.poly(src), mem) && !dd.pdd.is_linear(q, mut mem[..], fp) {
+                        all_reduced = false
+                        continue
+                    }
+                    dd.simplifier.remove_from_use_equation_p_use_list_t_r_unsigned_int(this, dst, use_list, v, mut mem[..], fp)
+                    dd.solver.simplify_using_equation_r_equation_r_bool_r(mem.u64(this, dd.simplifier.s), dst, src, changed_leading_term, mut mem[..], fp)?
+                    if dd.solver.is_trivial(mem.u64(this, dd.simplifier.s), dst, mem) {
+                        mem.set_u64(fp, 56, dst)
+                        let _ = vector_equation_p_false.push_back_dd.solver.equation_p_r(trivial + dd.simplifier.simplify_linear_step.trivial.elems, fp + 56, mut mem[..], fp)
+                    } else if dd.solver.is_conflict_equation_p_c(mem.u64(this, dd.simplifier.s), dst, mem) {
+                        dd.solver.pop_equation_equation_p(mem.u64(this, dd.simplifier.s), dst, mut mem[..])
+                        dd.solver.set_conflict_equation_p(mem.u64(this, dd.simplifier.s), dst, mut mem[..], fp)
+                        has_conflict = true
+                    } else if mem.bool(changed_leading_term) {
+                        dd.solver.pop_equation_equation_p(mem.u64(this, dd.simplifier.s), dst, mut mem[..])
+                        dd.solver.push_equation_eq_state_equation_p(mem.u64(this, dd.simplifier.s), dd.solver.to_simplify, dst, mut mem[..], fp)
+                    }
+                    // v has been eliminated.
+                    // SASSERT(!dst->poly().free_vars().contains(v));
+                    dd.simplifier.add_to_use(this, dst, use_list, mut mem[..], fp)
+                }
+            }
+            if all_reduced {
+                let t3: u32 = j
+                j = t3 + 1
+                mem.set_u64(vector_equation_p_false.op_index_unsigned_int(linear_, t3, mem), 0, src)
+            }
+        }
+    }
+    if !has_conflict {
+        vector_equation_p_false.shrink(linear_, j, mut mem[..])
+        {
+            let __range2: u64 = linear_
+            let __begin2: u64 = vector_equation_p_false.begin(__range2, mem)
+            let __end2: u64 = vector_equation_p_false.end(__range2, mem)
+            while __begin2 != __end2 {
+                let src: u64 = mem.u64(__begin2)
+                dd.solver.pop_equation_equation_p(mem.u64(this, dd.simplifier.s), src, mut mem[..])
+                dd.solver.push_equation_eq_state_equation_p(mem.u64(this, dd.simplifier.s), dd.solver.solved, src, mut mem[..], fp)
+                __begin2 += 8
+            }
+        }
+    }
+    return j > 0 || has_conflict
+}
+
+// struct dd.simplifier.simplify_linear_step.trivial
+pub const dd.simplifier.simplify_linear_step.trivial.sizeof: u64 = 16
+pub const dd.simplifier.simplify_linear_step.trivial.s: u64 = 0  // u64
+pub const dd.simplifier.simplify_linear_step.trivial.elems: u64 = 8  // equation_vector
+
+@inline @overflow(wrap) pub fn dd.simplifier.simplify_linear_step.trivial.ctor(this: u64, s: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, dd.simplifier.simplify_linear_step.trivial.s, s)
+    ptr_vector_equation.ctor(this + dd.simplifier.simplify_linear_step.trivial.elems, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn dd.simplifier.simplify_linear_step.trivial.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer ptr_vector_equation.dtor(this + dd.simplifier.simplify_linear_step.trivial.elems, mut mem[..], sp)
+    {
+        let __range2: u64 = this + dd.simplifier.simplify_linear_step.trivial.elems
+        let __begin2: u64 = vector_equation_p_false.begin(__range2, mem)
+        let __end2: u64 = vector_equation_p_false.end(__range2, mem)
+        while __begin2 != __end2 {
+            let e: u64 = mem.u64(__begin2)
+            dd.solver.del_equation(mem.u64(this, dd.simplifier.simplify_linear_step.trivial.s), e, mut mem[..], sp)
+            __begin2 += 8
+        }
+    }
+}
+
+//       \brief simplify using congruences
+//       replace pair px + q and ry + q by
+//       px + q, px - ry
+//       since px = ry
+@overflow(wrap) pub fn dd.simplifier.simplify_cc_step(this: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 128
+    {
+        if get_verbosity_level(mem) >= 3 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_cc_fdb2, mut mem[..])
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_cc_fdb2, mut mem[..])
+            }
+        }
+    }
+    let los = fp
+    u_map_equation_p.ctor(los, mut mem[..], fp)
+    defer u_map_equation_p.dtor(los, mut mem[..], fp)
+    let reduced: bool = false
+    let sc = fp + 24
+    dd.solver.scoped_update.ctor(sc, mem.u64(this, dd.simplifier.s) + dd.solver.m_to_simplify, mut mem[..])
+    defer dd.solver.scoped_update.dtor(sc, mut mem[..])
+    let go1 = true
+    while {
+        if go1 {
+            go1 = false
+        } else {
+            mem.set_u32(sc, dd.solver.scoped_update.i, mem.u32(sc, dd.solver.scoped_update.i) + 1)
+        }
+        mem.u32(sc, dd.solver.scoped_update.i) < mem.u32(sc, dd.solver.scoped_update.sz)
+    } {
+        let eq1_: u64 = dd.solver.scoped_update.get(sc, mem)
+        let p = fp + 48
+        dd.pdd.ctor_pdd_r(p, dd.solver.equation.poly(eq1_), mut mem[..])
+        defer dd.pdd.dtor(p, mut mem[..])
+        let eq2_: u64 = { dd.pdd.lo(fp + 64, p, mut mem[..]); defer dd.pdd.dtor(fp + 64, mut mem[..]); mem.set_u32(fp, 80, dd.pdd.index(fp + 64, mem)); mem.set_u64(fp, 88, eq1_); ({ let p = table2map_default_map_entry_unsigned_int_equation_p_u_hash_u_eq.insert_if_not_there(los, fp + 80, fp + 88, mut mem[..], fp); mem.u64(p) }) }
+        let q = fp + 64
+        dd.pdd.ctor_pdd_r(q, dd.solver.equation.poly(eq2_), mut mem[..])
+        defer dd.pdd.dtor(q, mut mem[..])
+        let c5: bool = {
+            let c2 = false
+            defer { if c2 { dd.pdd.dtor(fp + 80, mut mem[..]) } }
+            let c3 = false
+            defer { if c3 { dd.pdd.dtor(fp + 96, mut mem[..]) } }
+            let c4 = false
+            defer { if c4 { dd.pdd.dtor(fp + 112, mut mem[..]) } }
+            eq2_ != eq1_ && ({ dd.pdd.hi(fp + 80, p, mut mem[..]); c2 = true; dd.pdd.is_val(fp + 80, mem) || ({ dd.pdd.hi(fp + 96, q, mut mem[..]); c3 = true; dd.pdd.is_val(fp + 96, mem) }) }) && ({ dd.pdd.lo(fp + 112, p, mut mem[..]); c4 = true; !dd.pdd.is_val(fp + 112, mem) })
+        }
+        if c5 {
+            {
+                dd.pdd.op_sub(fp + 80, p, dd.solver.equation.poly(eq2_), mut mem[..], fp)?
+                defer dd.pdd.dtor(fp + 80, mut mem[..])
+                dd.solver.equation.op_assign_pdd_r(eq1_, fp + 80, mut mem[..], fp)?
+            }
+            dd.solver.equation.op_assign_u_dependency_p(eq1_, scoped_dependency_manager_unsigned_int.mk_join(mem.u64(mem.u64(this, dd.simplifier.s), dd.solver.m_dep_manager), dd.solver.equation.dep(eq1_, mem), dd.solver.equation.dep(eq2_, mem), mut mem[..], fp), mut mem[..])
+            reduced = true
+            if dd.solver.is_trivial(mem.u64(this, dd.simplifier.s), eq1_, mem) {
+                dd.solver.retire(mem.u64(this, dd.simplifier.s), eq1_, mut mem[..], fp)
+                continue
+            } else if dd.solver.check_conflict(mem.u64(this, dd.simplifier.s), eq1_, mut mem[..], fp) {
+                continue
+            }
+        }
+        dd.solver.scoped_update.nextj(sc, mut mem[..])
+    }
+    return reduced
+}
+
+//       \brief remove ax+b from p if x occurs as a leaf in p and a is a constant.
+@overflow(wrap) pub fn dd.simplifier.simplify_leaf_step(this: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 48
+    {
+        if get_verbosity_level(mem) >= 3 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_leaf_b148, mut mem[..])
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_leaf_b148, mut mem[..])
+            }
+        }
+    }
+    let use_list = fp
+    dd.simplifier.get_use_list(use_list, this, mut mem[..], fp)
+    defer vector_ptr_vector_equation.dtor(use_list, mut mem[..], fp)
+    let leaves = fp + 8
+    ptr_vector_equation.ctor(leaves, mut mem[..], fp)
+    defer ptr_vector_equation.dtor(leaves, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        let go1 = true
+        while {
+            if go1 {
+                go1 = false
+            } else {
+                i += 1
+            }
+            i < vector_equation_p_false.size(mem.u64(this, dd.simplifier.s) + dd.solver.m_to_simplify, mem)
+        } {
+            let e: u64 = mem.u64(vector_equation_p_false.op_index_unsigned_int(mem.u64(this, dd.simplifier.s) + dd.solver.m_to_simplify, i, mem))
+            let p = fp + 16
+            dd.pdd.ctor_pdd_r(p, dd.solver.equation.poly(e), mut mem[..])
+            defer dd.pdd.dtor(p, mut mem[..])
+            if dd.pdd.is_val(p, mem) {
+                continue
+            }
+            let c2: bool = { dd.pdd.hi(fp + 32, p, mut mem[..]); defer dd.pdd.dtor(fp + 32, mut mem[..]); !dd.pdd.is_val(fp + 32, mem) }
+            if c2 {
+                continue
+            }
+            vector_equation_p_false.reset(leaves, mut mem[..])
+            {
+                let __range2: u64 = vector_ptr_vector_equation.op_index(use_list, dd.pdd.var(p, mem), mem)
+                let __begin2: u64 = vector_equation_p_false.begin(__range2, mem)
+                let __end2: u64 = vector_equation_p_false.end(__range2, mem)
+                while __begin2 != __end2 {
+                    let e2_: u64 = mem.u64(__begin2)
+                    if e != e2_ && dd.pdd.var_is_leaf(dd.solver.equation.poly(e2_), dd.pdd.var(p, mem), mut mem[..], fp) {
+                        mem.set_u64(fp, 32, e2_)
+                        let _ = vector_equation_p_false.push_back_dd.solver.equation_p_r(leaves, fp + 32, mut mem[..], fp)
+                    }
+                    __begin2 += 8
+                }
+            }
+            {
+                let __range2: u64 = leaves
+                let __begin2: u64 = vector_equation_p_false.begin(__range2, mem)
+                let __end2: u64 = vector_equation_p_false.end(__range2, mem)
+                while __begin2 != __end2 {
+                    let e2_: u64 = mem.u64(__begin2)
+                    let changed_leading_term = fp + 32
+                    dd.simplifier.remove_from_use_equation_p_use_list_t_r(this, e2_, use_list, mut mem[..], fp)
+                    dd.solver.simplify_using_equation_r_equation_r_bool_r(mem.u64(this, dd.simplifier.s), e2_, e, changed_leading_term, mut mem[..], fp)?
+                    dd.simplifier.add_to_use(this, e2_, use_list, mut mem[..], fp)
+                    if dd.solver.is_trivial(mem.u64(this, dd.simplifier.s), e2_, mem) {
+                        dd.solver.pop_equation_equation_p(mem.u64(this, dd.simplifier.s), e2_, mut mem[..])
+                        dd.solver.retire(mem.u64(this, dd.simplifier.s), e2_, mut mem[..], fp)
+                    } else if dd.pdd.is_val(dd.solver.equation.poly(e2_), mem) {
+                        dd.solver.pop_equation_equation_p(mem.u64(this, dd.simplifier.s), e2_, mut mem[..])
+                        dd.solver.set_conflict_equation_r(mem.u64(this, dd.simplifier.s), e2_, mut mem[..], fp)
+                        return true
+                    } else if mem.bool(changed_leading_term) {
+                        dd.solver.pop_equation_equation_p(mem.u64(this, dd.simplifier.s), e2_, mut mem[..])
+                        dd.solver.push_equation_eq_state_equation_p(mem.u64(this, dd.simplifier.s), dd.solver.to_simplify, e2_, mut mem[..], fp)
+                    }
+                    __begin2 += 8
+                }
+            }
+        }
+    }
+    return false
+}
+
+//       \brief treat equations as processed if top variable occurs only once.
+@overflow(wrap) pub fn dd.simplifier.simplify_elim_pure_step(this: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    let fp = sp - 64
+    {
+        if get_verbosity_level(mem) >= 3 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_pure_22ed, mut mem[..])
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_pure_22ed, mut mem[..])
+            }
+        }
+    }
+    let use_list = fp
+    dd.simplifier.get_use_list(use_list, this, mut mem[..], fp)
+    defer vector_ptr_vector_equation.dtor(use_list, mut mem[..], fp)
+    let sc = fp + 8
+    dd.solver.scoped_update.ctor(sc, mem.u64(this, dd.simplifier.s) + dd.solver.m_to_simplify, mut mem[..])
+    defer dd.solver.scoped_update.dtor(sc, mut mem[..])
+    let has_solved: bool = false
+    while mem.u32(sc, dd.solver.scoped_update.i) < mem.u32(sc, dd.solver.scoped_update.sz) {
+        {
+            let e: u64 = dd.solver.scoped_update.get(sc, mem)
+            let p = fp + 32
+            dd.pdd.ctor_pdd_r(p, dd.solver.equation.poly(e), mut mem[..])
+            defer dd.pdd.dtor(p, mut mem[..])
+            let c2: bool = { let c1 = false; defer { if c1 { dd.pdd.dtor(fp + 48, mut mem[..]) } }; !dd.pdd.is_val(p, mem) && ({ dd.pdd.hi(fp + 48, p, mut mem[..]); c1 = true; dd.pdd.is_val(fp + 48, mem) }) && vector_equation_p_false.size(vector_ptr_vector_equation.op_index(use_list, dd.pdd.var(p, mem), mem), mem) == 1 }
+            if c2 {
+                dd.solver.push_equation_eq_state_equation_p(mem.u64(this, dd.simplifier.s), dd.solver.solved, e, mut mem[..], fp)
+                has_solved = true
+            } else {
+                dd.solver.scoped_update.nextj(sc, mut mem[..])
+            }
+        }
+        mem.set_u32(sc, dd.solver.scoped_update.i, mem.u32(sc, dd.solver.scoped_update.i) + 1)
+    }
+    return has_solved
+}
+
+//       \brief
+//       reduce equations where top variable occurs only twice and linear in one of the occurrences.
+@overflow(wrap) pub fn dd.simplifier.simplify_elim_dual_step(this: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 64
+    let use_list = fp
+    dd.simplifier.get_use_list(use_list, this, mut mem[..], fp)
+    defer vector_ptr_vector_equation.dtor(use_list, mut mem[..], fp)
+    let reduced: bool = false
+    {
+        let sc = fp + 8
+        dd.solver.scoped_update.ctor(sc, mem.u64(this, dd.simplifier.s) + dd.solver.m_to_simplify, mut mem[..])
+        defer dd.solver.scoped_update.dtor(sc, mut mem[..])
+        while mem.u32(sc, dd.solver.scoped_update.i) < mem.u32(sc, dd.solver.scoped_update.sz) {
+            {
+                let e: u64 = dd.solver.scoped_update.get(sc, mem)
+                let p = fp + 32
+                dd.pdd.ctor_pdd_r(p, dd.solver.equation.poly(e), mut mem[..])
+                defer dd.pdd.dtor(p, mut mem[..])
+                // check that e is linear in top variable.
+                if dd.solver.equation.state(e, mem).to_i32() != dd.solver.to_simplify.to_i32() {
+                    reduced = true
+                } else {
+                    let c2: bool = {
+                        let c1 = false
+                        defer { if c1 { dd.pdd.dtor(fp + 48, mut mem[..]) } }
+                        !dd.solver.done(mem.u64(this, dd.simplifier.s), mut mem[..], fp) && !dd.solver.is_trivial(mem.u64(this, dd.simplifier.s), e, mem) && ({ dd.pdd.hi(fp + 48, p, mut mem[..]); c1 = true; dd.pdd.is_val(fp + 48, mem) }) && vector_equation_p_false.size(vector_ptr_vector_equation.op_index(use_list, dd.pdd.var(p, mem), mem), mem) == 2
+                    }
+                    if c2 {
+                        {
+                            let __range5: u64 = vector_ptr_vector_equation.op_index(use_list, dd.pdd.var(p, mem), mem)
+                            let __begin5: u64 = vector_equation_p_false.begin(__range5, mem)
+                            let __end5: u64 = vector_equation_p_false.end(__range5, mem)
+                            while __begin5 != __end5 {
+                                let e2_: u64 = mem.u64(__begin5)
+                                if e2_ == e {
+                                    __begin5 += 8
+                                    continue
+                                }
+                                let changed_leading_term = fp + 48
+                                dd.simplifier.remove_from_use_equation_p_use_list_t_r(this, e2_, use_list, mut mem[..], fp)
+                                dd.solver.simplify_using_equation_r_equation_r_bool_r(mem.u64(this, dd.simplifier.s), e2_, e, changed_leading_term, mut mem[..], fp)?
+                                if dd.solver.is_conflict_equation_p_c(mem.u64(this, dd.simplifier.s), e2_, mem) {
+                                    dd.solver.pop_equation_equation_p(mem.u64(this, dd.simplifier.s), e2_, mut mem[..])
+                                    dd.solver.set_conflict_equation_p(mem.u64(this, dd.simplifier.s), e2_, mut mem[..], fp)
+                                }
+                                // when e2 is trivial, leading term is changed
+                                if mem.bool(changed_leading_term) {
+                                    dd.solver.pop_equation_equation_p(mem.u64(this, dd.simplifier.s), e2_, mut mem[..])
+                                    dd.solver.push_equation_eq_state_equation_p(mem.u64(this, dd.simplifier.s), dd.solver.to_simplify, e2_, mut mem[..], fp)
+                                }
+                                dd.simplifier.add_to_use(this, e2_, use_list, mut mem[..], fp)
+                                break
+                            }
+                        }
+                        reduced = true
+                        dd.solver.push_equation_eq_state_equation_p(mem.u64(this, dd.simplifier.s), dd.solver.solved, e, mut mem[..], fp)
+                    } else {
+                        dd.solver.scoped_update.nextj(sc, mut mem[..])
+                    }
+                }
+            }
+            mem.set_u32(sc, dd.solver.scoped_update.i, mem.u32(sc, dd.solver.scoped_update.i) + 1)
+        }
+    }
+    if reduced {
+        // clean up elements in s.m_to_simplify
+        // they may have moved.
+        let sc = fp + 8
+        dd.solver.scoped_update.ctor(sc, mem.u64(this, dd.simplifier.s) + dd.solver.m_to_simplify, mut mem[..])
+        defer dd.solver.scoped_update.dtor(sc, mut mem[..])
+        while mem.u32(sc, dd.solver.scoped_update.i) < mem.u32(sc, dd.solver.scoped_update.sz) {
+            let e: u64 = dd.solver.scoped_update.get(sc, mem)
+            if dd.solver.is_trivial(mem.u64(this, dd.simplifier.s), e, mem) {
+                dd.solver.retire(mem.u64(this, dd.simplifier.s), e, mut mem[..], fp)
+            } else if dd.solver.equation.state(e, mem).to_i32() == dd.solver.to_simplify.to_i32() {
+                dd.solver.scoped_update.nextj(sc, mut mem[..])
+            }
+            mem.set_u32(sc, dd.solver.scoped_update.i, mem.u32(sc, dd.solver.scoped_update.i) + 1)
+        }
+        return true
+    } else {
+        return false
+    }
+}
+
+@overflow(wrap) pub fn dd.simplifier.add_to_use(this: u64, e: u64, use_list: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let fv: u64 = dd.pdd.free_vars(dd.solver.equation.poly(e), mut mem[..], fp)
+    {
+        let __range1: u64 = fv
+        let __begin1: u64 = vector_unsigned_int_false.begin_c(__range1, mem)
+        let __end1: u64 = vector_unsigned_int_false.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let v: u32 = mem.u32(__begin1)
+            vector_ptr_vector_equation.reserve(use_list, v + 1, mut mem[..], fp)
+            let t1: u64 = vector_ptr_vector_equation.op_index(use_list, v, mem)
+            mem.set_u64(fp, 0, e)
+            let _ = vector_equation_p_false.push_back_dd.solver.equation_p_r(t1, fp, mut mem[..], fp)
+            __begin1 += 4
+        }
+    }
+}
+
+@overflow(wrap) pub fn dd.simplifier.remove_from_use_equation_p_use_list_t_r(this: u64, e: u64, use_list: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let fv: u64 = dd.pdd.free_vars(dd.solver.equation.poly(e), mut mem[..], fp)
+    {
+        let __range1: u64 = fv
+        let __begin1: u64 = vector_unsigned_int_false.begin_c(__range1, mem)
+        let __end1: u64 = vector_unsigned_int_false.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let v: u32 = mem.u32(__begin1)
+            vector_ptr_vector_equation.reserve(use_list, v + 1, mut mem[..], fp)
+            let t1: u64 = vector_ptr_vector_equation.op_index(use_list, v, mem)
+            mem.set_u64(fp, 0, e)
+            vector_equation_p_false.erase_dd.solver.equation_p_r(t1, fp, mut mem[..])
+            __begin1 += 4
+        }
+    }
+}
+
+@overflow(wrap) pub fn dd.simplifier.remove_from_use_equation_p_use_list_t_r_unsigned_int(this: u64, e: u64, use_list: u64, except_v: u32, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let fv: u64 = dd.pdd.free_vars(dd.solver.equation.poly(e), mut mem[..], fp)
+    {
+        let __range1: u64 = fv
+        let __begin1: u64 = vector_unsigned_int_false.begin_c(__range1, mem)
+        let __end1: u64 = vector_unsigned_int_false.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let v: u32 = mem.u32(__begin1)
+            if v != except_v {
+                vector_ptr_vector_equation.reserve(use_list, v + 1, mut mem[..], fp)
+                let t1: u64 = vector_ptr_vector_equation.op_index(use_list, v, mem)
+                mem.set_u64(fp, 0, e)
+                vector_equation_p_false.erase_dd.solver.equation_p_r(t1, fp, mut mem[..])
+            }
+            __begin1 += 4
+        }
+    }
+}
+
+@overflow(wrap) pub fn dd.simplifier.get_use_list(ret: u64, this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let use_list = ret
+    let r1 = false
+    vector_ptr_vector_equation.ctor(use_list, mut mem[..])
+    defer { if !r1 { vector_ptr_vector_equation.dtor(use_list, mut mem[..], sp) } }
+    {
+        let __range1: u64 = mem.u64(this, dd.simplifier.s) + dd.solver.m_to_simplify
+        let __begin1: u64 = vector_equation_p_false.begin(__range1, mem)
+        let __end1: u64 = vector_equation_p_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let e: u64 = mem.u64(__begin1)
+            dd.simplifier.add_to_use(this, e, use_list, mut mem[..], sp)
+            __begin1 += 8
+        }
+    }
+    {
+        let __range1: u64 = mem.u64(this, dd.simplifier.s) + dd.solver.m_processed
+        let __begin1: u64 = vector_equation_p_false.begin(__range1, mem)
+        let __end1: u64 = vector_equation_p_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let e: u64 = mem.u64(__begin1)
+            dd.simplifier.add_to_use(this, e, use_list, mut mem[..], sp)
+            __begin1 += 8
+        }
+    }
+    r1 = true
+    return
+}
+
+//       \brief use Gauss elimination to extract linear equalities.
+//       So far just for GF(2) semantics.
+@overflow(wrap) pub fn dd.simplifier.simplify_exlin(this: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 32
+    if dd.pdd_manager.get_semantics(mem.u64(mem.u64(this, dd.simplifier.s), dd.solver.m), mem).to_i32() != dd.pdd_manager.mod2_e.to_i32() || !mem.bool(mem.u64(this, dd.simplifier.s), dd.solver.m_config + dd.solver.config.m_enable_exlin) {
+        return false
+    }
+    let eqs = fp
+    vector_pdd.ctor(eqs, mut mem[..])
+    defer vector_pdd.dtor(eqs, mut mem[..], fp)
+    let simp_eqs = fp + 8
+    vector_pdd.ctor(simp_eqs, mut mem[..])
+    defer vector_pdd.dtor(simp_eqs, mut mem[..], fp)
+    {
+        let __range1: u64 = mem.u64(this, dd.simplifier.s) + dd.solver.m_to_simplify
+        let __begin1: u64 = vector_equation_p_false.begin(__range1, mem)
+        let __end1: u64 = vector_equation_p_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let e: u64 = mem.u64(__begin1)
+            if !(dd.solver.equation.dep(e, mem) != 0) {
+                let _ = vector_pdd.push_back_dd.pdd_r(eqs, dd.solver.equation.poly(e), mut mem[..], fp)
+            }
+            __begin1 += 8
+        }
+    }
+    {
+        let __range1: u64 = mem.u64(this, dd.simplifier.s) + dd.solver.m_processed
+        let __begin1: u64 = vector_equation_p_false.begin(__range1, mem)
+        let __end1: u64 = vector_equation_p_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let e: u64 = mem.u64(__begin1)
+            if !(dd.solver.equation.dep(e, mem) != 0) {
+                let _ = vector_pdd.push_back_dd.pdd_r(eqs, dd.solver.equation.poly(e), mut mem[..], fp)
+            }
+            __begin1 += 8
+        }
+    }
+    let orbits = fp + 16
+    vector_uint_set.ctor_unsigned_int(orbits, dd.pdd_manager.num_vars(mem.u64(mem.u64(this, dd.simplifier.s), dd.solver.m), mem), mut mem[..], fp)
+    defer vector_uint_set.dtor(orbits, mut mem[..], fp)
+    dd.simplifier.init_orbits(this, eqs, orbits, mut mem[..], fp)
+    dd.simplifier.exlin_augment(this, orbits, eqs, mut mem[..], fp)?
+    dd.simplifier.simplify_exlin_vector_uint_set_r_vector_pdd_r_vector_pdd_r(this, orbits, eqs, simp_eqs, mut mem[..], fp)?
+    {
+        let __range1: u64 = simp_eqs
+        let __begin1: u64 = vector_pdd.begin(__range1, mem)
+        let __end1: u64 = vector_pdd.end(__range1, mem)
+        while __begin1 != __end1 {
+            let p: u64 = __begin1
+            dd.solver.add_pdd_r(mem.u64(this, dd.simplifier.s), p, mut mem[..], fp)
+            __begin1 += dd.pdd.sizeof
+        }
+    }
+    {
+        if get_verbosity_level(mem) >= 10 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_simp_linear_c287, mut mem[..]), vector_pdd.size(simp_eqs, mem), mut mem[..], fp), S_x_5f27, mut mem[..])
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_simp_linear_c287, mut mem[..]), vector_pdd.size(simp_eqs, mem), mut mem[..], fp), S_x_5f27, mut mem[..])
+            }
+        }
+    }
+    return !vector_pdd.empty(simp_eqs, mem) && dd.simplifier.simplify_linear_step_bool(this, false, mut mem[..], fp)?
+}
+
+@overflow(wrap) pub fn dd.simplifier.init_orbits(this: u64, eqs: u64, orbits: u64, mut mem: [u8], sp: u64) needs { Os } {
+    {
+        let __range1: u64 = eqs
+        let __begin1: u64 = vector_pdd.begin_c(__range1, mem)
+        let __end1: u64 = vector_pdd.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let p: u64 = __begin1
+            let fv: u64 = dd.pdd.free_vars(p, mut mem[..], sp)
+            {
+                let i: u32 = vector_unsigned_int_false.size(fv, mem)
+                while ({ let t1: u32 = i; i = t1 - 1; t1 > 0 }) {
+                    uint_set.insert(vector_uint_set.op_index_unsigned_int(orbits, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(fv, i, mem)), mem), mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(fv, i, mem)), mut mem[..], sp) // if v is used, it is in its own orbit.
+                    {
+                        let j: u32 = i
+                        while ({ let t2: u32 = j; j = t2 - 1; t2 > 0 }) {
+                            uint_set.insert(vector_uint_set.op_index_unsigned_int(orbits, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(fv, i, mem)), mem), mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(fv, j, mem)), mut mem[..], sp)
+                            uint_set.insert(vector_uint_set.op_index_unsigned_int(orbits, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(fv, j, mem)), mem), mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(fv, i, mem)), mut mem[..], sp)
+                        }
+                    }
+                }
+            }
+            __begin1 += dd.pdd.sizeof
+        }
+    }
+}
+
+//       augment set of equations by multiplying with selected variables.
+//       Uses orbits to prune which variables are multiplied.
+//       TBD: could also prune added polynomials based on a maximal degree.
+//       TBD: for large systems, extract cluster of polynomials based on sampling orbits
+@overflow(wrap) pub fn dd.simplifier.exlin_augment(this: u64, orbits: u64, eqs: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 112
+    let jmp: i32 = 0
+    let rand_: u32 = 0
+    let n_eqs = fp
+    let on2 = false
+    defer { if on2 { vector_pdd.dtor(n_eqs, mut mem[..], fp) } }
+    let pc1: i32 = 0
+    loop {
+        if pc1 <= 0 {
+            {
+                if get_verbosity_level(mem) >= 10 {
+                    if is_threaded(mut mem[..]) {
+                        {
+                            verbose_lock()
+                            let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_pdd_exlin_augment_b6f6, mut mem[..])
+                            verbose_unlock()
+                        }
+                    } else {
+                        let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_pdd_exlin_augment_b6f6, mut mem[..])
+                    }
+                }
+            }
+            let nv: u32 = dd.pdd_manager.num_vars(mem.u64(mem.u64(this, dd.simplifier.s), dd.solver.m), mem)
+            rand_ = random_gen.ctor(mem.u32(mem.u64(this, dd.simplifier.s), dd.solver.m_config + dd.solver.config.m_random_seed))
+            mem.set_u32(fp, 8, vector_pdd.size(eqs, mem))
+            mem.set_u32(fp, 12, 500)
+            let modest_num_eqs: u32 = mem.u32(cxx.max_unsigned_int(fp + 8, fp + 12, mem))
+            let max_xlin_eqs: u32 = modest_num_eqs
+            let max_degree: u32 = 5
+            vector_pdd.ctor(n_eqs, mut mem[..])
+            on2 = true
+            let t3: i32 = random_gen.op_call(mut rand_)
+            let start: u32 = t3.to_u32()
+            {
+                let _v: u32 = 0
+                let go4 = true
+                while {
+                    if go4 {
+                        go4 = false
+                    } else {
+                        _v += 1
+                    }
+                    _v < nv
+                } {
+                    let v: u32 = (_v + start) % nv
+                    let orbitv: u64 = vector_uint_set.op_index_unsigned_int_c(orbits, v, mem)
+                    if uint_set.empty(orbitv, mem) {
+                        continue
+                    }
+                    let pv = fp + 8
+                    dd.pdd_manager.mk_var(pv, mem.u64(mem.u64(this, dd.simplifier.s), dd.solver.m), v, mut mem[..], fp)?
+                    defer dd.pdd.dtor(pv, mut mem[..])
+                    {
+                        let __range2: u64 = eqs
+                        let __begin2: u64 = vector_pdd.begin(__range2, mem)
+                        let __end2: u64 = vector_pdd.end(__range2, mem)
+                        let go5 = true
+                        while {
+                            if go5 {
+                                go5 = false
+                            } else {
+                                __begin2 += dd.pdd.sizeof
+                            }
+                            __begin2 != __end2
+                        } {
+                            let p = fp + 24
+                            dd.pdd.ctor_pdd_r(p, __begin2, mut mem[..])
+                            defer dd.pdd.dtor(p, mut mem[..])
+                            if dd.pdd.degree_c(p, mut mem[..], fp) > max_degree {
+                                continue
+                            }
+                            {
+                                let __range3: u64 = dd.pdd.free_vars(p, mut mem[..], fp)
+                                let __begin3: u64 = vector_unsigned_int_false.begin_c(__range3, mem)
+                                let __end3: u64 = vector_unsigned_int_false.end_c(__range3, mem)
+                                while __begin3 != __end3 {
+                                    let w: u32 = mem.u32(__begin3)
+                                    if v != w && uint_set.contains(orbitv, w, mem) {
+                                        {
+                                            dd.pdd.op_mul_pdd_r_c(fp + 40, pv, p, mut mem[..], fp)?
+                                            defer dd.pdd.dtor(fp + 40, mut mem[..])
+                                            let _ = vector_pdd.push_back_dd.pdd_r_2(n_eqs, fp + 40, mut mem[..], fp)
+                                        }
+                                        if vector_pdd.size(n_eqs, mem) > max_xlin_eqs {
+                                            pc1 = 1
+                                            jmp = 1
+                                            break
+                                        }
+                                        break
+                                    }
+                                    __begin3 += 4
+                                }
+                                if jmp == 1 {
+                                    break
+                                }
+                            }
+                        }
+                        if jmp == 1 {
+                            break
+                        }
+                    }
+                }
+                if jmp == 1 {
+                    jmp = 0
+                    continue
+                }
+            }
+            let t6: i32 = random_gen.op_call(mut rand_)
+            start = t6.to_u32()
+            {
+                let _v: u32 = 0
+                let go7 = true
+                while {
+                    if go7 {
+                        go7 = false
+                    } else {
+                        _v += 1
+                    }
+                    _v < nv
+                } {
+                    let v: u32 = (_v + start) % nv
+                    let orbitv: u64 = vector_uint_set.op_index_unsigned_int_c(orbits, v, mem)
+                    if uint_set.empty(orbitv, mem) {
+                        continue
+                    }
+                    let pv = fp + 8
+                    dd.pdd_manager.mk_var(pv, mem.u64(mem.u64(this, dd.simplifier.s), dd.solver.m), v, mut mem[..], fp)?
+                    defer dd.pdd.dtor(pv, mut mem[..])
+                    {
+                        let __range2: u64 = orbitv
+                        let __begin2 = fp + 24
+                        uint_set.iterator.st(__begin2, uint_set.begin(__range2, mut mem[..], fp), mut mem)
+                        let __end2: uint_set.iterator = uint_set.end(__range2, mut mem[..], fp)
+                        let go8 = true
+                        while {
+                            if go8 {
+                                go8 = false
+                            } else {
+                                let _ = uint_set.iterator.op_inc(__begin2, mut mem[..])
+                            }
+                            uint_set.iterator.op_ne(uint_set.iterator.ld(__begin2, mem), __end2)
+                        } {
+                            let w: u32 = uint_set.iterator.op_deref(uint_set.iterator.ld(__begin2, mem))
+                            if v >= w {
+                                continue
+                            }
+                            let pw = fp + 40
+                            dd.pdd_manager.mk_var(pw, mem.u64(mem.u64(this, dd.simplifier.s), dd.solver.m), w, mut mem[..], fp)?
+                            defer dd.pdd.dtor(pw, mut mem[..])
+                            {
+                                let __range3: u64 = eqs
+                                let __begin3: u64 = vector_pdd.begin(__range3, mem)
+                                let __end3: u64 = vector_pdd.end(__range3, mem)
+                                let go9 = true
+                                while {
+                                    if go9 {
+                                        go9 = false
+                                    } else {
+                                        __begin3 += dd.pdd.sizeof
+                                    }
+                                    __begin3 != __end3
+                                } {
+                                    let p = fp + 56
+                                    dd.pdd.ctor_pdd_r(p, __begin3, mut mem[..])
+                                    defer dd.pdd.dtor(p, mut mem[..])
+                                    if dd.pdd.degree_c(p, mut mem[..], fp) + 1 > max_degree {
+                                        continue
+                                    }
+                                    {
+                                        let __range4: u64 = dd.pdd.free_vars(p, mut mem[..], fp)
+                                        let __begin4: u64 = vector_unsigned_int_false.begin_c(__range4, mem)
+                                        let __end4: u64 = vector_unsigned_int_false.end_c(__range4, mem)
+                                        while __begin4 != __end4 {
+                                            let u: u32 = mem.u32(__begin4)
+                                            if uint_set.contains(vector_uint_set.op_index_unsigned_int_c(orbits, w, mem), u, mem) || uint_set.contains(vector_uint_set.op_index_unsigned_int_c(orbits, v, mem), u, mem) {
+                                                {
+                                                    dd.pdd.op_mul_pdd_r_c(fp + 88, pw, pv, mut mem[..], fp)?
+                                                    defer dd.pdd.dtor(fp + 88, mut mem[..])
+                                                    dd.pdd.op_mul_pdd_r_c(fp + 72, fp + 88, p, mut mem[..], fp)?
+                                                    defer dd.pdd.dtor(fp + 72, mut mem[..])
+                                                    let _ = vector_pdd.push_back_dd.pdd_r_2(n_eqs, fp + 72, mut mem[..], fp)
+                                                }
+                                                if vector_pdd.size(n_eqs, mem) > max_xlin_eqs {
+                                                    pc1 = 1
+                                                    jmp = 1
+                                                    break
+                                                }
+                                                break
+                                            }
+                                            __begin4 += 4
+                                        }
+                                        if jmp == 1 {
+                                            break
+                                        }
+                                    }
+                                }
+                                if jmp == 1 {
+                                    break
+                                }
+                            }
+                        }
+                        if jmp == 1 {
+                            break
+                        }
+                    }
+                }
+                if jmp == 1 {
+                    jmp = 0
+                    continue
+                }
+            }
+        }
+        let t10: i32 = random_gen.op_call(mut rand_)
+        mem.set_u32(mem.u64(this, dd.simplifier.s), dd.solver.m_config + dd.solver.config.m_random_seed, t10.to_u32())
+        vector_pdd.append(eqs, n_eqs, mut mem[..], fp)
+        break
+    }
+}
+
+@overflow(wrap) pub fn dd.simplifier.simplify_exlin_vector_uint_set_r_vector_pdd_r_vector_pdd_r(this: u64, orbits: u64, eqs: u64, simp_eqs: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 304
+    {
+        if get_verbosity_level(mem) >= 10 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_pdd_simplify_exlin_946c, mut mem[..])
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_pdd_simplify_exlin_946c, mut mem[..])
+            }
+        }
+    }
+    // index monomials
+    let vars = fp
+    svector_unsigned_int.ctor(vars, mut mem[..], fp)
+    defer svector_unsigned_int.dtor(vars, mut mem[..], fp)
+    dd.simplifier.simplify_exlin.mon.hash.ctor(fp + 8, vars, mut mem[..])
+    let mon_hash: u64 = mem.u64(fp, 8)
+    dd.simplifier.simplify_exlin.mon.eq.ctor(fp + 8, vars, mut mem[..])
+    let mon_eq: u64 = mem.u64(fp, 8)
+    let mon2idx = fp + 8
+    mem.set_u64(fp, 48, mon_hash)
+    mem.set_u64(fp, 56, mon_eq)
+    hashtable_mon_simplify_exlin_vector_uint_set_r_vector_pdd_r_vector_pdd_r_hash_simplify_exlin_df56876e(mon2idx, 8, fp + 48, fp + 56, mut mem[..], fp)
+    defer hashtable_mon_simplify_exlin_vector_uint_set_r_vector_pdd_r_vector_pdd_r_hash_simplify_exlin_f33c18c1(mon2idx, mut mem[..], fp)
+    let idx2mon = fp + 48
+    svector_mon.ctor(idx2mon, mut mem[..], fp)
+    defer svector_mon.dtor(idx2mon, mut mem[..], fp)
+    let insert_mon = fp + 56
+    mem.set_u64(insert_mon, dd.simplifier.simplify_exlin.lambda516._1, vars)
+    mem.set_u64(insert_mon, dd.simplifier.simplify_exlin.lambda516._2, mon2idx)
+    mem.set_u64(insert_mon, dd.simplifier.simplify_exlin.lambda516._3, idx2mon)
+    // insert monomials of degree > 1
+    {
+        let __range1: u64 = eqs
+        let __begin1: u64 = vector_pdd.begin_c(__range1, mem)
+        let __end1: u64 = vector_pdd.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            {
+                let p: u64 = __begin1
+                {
+                    let __range2: u64 = p
+                    let __begin2 = fp + 80
+                    dd.pdd.begin(__begin2, __range2, mut mem[..], fp)
+                    defer dd.pdd_iterator.dtor(__begin2, mut mem[..], fp)
+                    let __end2 = fp + 144
+                    dd.pdd.end(__end2, __range2, mut mem[..], fp)
+                    defer dd.pdd_iterator.dtor(__end2, mut mem[..], fp)
+                    while dd.pdd_iterator.op_ne(__begin2, __end2, mem) {
+                        let m: u64 = dd.pdd_iterator.op_deref(__begin2)
+                        if vector_unsigned_int_false.size(m + dd.pdd_monomial.vars, mem) <= 1 {
+                            let _ = dd.pdd_iterator.op_inc(__begin2, mut mem[..], fp)
+                            continue
+                        }
+                        dd.simplifier.simplify_exlin.lambda516.op_call(insert_mon, vector_unsigned_int_false.size(m + dd.pdd_monomial.vars, mem), vector_unsigned_int_false.data(m + dd.pdd_monomial.vars, mem), mut mem[..], fp)
+                        let _ = dd.pdd_iterator.op_inc(__begin2, mut mem[..], fp)
+                    }
+                }
+            }
+            __begin1 += dd.pdd.sizeof
+        }
+    }
+    // insert variables last.
+    let nv: u32 = dd.pdd_manager.num_vars(mem.u64(mem.u64(this, dd.simplifier.s), dd.solver.m), mem)
+    {
+        let v = fp + 80
+        mem.set_u32(v, 0, 0)
+        while mem.u32(v) < nv {
+            if !uint_set.empty(vector_uint_set.op_index_unsigned_int_c(orbits, mem.u32(v), mem), mem) {
+                // not all variables are used.
+                dd.simplifier.simplify_exlin.lambda516.op_call(insert_mon, 1, v, mut mem[..], fp)
+            }
+            mem.set_u32(v, 0, mem.u32(v) + 1)
+        }
+    }
+    {
+        if get_verbosity_level(mem) >= 10 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_extracted_monomials_98f8, mut mem[..]), vector_mon_false.size(idx2mon, mem), mut mem[..], fp), S_x_5f27, mut mem[..])
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_extracted_monomials_98f8, mut mem[..]), vector_mon_false.size(idx2mon, mem), mut mem[..], fp), S_x_5f27, mut mem[..])
+            }
+        }
+    }
+    let bm = fp + 80
+    bit_matrix.ctor(bm, mut mem[..], fp)
+    defer bit_matrix.dtor(bm, mut mem[..], fp)
+    let const_idx: u32 = vector_mon_false.size(idx2mon, mem)
+    bit_matrix.reset(bm, const_idx + 1, mut mem[..], fp)
+    // populate rows
+    {
+        let __range1: u64 = eqs
+        let __begin1: u64 = vector_pdd.begin_c(__range1, mem)
+        let __end1: u64 = vector_pdd.end_c(__range1, mem)
+        let go1 = true
+        while {
+            if go1 {
+                go1 = false
+            } else {
+                __begin1 += dd.pdd.sizeof
+            }
+            __begin1 != __end1
+        } {
+            let p: u64 = __begin1
+            if dd.pdd.is_zero(p, mem) {
+                continue
+            }
+            let row = fp + 136
+            bit_matrix.row.st(row, bit_matrix.add_row(bm, mut mem[..], fp), mut mem)
+            {
+                let __range2: u64 = p
+                let __begin2 = fp + 152
+                dd.pdd.begin(__begin2, __range2, mut mem[..], fp)
+                defer dd.pdd_iterator.dtor(__begin2, mut mem[..], fp)
+                let __end2 = fp + 216
+                dd.pdd.end(__end2, __range2, mut mem[..], fp)
+                defer dd.pdd_iterator.dtor(__end2, mut mem[..], fp)
+                while dd.pdd_iterator.op_ne(__begin2, __end2, mem) {
+                    let m: u64 = dd.pdd_iterator.op_deref(__begin2)
+                    if vector_unsigned_int_false.empty(m + dd.pdd_monomial.vars, mem) {
+                        bit_matrix.row.set(row, const_idx, mut mem[..])
+                        let _ = dd.pdd_iterator.op_inc(__begin2, mut mem[..], fp)
+                        continue
+                    }
+                    let n: u32 = vector_unsigned_int_false.size(m + dd.pdd_monomial.vars, mem)
+                    let mm = fp + 280
+                    dd.simplifier.simplify_exlin.mon.st(mm, dd.simplifier.simplify_exlin.mon.ctor_unsigned_int_unsigned_int(n, vector_unsigned_int_false.size(vars, mem)), mut mem)
+                    vector_unsigned_int_false.append_unsigned_int_unsigned_int_p(vars, n, vector_unsigned_int_false.data(m + dd.pdd_monomial.vars, mem), mut mem[..], fp)
+                    if !core_hashtable_default_hash_entry_mon_simplify_exlin_vector_uint_set_r_vector_pdd_r_vector_p_26d9288f.find(mon2idx, mm, mm, mut mem[..], fp) {
+                        rt.notify_assertion_violation(S_math_grobner_pdd_simplifier_cpp_ccc4, 567, S_Failed_to_verify_mon2idx_find_mm_e57f, mem)
+                        rt.invoke_exit_action(114, mem)
+                    }
+                    vector_unsigned_int_false.shrink(vars, vector_unsigned_int_false.size(vars, mem) - n, mut mem[..])
+                    bit_matrix.row.set(row, mem.u32(mm, dd.simplifier.simplify_exlin.mon.index), mut mem[..])
+                    let _ = dd.pdd_iterator.op_inc(__begin2, mut mem[..], fp)
+                }
+            }
+        }
+    }
+    {
+        if get_verbosity_level(mem) >= 10 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_bit_matrix_solving_2247, mut mem[..])
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_bit_matrix_solving_2247, mut mem[..])
+            }
+        }
+    }
+    bit_matrix.solve(bm, mut mem[..], fp)
+    {
+        if get_verbosity_level(mem) >= 10 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_bit_matrix_solved_2e51, mut mem[..])
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_bit_matrix_solved_2e51, mut mem[..])
+            }
+        }
+    }
+    {
+        let __range1: u64 = bm
+        let __begin1 = fp + 136
+        bit_matrix.row_iterator.st(__begin1, bit_matrix.begin(__range1, mut mem[..], fp), mut mem)
+        let __end1: bit_matrix.row_iterator = bit_matrix.end(__range1, mut mem[..], fp)
+        while bit_matrix.row_iterator.op_ne(bit_matrix.row_iterator.ld(__begin1, mem), __end1) {
+            {
+                let r: u64 = bit_matrix.row_iterator.op_deref(__begin1)
+                let is_linear: bool = true
+                {
+                    let __range2: u64 = r
+                    let __begin2 = fp + 160
+                    bit_matrix.col_iterator.st(__begin2, bit_matrix.row.begin(__range2, mut mem[..], fp), mut mem)
+                    let __end2: bit_matrix.col_iterator = bit_matrix.row.end(__range2, mut mem[..], fp)
+                    while bit_matrix.col_iterator.op_ne(bit_matrix.col_iterator.ld(__begin2, mem), __end2) {
+                        let c_: u32 = mem.u32(bit_matrix.col_iterator.op_deref(__begin2))
+                        if c_ == const_idx {
+                            break
+                        }
+                        if mem.u32(vector_mon_false.op_index(idx2mon, c_, mem), dd.simplifier.simplify_exlin.mon.sz) != 1 {
+                            is_linear = false
+                            break
+                        }
+                        let _ = bit_matrix.col_iterator.op_inc(__begin2, mut mem[..])
+                    }
+                }
+                if is_linear {
+                    let p = fp + 160
+                    dd.pdd_manager.zero(p, mem.u64(mem.u64(this, dd.simplifier.s), dd.solver.m), mut mem[..])
+                    defer dd.pdd.dtor(p, mut mem[..])
+                    {
+                        let __range3: u64 = r
+                        let __begin3 = fp + 176
+                        bit_matrix.col_iterator.st(__begin3, bit_matrix.row.begin(__range3, mut mem[..], fp), mut mem)
+                        let __end3: bit_matrix.col_iterator = bit_matrix.row.end(__range3, mut mem[..], fp)
+                        while bit_matrix.col_iterator.op_ne(bit_matrix.col_iterator.ld(__begin3, mem), __end3) {
+                            let c_: u32 = mem.u32(bit_matrix.col_iterator.op_deref(__begin3))
+                            if c_ == const_idx {
+                                {
+                                    dd.pdd_manager.one(fp + 200, mem.u64(mem.u64(this, dd.simplifier.s), dd.solver.m), mut mem[..])
+                                    defer dd.pdd.dtor(fp + 200, mut mem[..])
+                                    let _ = dd.op_add_assign(p, fp + 200, mut mem[..], fp)?
+                                }
+                            } else {
+                                let mm: u64 = vector_mon_false.op_index(idx2mon, c_, mem)
+                                {
+                                    dd.pdd_manager.mk_var(fp + 200, mem.u64(mem.u64(this, dd.simplifier.s), dd.solver.m), mem.u32(vector_unsigned_int_false.op_index_unsigned_int(vars, mem.u32(mm, dd.simplifier.simplify_exlin.mon.offset), mem)), mut mem[..], fp)?
+                                    defer dd.pdd.dtor(fp + 200, mut mem[..])
+                                    let _ = dd.op_add_assign(p, fp + 200, mut mem[..], fp)?
+                                }
+                            }
+                            let _ = bit_matrix.col_iterator.op_inc(__begin3, mut mem[..])
+                        }
+                    }
+                    if !dd.pdd.is_zero(p, mem) {
+                        let _ = vector_pdd.push_back_dd.pdd_r(simp_eqs, p, mut mem[..], fp)
+                    }
+                }
+                // could also consider singleton monomials as Bosphorus does
+                // Singleton monomials are of the form v*w*u*v == 0
+                // Generally want to deal with negations too
+                // v*(w+1)*u will have shared pdd under w,
+                // e.g, test every variable in p whether it has hi() == lo().
+                // maybe easier to read out of a pdd than the expanded form.
+            }
+            let _ = bit_matrix.row_iterator.op_inc(__begin1, mut mem[..])
+        }
+    }
+}
+
+// struct dd.simplifier.simplify_exlin.mon
+@derive(Copy, Eq) pub struct dd.simplifier.simplify_exlin.mon { pub sz: u32, pub offset: u32, pub index: u32 }
+@inline(always) @overflow(wrap) pub fn dd.simplifier.simplify_exlin.mon.ld(a: u64, mem: [u8]) -> dd.simplifier.simplify_exlin.mon { dd.simplifier.simplify_exlin.mon { sz: mem.u32(a), offset: mem.u32(a, 4), index: mem.u32(a, 8) } }
+@inline(always) @overflow(wrap) pub fn dd.simplifier.simplify_exlin.mon.st(a: u64, v: dd.simplifier.simplify_exlin.mon, mut mem: [u8]) { mem.set_u32(a, 0, v.sz); mem.set_u32(a, 4, v.offset); mem.set_u32(a, 8, v.index) }
+pub const dd.simplifier.simplify_exlin.mon.zero: dd.simplifier.simplify_exlin.mon = dd.simplifier.simplify_exlin.mon { sz: 0, offset: 0, index: 0 }
+pub const dd.simplifier.simplify_exlin.mon.sizeof: u64 = 12
+pub const dd.simplifier.simplify_exlin.mon.sz: u64 = 0  // u32
+pub const dd.simplifier.simplify_exlin.mon.offset: u64 = 4  // u32
+pub const dd.simplifier.simplify_exlin.mon.index: u64 = 8  // u32
+
+@inline(always) @overflow(wrap) pub fn dd.simplifier.simplify_exlin.mon.ctor_unsigned_int_unsigned_int(sz: u32, offset: u32) -> dd.simplifier.simplify_exlin.mon {
+    let this: dd.simplifier.simplify_exlin.mon = dd.simplifier.simplify_exlin.mon { sz: 0, offset: 0, index: 0 }
+    this.sz = sz
+    this.offset = offset
+    this.index = 4294967295
+    this
+}
+
+@inline(always) @overflow(wrap) pub fn dd.simplifier.simplify_exlin.mon.ctor() -> dd.simplifier.simplify_exlin.mon {
+    let this: dd.simplifier.simplify_exlin.mon = dd.simplifier.simplify_exlin.mon { sz: 0, offset: 0, index: 0 }
+    this.sz = 0
+    this.offset = 0
+    this.index = 4294967295
+    this
+}
+
+@inline(always) @overflow(wrap) pub fn dd.simplifier.simplify_exlin.mon.is_valid(this: dd.simplifier.simplify_exlin.mon) -> bool {
+    return this.index != 4294967295
+}
+
+// struct dd.simplifier.simplify_exlin.mon.hash
+pub const dd.simplifier.simplify_exlin.mon.hash.sizeof: u64 = 8
+pub const dd.simplifier.simplify_exlin.mon.hash.vars: u64 = 0  // u64
+
+@inline(always) @overflow(wrap) pub fn dd.simplifier.simplify_exlin.mon.hash.ctor(this: u64, vars: u64, mut mem: [u8]) {
+    mem.set_u64(this, dd.simplifier.simplify_exlin.mon.hash.vars, vars)
+}
+
+@inline @overflow(wrap) pub fn dd.simplifier.simplify_exlin.mon.hash.op_call(this: u64, m: u64, mut mem: [u8], sp: u64) -> bool {
+    return unsigned_ptr_hash_unsigned_int_p_unsigned_int_unsigned_int(vector_unsigned_int_false.data(mem.u64(this, dd.simplifier.simplify_exlin.mon.hash.vars), mem) + mem.u32(m, dd.simplifier.simplify_exlin.mon.offset).to_u64() * 4, mem.u32(m, dd.simplifier.simplify_exlin.mon.sz), 1, mut mem[..], sp) != 0
+}
+
+// struct dd.simplifier.simplify_exlin.mon.eq
+pub const dd.simplifier.simplify_exlin.mon.eq.sizeof: u64 = 8
+pub const dd.simplifier.simplify_exlin.mon.eq.vars: u64 = 0  // u64
+
+@inline(always) @overflow(wrap) pub fn dd.simplifier.simplify_exlin.mon.eq.ctor(this: u64, vars: u64, mut mem: [u8]) {
+    mem.set_u64(this, dd.simplifier.simplify_exlin.mon.eq.vars, vars)
+}
+
+@inline @overflow(wrap) pub fn dd.simplifier.simplify_exlin.mon.eq.op_call(this: u64, a: u64, b: u64, mem: [u8]) -> bool {
+    if mem.u32(a, dd.simplifier.simplify_exlin.mon.sz) != mem.u32(b, dd.simplifier.simplify_exlin.mon.sz) {
+        return false
+    }
+    {
+        let i: u32 = 0
+        while i < mem.u32(a, dd.simplifier.simplify_exlin.mon.sz) {
+            if mem.u32(vector_unsigned_int_false.op_index_unsigned_int(mem.u64(this, dd.simplifier.simplify_exlin.mon.eq.vars), mem.u32(a, dd.simplifier.simplify_exlin.mon.offset) + i, mem)) != mem.u32(vector_unsigned_int_false.op_index_unsigned_int(mem.u64(this, dd.simplifier.simplify_exlin.mon.eq.vars), mem.u32(b, dd.simplifier.simplify_exlin.mon.offset) + i, mem)) {
+                return false
+            }
+            i += 1
+        }
+    }
+    return true
+}
+
+// class dd.simplifier.simplify_exlin.lambda516
+pub const dd.simplifier.simplify_exlin.lambda516.sizeof: u64 = 24
+pub const dd.simplifier.simplify_exlin.lambda516._1: u64 = 0  // u64
+pub const dd.simplifier.simplify_exlin.lambda516._2: u64 = 8  // u64
+pub const dd.simplifier.simplify_exlin.lambda516._3: u64 = 16  // u64
+@overflow(wrap) pub fn dd.simplifier.simplify_exlin.lambda516.op_call(this: u64, n: u32, vs: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let mm: dd.simplifier.simplify_exlin.mon = dd.simplifier.simplify_exlin.mon.ctor_unsigned_int_unsigned_int(n, vector_unsigned_int_false.size(mem.u64(this, dd.simplifier.simplify_exlin.lambda516._1), mem))
+    vector_unsigned_int_false.append_unsigned_int_unsigned_int_p(mem.u64(this, dd.simplifier.simplify_exlin.lambda516._1), n, vs, mut mem[..], fp)
+    let t1: u64 = mem.u64(this, dd.simplifier.simplify_exlin.lambda516._2)
+    dd.simplifier.simplify_exlin.mon.st(fp, mm, mut mem)
+    let e: u64 = core_hashtable_default_hash_entry_mon_simplify_exlin_vector_uint_set_r_vector_pdd_r_vector_p_d664ac3a(t1, fp, mut mem[..], fp)
+    if !dd.simplifier.simplify_exlin.mon.is_valid(dd.simplifier.simplify_exlin.mon.ld(default_hash_entry_mon.get_data(e), mem)) {
+        let t2: u32 = vector_mon_false.size(mem.u64(this, dd.simplifier.simplify_exlin.lambda516._3), mem)
+        mem.set_u32(default_hash_entry_mon.get_data(e), dd.simplifier.simplify_exlin.mon.index, t2)
+        let _ = vector_mon_false.push_back(mem.u64(this, dd.simplifier.simplify_exlin.lambda516._3), default_hash_entry_mon.get_data(e), mut mem[..], fp)
+    } else {
+        vector_unsigned_int_false.shrink(mem.u64(this, dd.simplifier.simplify_exlin.lambda516._1), vector_unsigned_int_false.size(mem.u64(this, dd.simplifier.simplify_exlin.lambda516._1), mem) - n, mut mem[..])
+    }
+}

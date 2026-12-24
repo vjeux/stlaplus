@@ -1,0 +1,317 @@
+namespace z3
+
+// Translated from sat/sat_clause.cpp
+
+// ++
+// Copyright (c) 2011 Microsoft Corporation
+//
+// Module Name:
+//
+//    sat_clause.cpp
+//
+// Abstract:
+//
+//    Clauses
+//
+// Author:
+//
+//    Leonardo de Moura (leonardo) 2011-05-21.
+//
+// Revision History:
+//
+// --
+@overflow(wrap) pub fn sat.clause.ctor(this: u64, id: u32, sz: u32, lits: u64, learned: bool, mut mem: [u8], sp: u64) {
+    mem.set_u32(this, sat.clause.m_id, id)
+    mem.set_u32(this, sat.clause.m_size, sz)
+    mem.set_u32(this, sat.clause.m_capacity, sz)
+    mem.set_u32(this, sat.clause.m_approx, approx_set_tpl_unsigned_int_u2u_unsigned_int.ctor())
+    mem.set_bits_u32(this, sat.clause.m_removed, 1, 1, 0)
+    mem.set_bits_u32(this, sat.clause.m_learned, 2, 1, bool_u32(learned))
+    mem.set_bits_u32(this, sat.clause.m_used, 3, 1, 0)
+    mem.set_bits_u32(this, sat.clause.m_frozen, 4, 1, 0)
+    mem.set_bits_u32(this, sat.clause.m_reinit_stack, 5, 1, 0)
+    mem.set_bits_u32(this, sat.clause.m_inact_rounds, 6, 8, 0)
+    mem.set_bits_u32(this, sat.clause.m_glue, 14, 8, 255)
+    mem.set_bits_u32(this, sat.clause.m_psm, 22, 8, 255)
+    let _ = c.memcpy(this + sat.clause.m_lits, lits, 4 * sz.to_u64(), mut mem[..])
+    sat.clause.mark_strengthened(this, mut mem[..], sp)
+}
+
+@overflow(wrap) pub fn sat.clause.approx_unsigned_int_literal_p(num: u32, lits: u64, mut mem: [u8], sp: u64) -> u32 {
+    let fp = sp - 16
+    let r: u32 = approx_set_tpl_unsigned_int_u2u_unsigned_int.ctor()
+    {
+        let i: u32 = 0
+        while i < num {
+            mem.set_u32(fp, 0, sat.literal.var(mem.u32(lits + i.to_u64() * sat.literal.sizeof)))
+            approx_set_tpl_unsigned_int_u2u_unsigned_int.insert(mut r, mem.u32(fp))
+            i += 1
+        }
+    }
+    return r
+}
+
+@overflow(wrap) pub fn sat.clause.update_approx(this: u64, mut mem: [u8], sp: u64) {
+    let fp = sp - 16
+    { let v = sat.clause.approx_unsigned_int_literal_p(mem.u32(this, sat.clause.m_size), this + sat.clause.m_lits, mut mem[..], fp); mem.set_u32(fp, 0, v) }
+    mem.set_u32(this, sat.clause.m_approx, mem.u32(fp))
+}
+
+@inline(always) @overflow(wrap) pub fn sat.clause.check_approx(this: u64, mut mem: [u8], sp: u64) -> bool {
+    let curr: u32 = mem.u32(this, sat.clause.m_approx)
+    sat.clause.update_approx(this, mut mem, sp)
+    return true
+}
+
+@overflow(wrap) pub fn sat.clause.contains_literal_c(this: u64, l: u32, mem: [u8]) -> bool {
+    {
+        let __range1: u64 = this
+        let __begin1: u64 = sat.clause.begin_c(__range1)
+        let __end1: u64 = sat.clause.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let l2_: u32 = mem.u32(__begin1)
+            if sat.op_eq(l2_, l) {
+                return true
+            }
+            __begin1 += sat.literal.sizeof
+        }
+    }
+    return false
+}
+
+@overflow(wrap) pub fn sat.clause.contains_bool_var_c(this: u64, v: u32, mem: [u8]) -> bool {
+    {
+        let __range1: u64 = this
+        let __begin1: u64 = sat.clause.begin_c(__range1)
+        let __end1: u64 = sat.clause.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let l: u32 = mem.u32(__begin1)
+            if sat.literal.var(l) == v {
+                return true
+            }
+            __begin1 += sat.literal.sizeof
+        }
+    }
+    return false
+}
+
+@overflow(wrap) pub fn sat.clause.elim(this: u64, l: u32, mut mem: [u8], sp: u64) {
+    let i: u32 = 0
+    i = 0
+    while i < mem.u32(this, sat.clause.m_size) {
+        if sat.op_eq(mem.u32(this + sat.clause.m_lits + i.to_u64() * sat.literal.sizeof), l) {
+            break
+        }
+        i += 1
+    }
+    i += 1
+    while i < mem.u32(this, sat.clause.m_size) {
+        mem.set_u32(this + sat.clause.m_lits + (i - 1).to_u64() * sat.literal.sizeof, 0, mem.u32(this + sat.clause.m_lits + i.to_u64() * sat.literal.sizeof))
+        i += 1
+    }
+    let t1: u64 = this + sat.clause.m_lits + (mem.u32(this, sat.clause.m_size) - 1).to_u64() * sat.literal.sizeof
+    mem.set_u32(t1, 0, l)
+    mem.set_u32(this, sat.clause.m_size, mem.u32(this, sat.clause.m_size) - 1)
+    sat.clause.mark_strengthened(this, mut mem[..], sp)
+}
+
+@overflow(wrap) pub fn sat.clause.shrink(this: u64, num_lits: u32, mut mem: [u8], sp: u64) {
+    if num_lits < mem.u32(this, sat.clause.m_size) {
+        mem.set_u32(this, sat.clause.m_size, num_lits)
+        sat.clause.mark_strengthened(this, mut mem, sp)
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn sat.clause.restore(this: u64, num_lits: u32, mut mem: [u8]) {
+    mem.set_u32(this, sat.clause.m_size, num_lits)
+}
+
+@overflow(wrap) pub fn sat.clause.satisfied_by(this: u64, m: u64, mem: [u8]) -> bool {
+    {
+        let __range1: u64 = this
+        let __begin1: u64 = sat.clause.begin_c(__range1)
+        let __end1: u64 = sat.clause.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let l: u32 = mem.u32(__begin1)
+            if sat.literal.sign(l) {
+                if mem.i32(vector_lbool_false.op_index_unsigned_int_c(m, sat.literal.var(l), mem)) == l_false {
+                    return true
+                }
+            } else if mem.i32(vector_lbool_false.op_index_unsigned_int_c(m, sat.literal.var(l), mem)) == l_true {
+                return true
+            }
+            __begin1 += sat.literal.sizeof
+        }
+    }
+    return false
+}
+
+@overflow(wrap) pub fn sat.clause.get_new_offset(this: u64, mem: [u8]) -> u64 {
+    let o1_: u32 = sat.literal.index(mem.u32(this + sat.clause.m_lits + 0 * sat.literal.sizeof))
+    if true {
+        let o2_: u32 = sat.literal.index(mem.u32(this + sat.clause.m_lits + 1 * sat.literal.sizeof))
+        return o1_.to_u64() + (o2_.to_u64() << 32)
+    }
+    return o1_.to_u64()
+}
+
+@overflow(wrap) pub fn sat.clause.set_new_offset(this: u64, offset: u64, mut mem: [u8], sp: u64) {
+    let fp = sp - 16
+    mem.set_u32(fp, 0, sat.to_literal(offset.to_u32()))
+    mem.set_u32(this + sat.clause.m_lits + 0 * sat.literal.sizeof, 0, mem.u32(fp))
+    if true {
+        mem.set_u32(fp, 0, sat.to_literal((offset >> 32).to_u32()))
+        mem.set_u32(this + sat.clause.m_lits + 1 * sat.literal.sizeof, 0, mem.u32(fp))
+    }
+}
+
+@overflow(wrap) pub fn sat.tmp_clause.set_unsigned_int_literal_p_bool(this: u64, num_lits: u32, lits: u64, learned: bool, mut mem: [u8], sp: u64) needs { Os } {
+    if mem.u64(this, sat.tmp_clause.m_clause) != 0 && mem.u32(mem.u64(this, sat.tmp_clause.m_clause), sat.clause.m_capacity) < num_lits {
+        dealloc_svect_clause(mem.u64(this, sat.tmp_clause.m_clause), mut mem[..], sp)
+        mem.set_u64(this, sat.tmp_clause.m_clause, 0)
+    }
+    if !(mem.u64(this, sat.tmp_clause.m_clause) != 0) {
+        let mem_: u64 = memory.allocate(1 * sat.clause.get_obj_size(num_lits), mut mem[..], sp)
+        let t1: u64 = mem_
+        sat.clause.ctor(t1, 4294967295, num_lits, lits, learned, mut mem[..], sp)
+        mem.set_u64(this, sat.tmp_clause.m_clause, t1)
+    } else {
+        mem.set_u32(mem.u64(this, sat.tmp_clause.m_clause), sat.clause.m_size, num_lits)
+        mem.set_bits_u32(mem.u64(this, sat.tmp_clause.m_clause), sat.clause.m_learned, 2, 1, bool_u32(learned))
+        let _ = c.memcpy(mem.u64(this, sat.tmp_clause.m_clause) + sat.clause.m_lits, lits, 4 * num_lits.to_u64(), mut mem[..])
+    }
+    {
+        let i: u32 = 0
+        while i < num_lits {
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn sat.clause_allocator.ctor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    sat_allocator.ctor(this + sat.clause_allocator.m_allocator, S_clause_allocator_88ff, mut mem, sp)
+    id_gen.ctor(this + sat.clause_allocator.m_id_gen, 0, mut mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn sat.clause_allocator.finalize(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    sat_allocator.reset(this + sat.clause_allocator.m_allocator, mut mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn sat.clause_allocator.get_clause(this: u64, cls_off: u64) -> u64 {
+    return cls_off
+}
+
+@inline(always) @overflow(wrap) pub fn sat.clause_allocator.get_offset(this: u64, cls: u64) -> u64 {
+    return cls
+}
+
+@overflow(wrap) pub fn sat.clause_allocator.mk_clause(this: u64, num_lits: u32, lits: u64, learned: bool, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let size: u64 = sat.clause.get_obj_size(num_lits)
+    let mem_: u64 = sat_allocator.allocate(this + sat.clause_allocator.m_allocator, size, mut mem, sp)
+    let t1: u64 = mem_
+    sat.clause.ctor(t1, id_gen.mk(this + sat.clause_allocator.m_id_gen, mut mem), num_lits, lits, learned, mut mem, sp)
+    let cls: u64 = t1
+    return cls
+}
+
+@overflow(wrap) pub fn sat.clause_allocator.copy_clause(this: u64, other: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let fp = sp - 16
+    let size: u64 = sat.clause.get_obj_size(sat.clause.size(other, mem))
+    let mem_: u64 = sat_allocator.allocate(this + sat.clause_allocator.m_allocator, size, mut mem[..], fp)
+    let t1: u64 = mem_
+    sat.clause.ctor(t1, id_gen.mk(this + sat.clause_allocator.m_id_gen, mut mem[..]), sat.clause.size(other, mem), other + sat.clause.m_lits, sat.clause.is_learned(other, mem), mut mem[..], fp)
+    let cls: u64 = t1
+    mem.set_bits_u32(cls, sat.clause.m_reinit_stack, 5, 1, bool_u32(sat.clause.on_reinit_stack(other, mem)))
+    mem.set_bits_u32(cls, sat.clause.m_glue, 14, 8, sat.clause.glue(other, mem))
+    mem.set_bits_u32(cls, sat.clause.m_psm, 22, 8, sat.clause.psm(other, mem))
+    mem.set_bits_u32(cls, sat.clause.m_frozen, 4, 1, bool_u32(sat.clause.frozen(other, mem)))
+    mem.set_u32(fp, 0, sat.clause.approx_c(other, mem))
+    mem.set_u32(cls, sat.clause.m_approx, mem.u32(fp))
+    return cls
+}
+
+@overflow(wrap) pub fn sat.clause_allocator.del_clause(this: u64, cls: u64, mut mem: [u8], sp: u64) needs { Os } {
+    id_gen.recycle(this + sat.clause_allocator.m_id_gen, sat.clause.id(cls, mem), mut mem, sp)
+    let size: u64 = sat.clause.get_obj_size(mem.u32(cls, sat.clause.m_capacity))
+    sat_allocator.deallocate(this + sat.clause_allocator.m_allocator, size, cls, mut mem, sp)
+}
+
+@overflow(wrap) pub fn sat.op_shl_std.ostream_r_clause_r(out: u64, c_: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f4d, mut mem[..])
+    {
+        let i: u32 = 0
+        while i < sat.clause.size(c_, mem) {
+            if i > 0 {
+                let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f70, mut mem[..])
+            }
+            let _ = sat.op_shl_std.ostream_r_sat.literal(out, mem.u32(sat.clause.op_index_unsigned_int_c(c_, i)), mut mem[..], sp)
+            i += 1
+        }
+    }
+    let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f54, mut mem[..])
+    if sat.clause.was_removed(c_, mem) {
+        let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5aa3, mut mem[..])
+    }
+    if sat.clause.strengthened(c_, mem) {
+        let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f55, mut mem[..])
+    }
+    if sat.clause.is_learned(c_, mem) {
+        let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f5c, mut mem[..])
+    }
+    return out
+}
+
+@overflow(wrap) pub fn sat.op_shl_std.ostream_r_clause_vector_r(out: u64, cs: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    {
+        let __range1: u64 = cs
+        let __begin1: u64 = vector_clause_p_false_2.begin_c(__range1, mem)
+        let __end1: u64 = vector_clause_p_false_2.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let cp: u64 = mem.u64(__begin1)
+            let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_clause_r(out, cp, mut mem[..], sp), S_x_5f27, mut mem[..])
+            __begin1 += 8
+        }
+    }
+    return out
+}
+
+@overflow(wrap) pub fn sat.clause_wrapper.contains_literal_c(this: u64, l: u32, mut mem: [u8], sp: u64) -> bool {
+    let fp = sp - 16
+    let sz: u32 = sat.clause_wrapper.size(this, mem)
+    {
+        let i: u32 = 0
+        while i < sz {
+            mem.set_u32(fp, 0, sat.clause_wrapper.op_index(this, i, mem))
+            if sat.op_eq(mem.u32(fp), l) {
+                return true
+            }
+            i += 1
+        }
+    }
+    return false
+}
+
+@overflow(wrap) pub fn sat.clause_wrapper.contains_bool_var_c(this: u64, v: u32, mut mem: [u8], sp: u64) -> bool {
+    let fp = sp - 16
+    let sz: u32 = sat.clause_wrapper.size(this, mem)
+    {
+        let i: u32 = 0
+        while i < sz {
+            mem.set_u32(fp, 0, sat.clause_wrapper.op_index(this, i, mem))
+            if sat.literal.var(mem.u32(fp)) == v {
+                return true
+            }
+            i += 1
+        }
+    }
+    return false
+}
+
+@overflow(wrap) pub fn sat.op_shl_std.ostream_r_clause_wrapper_r(out: u64, c_: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    if sat.clause_wrapper.is_binary(c_, mem) {
+        let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_sat.literal(cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_sat.literal(cxx.op_shl_ostream_r_char_p(out, S_x_5f4d, mut mem), sat.clause_wrapper.op_index(c_, 0, mem), mut mem, sp), S_x_5f70, mut mem), sat.clause_wrapper.op_index(c_, 1, mem), mut mem, sp), S_x_5f54, mut mem)
+    } else {
+        let _ = sat.op_shl_std.ostream_r_clause_r(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(out, sat.clause.id(sat.clause_wrapper.get_clause(c_, mem), mem), mut mem, sp), S_x_3eae, mut mem), sat.clause_wrapper.get_clause(c_, mem), mut mem, sp)
+    }
+    return out
+}

@@ -1,0 +1,142 @@
+namespace z3
+
+// Translated from sat/sat_allocator.h
+
+// ++
+// Copyright (c) 2018 Microsoft Corporation
+//
+// Module Name:
+//
+//    sat_allocator.h
+//
+// Abstract:
+//
+//    Small object allocator suitable for clauses
+//
+// Author:
+//
+//    Nikolaj bjorner (nbjorner) 2018-04-26.
+//
+// Revision History:
+// --
+// class sat_allocator
+pub const sat_allocator.sizeof: u64 = 552
+pub const sat_allocator.m_id: u64 = 0  // u64
+pub const sat_allocator.m_alloc_size: u64 = 8  // u64
+pub const sat_allocator.m_chunks: u64 = 16  // ptr_vector<chunk>
+pub const sat_allocator.m_chunk_ptr: u64 = 24  // u64
+pub const sat_allocator.m_free: u64 = 32  // ptr_vector<void>[65]
+
+pub const sat_allocator.CHUNK_SIZE: u32 = 65528
+
+pub const sat_allocator.SMALL_OBJ_SIZE: u32 = 512
+
+pub const sat_allocator.MASK: u32 = 7
+
+pub const sat_allocator.NUM_FREE: u32 = 65
+
+// struct sat_allocator.chunk
+pub const sat_allocator.chunk.sizeof: u64 = 65536
+pub const sat_allocator.chunk.m_curr: u64 = 0  // u64
+pub const sat_allocator.chunk.m_data: u64 = 8  // char[65528]
+
+@inline(always) @overflow(wrap) pub fn sat_allocator.chunk.ctor(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, sat_allocator.chunk.m_curr, this + sat_allocator.chunk.m_data)
+}
+
+@inline(always) @overflow(wrap) pub fn sat_allocator.align_size(this: u64, sz: u64) -> u32 {
+    return sat_allocator.free_slot_id(sz) << 3
+}
+
+@inline(always) @overflow(wrap) pub fn sat_allocator.free_slot_id(size: u64) -> u32 {
+    return (size >> 3).to_u32() + (if 0 != size & sat_allocator.MASK.to_u64() { 1u32 } else { 0u32 })
+}
+
+@inline @overflow(wrap) pub fn sat_allocator.ctor(this: u64, id: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, sat_allocator.m_id, id)
+    mem.set_u64(this, sat_allocator.m_alloc_size, 0)
+    ptr_vector_chunk.ctor(this + sat_allocator.m_chunks, mut mem[..], sp)
+    mem.set_u64(this, sat_allocator.m_chunk_ptr, 0)
+    let i1: u64 = 0
+    while i1 < 65 {
+        let p2 = this + sat_allocator.m_free + i1 * ptr_vector_void.sizeof
+        ptr_vector_void.ctor(p2, mut mem[..], sp)
+        i1 += 1
+    }
+}
+
+@inline @overflow(wrap) pub fn sat_allocator.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer ptr_vector_chunk.dtor(this + sat_allocator.m_chunks, mut mem, sp)
+    defer { let i1: u64 = 65; while i1 > 0 { i1 -= 1; ptr_vector_void.dtor(this + sat_allocator.m_free + i1 * ptr_vector_void.sizeof, mut mem, sp) } }
+    sat_allocator.reset(this, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn sat_allocator.reset(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    {
+        let __range1: u64 = this + sat_allocator.m_chunks
+        let __begin1: u64 = vector_chunk_p_false.begin(__range1, mem)
+        let __end1: u64 = vector_chunk_p_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let ch: u64 = mem.u64(__begin1)
+            dealloc_chunk_sat_allocator.chunk_p(ch, mut mem[..], sp)
+            __begin1 += 8
+        }
+    }
+    vector_chunk_p_false.reset(this + sat_allocator.m_chunks, mut mem[..])
+    {
+        let i: u32 = 0
+        while i < sat_allocator.NUM_FREE {
+            vector_void_p_false.reset(this + sat_allocator.m_free + i.to_u64() * ptr_vector_void.sizeof, mut mem[..])
+            i += 1
+        }
+    }
+    mem.set_u64(this, sat_allocator.m_alloc_size, 0)
+    mem.set_u64(this, sat_allocator.m_chunk_ptr, 0)
+}
+
+@overflow(wrap) pub fn sat_allocator.allocate(this: u64, size: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let fp = sp - 16
+    mem.set_u64(this, sat_allocator.m_alloc_size, mem.u64(this, sat_allocator.m_alloc_size) + size)
+    if size >= sat_allocator.SMALL_OBJ_SIZE.to_u64() {
+        return memory.allocate(size, mut mem[..], fp)
+    }
+    let slot_id: u32 = sat_allocator.free_slot_id(size)
+    if !vector_void_p_false.empty(this + sat_allocator.m_free + slot_id.to_u64() * ptr_vector_void.sizeof, mem) {
+        let result: u64 = mem.u64(vector_void_p_false.back(this + sat_allocator.m_free + slot_id.to_u64() * ptr_vector_void.sizeof, mem))
+        vector_void_p_false.pop_back(this + sat_allocator.m_free + slot_id.to_u64() * ptr_vector_void.sizeof, mut mem[..])
+        return result
+    }
+    if vector_chunk_p_false.empty(this + sat_allocator.m_chunks, mem) {
+        let t1: u64 = memory.allocate(65536, mut mem[..], fp)
+        sat_allocator.chunk.ctor(t1, mut mem[..])
+        mem.set_u64(fp, 0, t1)
+        let _ = vector_chunk_p_false.push_back(this + sat_allocator.m_chunks, fp, mut mem[..], fp)
+        mem.set_u64(this, sat_allocator.m_chunk_ptr, mem.u64(vector_chunk_p_false.back(this + sat_allocator.m_chunks, mem)))
+    }
+    let sz: u32 = sat_allocator.align_size(this, size)
+    if mem.u64(this, sat_allocator.m_chunk_ptr) + sz.to_u64() > mem.u64(vector_chunk_p_false.back(this + sat_allocator.m_chunks, mem)) + sat_allocator.CHUNK_SIZE.to_u64() {
+        let t2: u64 = memory.allocate(65536, mut mem[..], fp)
+        sat_allocator.chunk.ctor(t2, mut mem[..])
+        mem.set_u64(fp, 0, t2)
+        let _ = vector_chunk_p_false.push_back(this + sat_allocator.m_chunks, fp, mut mem[..], fp)
+        mem.set_u64(this, sat_allocator.m_chunk_ptr, mem.u64(vector_chunk_p_false.back(this + sat_allocator.m_chunks, mem)))
+    }
+    let result: u64 = mem.u64(this, sat_allocator.m_chunk_ptr)
+    mem.set_u64(this, sat_allocator.m_chunk_ptr, mem.u64(this, sat_allocator.m_chunk_ptr) + sz.to_u64())
+    return result
+}
+
+@inline @overflow(wrap) pub fn sat_allocator.deallocate(this: u64, size: u64, p: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    mem.set_u64(this, sat_allocator.m_alloc_size, mem.u64(this, sat_allocator.m_alloc_size) - size)
+    if size >= sat_allocator.SMALL_OBJ_SIZE.to_u64() {
+        memory.deallocate(p, mut mem[..], fp)
+    } else {
+        mem.set_u64(fp, 0, p)
+        let _ = vector_void_p_false.push_back_void_p_r(this + sat_allocator.m_free + sat_allocator.free_slot_id(size).to_u64() * ptr_vector_void.sizeof, fp, mut mem[..], fp)
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn sat_allocator.get_allocation_size(this: u64, mem: [u8]) -> u64 {
+    return mem.u64(this, sat_allocator.m_alloc_size)
+}

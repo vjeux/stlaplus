@@ -448,13 +448,14 @@ void Body::constructAt(const CXXConstructExpr *E, const std::string &dest) {
 }
 
 /// A temporary object. It dies with the full expression, unless something keeps it.
-std::string Body::tmp(const Expr *E, bool extended) {
+std::string Body::tmp(const Expr *E, bool extended, const MaterializeTemporaryExpr *M) {
   QualType T = E->getType();
-  std::string a = slot(u.size(T), u.alignOf(T));
+  auto k = kept.find(M);
+  std::string a = k != kept.end() ? k->second.first : slot(u.size(T), u.alignOf(T));
   if (T->isArrayType() || E->getType()->isRecordType()) agg(E, a); else init(E, T, atom(a, "u64"));
   if (u.destructible(T)) {
     std::string d = destroy(T, a);
-    if (extended) full->after.push_back("defer " + d); else cleanup(d);
+    if (k != kept.end()) full->after.push_back(k->second.second + " = true"); else if (extended) full->after.push_back("defer " + d); else cleanup(d);
   }
   return a;
 }
