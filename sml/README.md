@@ -4,9 +4,11 @@ The TLA+ proof manager `tlapm` checks proofs with [Isabelle](https://isabelle.in
 and runs on [Poly/ML](https://polyml.org). This directory has the part of Isabelle2025 that it needs in Blood: a program
 without an ML compiler that does what `tlapm` starts Poly/ML for.
 
-> **Known error, 24 December 2026.** The translator loses checks of the form `val _ = A orelse error "..."`. About 45 of them are
-> missing here, also seven in the kernel (`Thm.future_result`). So this version can accept something that Isabelle refuses, for
-> example a theory whose name does not fit its file. Do not rely on its answers until this note is gone.
+> **Until 24 December 2026, checks were missing here.** The translator lost statements of the form `val _ = A orelse error "..."`:
+> 46 calls that raise an error, in 32 functions, ten of them in the kernel (`Thm.future_result`, `Thm.unconstrainT`). Versions
+> before this one can accept something that Isabelle refuses, for example a theory whose name does not fit its file. The checks
+> are back, and the translator stops when a call, an exception or a handler of the source does not arrive in its output. The
+> search for other losses of this kind goes on. Until it is done, do not rely on "proved" from this program alone.
 
 | Directory | What | From | License |
 |---|---|---|---|
@@ -96,13 +98,13 @@ On a machine with 40 cores, both with 8 threads:
 | | this program | original |
 |---|---|---|
 | building the two sessions | 8 s | 31 s |
-| 941 theories from `tlapm`, together | 1,136 s | 1,042 s |
-| the largest of them, 7 MB | 37 s | 26 s |
-| a module of 3.9 MB | 64 s | 34 s |
+| 941 theories from `tlapm`, together | 1,139 s | 1,042 s |
+| the largest of them, 7 MB | 33 s | 26 s |
+| a module of 3.9 MB | 55 s | 34 s |
 
-It starts in 20 milliseconds, so 782 of the 941 theories are checked faster than by the original. Long proofs are
+It starts in 20 milliseconds, so 789 of the 941 theories are checked faster than by the original. Long proofs are
 slower: the 70 for which the original needs more than two seconds take 1.2 times as long together, and the module of 3.9 MB takes
-1.9 times as long.
+1.6 times as long.
 
 ## Reading the translation
 

@@ -168,12 +168,17 @@ fun main () =
               if #file p <> "" then target_of (#file p)
               else get_first (fn (q: program, _) => if #file q <> "" andalso not (is_loader q) then target_of (#file q) else NONE) rest;
           in (p, i, the_default {path = "pure/toplevel.blood", source = NONE} t) :: targets rest end;
+    val failed = Unsynchronized.ref 0;
     val _ = targets (ps ~~ inits) |> List.app (fn (p, i, t) =>
-      program_lines t p i handle Error (msg, l) => message ("ERROR " ^ #file p ^ " " ^ file_name (#file l) ^ ":" ^ string_of_int (#l1 l) ^ ": " ^ msg)
+      program_lines t p i
+        handle Error (msg, l) =>
+          (failed := ! failed + 1; message ("ERROR " ^ #file p ^ " " ^ file_name (#file l) ^ ":" ^ string_of_int (#l1 l) ^ ": " ^ msg))
         | exn => (message ("FAILED at " ^ #file p ^ ":" ^ string_of_int (#l1 (#loc p))); raise exn));
     (*functions that belong to no file*)
     val _ = add_lines "basis/primitives.blood" (["// Primitives and constructors that are used as values.", "namespace " ^ namespace, ""] @
       map (con_line o #2) (Symtab.dest (! Elab.compiler_cons)) @ [""] @ maps (function_lines o #2) (Symtab.dest (! Lift.shared)));
+    val _ = if ! failed = 0 then () else raise Fail (string_of_int (! failed) ^ " files are not complete");
+    val _ = List.app message (Gen.report ());
     val (main_program, others) = List.partition (fn (p: program, _) => #file p = main_file) (ps ~~ inits);
     val (first, later) = List.partition (fn (p: program, _) => #number p < boot) others;
     fun calls l = l |> map_filter (fn (p: program, c) =>

@@ -419,7 +419,10 @@ fun value (st: st) (live: vset) e want : bs list * bx =
         val reps = if length reps = length es then reps else raise Error ("primitive " ^ n ^ " with " ^ string_of_int (length es) ^ " arguments", no_loc);
         val s0 = if Prim.may_collect n andalso not (is_empty live) then open_frame st (union live (fv e)) else [];
         val (s, xs) = args st live (es ~~ reps);
-      in result (s0 @ s) (gen xs) ret want end
+        val x = gen xs;
+        (*one that this program does not have fails without looking at its arguments, which come first*)
+        val s1 = (case x of Call ("missing", _, _) => map (fn y => Let ("_", y, 0)) (filter_out is_text xs) | _ => []);
+      in result (s0 @ s @ s1) x ret want end
   | XLet (v, a, b, line) =>
       let
         val (s1, x) = value st (union live (remove v (fv b))) a (#rep v);
@@ -437,15 +440,15 @@ fun value (st: st) (live: vset) e want : bs list * bx =
         fun both b1 c1 = If (x, b1, c1);
       in
         (case (b, c) of
-          (XBool true, XBool false) => (s, conv x RB want)
-        | (XBool false, XBool true) => (s, conv (negate x) RB want)
+          (XBool true, XBool false) => result s x RB want
+        | (XBool false, XBool true) => result s (negate x) RB want
         | (_, XBool false) =>
             (case scoped st (fn () => value st live b RB) of
-              ([], y) => if is_block y then (s, both (block st live b want) [Val (conv (T "false") RB want)]) else (s, conv (Op ("&&", x, y)) RB want)
+              ([], y) => if is_block y then (s, both (block st live b want) [Val (conv (T "false") RB want)]) else result s (Op ("&&", x, y)) RB want
             | _ => (s, both (block st live b want) [Val (conv (T "false") RB want)]))
         | (XBool true, _) =>
             (case scoped st (fn () => value st live c RB) of
-              ([], y) => if is_block y then (s, both [Val (conv (T "true") RB want)] (block st live c want)) else (s, conv (Op ("||", x, y)) RB want)
+              ([], y) => if is_block y then (s, both [Val (conv (T "true") RB want)] (block st live c want)) else result s (Op ("||", x, y)) RB want
             | _ => (s, both [Val (conv (T "true") RB want)] (block st live c want)))
         | _ => (s, both (block st live b want) (block st live c want)))
       end
@@ -478,7 +481,7 @@ fun value (st: st) (live: vset) e want : bs list * bx =
             let
               val s1 = define st v (Call ("closed", [T "v"], false)) b 0;
             in Set ("vm.sp", T h) :: s1 @ block st live b want end);
-        in (s0 @ [Let (h, T "vm.sp", 0)], Try (body, handler)) end
+        in (s0 @ [Let (h, Call ("vm.top", [], false), 0)], Try (body, handler)) end
   | XWhile (a, b) =>
       let
         val live' = union live (union (fv a) (fv b));
@@ -853,6 +856,110 @@ fun with_memory b =
 end;
 
 (*The lines of a function.*)
+
+(* nothing may get lost *)
+
+(*What is called, raised, handled, compared or changed, with how often. Calls of unknown functions are all the same here.*)
+fun count name =
+  Symtab.map_default
+    (if String.isPrefix "ap_" name orelse String.isPrefix "look_ap_" name then "an unknown function" else if name = "!=" then "==" else name, 0)
+    (fn n => n + 1);
+
+(*A primitive has the name that it gets for such arguments: some have another one for constants.*)
+fun prim_text n ty es =
+  let
+    fun text e =
+      (case e of
+        XInt n => Static.int n
+      | XChr n => char_text n
+      | XWord n => "word(" ^ string_of_int n ^ ")"
+      | XBool b => if b then "true" else "false"
+      | XCon0 c => q (#name c)
+      | _ => "x");
+  in
+    (case #gen (Analysis.prim_info (n, ty)) (map (T o text) es) of
+      Call (f, _, _) => SOME f
+    | Op (f, _, _) => SOME f
+    | _ => NONE)
+  end;
+
+fun in_source owner e =
+  let
+    (*clauses behind one that always fits are never reached*)
+    fun reached [] = []
+      | reached ({pats, body, ...} :: rest) = body :: (if forall irrefutable pats then [] else reached rest);
+  in
+    (case e of
+      XCall (c, i, _) => count (code_text c i)
+    | XArg (Param {name, ...}, _) => count (q (fctor_name (the owner)) ^ ".arg_" ^ name ^ "<K>")
+    | XApp _ => count "ap_"
+    | XRaise _ => count "raise"
+    | XSet _ => count "set_g"
+    | XHandle (a, _, _) => if Analysis.can_fail a then count "handle" else I
+    | XMatch (_, cs, _, _) => if exhaustive (map #pats cs) then I else count "raise"
+    | XPrim (n, ty, es) => (case prim_text n ty es of SOME f => count f | NONE => I)
+    | _ => I) #>
+    (case e of
+      XHandle (a, _, b) => in_source owner a #> (if Analysis.can_fail a then in_source owner b else I)
+    | XMatch (es, cs, _, _) => fold (in_source owner) es #> fold (in_source owner) (reached cs)
+    | _ => fold_cx (in_source owner) e)
+  end;
+
+fun in_value x =
+  (case x of
+    T _ => I
+  | Call (f, es, _) => count f #> fold in_value es
+  | Meth (x, _, es) => in_value x #> fold in_value es
+  | Op (f, a, b) => count f #> in_value a #> in_value b
+  | Not a => in_value a
+  | If (a, b, c) => in_value a #> fold in_statement b #> fold in_statement c
+  | Try (a, b) => count "handle" #> fold in_statement a #> fold in_statement b
+  | Arr es => fold in_value es
+  | Raise a => count "raise" #> in_value a)
+and in_statement s =
+  (case s of
+    Let (_, x, _) => in_value x
+  | Set (_, x) => in_value x
+  | Do (x, _) => in_value x
+  | Val x => in_value x
+  | Ret x => in_value x
+  | Continue => count "continue"
+  | Loop b => fold in_statement b
+  | _ => I);
+
+(*All of it, for the report at the end.*)
+val sources = Unsynchronized.ref (Symtab.empty: int Symtab.table);
+val outputs = Unsynchronized.ref (Symtab.empty: int Symtab.table);
+fun add_up table = Unsynchronized.change table o Symtab.fold (fn (x, n) => Symtab.map_default (x, 0) (fn m => m + n));
+
+(*A part of the source can come twice in the output, but never less often than in the source.*)
+fun check_complete c stmts =
+  let
+    val output = fold in_statement stmts Symtab.empty;
+    val _ = add_up outputs output;
+    val source = in_source (code_owner c) (code_body c) Symtab.empty;
+    val _ = add_up sources source;
+    fun often x = the_default 0 (Symtab.lookup output x);
+    val self = code_text c (case code_owner c of SOME _ => SOME IK | NONE => NONE);
+    val lost = Symtab.fold (fn (x, n) => if often x + (if x = self then often "continue" else 0) < n then cons (x, n, often x) else I) source [];
+  in
+    (case lost of
+      [] => ()
+    | (x, n, m) :: _ => raise Error (code_name c ^ " loses " ^ x ^ ": " ^ string_of_int n ^ " times in the source, " ^ string_of_int m ^ " times in the output", code_loc c))
+  end;
+
+fun report () =
+  let
+    fun sum table p = Symtab.fold (fn (x, n) => if p x then fn m => m + n else I) (! table) 0;
+    fun line text p = text ^ ": " ^ string_of_int (sum sources p) ^ " in the source, " ^ string_of_int (sum outputs p) ^ " in the output";
+    val others = member (op =) ["raise", "handle", "set_g", "==", "continue"];
+    (*what the output has more: parts that come twice, the runtime's own functions*)
+    fun in_source_too p x = p x andalso Symtab.defined (! sources) x;
+  in
+    [line "calls" (in_source_too (not o others)), line "raises, and matches that can fail" (fn x => x = "raise"),
+      line "handlers" (fn x => x = "handle"), line "settings of values" (fn x => x = "set_g")]
+  end;
+
 fun function c =
   let
     val _ = enter_scope (code_name c);
@@ -880,6 +987,7 @@ fun function c =
     val _ = conditional := not quiet_opens;
     val (st, names, stmts) = make ();
     val _ = conditional := false;
+    val _ = check_complete c stmts;
     val props = Analysis.code_props c;
     val roots = filter is_root params';
     val poll =
