@@ -23,6 +23,7 @@ public class Thread implements Runnable {
   private UncaughtExceptionHandler handler;
   private ClassLoader loader;
   Map<ThreadLocal<?>, Object> locals;
+  Held held;
 
   private static synchronized String nextName() { return "Thread-" + names++; }
   private static synchronized long nextId() { return ids++; }
@@ -66,7 +67,7 @@ public class Thread implements Runnable {
   final void main(int slot) {
     this.slot = slot;
     try { run(); } catch (Throwable e) { uncaught(e); }
-    synchronized (this) { state = 2; this.slot = 0; locals = null; notifyAll(); }
+    synchronized (this) { state = 2; this.slot = 0; locals = null; held = null; notifyAll(); }
   }
   final void uncaught(Throwable e) { try { getUncaughtExceptionHandler().uncaughtException(this, e); } catch (Throwable t) { } }
 
