@@ -461,7 +461,11 @@ let rec skip_alias p acc a =
   match p.pat_desc with
   | Tpat_var (id, _, _) -> Check.see_pat p; None, bound id a p :: acc
   | Tpat_alias (q, id, _, _, _) -> Check.see_pat p; skip_alias q (bound id a p :: acc) a
-  | Tpat_any -> Check.see_pat p; None, acc
+  | Tpat_any ->
+      Check.see_pat p;
+      (* Nobody needs this part of the value. *)
+      (match a.d with Op (_, [ _ ]) -> Check.excuse_node Check.unused a | _ -> ());
+      None, acc
   | _ -> Some p, acc
 
 let single c = match c.cstr_tag with Cstr_extension _ -> false | _ -> c.cstr_consts + c.cstr_nonconsts = 1
@@ -675,7 +679,7 @@ let rec steps_of st known rows : step list =
             | Var _ -> k known a
             | _ -> (
                 match List.find_opt (fun (b, _) -> same_access a b) known with
-                | Some (_, v) -> k known (mk ~loc:a.loc v.vrepr (Var v))
+                | Some (_, v) -> Check.excuse_node "are matched in more than one place" a; k known (mk ~loc:a.loc v.vrepr (Var v))
                 | None ->
                     let name =
                       match List.find_map (fun r -> List.find_map (fun b -> if same_access a (typed_as b.from b.benv b.bty) then Some (Ident.name b.id) else None) (snd (open_row r.todo r.binds))) (r :: rest) with
@@ -1152,8 +1156,8 @@ and let_parts st cx p e next =
       (* The parts of a value that was built already. *)
       let rec leaf p x k =
         match p.pat_desc, x.d with
-        | Tpat_tuple ps, Block (0, "", l) when List.length l = List.length ps -> Check.see_pat p; List.fold_left2 (fun k (_, p) x () -> leaf p x k) k ps l ()
-        | Tpat_tuple ps, Const (Cblock (0, l)) when List.length l = List.length ps -> List.fold_left2 (fun k (_, p) c () -> leaf p (mk V (Const c)) k) k ps l ()
+        | Tpat_tuple ps, Block (0, "", l) when List.length l = List.length ps -> Check.see_pat p; Check.excuse_node dissolved x; List.fold_left2 (fun k (_, p) x () -> leaf p x k) k ps l ()
+        | Tpat_tuple ps, Const (Cblock (0, l)) when List.length l = List.length ps -> Check.see_pat p; Check.excuse_node dissolved x; List.fold_left2 (fun k (_, p) c () -> leaf p (mk V (Const c)) k) k ps l ()
         | _ -> bind_pattern st loc p x k
       in
       let found = ref false in
@@ -1487,6 +1491,8 @@ and match_ st cx loc r arg cases partial =
   let value_case c = match fst (split c) with Some p -> { c with c_lhs = p } | None -> assert false in
   let exn_case c = match snd (split c) with Some p -> { c with c_lhs = p } | None -> assert false in
   let total = partial = Total in
+  (* The cases up to the first one that always fits. *)
+  let rec reached = function c :: l -> if c.c_guard = None && irrefutable (value_case c).c_lhs then [ c ] else c :: reached l | [] -> [] in
   let rows todo = List.filter_map (fun c -> case_row st cx r (value_case c) todo) vals in
   let fail () = raise_match_failure loc in
   match arg.exp_desc with
@@ -1539,7 +1545,7 @@ and match_ st cx loc r arg cases partial =
                 | Some row -> [ { row with todo = []; guarded = true; rhs = (fun _ -> [ When (c1, row.rhs binds) ]) } ]))
           vals
       in
-      List.iteri (fun i (x, _) -> if simple x && not (List.exists (fun c -> looks_at_part i (value_case c).c_lhs) vals) then Check.excuse_node unneeded x) xs;
+      List.iteri (fun i (x, _) -> if simple x && not (List.exists (fun c -> looks_at_part i (value_case c).c_lhs) (reached vals)) then Check.excuse_node unneeded x) xs;
       let steps = compiled st loc ~total (`Parts (List.map Option.some parts)) (of_cases (List.map value_case vals)) (fun () -> close total fail (steps_of st [] (rows ()))) in
       (* The parts of a tuple that is matched are computed from left to right, unlike everything else. *)
       List.fold_right (fun (v, x) k -> match v with Some v -> mk ~loc:k.loc k.r (Let (v, x, k)) | None -> k) vs (tidy r steps)
@@ -1550,7 +1556,7 @@ and match_ st cx loc r arg cases partial =
         | Some n -> n
         | None -> short_label x
       in
-      if simple x && not (List.exists (fun c -> looks (value_case c).c_lhs) vals) then Check.excuse_node unneeded x;
+      if simple x && not (List.exists (fun c -> looks (value_case c).c_lhs) (reached vals)) then Check.excuse_node unneeded x;
       let steps ?(total = total) x = compiled st loc ~total (`Whole x) (of_cases (List.map value_case vals)) (fun () -> close total fail (steps_of st [] (rows (fun p -> [ x, p ])))) in
       if exns = [] then
         match x.d with

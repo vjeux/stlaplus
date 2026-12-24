@@ -432,7 +432,7 @@ and operands ?(front = false) ?(func = false) ?(arith = false) c (args : (repr *
   in
   go p.first;
   (* A value of type unit has no text: what is done for it stands before. *)
-  let text i = if rs.(i) = U then (if not (Analyze.droppable ea.(i)) then stmt c ea.(i); "", 10) else text i in
+  let text i = if rs.(i) = U then (if Analyze.droppable ea.(i) then Check.excuse_unused ea.(i) else stmt c ea.(i); "", 10) else text i in
   if p.main >= 0 then texts.(p.main) <- text p.main;
   Array.iteri (fun i _ -> if i <> p.main && not (List.mem_assoc i p.first) then texts.(i) <- text i) ea;
   Array.to_list texts
@@ -737,7 +737,7 @@ and steps c m r l =
       let_var c v a (fun w -> occurs_steps w rest);
       steps c m r rest;
       c.depth <- d
-  | [ Switch (e, [ (_, l) ], true) ] -> if Analyze.droppable e then Check.excuse "are matched where only one case is left" e; steps c m r l
+  | [ Switch (e, [ (_, l) ], true) ] -> if Analyze.droppable e then Check.excuse_unused ~why:"are matched where only one case is left" e; steps c m r l
   | [ Switch (e, arms, true) ] -> switch c "" e arms true (fun c l -> steps c m r l)
   | [ When (cond, a); Done b ] when m.exit = Fall && straight a ->
       let d = c.depth in
@@ -836,7 +836,7 @@ and switch c prefix e arms complete body =
 and stmt c e =
   let d = c.depth in
   (match e.d with
-  | Unit | Int _ | Const _ | Named _ | Var _ | Bool _ | Char _ | Float _ | FnVal _ -> Check.excuse Analyze.unused e
+  | Unit | Int _ | Const _ | Named _ | Var _ | Bool _ | Char _ | Float _ | FnVal _ -> Check.excuse_unused e
   | Seq (a, b) -> stmt c a; if not (diverges a) then stmt c b
   | Conv a -> stmt c a
   | Raise a ->
@@ -910,7 +910,7 @@ and stmt c e =
   | _ ->
       c.flush c e.loc;
       let s, _ = value c e.r e in
-      if s <> "" && not (Analyze.droppable e) then line c (if e.r = U then s else "let _ = " ^ s));
+      if Analyze.droppable e then Check.excuse_unused e else if s <> "" then line c (if e.r = U then s else "let _ = " ^ s));
   c.depth <- d
 
 (* ---------------------------------------------------------------- functions *)

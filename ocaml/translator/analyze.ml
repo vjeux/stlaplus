@@ -83,16 +83,13 @@ and ends = function
 let cut_at ?(behind = []) e l =
   let rec go = function
     | [] -> None
-    | a :: rest when never a ->
-        List.iter (Check.excuse "stand behind something that always raises") rest;
-        Some (coerce e.r a)
-    | a :: l -> Option.map (fun k -> { k with d = Seq (coerce U a, k); ef = None }) (go l)
+    | a :: rest when never a -> Check.excuse_behind a rest; Some (a, coerce e.r a)
+    | a :: l -> Option.map (fun (x, k) -> x, { k with d = Seq (coerce U a, k); ef = None }) (go l)
   in
   match go l with
-  | Some k ->
-      let why = "stand behind something that always raises" in
-      List.iter (Check.excuse why) behind;
-      if Check.kind e <> None then Hashtbl.replace Check.excused (Check.key e) why;
+  | Some (a, k) ->
+      Check.excuse_behind a behind;
+      if Check.kind e <> None then Check.excuse_node "stand behind something that always raises" e;
       k
   | None -> e
 
@@ -108,7 +105,7 @@ let cut e =
   | SetIvar (a, _, b) -> cut_at e [ b; a ]
   | For (_, a, b, _, c) -> cut_at e [ a; b ] ~behind:[ c ]
   | Cases (Attempt (_, a, x, l) :: rest) when never a ->
-      Check.excuse "stand behind something that always raises" (mk U (Cases rest));
+      Check.excuse_behind a [ mk U (Cases rest) ];
       { e with d = Try (coerce e.r a, x, { e with d = Cases l; ef = None }); ef = None }
   | _ -> e
 
@@ -124,14 +121,11 @@ let rec with_type r e =
   | Conv a when a.r = r -> with_type r a
   | _ -> e
 
-(** Why something may be left out: it only makes a value. *)
-let unused = "make a value that nobody uses"
-
 let rec clean e =
   match e.d with
   | Let (v, a, ({ d = Var w; _ } as b)) when v == w && not v.vmut -> Check.excuse "only say the name of a value that is the result" b; { (coerce v.vrepr (clean a)) with loc = e.loc }
-  | Let (v, a, b) when count v = 0 && droppable a -> Check.excuse unused a; clean b
-  | Seq (a, b) when droppable a -> Check.excuse unused a; clean b
+  | Let (v, a, b) when count v = 0 && droppable a -> Check.excuse_unused a; clean b
+  | Seq (a, b) when droppable a -> Check.excuse_unused a; clean b
   | _ -> cut (clean_ e)
 
 and clean_ e =
@@ -183,16 +177,16 @@ and clean_ e =
 
 and clean_steps = function
   | [] -> []
-  | Bind (v, a) :: l when count v = 0 && droppable a -> Check.excuse unused a; clean_steps l
+  | Bind (v, a) :: l when count v = 0 && droppable a -> Check.excuse_unused a; clean_steps l
   | ((Bind (_, a) | When (a, _) | Switch (a, _, _)) as s) :: l when never a ->
-      Check.excuse "stand behind something that always raises" (mk U (Cases ((match s with When (_, l) -> l | Switch (_, arms, _) -> List.concat_map snd arms | _ -> []) @ l)));
+      Check.excuse_behind a [ mk U (Cases ((match s with When (_, l) -> l | Switch (_, arms, _) -> List.concat_map snd arms | _ -> []) @ l)) ];
       [ Done (clean a) ]
   | Bind (v, a) :: l -> Bind (v, clean a) :: clean_steps l
   | When (c, s) :: l -> When (clean c, clean_steps s) :: clean_steps l
   | Switch (e, arms, k) :: l -> Switch (clean e, List.map (fun (ls, s) -> ls, clean_steps s) arms, k) :: clean_steps l
   | Attempt (v, e, x, s) :: l -> Attempt (v, clean e, x, clean_steps s) :: clean_steps l
   | Done e :: l ->
-      if l <> [] then Check.excuse "stand behind the end of a match" (mk U (Cases l));
+      if l <> [] then Check.excuse_steps [ Done e ] l;
       [ Done (clean e) ]
 
 let clean_all (fs : fn list) =

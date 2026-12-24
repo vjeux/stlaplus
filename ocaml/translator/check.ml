@@ -254,6 +254,8 @@ let iter f e =
   ignore
     (map
        (fun e ->
+         (* A literal with a type is the same node, see [Analyze.with_type]. *)
+         (match e.d with Named (_, x) when x.n = e.n -> Option.iter (fun k -> f (key x) k x.loc) (kind x) | _ -> ());
          (match kind e with Some k -> (if not (does e) then Hashtbl.replace makes (key e) ()); f (key e) k e.loc | None -> ());
          (match e.d with
          | Try (_, x, _) -> f (handler_key x) "a handler" e.loc
@@ -266,7 +268,61 @@ let iter f e =
 let span (l : Location.t) = place l ^ "-" ^ string_of_int l.loc_end.pos_cnum
 
 let excused_at : (string, exp) Hashtbl.t = Hashtbl.create 1000
-let excuse why e = iter (fun k _ _ -> Hashtbl.replace excused k why) e; ignore (map (fun e -> Hashtbl.add excused_at (span e.loc) e; e) e)
+let excuse why e =
+  iter (fun k _ _ -> Hashtbl.replace excused k why) e;
+  ignore (map (fun e -> Hashtbl.replace excused (key e) why; Hashtbl.add excused_at (span e.loc) e; e) e)
+
+(* A reason is not believed. What it says is looked at again, by rules that share nothing with those that led to it. *)
+
+(** For a value that nobody uses: nothing in it may be able to do something. *)
+let excuse_unused ?(why = "make a value that nobody uses") e =
+  let harmful e = match e.d with While _ | For _ | Trap _ | LetRec _ | Methods _ | Object _ -> true | _ -> kind e <> None && does e in
+  ignore (map (fun x -> if harmful x then complain "%s: %s was thrown away, although it can do something" (place x.loc) (Option.value ~default:"something" (kind x)); x) e);
+  excuse why e
+
+let () = dropped := fun e -> excuse_unused e
+
+(** Whether an expression can come back with a value: there is a way through it on which nothing raises. Steps can give a value, or
+    be gone through to their end. *)
+let rec comes_back e =
+  match e.d with
+  | Raise _ | Trap _ -> false
+  | If (c, a, b) -> comes_back c && (comes_back a || comes_back b)
+  | Try (a, _, b) -> comes_back a || comes_back b
+  | And (a, _) | Or (a, _) | While (a, _) -> comes_back a
+  | For (_, a, b, _, _) -> comes_back a && comes_back b
+  | Cases l -> let gives, through = ways l in gives || through
+  | Let (_, a, b) | Seq (a, b) | SetIvar (a, _, b) -> comes_back a && comes_back b
+  | LetFun (_, a) | Conv a | Assign (_, a) | SetGlob (_, a) | Test (a, _) | Object (a, _) | Ivar (a, _) -> comes_back a
+  | LetRec (l, a) -> List.for_all (fun (_, _, x) -> comes_back x) l && comes_back a
+  | Op (_, l) | Call (_, l) | Block (_, _, l) -> List.for_all comes_back l
+  | Apply (f, l) | Send (f, _, l) | List (l, f) -> List.for_all comes_back (f :: l)
+  | Var _ | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Named _ | Glob _ | FnVal _ | Methods _ -> true
+
+and ways = function
+  | [] -> false, true
+  | s :: l -> (
+      let either (a, b) (c, d) = a || c, b || d in
+      let on (gives, through) = if through then let g, t = ways l in gives || g, t else gives, false in
+      match s with
+      | Done e -> comes_back e, false
+      | Bind (_, a) -> if comes_back a then ways l else false, false
+      | When (c, a) -> if comes_back c then on (either (ways a) (false, true)) else false, false
+      | Switch (e, arms, complete) -> if comes_back e then on (List.fold_left (fun r (_, a) -> either r (ways a)) (false, not complete) arms) else false, false
+      | Attempt (_, e, _, h) -> either (ways h) (if comes_back e then ways l else false, false))
+
+(** For what stands behind an expression that never comes back. *)
+let excuse_behind a rest =
+  if comes_back a then complain "%s: something behind this was thrown away, although it can come back" (place a.loc);
+  List.iter (excuse "stand behind something that always raises") rest
+
+(** For steps that stand behind others. *)
+let excuse_steps before rest =
+  if snd (ways before) then complain "steps were thrown away, although one can get there";
+  excuse "stand behind the end of a match" (mk U (Cases rest))
+
+let unused = "make a value that nobody uses"
+
 let excuse_node why e = Hashtbl.replace excused (key e) why
 let excuse_handler why x = Hashtbl.replace excused (handler_key x) why
 

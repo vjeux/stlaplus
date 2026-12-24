@@ -171,6 +171,9 @@ let simple e =
   | Int _ | Char _ | Bool _ | Unit | Const _ | Named _ | FnVal _ | Float _ -> true
   | _ -> false
 
+(** Is told about a constant whose value nobody needs, see [Check]. *)
+let dropped : (exp -> unit) ref = ref ignore
+
 (** Changes how a value is held. *)
 let rec coerce r e =
   if e.r = r then e
@@ -183,7 +186,7 @@ let rec coerce r e =
     | Bool b, V -> { e with r; d = Const (Cint (if b then 1 else 0)) }
     | Const (Cint n), I -> { e with r; d = Int n }
     | Const (Cint n), B -> { e with r; d = Bool (n <> 0) }
-    | Const (Cint _), U -> { e with r; d = Unit }
+    | Const (Cint _), U -> !dropped e; { e with r; d = Unit }
     | Conv x, _ when x.r = r -> x
     | Seq (a, b), _ -> { e with r; d = Seq (a, coerce r b) }
     | Let (v, a, b), _ -> { e with r; d = Let (v, a, coerce r b) }

@@ -61,6 +61,7 @@ let fixed same e =
     | None, Unit -> Some (Num 0)
     | None, Float s -> Some (Flo (float_of_string s))
     | None, Const c -> (try Some (const c) with Not_found -> None)
+    | None, Named ("V.ATOM", _) -> Some (Blk (0, [||]))
     | None, (Conv x | Named (_, x)) -> go x
     | None, _ -> None
   in
@@ -100,7 +101,7 @@ let rec fits ext p v : (Ident.t * value) list option =
   | Tpat_tuple l -> all (List.mapi (fun i (_, p) -> p, i) l)
   | Tpat_record (l, _) -> all (List.map (fun (_, l, p) -> p, place l) l)
   | Tpat_array (_, l) -> ( match v with Blk (_, a) when Array.length a = List.length l -> all (List.mapi (fun i p -> p, i) l) | _ -> None)
-  | Tpat_lazy p -> ( match v with Lzy v -> fits ext p v | _ -> raise (Stuck "lazy"))
+  | Tpat_lazy p -> fits ext p (match v with Lzy v -> v | v -> v) (* a constant is its own lazy value *)
   | Tpat_variant (n, None, _) -> if v = Num (Btype.hash_variant n) then Some [] else None
   | Tpat_variant (n, Some p, _) -> ( match v with Blk (_, [| Num h; x |]) when h = Btype.hash_variant n -> fits ext p x | _ -> None)
   | Tpat_or (a, b, _) -> ( match fits ext a v with Some l -> Some l | None -> fits ext b v)
@@ -259,7 +260,7 @@ let run same roots guards positions steps =
         | And _ | Or _ | Test _ -> Num (Bool.to_int (truth e))
         | Op ({ name = "field" | "ffield"; text; _ }, [ a ]) -> part (eval a) (number text)
         | Op ({ name = "part"; text; _ }, [ a ]) -> part (eval a) (number (String.sub text 0 (String.rindex text ',')))
-        | Op ({ name = "forced_value"; _ }, [ a ]) -> ( match eval a with Lzy v -> v | _ -> raise (Stuck "lazy"))
+        | Op ({ name = "forced_value"; _ }, [ a ]) -> ( match eval a with Lzy v -> v | v -> v)
         | Op ({ name = "forced"; _ }, [ _ ]) -> Num 1
         | Op ({ res = B; _ }, _) -> Num (Bool.to_int (truth e))
         | Glob _ | Named _ | Const _ -> Ext (ext_number same e)
