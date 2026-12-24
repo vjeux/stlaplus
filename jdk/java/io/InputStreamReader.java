@@ -12,7 +12,7 @@ public class InputStreamReader extends Reader {
   private final int[] at = new int[3];
   // A single character is read as one of two, and the other one is kept, also when the reader is closed.
   private char second;
-  private boolean kept, closed;
+  private boolean kept, closed, broken;
 
   public InputStreamReader(InputStream in) { this(in, Charset.defaultCharset()); }
   public InputStreamReader(InputStream in, String cs) throws UnsupportedEncodingException { this(java.util.Objects.requireNonNull(in), Charset.named(cs)); }
@@ -27,12 +27,12 @@ public class InputStreamReader extends Reader {
   /** At least two characters of room. Waits for bytes only until there is a character. */
   private int fill(char[] c, int from, int to) throws IOException {
     boolean end = false;
+    if (broken) throw new IllegalStateException("Current state = CODING_END, new state = CODING");
     at[1] = from;
     while (true) {
       int k = charset.decode(b, n, c, to, at, end, bad);
-      if (k > 0) throw new MalformedInputException(k);
-      if (end || at[1] == to) break;
-      if (at[0] < n && to - at[1] < 2) break; // no room for a pair
+      if (k > 0) { broken = end; throw new MalformedInputException(k); }
+      if (end || k < 0 || at[1] == to) break;
       if (at[1] > from && in.available() <= 0) break;
       System.arraycopy(b, at[0], b, 0, n - at[0]);
       n -= at[0];
@@ -63,7 +63,7 @@ public class InputStreamReader extends Reader {
       if (kept) { c[off++] = second; kept = false; k = 1; if (--len == 0 || !waiting()) return 1; }
       if (len == 1) { int x = one(); if (x < 0) return k == 0 ? -1 : k; c[off] = (char) x; return k + 1; }
       int m = fill(c, off, off + len);
-      return m < 0 ? k == 0 ? -1 : k - 1 : k + m;
+      return m < 0 ? k == 0 ? -1 : k : k + m;
     }
   }
   private boolean waiting() throws IOException { return at[0] < n || in.available() > 0; }

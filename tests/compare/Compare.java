@@ -21,7 +21,8 @@ import java.util.stream.*;
  * `junit` runs the test classes in DIR/test, DIR being a copy of the tools' directory where they may write; `--jar` is then
  * the whole class path. Only the lines about tests are compared.
  * `lines` takes files with command lines, one per line and without quotes; each runs in a copy of the directory that the file is in.
- * What Java printed is kept in DIR/java and used again. Differences are in DIR/diff.
+* `cases` takes files that describe small specifications, see `readCases`.
+* What Java printed is kept in DIR/java and used again. Differences are in DIR/diff.
  */
 public final class Compare {
   static final class Case {
@@ -30,6 +31,8 @@ public final class Compare {
     String main;
     List<String> options = new ArrayList<>(), args = new ArrayList<>();
     boolean junit;
+    Map<String, String> files; // of a case that brings its own
+    List<String> steps;
   }
   static final class Run { String text, all; double seconds; boolean late; }
 
@@ -65,7 +68,7 @@ public final class Compare {
     List<Case> cases = new ArrayList<>();
     for (; i < a.length; i++) {
       Path d = Paths.get(a[i]).toAbsolutePath().normalize();
-      if (suite.equals("examples")) examples(d, cases); else if (suite.equals("lines")) lines(d, cases); else if (suite.equals("junit")) tests(d, cases); else modules(suite, d, cases);
+      if (suite.equals("examples")) examples(d, cases); else if (suite.equals("lines")) lines(d, cases); else if (suite.equals("cases")) readCases(d, cases); else if (suite.equals("junit")) tests(d, cases); else modules(suite, d, cases);
     }
     cases.removeIf(c -> !only.matcher(c.name).find());
     for (String d : new String[] {"java", "port", "diff", "work"}) Files.createDirectories(out.resolve(d));
@@ -158,7 +161,46 @@ public final class Compare {
     }
   }
 
-  static void tests(Path base, List<Case> out) throws IOException {
+/**
+ * A file with specifications, each with what to do with it:
+ *
+ * <pre>
+ * @case NAME
+ * @tla          the body of M.tla, without its first and last line
+ * @cfg          M.cfg
+ * @file NAME    another file; those that end with .java are compiled first, against the tools
+ * @run MAIN ARGUMENTS...     default: tlc2.TLC -fp 1 -seed 1 M; `{states}` is the directory that TLC has made below `states`
+ * @in TEXT      input of the runs after it, with \n for the ends of lines
+ * @cut FILE N   leaves the first N bytes of a file; a `*` in the name stands for one directory or a part of it
+ * @put FILE TEXT, @remove FILE, @readonly FILE
+ * </pre>
+ */
+static void readCases(Path file, List<Case> out) throws IOException {
+  Case c = null;
+  String to = null;
+  for (String l : Files.readAllLines(file)) {
+    if (l.startsWith("@case ")) {
+      c = new Case();
+      c.name = l.substring(6).trim();
+      c.files = new LinkedHashMap<>();
+      c.steps = new ArrayList<>();
+      out.add(c);
+      to = null;
+    } else if (l.matches("@(tla|cfg|file .*)")) {
+      to = l.equals("@tla") ? "M.tla" : l.equals("@cfg") ? "M.cfg" : l.substring(6);
+      c.files.put(to, l.equals("@tla") ? "---- MODULE M ----\n" : "");
+    } else if (l.matches("@(run|in|cut|put|remove|readonly) .*")) { c.steps.add(l.substring(1)); to = null; }
+    else if (to != null) c.files.merge(to, l + "\n", String::concat);
+  }
+  for (Case k : out) if (k.files != null) {
+    if (k.files.containsKey("M.tla")) k.files.merge("M.tla", "====\n", String::concat);
+    if (k.steps.stream().noneMatch(x -> x.startsWith("run "))) k.steps.add("run tlc2.TLC -fp 1 -seed 1 M");
+  }
+}
+
+static List<Path> find(Path dir, String name) throws IOException { PathMatcher m = FileSystems.getDefault().getPathMatcher("glob:" + dir + "/" + name); try (Stream<Path> s = Files.walk(dir)) { return s.filter(m::matches).sorted().collect(Collectors.toList()); } }
+
+static void tests(Path base, List<Case> out) throws IOException {
     Path src = base.resolve("test");
     List<Path> files;
     try (Stream<Path> s = Files.walk(src)) { files = s.filter(f -> f.toString().endsWith(".java")).sorted().collect(Collectors.toList()); }
@@ -214,7 +256,7 @@ public final class Compare {
   static int limit(Run j) { return (int) Math.max(60, j.seconds * 20); }
 
   static Run reference(Case c) throws Exception {
-    String key = c.name + "-" + Integer.toHexString((c.options + " " + c.args + " " + lib + javaOptions).hashCode());
+    String key = c.name + "-" + Integer.toHexString((c.options + " " + c.args + " " + lib + javaOptions + (c.files == null ? "" : c.files + " " + c.steps + extra)).hashCode());
     Path f = out.resolve("java").resolve(key + ".txt");
     Run r;
     if (Files.exists(f)) {
@@ -231,16 +273,68 @@ public final class Compare {
     return r;
   }
 
+  static List<String> command(boolean reference) {
+    List<String> l = new ArrayList<>();
+    if (reference) { l.addAll(List.of(java, "-XX:+UseParallelGC", "-Xmx" + heap, "-Xss16m", "-XX:ParallelGCThreads=4", "-XX:CICompilerCount=3")); l.addAll(javaOptions); l.addAll(List.of("-cp", jar)); } else { l.addAll(List.of(port, "-Xmx" + heap, "-cp", jar)); l.addAll(portOptions); }
+    if (!lib.isEmpty()) l.add("-DTLA-Library=" + lib);
+    return l;
+  }
+
+  static Run steps(Case c, boolean reference, Path work) throws Exception {
+    Path root = Files.createDirectory(work.resolve("d")), text = work.resolve("text");
+    for (Map.Entry<String, String> e : c.files.entrySet()) { Path f = root.resolve(e.getKey()); Files.createDirectories(f.getParent()); Files.writeString(f, e.getValue()); }
+    List<String> j = find(root, "**.java").stream().map(Path::toString).collect(Collectors.toList());
+    if (!j.isEmpty()) { j.addAll(0, List.of("-nowarn", "-source", "11", "-target", "11", "-Xlint:-options", "-cp", jar, "-d", root.toString())); if (javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, null, j.toArray(new String[0])) != 0) throw new IOException("javac " + c.name); }
+    Run r = new Run();
+    StringBuilder s = new StringBuilder();
+    String in = "";
+    for (String step : c.steps) {
+      int k = step.indexOf(' ');
+      String what = step.substring(0, k), rest = step.substring(k + 1);
+      if (what.equals("in")) { in = rest.replace("\\n", "\n"); continue; }
+      if (!what.equals("run")) {
+        String[] w = rest.split(" ", 2);
+        if (what.equals("put") && !w[0].contains("*")) { Files.createDirectories(root.resolve(w[0]).getParent()); Files.writeString(root.resolve(w[0]), w[1].replace("\\n", "\n")); continue; }
+        for (Path f : find(root, w[0])) {
+          if (what.equals("remove")) Files.delete(f);
+          else if (what.equals("readonly")) f.toFile().setWritable(false);
+          else if (what.equals("put")) Files.writeString(f, w[1].replace("\\n", "\n"));
+          else Files.write(f, Arrays.copyOf(Files.readAllBytes(f), Integer.parseInt(w[1])));
+        }
+        continue;
+      }
+      Map<String, String> before = files(root);
+      List<String> l = command(reference);
+      if (!extra.isEmpty()) rest = rest.replaceFirst("\\btlc2\\.TLC\\b", "tlc2.TLC " + String.join(" ", extra)); // --arg
+      if (rest.contains("{states}")) { List<Path> d = find(root, "states/*"); rest = rest.replace("{states}", d.isEmpty() ? "none" : root.relativize(d.get(0)).toString()); }
+      l.addAll(Arrays.asList(rest.trim().split("\\s+")));
+      long t = System.nanoTime();
+      Process p = new ProcessBuilder(l).directory(root.toFile()).redirectErrorStream(true).redirectOutput(text.toFile()).start();
+      try (OutputStream o = p.getOutputStream()) { o.write(in.getBytes(StandardCharsets.UTF_8)); } catch (IOException e) { }
+      r.late = !p.waitFor(reference ? timeout : 4 * timeout, TimeUnit.SECONDS);
+      if (r.late) { p.destroyForcibly(); p.waitFor(); }
+      r.seconds += (System.nanoTime() - t) / 1e9;
+      s.append("---- run ").append(step.substring(4)).append('\n').append(new String(Files.readAllBytes(text), StandardCharsets.UTF_8)).append("\nexit code ").append(r.late ? -1 : p.exitValue()).append('\n');
+      Map<String, String> after = files(root);
+      for (Map.Entry<String, String> e : after.entrySet()) if (!e.getValue().equals(before.get(e.getKey()))) s.append("---- file ").append(e.getKey()).append('\n').append(e.getValue()).append('\n');
+      for (String e : before.keySet()) if (!after.containsKey(e)) s.append("---- removed ").append(e).append('\n');
+      if (r.late) break;
+    }
+    for (Path f : find(root, "**")) f.toFile().setWritable(true);
+    // A checkpoint has all strings that TLC knows, also where the tools are. Its place depends on its text.
+    r.text = s.toString().replaceAll("(?s).{4}\u00ff{4}.{4}" + Pattern.quote(Paths.get(reference ? jar : port).toString()), "").replace(root.toString(), "DIR");
+    return r;
+  }
+
   static Run run(Case c, boolean reference) throws Exception {
     Path work = Files.createTempDirectory(out.resolve("work"), "w");
     try {
+      if (c.files != null) return steps(c, reference, work);
       Path root = c.junit ? out.resolve(reference ? "java-tree" : "port-tree") : work.resolve("d");
       if (c.junit) synchronized (Compare.class) { if (!Files.exists(root)) copy(c.root, root); } else copy(c.root, root);
       Path dir = root.resolve(c.root.relativize(c.dir)), text = work.resolve("text");
       Map<String, String> before = c.junit ? Map.of() : files(root);
-      List<String> l = new ArrayList<>();
-      if (reference) { l.addAll(List.of(java, "-XX:+UseParallelGC", "-Xmx" + heap, "-Xss16m", "-XX:ParallelGCThreads=4", "-XX:CICompilerCount=3")); l.addAll(javaOptions); l.addAll(List.of("-cp", jar)); } else { l.addAll(List.of(port, "-Xmx" + heap, "-cp", jar)); l.addAll(portOptions); }
-      if (!lib.isEmpty()) l.add("-DTLA-Library=" + lib);
+      List<String> l = command(reference);
       l.addAll(c.options);
       l.add(c.main);
       l.addAll(c.args);
@@ -274,7 +368,7 @@ public final class Compare {
     try (Stream<Path> s = Files.walk(root)) {
       for (Path p : s.filter(Files::isRegularFile).collect(Collectors.toList())) {
         byte[] b = Files.readAllBytes(p);
-        if (b.length > 18 && b[0] == 31 && b[1] == -117) b = new java.util.zip.GZIPInputStream(new ByteArrayInputStream(b)).readAllBytes(); // any compressor will do
+        if (b.length > 18 && b[0] == 31 && b[1] == -117) try { b = new java.util.zip.GZIPInputStream(new ByteArrayInputStream(b)).readAllBytes(); } catch (IOException e) { b = new byte[0]; } // any compressor will do
         String t = b.length > 20000000 ? "a file with " + b.length + " bytes" : new String(b, StandardCharsets.ISO_8859_1);
         m.put(root.relativize(p).toString(), t);
       }
@@ -294,6 +388,7 @@ public final class Compare {
       {"/tmp/tlc-\\d+/|/\\S*/resources/tla2sany/StandardModules/", "MODULES/"},
       {"(?:jar:)?file:\\S*?(?:tla2tools[^/]*\\.jar!/|resources/)", "JAR/"},
       {"/tmp/([a-z-]*)\\d{8,}/", "/tmp/$1N/"},
+      {"(\\w\\.\\w[\\w$]*)@[0-9a-f]{4,8}\\b", "$1@N"}, // where an object lies
       // the machine
       {"with \\d+MB heap and \\d+MB offheap memory", "with N heap and N offheap memory"},
       {"\\[pid: \\d+\\]", "[pid: N]"},
@@ -315,6 +410,13 @@ public final class Compare {
       {"\\([\\d,]+ ds/min\\)", "(N ds/min)"},
       {"_TTrace_\\d+", "_TTrace_N"},
       {"\\bstates/\\d\\d-\\d\\d-\\d\\d-\\d\\d-\\d\\d-\\d\\d(?:\\.\\d+)?", "states/TIME"},
+      {"(?m)^[A-Z][a-z]{2} \\d\\d, \\d{4} \\d{1,2}:\\d\\d:\\d\\d [AP]M ", "TIME "},
+      {"(?m)^%%CreationDate: .*", "%%CreationDate: TIME"},
+      {"(?m)^(\\w+\\.\\w+) finished in [\\d.]+ seconds", "$1 finished in N seconds"},
+      {"(?m)^(\\d+\\tparam (?:9|10|11)): '\\d+'", "$1: N"}, // memory, with -debug
+      {"(?m)^(\\d+\\tparam [67]): '[^']*'", "$1: JAVA"},
+      {"__DebuggerExpr__\\d+", "__DebuggerExpr__N"},
+      {"\\b\\d\\d-\\d\\d-\\d\\d-\\d\\d-\\d\\d-\\d\\d\\.\\d{3}\\b", "TIME"},
       {"(?m)^Finished (.*) in [\\d.]+ ?m?s", "Finished $1 in N"},
   };
   static final Pattern[] FROM = Arrays.stream(RULES).map(r -> Pattern.compile(r[0])).toArray(Pattern[]::new);

@@ -1,6 +1,7 @@
 package org.eclipse.lsp4j.jsonrpc.json;
 
 import com.google.gson.JsonElement;
+import com.google.gson.annotations.SerializedName;
 import com.google.gson.internal.Streams;
 import com.google.gson.stream.JsonWriter;
 import java.io.IOException;
@@ -19,7 +20,8 @@ public final class JsonOut {
         if ((v.getModifiers() & (Modifier.STATIC | Modifier.TRANSIENT)) != 0 || v.isSynthetic()) continue;
         Object x;
         try { v.setAccessible(true); x = v.get(o); } catch (IllegalAccessException e) { throw new IOException(e); }
-        if (x != null) { w.name(v.getName()); write(w, x); }
+        SerializedName n = v.getAnnotation(SerializedName.class);
+        if (x != null) { w.name(n == null ? v.getName() : n.value()); write(w, x); }
       }
       Object[] f = ((Data) o).fields();
       for (int i = 0; i < f.length; i += 2) {

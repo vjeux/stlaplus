@@ -14,7 +14,9 @@ import org.eclipse.lsp4j.jsonrpc.services.JsonRequest;
 
 /** Speaks the Debug Adapter Protocol over two streams. */
 public final class DSPLauncher {
-  private static final Logger LOG = Logger.getLogger("org.eclipse.lsp4j.jsonrpc.RemoteEndpoint");
+  private static final String ENDPOINT = "org.eclipse.lsp4j.jsonrpc.RemoteEndpoint", SERVICES = "org.eclipse.lsp4j.jsonrpc.services.GenericEndpoint", INPUT = "org.eclipse.lsp4j.jsonrpc.json.StreamMessageProducer";
+  /** With the names of the original classes and methods, which are in the text. */
+  private static void log(String c, String method, Level l, String m, Throwable e) { Logger.getLogger(c).logp(l, c, method, m, e); }
 
   public static Launcher<IDebugProtocolClient> createServerLauncher(IDebugProtocolServer server, InputStream in, OutputStream out) { return new Connection(server, in, out); }
 
@@ -29,7 +31,7 @@ public final class DSPLauncher {
       this.server = server; this.in = in; this.out = out;
       remote = new Events((name, body) -> {
         try { send("event", name, null, true, null, body); }
-        catch (IOException e) { LOG.log(closed(e) ? Level.INFO : Level.WARNING, "Failed to send notification message.", e); }
+        catch (IOException e) { DSPLauncher.log(ENDPOINT, "notify", closed(e) ? Level.INFO : Level.WARNING, "Failed to send notification message.", e); }
       });
     }
     public IDebugProtocolClient getRemoteProxy() { return remote; }
@@ -77,15 +79,15 @@ public final class DSPLauncher {
           if (c != '\n') { line.append((char) c); continue; }
           if (line.length() > 0) {
             int k = line.indexOf(":");
-            if (k > 0 && line.substring(0, k).trim().equalsIgnoreCase("Content-Length")) try { length = Integer.parseInt(line.substring(k + 1).trim()); } catch (NumberFormatException e) { LOG.log(Level.SEVERE, e.getMessage(), e); }
+            if (k > 0 && line.substring(0, k).trim().equalsIgnoreCase("Content-Length")) try { length = Integer.parseInt(line.substring(k + 1).trim()); } catch (NumberFormatException e) { DSPLauncher.log(INPUT, "fireError", Level.SEVERE, e.getMessage(), e); }
             line.setLength(0);
             continue;
           }
-          if (length <= 0) { LOG.log(Level.SEVERE, "Missing header Content-Length in input \"\""); continue; }
+          if (length <= 0) { String m = "Missing header Content-Length in input \"\""; DSPLauncher.log(INPUT, "fireError", Level.SEVERE, m, new IllegalStateException(m)); continue; }
           byte[] b = in.readNBytes(length);
           if (b.length < length) return;
           length = 0;
-          try { handle(new String(b, StandardCharsets.UTF_8)); } catch (Exception e) { LOG.log(Level.SEVERE, e.getMessage(), e); }
+          try { handle(new String(b, StandardCharsets.UTF_8)); } catch (Exception e) { DSPLauncher.log(INPUT, "fireError", Level.SEVERE, e.getMessage(), e); }
         }
       } catch (IOException e) { if (!closed(e)) throw new UncheckedIOException(e); }
     }
@@ -101,19 +103,19 @@ public final class DSPLauncher {
         f = IDebugProtocolServer.request(server, name, a == null || a.isJsonNull() ? null : a.getAsJsonObject());
         if (f == In.UNKNOWN) f = own(name, a);
         if (f == In.UNKNOWN) {
-          Logger.getLogger("org.eclipse.lsp4j.jsonrpc.services.GenericEndpoint").log(Level.WARNING, "Unsupported request method: " + name);
+          DSPLauncher.log(SERVICES, "request", Level.WARNING, "Unsupported request method: " + name, null);
           send("response", name, request, false, "Unsupported request method: " + name, null);
           return;
         }
       } catch (Throwable t) { failed(name, request, new RuntimeException(new InvocationTargetException(t))); return; }
       f.whenComplete((r, t) -> {
         try { if (t != null) failed(name, request, t instanceof CompletionException ? t : new CompletionException(t)); else send("response", name, request, true, null, r); }
-        catch (IOException e) { LOG.log(closed(e) ? Level.INFO : Level.SEVERE, "Failed to send response message.", e); }
+        catch (IOException e) { DSPLauncher.log(ENDPOINT, "lambda$handleRequest$1", closed(e) ? Level.INFO : Level.SEVERE, "Failed to send response message.", e); }
       });
     }
 
     private void failed(String name, Object request, Throwable t) throws IOException {
-      LOG.log(Level.SEVERE, "Internal error: " + t.getMessage(), t);
+      DSPLauncher.log(ENDPOINT, "fallbackResponseError", Level.SEVERE, "Internal error: " + t.getMessage(), t);
       StringWriter w = new StringWriter();
       t.printStackTrace(new PrintWriter(w, true));
       send("response", name, request, false, "Internal error.", w.toString());

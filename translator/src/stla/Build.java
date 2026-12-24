@@ -231,6 +231,7 @@ void images() {
       @Override public void visitApply(JCMethodInvocation t) {
         super.visitApply(t);
         if (TreeInfo.symbol(t.meth) instanceof DynamicMethodSymbol) lambda(c, f, t, ++lambdaCount);
+        else if (logs(c, TreeInfo.symbol(t.meth))) { lit(c.flat); lit(in == null ? "<clinit>" : in.name.toString()); }
       }
     }.scan(c.decl);
     for (Fld v : c.fields) if (v.constant instanceof String) lit((String) v.constant);
@@ -246,6 +247,9 @@ void images() {
     if (old != null && !old.equals(text)) throw new IllegalStateException("the same number for these texts: " + old + ", " + text);
     return String.format("0x%07x", h);
   }
+
+  /** A call that writes to a log says who calls, see `java.util.logging.Logger` in `jdk`. */
+  static boolean logs(Cls c, Symbol s) { return s instanceof MethodSymbol && !s.isStatic() && !s.isConstructor() && s.owner.flatName().contentEquals("java.util.logging.Logger") && !c.flat.equals("java.util.logging.Logger"); }
 
   int lit(String s) { return literals.computeIfAbsent(s, k -> literals.size()); }
 
@@ -457,12 +461,15 @@ void images() {
 
   /** Whether a class from outside of the program can have a class as its superclass. */
   static boolean open(Cls c) {
-    if (c.missing || c.lambda != null || c.decl == null || (c.flags & (Flags.PUBLIC | Flags.PROTECTED)) == 0 || (c.flags & (Flags.FINAL | Flags.ENUM)) != 0) return false;
+    if (c.missing || c.lambda != null || c.decl == null || c.decl.sym.name.isEmpty() || (c.flags & (Flags.PRIVATE | Flags.FINAL | Flags.ENUM)) != 0) return false;
+    // Nobody can add classes to the packages of the Java library.
+    boolean lib = c.flat.startsWith("java.");
+    if (lib && (c.flags & (Flags.PUBLIC | Flags.PROTECTED)) == 0) return false;
     if (c.iface) return true;
-    for (Meth m : c.meths.values()) if (m.ctor && (m.flags & (Flags.PUBLIC | Flags.PROTECTED)) != 0) return true;
+    for (Meth m : c.meths.values()) if (m.ctor && (lib ? (m.flags & (Flags.PUBLIC | Flags.PROTECTED)) != 0 : (m.flags & Flags.PRIVATE) == 0)) return true;
     return false;
   }
-  static boolean open(Meth m) { return !m.isStatic && !m.ctor && (m.flags & (Flags.PUBLIC | Flags.PROTECTED)) != 0 && (m.flags & Flags.FINAL) == 0 && open(m.cls); }
+  static boolean open(Meth m) { return !m.isStatic && !m.ctor && (m.cls.flat.startsWith("java.") ? (m.flags & (Flags.PUBLIC | Flags.PROTECTED)) != 0 : (m.flags & Flags.PRIVATE) == 0) && (m.flags & Flags.FINAL) == 0 && open(m.cls); }
 
   /** The bodies a call of this method can reach, or null if it can only be this one. */
   Dispatch dispatch(Meth k) {

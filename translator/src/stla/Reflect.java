@@ -3,6 +3,7 @@ package stla;
 import com.sun.tools.javac.code.*;
 import com.sun.tools.javac.tree.*;
 import com.sun.tools.javac.tree.JCTree.*;
+import com.sun.tools.javac.util.Name;
 import java.util.*;
 import java.util.stream.*;
 import stla.Model.*;
@@ -27,9 +28,9 @@ final class Reflect {
     s.append("\npub fn Reflection.start_(id: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {\n    match id.to_u32() {\n");
     for (Cls c : l) if (c.starter != null) s.append("        C_").append(c.name).append(" => { let _ = ").append(c.starter.name).append(".on(vm, mut th)? }\n");
     s.append("        _ => {}\n    }\n}\n");
-    s.append("\npub fn Reflection.main_(id: i32, args: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {\n    match id.to_u32() {\n");
-    for (Cls c : l) { Meth m = c.meths.get("main([Ljava.lang.String;)V"); if (m != null && m.isStatic && m.body != null) s.append("        C_").append(c.name).append(" => ").append(call(c.name + "." + m.name, "args", m.fx)).append(",\n"); }
-    s.append("        _ => fail noMethod(args.r, vm),\n    }\n}\n");
+    s.append("\npub fn Reflection.main_(id: i32, args: Arr, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {\n    match id.to_u32() {\n");
+    for (Cls c : l) { Meth m = c.meths.get("main([Ljava.lang.String;)V"); if (m != null && m.isStatic && m.body != null) s.append("        C_").append(c.name).append(" => { ").append(call(c.name + "." + m.name, "args", m.fx)).append("; true }\n"); }
+    s.append("        _ => false,\n    }\n}\n");
     s.append("\npub fn Reflection.enumConstants(id: i32, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {\n    Reflection.start_(id, vm, mut th)?\n    match id.to_u32() {\n");
     for (Cls c : l) { Meth m = c.meths.get("values()[L" + c.flat + ";"); if (c.isEnum && m != null && m.body != null) s.append("        C_").append(c.name).append(" => ").append(call(c.name + "." + m.name, "", m.fx)).append(",\n"); }
     s.append("        _ => Arr.null,\n    }\n}\n");
@@ -219,6 +220,8 @@ final class Reflect {
       for (Symbol e : t.members().getSymbols(x -> x.kind == Kinds.Kind.MTH, com.sun.tools.javac.code.Scope.LookupKind.NON_RECURSIVE)) es.add(0, (Symbol.MethodSymbol) e);
       for (i = 0; i < es.size(); i++) {
         Attribute dflt = es.get(i).defaultValue;
+        Name n = es.get(i).name;
+        if (dflt instanceof Attribute.Array && ((Attribute.Array) dflt).values.length == 0 && a.args.stream().noneMatch(x -> x instanceof JCAssign && TreeInfo.name(((JCAssign) x).lhs) == n)) { s.append("Arr.new(0, C_Object, vm, mut th)?, "); continue; }
         Object val = dflt == null ? null : dflt instanceof Attribute.Class ? ((Attribute.Class) dflt).classType : ((Attribute.Constant) dflt).value;
         for (JCExpression x : a.args) if (x instanceof JCAssign && TreeInfo.name(((JCAssign) x).lhs) == es.get(i).name) val = value(((JCAssign) x).rhs);
         String p = k.params.get(i);

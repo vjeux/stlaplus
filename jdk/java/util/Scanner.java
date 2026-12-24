@@ -12,15 +12,19 @@ public final class Scanner implements Iterator<String>, Closeable {
   public Scanner(InputStream s) { this(new InputStreamReader(Objects.requireNonNull(s, "source"))); }
   public Scanner(InputStream s, String cs) { this(new InputStreamReader(Objects.requireNonNull(s, "source"), charset(cs))); }
   /** Unlike a stream, a file ends for a Scanner where it is not valid in its character set. */
-  public Scanner(File f) throws FileNotFoundException { this(new InputStreamReader(new FileInputStream(f), java.nio.charset.StandardCharsets.UTF_8.newDecoder())); }
+  public Scanner(File f) throws FileNotFoundException { this(new InputStreamReader(new Whole(f), java.nio.charset.StandardCharsets.UTF_8.newDecoder())); }
+  /** Java reads the file through a channel, which always has more to give until its end has been seen. */
+  private static final class Whole extends FileInputStream { Whole(File f) throws FileNotFoundException { super(f); } public int available() { return 1; } }
   private static java.nio.charset.Charset charset(String s) { Objects.requireNonNull(s, "charsetName"); try { return java.nio.charset.Charset.forName(s); } catch (java.nio.charset.IllegalCharsetNameException | java.nio.charset.UnsupportedCharsetException e) { throw new IllegalArgumentException(e); } }
   public Scanner(String s) { this(new StringReader(s)); }
   public Scanner(Reader r) { in = r; }
   private void open() { if (closed) throw new IllegalStateException("Scanner closed"); }
+  private IOException last;
+  public IOException ioException() { return last; }
   private boolean more() {
     if (ended) return false;
     char[] c = new char[1024];
-    try { int n = in.read(c, 0, c.length); if (n < 0) { ended = true; return false; } if (at > 4096) { b.delete(0, at); at = 0; } b.append(c, 0, n); return true; } catch (IOException e) { ended = true; return false; }
+    try { int n = in.read(c, 0, c.length); if (n < 0) { ended = true; return false; } if (at > 4096) { b.delete(0, at); at = 0; } b.append(c, 0, n); return true; } catch (IOException e) { last = e; ended = true; return false; }
   }
   /** Start and end of the next token, or null. */
   private int[] token() {

@@ -122,12 +122,13 @@ public final class Charset implements Comparable<Charset> {
   private static int unit(byte[] b, int i, boolean little) { int x = b[i] & 0xff, y = b[i + 1] & 0xff; return little ? y << 8 | x : x << 8 | y; }
   /**
    * Decodes the bytes from `at[0]` to `to`, into `c` from `at[1]` to `end`. A character at the end that is not complete remains, unless this
-   * is `last`. A broken part gives one U+FFFD, or what `bad` says. Returns its length if the work ends there, else 0. `at[2]` is the
+   * is `last`. A broken part gives one U+FFFD, or what `bad` says. Returns its length if the work ends there, -1 if there is no room
+   * for the next character, and else 0. `at[2]` is the
    * order of the bytes in UTF-16: 0 not known yet, 1 big endian, 2 little endian.
    */
   public int decode(byte[] b, int to, char[] c, int end, int[] at, boolean last, int bad) {
     int i = at[0], n = at[1], length = 0;
-    while (i < to && n < end) {
+    while (i < to) {
       int x = b[i] & 0xff, v = x, k = 1; // k bytes give v, or a broken part if v is below zero
       if (kind == 0) {
         if (x >= 0x80) {
@@ -139,6 +140,8 @@ public final class Charset implements Comparable<Charset> {
             v = v << 6 | y & 63;
           }
           if (more > 0 && k <= more && i + k == to && !last) break;
+          // Without room for the character its last byte is not looked at.
+          if (more > 0 && k >= more && i + more < to && end - n < (more == 3 ? 2 : 1)) { length = -1; break; }
           if (more == 0 || k <= more || v >= 0xd800 && v < 0xe000) v = -1;
         }
       } else if (kind == 2) { if (x >= 0x80) v = -1; }
@@ -156,9 +159,11 @@ public final class Charset implements Comparable<Charset> {
           }
         }
       }
-      if (v < 0) { if (bad == REPORT) { length = k; break; } if (bad == REPLACE) c[n++] = '\ufffd'; }
+      if (v < 0 && bad == REPORT) { length = k; break; }
+      if (n == end && (v >= 0 || bad == REPLACE)) { length = -1; break; }
+      if (v < 0) { if (bad == REPLACE) c[n++] = '\ufffd'; }
       else if (v < 0x10000) c[n++] = (char) v;
-      else { if (end - n < 2) break; c[n++] = Character.highSurrogate(v); c[n++] = Character.lowSurrogate(v); }
+      else { if (end - n < 2) { length = -1; break; } c[n++] = Character.highSurrogate(v); c[n++] = Character.lowSurrogate(v); }
       i += k;
     }
     at[0] = i;
