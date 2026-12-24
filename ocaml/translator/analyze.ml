@@ -405,6 +405,14 @@ let effects (fs : fn list) =
   done;
   List.iter (fun f -> forget f) fs
 
+(** Stops if one of these guards can change something: a later case looks at what can change, see [Lower.any_cases]. *)
+let guards_that_change l =
+  List.iter
+    (fun ((loc : Location.t), g) ->
+      iter_exp (fun e -> e.ef <- None) g;
+      if (eff g).wr then failwith (Check.place loc ^ ": this guard can change something, and a later case looks at a mutable field or an array"))
+    l
+
 (** Takes out handlers of what cannot fail. Says whether there were any. *)
 let handlers_away (fs : fn list) =
   let found = ref false in

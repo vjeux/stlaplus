@@ -786,11 +786,11 @@ let rec close total last steps =
 (* ---------------------------------------------------------------- trying out a match *)
 
 (** A case while it is tried out: its pattern, whether it has a guard, and what comes after it, to know the case again. *)
-type tried = { whole : pattern; guard : bool; after : Typedtree.expression option }
+type tried = { whole : pattern; guard : bool; ask : Typedtree.expression option; after : Typedtree.expression option }
 
 let tried : tried list ref = ref []
-let of_cases l = List.filter_map (fun c -> if c.c_rhs.exp_desc = Texp_unreachable then None else Some { whole = c.c_lhs; guard = c.c_guard <> None; after = Some c.c_rhs }) l
-let of_pattern p = [ { whole = p; guard = false; after = None } ]
+let of_cases l = List.filter_map (fun c -> if c.c_rhs.exp_desc = Texp_unreachable then None else Some { whole = c.c_lhs; guard = c.c_guard <> None; ask = c.c_guard; after = Some c.c_rhs }) l
+let of_pattern p = [ { whole = p; guard = false; ask = None; after = None } ]
 
 (** The end of a case. While it is tried out, it says which case this is, and what the variables are. *)
 let arrive st ?after real =
@@ -804,9 +804,48 @@ let arrive st ?after real =
     let last = [ Done (Probe.arrived i (List.map (fun id -> match Hashtbl.find_opt st.ivals (key id) with Some (Val e) when e.d <> Unit -> e | _ -> Probe.unit_) (pat_bound_idents c.whole))) ] in
     if c.guard then [ When (Probe.guard i, last) ] else last
 
+(** Two kinds of matches do not do the same as with OCaml's native compiler, so the translator stops at them, unless the
+    instructions say [any_cases], which only programs for tests do:
+    - With several cases, OCaml can force a lazy value for a case that no value comes to, or for one that has the same result as
+      the case before it.
+    - A guard can change a mutable field or an array that a later case looks at. OCaml often looks before the guard runs, and only
+      once. Whether a guard can change something is known only later, see [guards_that_change]. *)
+let any_cases = ref false
+
+(** The guards after which a later case looks at something that can change; and what they became. *)
+let risky : (int, unit) Hashtbl.t = Hashtbl.create 10
+let asked_guards : (Location.t * exp) list ref = ref []
+
+let check_cases cases =
+  if not !any_cases then begin
+    let changing (p : pattern) =
+      let found = ref false in
+      let looks (type k) (p : k general_pattern) = match p.pat_desc with Tpat_any -> false | _ -> true in
+      let pat (type k) it (p : k general_pattern) =
+        (match p.pat_desc with
+        | Tpat_lazy _ when List.length cases > 1 -> bug p.pat_loc "a lazy pattern in one of several cases"
+        | Tpat_record (l, _) when List.exists (fun (_, (d : Data_types.label_description), q) -> d.lbl_mut = Mutable && looks q) l -> found := true
+        | Tpat_array (_, l) when List.exists looks l -> found := true
+        | _ -> ());
+        Tast_iterator.default_iterator.pat it p
+      in
+      let it = { Tast_iterator.default_iterator with pat } in
+      it.pat it p;
+      !found
+    in
+    let rec go = function
+      | (c, _) :: l ->
+          Option.iter (fun g -> if List.exists snd l then Hashtbl.replace risky (Check.number_of g) ()) c.ask;
+          go l
+      | [] -> ()
+    in
+    go (List.map (fun c -> c, changing c.whole) cases)
+  end
+
 (** The steps that [build] makes for these cases. They are tried out first, see [Probe]. The value is in one expression, or each
     part of a tuple in its own, if it is anywhere. *)
 let compiled st loc ~total value cases build =
+  check_cases cases;
   let roots v =
     (* What is matched can be a constant. *)
     let known x v = Option.value ~default:v (Probe.fixed same_access x) in
@@ -1529,8 +1568,9 @@ and case_row st cx r (c : Typedtree.value Typedtree.case) (todo : pattern -> (ex
           match c.c_guard with
           | None -> [ Done (coerce r (exp st cx c.c_rhs)) ]
           | Some g ->
-              let g = coerce B (exp st cx g) in
-              [ When (g, [ Done (coerce r (exp st cx c.c_rhs)) ]) ])
+              let ask = coerce B (exp st cx g) in
+              if (not !Probe.on) && Hashtbl.mem risky (Check.number_of g) then asked_guards := (g.exp_loc, ask) :: !asked_guards;
+              [ When (ask, [ Done (coerce r (exp st cx c.c_rhs)) ]) ])
     in
     Some { todo = todo c.c_lhs; binds = []; guarded = c.c_guard <> None; rhs }
 

@@ -11,7 +11,8 @@
      unit FILE.cmt [SOURCE]
      instead NAME FILE.ml  this source of our own stands for the unit NAME, wherever it comes from
      leave_out NAME        calls of functions of this unit at the toplevel are not translated
-     shift_by_63 FILE:LINE a shift by 63 that may stay, see [Lower.prim_exp] *)
+     shift_by_63 FILE:LINE a shift by 63 that may stay, see [Lower.prim_exp]
+     any_cases             matches that may not do the same as OCaml's are taken too, see [Lower.any_cases] *)
 
 open Lower
 
@@ -146,6 +147,7 @@ let instruction l =
   | "effects" :: _ -> with_effects := !program :: !with_effects
   | "circle" :: ns -> in_circles := !in_circles @ ns
   | "shift_by_63" :: place :: _ -> Hashtbl.replace Lower.known_shifts place ()
+  | "any_cases" :: _ -> Lower.any_cases := true
   | "leave_out" :: ns -> List.iter (fun n -> Hashtbl.replace left_out n (ref 0)) ns
   | w :: _ -> failwith ("unknown instruction " ^ w)
 
@@ -216,6 +218,7 @@ let main () =
   (* What stood in a handler that is gone now may be a literal, or never return, or need less variables of outer functions. *)
   let rec effects () = Analyze.effects live; if Analyze.handlers_away live then (Analyze.clean_all live; Analyze.lift live; effects ()) in
   effects ();
+  Analyze.guards_that_change !Lower.asked_guards;
   phase "effects";
   circles live;
   let l = Analyze.recursive live in
