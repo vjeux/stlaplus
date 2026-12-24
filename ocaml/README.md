@@ -194,6 +194,12 @@ so were the runtime's named values, its signal handlers, the values of the domai
 
 This does not see what a module does elsewhere, in memory that belongs to C code or in the system.
 
+The modules of the libraries that start in both programs do so partly in another order. So the original programs were stopped in
+the same way after each of these too, and where two of them that are in another order change the same thing outside of
+themselves, their sources were read. These things are names under which C code finds exceptions, texts for exceptions, each for
+a different one, and numbered keys for values of the domain; and of these modules only `Format` leaves a function for the end of
+the program. None of that depends on the order. What a module only reads when it starts was not compared.
+
 **Patterns.** The translator makes tests out of the patterns of a `match`, a `function`, a handler, a `let` or a parameter. All
 14,500 of them are tried out while they are translated: `translator/probe.ml` makes values from the patterns, with something else
 in some places, 552,194 in all, and runs the tests on them. They must choose the same case, give the same values to
