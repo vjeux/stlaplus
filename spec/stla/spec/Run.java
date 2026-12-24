@@ -25,7 +25,8 @@ public final class Run {
   public static Run of(Tool tool, tlc2.util.IStateWriter all, Worker w, boolean plain) {
     Run r = of(tool, all);
     // No symmetry and no view: then the fingerprint is that of the values of the variables, one after the other.
-    if (r != null && plain && tool.getViewSpec() == null && !tool.hasSymmetry() && TLCState.Empty instanceof TLCStateMut) r.plain = w;
+    if (r == null || !plain || tool.getViewSpec() != null || tool.hasSymmetry() || !(TLCState.Empty instanceof TLCStateMut)) return r;
+    r.plain = w; r.constrained = tool.getModelConstraints().length + tool.getActionConstraints().length > 0; r.implied = tool.getImpliedActions().length > 0; r.checked = tool.getInvariants().length > 0; r.tested = r.constrained || r.implied || r.checked;
     return r;
   }
   private static Run of(Tool tool, tlc2.util.IStateWriter all) { return !ON || all.isConstrained() || TLCGlobals.Coverage.isEnabled() || tool.getMode() != Tool.Mode.MC ? null : new Run(tool); }
@@ -34,16 +35,26 @@ public final class Run {
   private Worker plain;
   private List<Value> held; private TLCState from; private int action, place;
   /** Hands the next states of an action over, one by one. */
-  private void add(int i, INextStateFunctor to, TLCState s) {
-    from = s; action = i;
+  private void add(int i, INextStateFunctor to, TLCState s, long[] in) {
+    from = s; action = i; words = in;
     for (int p = 2; p < engine.out[0]; p = engine.after(i, p)) {
       place = p;
-      Print f = plain == null ? null : engine.print(i, p); long fp = 0;
+      if (plain == null) { to.addElement(s, actions[i], state()); continue; }
+      tests = tested ? engine.tests(i, p, AFTER) : null;
+      // Whether the constraints hold. An implied action that is not certain to hold is something for TLC, from the start.
+      int inside = !constrained ? 1 : tests == null ? 2 : engine.look(tests.model, in, i, p);
+      if (inside != 2 && implied && (tests == null || engine.look(tests.implied, in, i, p) != 1)) inside = 2;
+      if (inside == 0 && valid()) { plain.addOutside(); continue; }
+      Print f = inside == 1 ? engine.print(i, p) : null; long fp = 0;
       // What goes wrong here goes wrong in TLC's own way with the state itself.
       if (f != null) try { fp = f.of(engine.out, p + 1, held); } catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { f = null; }
       if (f != null) plain.addFingerprint(s, fp); else to.addElement(s, actions[i], state());
     }
   }
+  /** For `Worker`: whether the code says that all invariants hold in the state whose fingerprint it has got. */
+  public boolean valid() { return !checked || tests != null && engine.look(tests.valid, words, action, place) == 1; }
+  private boolean tested, constrained, implied, checked; private Engine.Tests tests; private long[] words;
+  private static final int AFTER = MACHINE == 2 ? 1 : 50;
   /** For `Worker`: the state whose fingerprint it has got. */
   public TLCState state() { return engine.state(action, from, place, held); }
   /** Compares the machine code with the interpreter, and the fingerprints with TLC's. */
@@ -53,17 +64,32 @@ public final class Run {
       b = new ArrayList<>();
       for (int p = 2; p < engine.out[0]; p = engine.after(i, p)) {
         TLCState t = engine.state(i, s, p, held); b.add(t); Print f = engine.print(i, p);
+        if (plain != null && tested) {
+          Engine.Tests x = engine.tests(i, p, 1); Tool l = tool();
+          said("the constraints", x.model, in, i, p, t, () -> l.isInModel(t) && l.isInActions(s, t));
+          said("the implied actions", x.implied, in, i, p, t, () -> { for (Action y : l.getImpliedActions()) if (!l.isValid(y, s, t)) return false; return true; });
+          said("the invariants", x.valid, in, i, p, t, () -> { for (Action y : l.getInvariants()) if (!l.isValid(y, t)) return false; return true; });
+        }
         if (f != null && plain != null) { String x, y; try { x = "" + f.of(engine.out, p + 1, held); } catch (RuntimeException e) { x = "an error"; } try { y = "" + t.fingerPrint(); } catch (RuntimeException e) { y = "an error"; } if (!x.equals(y)) throw new IllegalStateException("fingerprint " + x + " and not " + y + " for\n" + t); }
       }
     }
     if (!same(a, b)) throw new IllegalStateException("machine code and interpreter differ in action " + actions[i].getLocation() + " from\n" + s);
   }
+  private Tool tool() { return engine.tool; }
+  private interface Say { boolean what() throws Exception; }
+  private void said(String name, Engine.Test x, long[] in, int i, int p, TLCState t, Say tlc) {
+    int a = engine.look(x, in, i, p), b = engine.slow(x, in, i, p); String c = "" + a;
+    if (a != 2) try { c = tlc.what() ? "1" : "0"; } catch (Exception e) { c = "an error: " + e; }
+    if (a != b || !c.equals("" + a)) throw new IllegalStateException(name + ": machine code " + a + ", interpreter " + b + ", TLC " + c + " for\n" + t);
+  }
   private static boolean same(List<TLCState> a, List<TLCState> b) { if (a == null || b == null) return a == b; if (a.size() != b.size()) return false; for (int i = 0; i < a.size(); i++) if (!a.get(i).toString().equals(b.get(i).toString())) return false; return true; }
   public void next(Tool tool, INextStateFunctor to, TLCState s) {
     if (++seen <= next) {
       engine.learn(s);
-      if (seen == next) { engine.compile(); machine = MACHINE > 0 && engine.machine(); }
       tool.getNextStates(to, s); evaluated += actions.length;
+      // Only after the next states are in the queue. While a worker holds a state, the others go on and may reach what lies behind it on
+      // longer ways. Then TLCGet("level") is higher there, in TLC too: the longer a worker holds a state, the more often.
+      if (seen == next) { engine.compile(); machine = MACHINE > 0 && engine.machine(); }
       return;
     }
     List<Value> held = new ArrayList<>();
@@ -73,7 +99,7 @@ public final class Run {
       tool.getNextStates(to, s); evaluated += actions.length;
       return;
     }
-    if (machine) { this.held = held; for (int i = 0; i < actions.length; i++) if (engine.go(i, in)) { compiled++; if (MACHINE == 2) verify(i, s, in); add(i, to, s); } else { evaluated++; if (MACHINE == 2) verify(i, s, in); tool.getNextStates(to, s, actions[i]); } return; }
+    if (machine) { this.held = held; for (int i = 0; i < actions.length; i++) if (engine.go(i, in)) { compiled++; if (MACHINE == 2) verify(i, s, in); add(i, to, s, in); } else { evaluated++; if (MACHINE == 2) verify(i, s, in); tool.getNextStates(to, s, actions[i]); } engine.make(); return; }
     for (int i = 0; i < actions.length; i++) {
       List<TLCState> out = engine.run(i, s, in, held);
       if (out == null) { evaluated++; tool.getNextStates(to, s, actions[i]); continue; }

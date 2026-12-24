@@ -1,6 +1,7 @@
 package stla.spec;
 
 import java.util.*;
+import tla2sany.semantic.ExprNode;
 import tlc2.tool.*;
 import tlc2.tool.impl.Tool;
 import tlc2.value.impl.*;
@@ -18,7 +19,8 @@ public final class Engine {
   /** The registers for a state; null if it has another form. */
   long[] read(TLCState s, List<Value> held) {
     long[] in = new long[words + 1]; int[] at = {1};
-    try { for (int i = 0; i < shapes.length; i++) if (!shapes[i].write(value(s, i), in, at, held)) return null; } catch (Code.Ask e) { return null; }
+    UniqueString[] n = names(s);
+    try { for (int i = 0; i < shapes.length; i++) if (!shapes[i].write((Value) s.lookup(n[i]), in, at, held)) return null; } catch (Code.Ask e) { return null; }
     return in;
   }
   /** Turns the code of all actions into machine code. Answers false where that is not possible. */
@@ -26,9 +28,11 @@ public final class Engine {
   private boolean load() {
     free(); machs = new Mach[codes.length]; at = new long[codes.length]; int most = 0;
     for (int i = 0; i < codes.length; i++) { machs[i] = new Mach(codes[i]); at[i] = Machine.code(machs[i].code()); if (at[i] == 0) { free(); return false; } most = Math.max(most, codes[i].regs); }
-    regs = new long[most]; return true;
+    regs = new long[most];
+    later = new Tests[codes.length][]; for (int i = 0; i < later.length; i++) { later[i] = new Tests[machs[i].states.size()]; for (int j = 0; j < later[i].length; j++) later[i][j] = new Tests(); }
+    return true;
   }
-  void free() { if (at != null) for (int i = 0; i < at.length; i++) if (at[i] != 0) Machine.free(at[i], machs[i].n); at = null; }
+  void free() { if (at != null) for (int i = 0; i < at.length; i++) if (at[i] != 0) Machine.free(at[i], machs[i].n); at = null; if (later != null) for (Tests[] l : later) for (Tests t : l) for (Test x : new Test[] {t.model, t.implied, t.valid}) if (x != null) Machine.free(x.at, x.mach.n); later = null; made = 0; }
   /** Runs the machine code of an action. False if it asks; else the next states lie in `out`, from word 2 up to the one that out[0] says. */
   boolean go(int action, long[] in) {
     Mach m = machs[action]; int k;
@@ -83,20 +87,60 @@ public final class Engine {
       int j = i;
       codes[i] = code(old, () -> comp.next(actions[j].pred, null, comp.scope(actions[j].con), new V[old.length]));
     }
-    tests = new Code[invariants.length];
-    for (int i = 0; i < tests.length; i++) { int j = i; tests[i] = code(old, () -> comp.test(invariants[j])); }
+    this.old = old; tests = null;
   }
+  private V[] old;
+  /** What TLC looks at in a next state, as code on the words of the state before it and its own. Each of them may ask. */
+  static final class Tests { int used; boolean made; Test model, implied, valid; }
+  static final class Test { final Code code; final Mach mach; final long at; Test(Code c, Mach m, long at) { code = c; mach = m; this.at = at; } }
+  private Tests[][] later; private int made; private long[] work = new long[64];
+  /** Tests that are to be made, by action and EMIT. */
+  private final List<int[]> wanted = new ArrayList<>();
+  /** Makes them. This takes some time, so a worker does it when it holds no state. */
+  void make() { if (wanted.isEmpty()) return; List<int[]> l = new ArrayList<>(wanted); wanted.clear(); if (later != null) for (int[] w : l) make(w[0], w[1]); }
+  /** The tests for the next state at `p`; null as long as there are none. With `after` = 1 they are made at once. */
+  Tests tests(int action, int p, int after) {
+    Tests t = later[action][(int) out[p]];
+    if (t.made) return t;
+    t.used++;
+    if (after > 1) { if (t.used == after) wanted.add(new int[] {action, (int) out[p]}); return null; }
+    return make(action, (int) out[p]);
+  }
+  private Tests make(int action, int emit) {
+    Tests t = later[action][emit];
+    if (t.made) return t;
+    if (made > 2000) return null;
+    t.made = true;
+    int[] next = {words + 1}; V[] now = V2.renumber(machs[action].shown.get(emit), next); int n = next[0];
+    ExprNode[] a = tool.getModelConstraints(), b = tool.getActionConstraints(); Action[] c = tool.getImpliedActions();
+    if (a.length + b.length > 0) t.model = test(n, () -> comp.result(comp.all(comp.all(comp.code.constant(1), a, now, null), b, old, now)));
+    if (c.length > 0) t.implied = test(n, () -> comp.result(comp.all(comp.code.constant(1), c, old, now)));
+    if (invariants.length > 0) t.valid = test(n, () -> comp.result(comp.all(comp.code.constant(1), invariants, now, null)));
+    return t;
+  }
+  private Test test(int inputs, Part p) { Code c = code(old, inputs, p); Mach m = new Mach(c); long at = Machine.code(m.code()); if (at == 0) return null; made++; return new Test(c, m, at); }
+  /** 1 or 0: what a test says about the next state at `p`. 2: TLC has to look itself. */
+  int look(Test t, long[] in, int action, int p) {
+    if (t == null) return 2;
+    fill(t, in, action, p);
+    return Machine.run(t.at, work, out) == 1 ? (int) work[0] : 2;
+  }
+  private void fill(Test t, long[] in, int action, int p) { if (work.length < t.code.regs) work = new long[t.code.regs * 2]; System.arraycopy(in, 0, work, 0, words + 1); System.arraycopy(out, p + 1, work, words + 1, machs[action].states.get((int) out[p]).length); }
+  /** The same by the interpreter. */
+  int slow(Test t, long[] in, int action, int p) { if (t == null) return 2; fill(t, in, action, p); return Code.run(t.code.all, work, new ArrayList<>(), new ArrayList<>()) ? (int) work[0] : 2; }
   interface Part { void write(); }
   /** The code of one action or test. */
-  Code code(V[] old, Part p) {
-    Code c = comp.code = new Code(words + 1, 60000); comp.old = old; comp.deep = 0;
+  Code code(V[] old, Part p) { return code(old, words + 1, p); }
+  Code code(V[] old, int inputs, Part p) {
+    Code c = comp.code = new Code(inputs, 60000); comp.old = old; comp.deep = 0;
     try { p.write(); } catch (Code.Ask e) { c.ask(e); } catch (Code.TooLong | StackOverflowError e) { c.all.clear(); c.cur = c.all; c.size = 0; c.ask(new Code.Ask("too long")); }
-    c.verify(words + 1);
+    c.verify(inputs);
     return c;
   }
   public long right, open, wrong;
   /** Compares the invariants with TLC's. */
   void test(TLCState s, long[] in) {
+    if (tests == null) { tests = new Code[invariants.length]; for (int i = 0; i < tests.length; i++) { int j = i; tests[i] = code(old, () -> comp.test(invariants[j])); } }
     for (int i = 0; i < tests.length; i++) {
       long[] r = Arrays.copyOf(in, tests[i].regs);
       if (!Code.run(tests[i].all, r, null, null)) { open++; hit.merge("invariant: " + tests[i].reasons.get(Code.asked), 1L, Long::sum); continue; }

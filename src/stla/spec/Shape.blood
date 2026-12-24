@@ -27,13 +27,16 @@ pub const Shape.RANGE: i32 = 8
 @inline(always) pub fn Shape.list_set(this: Shape, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Shape.parts_(this: Shape, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn Shape.parts_set(this: Shape, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Shape.size_(this: Shape, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Shape.size_set(this: Shape, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn Shape.init(this: Shape, kind: i32, vm: VM) {
+    this.size_set(-1, vm)
     this.kind_set(kind, vm)
     return ()
 }
 pub fn Shape.new(a0: i32, vm: VM, mut th: Th) -> Shape needs { Os } fails { Ex } {
-    let this = Shape { r: alloc(C_Shape, 5, vm, mut th)? }
+    let this = Shape { r: alloc(C_Shape, 6, vm, mut th)? }
     this.init(a0, vm)
     published()
     return this
@@ -400,8 +403,48 @@ pub fn Shape.join_Shape_Shape(a: Shape, b: Shape, vm: VM, mut th: Th) -> Shape n
     return leave(Shape.new(Shape.HELD, vm, mut th)?, sf, mut th)
 }
 
+/// The values of a function, record or tuple that has this form and domain, else null.
 @overflow(wrap)
-pub fn Shape.words(this: Shape, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+pub fn Shape.values(this: Shape, v: Value, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    if TupleValue.is(v.r, vm) {
+        let l: Arr = TupleValue.cast(v.r, vm)?.nn(0xe50b31f)?.elems_(vm)
+        return leave(if (this.form_(vm) == V.TUPLE) && (l.len(0xcddd5e6, vm)? == this.parts_(vm).len(0xd3c4331, vm)?) { l } else { Arr.null }, sf, mut th)
+    }
+    if RecordValue.is(v.r, vm) {
+        let q: RecordValue = RecordValue.cast(v.r, vm)?.keep(sf, vm)
+        V2.sorted(Value { r: q.r }, vm, mut th)?
+        if (this.form_(vm) != V.RECORD) || (q.nn(0x70e3220)?.names_(vm).len(0x75e2ef1, vm)? != this.list_(vm).len(0xd9c762c, vm)?) {
+            return leave(Arr.null, sf, mut th)
+        }
+        {
+            let i: i32 = 0
+            while i < this.list_(vm).len(0xd9c762c, vm)? {
+                if (!({ let t1: UniqueString = UniqueString { r: q.nn(0x70e3220)?.names_(vm).at(i, 0xf284ea7, vm)? }; let t2: UniqueString = StringValue.cast(Value { r: this.list_(vm).at(i, 0xb5d8242, vm)? }.r, vm)?.nn(0x0cc9c52)?.val_(vm); UniqueString.equals_UniqueString(t1.nn(0x8719765)?, t2, vm)? })) {
+                    return leave(Arr.null, sf, mut th)
+                }
+                i = i + 1
+            }
+        }
+        return leave(q.nn(0x807c03b)?.values_(vm), sf, mut th)
+    }
+    if FcnRcdValue.is(v.r, vm) {
+        let f: FcnRcdValue = FcnRcdValue.cast(v.r, vm)?.keep(sf, vm)
+        V2.sorted(Value { r: f.r }, vm, mut th)?
+        if f.nn(0x1ec2399)?.intv_(vm).r != 0 {
+            return leave(if ((((this.form_(vm) == V.INTERVAL) && (IntervalValue.size(f.nn(0x1ec2399)?.intv_(vm).nn(0x1bfa65f)?, vm, mut th)? == f.nn(0xf2857ff)?.values_(vm).len(0xc7dcd02, vm)?)) && (f.nn(0xf2857ff)?.values_(vm).len(0xc7dcd02, vm)? == this.list_(vm).len(0xd9c762c, vm)?)) && ((this.list_(vm).len(0xd9c762c, vm)? == 0) || (f.nn(0x1ec2399)?.intv_(vm).nn(0xaa5bf4d)?.low_(vm) == IntValue.cast(Value { r: this.list_(vm).at(0, 0xb5d8242, vm)? }.r, vm)?.nn(0xf8605bf)?.val_(vm)))) { f.nn(0xf2857ff)?.values_(vm) } else { Arr.null }, sf, mut th)
+        }
+        return leave(if (this.form_(vm) == V.FUNCTION) && ((f.nn(0x1ff28c3)?.domain_(vm).r == this.list_(vm).r) || (((f.nn(0x1ff28c3)?.domain_(vm).len(0xdd3bc96, vm)? > 0) && Shape.all_(f.nn(0x1ff28c3)?.domain_(vm), vm, mut th)?) && V2.same(f.nn(0x1ff28c3)?.domain_(vm), this.list_(vm).keep(sf + 1, vm), vm, mut th)?)) { f.nn(0xf2857ff)?.values_(vm) } else { Arr.null }, sf, mut th)
+    }
+    return leave(Arr.null, sf, mut th)
+}
+
+@inline(always) pub fn Shape.words(this: Shape, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    return if this.size_(vm) >= 0 { this.size_(vm) } else { { let t1: i32 = Shape.count(this, vm, mut th)?; this.size_set(t1, vm); t1 } }
+}
+
+@overflow(wrap)
+pub fn Shape.count(this: Shape, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     let sf = th.enter(2, vm)?
     if this.kind_(vm) == Shape.RANGE {
         return leave(2, sf, mut th)
@@ -605,14 +648,14 @@ pub fn Shape.write(this: Shape, v: Value, r: LongArr, at: IntArr, held: List_jav
         }
         _ => {
             {
-                let f: V_Fcn = V2.open(v, vm, mut th)?.keep(sf, vm)
-                if ((f.r == 0) || (f.nn(0xac1b54a)?.kind_(vm) != this.form_(vm))) || !V2.same(f.nn(0x2919027)?.dom_(vm), this.list_(vm).keep(sf + 1, vm), vm, mut th)? {
+                let l: Arr = Shape.values(this, v, vm, mut th)?.keep(sf, vm)
+                if l.r == 0 {
                     return leave(false, sf, mut th)
                 }
                 {
                     let i: i32 = 0
                     while i < this.parts_(vm).len(0xd3c4331, vm)? {
-                        if (!({ let t15: Shape = Shape { r: this.parts_(vm).at(i, 0x79cb9eb, vm)? }.keep(sf + 2, vm); let t16: Value = V_Known.cast(V { r: f.nn(0x9b1816e)?.vals_(vm).at(i, 0x378ae42, vm)? }.r, vm)?.nn(0xf02ed03)?.v_(vm).keep(sf + 1, vm); let t17: LongArr = r; let t18: IntArr = at; let t19: List_java = held; Shape.write(t15.nn(0xc094e08)?, t16, t17, t18, t19, vm, mut th)? })) {
+                        if (!({ let t15: Shape = Shape { r: this.parts_(vm).at(i, 0x79cb9eb, vm)? }.keep(sf + 2, vm); let t16: Value = Value { r: l.at(i, 0xfcda07c, vm)? }.keep(sf + 1, vm); let t17: LongArr = r; let t18: IntArr = at; let t19: List_java = held; Shape.write(t15.nn(0xc094e08)?, t16, t17, t18, t19, vm, mut th)? })) {
                             return leave(false, sf, mut th)
                         }
                         i = i + 1

@@ -42,7 +42,9 @@ Java explains them: `Cannot invoke "Object.hashCode()" because "<local4>" is nul
 
 - It learns from the first states which form the value of each variable has, and follows TLC's evaluator (`Tool`) method by method, in the same order.
 - The code of an action either ends or asks. If it asks, nothing that it did counts, and TLC's evaluator does this action for this state. That happens where TLC would report an error, and for everything that the compiler does not know. So errors, warnings and traces are always TLC's own.
-- Without constraints, properties, symmetry, a view, or a dump of the states, the fingerprint is made from the numbers of the code (`Print`), and the state itself only if it is new. `Worker` has one more method for that; all other counting, checking and queueing is TLC's.
+- Without temporal properties, symmetry, a view, or a dump of the states, the fingerprint is made from the numbers of the code (`Print`), and the state itself only if it is new. `Worker` has two more methods for that; all other counting, checking and queueing is TLC's.
+- Constraints, invariants and implied actions are compiled too, once for each form that a next state can have, after 50 such states. The code only says "holds", "does not hold" or that it asks. Where an invariant or an implied action is not certain to hold, TLC looks at the state itself, so a violation is always TLC's own.
+- A worker writes machine code only between two states. While it holds one, the others go on and may reach what lies behind that state on longer ways. That is so in TLC too, and it matters for `TLCGet("level")`: see `README.md`.
 - `-Dstla.compile.machine=2` runs an interpreter for the same code beside it, makes every state and fingerprint in TLC's way too, and stops if anything differs. How it is tested: `tests/README.md`.
 
 ## Threads

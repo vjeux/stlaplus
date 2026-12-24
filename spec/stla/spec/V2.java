@@ -25,6 +25,14 @@ final class V2 {
     }
     return null;
   }
+  /** How many registers a description has. */
+  static int words(V v) {
+    if (v instanceof V.Known) return 0;
+    if (v instanceof V.Range) return 2;
+    if (v instanceof V.Fcn) { int n = 0; for (V x : ((V.Fcn) v).vals) n += words(x); return n; }
+    if (v instanceof V.Seq) { int n = 1; for (V x : ((V.Seq) v).vals) n += words(x); return n; }
+    return 1;
+  }
   static List<Integer> registers(V v, List<Integer> l) {
     if (v instanceof V.Int) l.add(((V.Int) v).r); else if (v instanceof V.Bool) l.add(((V.Bool) v).r); else if (v instanceof V.Str) l.add(((V.Str) v).r); else if (v instanceof V.Mod) l.add(((V.Mod) v).r);
     else if (v instanceof V.Set) l.add(((V.Set) v).r); else if (v instanceof V.Held) l.add(((V.Held) v).r); else if (v instanceof V.Range) { l.add(((V.Range) v).lo); l.add(((V.Range) v).hi); }
@@ -32,6 +40,21 @@ final class V2 {
     else if (!(v instanceof V.Known)) throw new IllegalStateException("a description without registers");
     return l;
   }
+  /** The same description on registers that follow each other from `next` on, in the order of {@link #registers}. */
+  static V renumber(V v, int[] next) {
+    if (v instanceof V.Int) return new V.Int(next[0]++);
+    if (v instanceof V.Bool) return new V.Bool(next[0]++);
+    if (v instanceof V.Str) return new V.Str(next[0]++);
+    if (v instanceof V.Mod) return new V.Mod(next[0]++);
+    if (v instanceof V.Set) return new V.Set(((V.Set) v).list, next[0]++);
+    if (v instanceof V.Held) return new V.Held(next[0]++);
+    if (v instanceof V.Range) { int r = next[0]; next[0] += 2; return new V.Range(r, r + 1); }
+    if (v instanceof V.Fcn) { V.Fcn f = (V.Fcn) v; return new V.Fcn(f.kind, f.dom, renumber(f.vals, next)); }
+    if (v instanceof V.Seq) { int n = next[0]++; return new V.Seq(n, renumber(((V.Seq) v).vals, next)); }
+    if (v instanceof V.Known) return v;
+    throw new IllegalStateException("a description without registers");
+  }
+  static V[] renumber(V[] l, int[] next) { V[] r = new V[l.length]; for (int i = 0; i < r.length; i++) r[i] = renumber(l[i], next); return r; }
   static V[] known(Value[] l) { V[] r = new V[l.length]; for (int i = 0; i < r.length; i++) r[i] = new V.Known(l[i]); return r; }
   /** Like {@link #build}, from words that stand one after the other, in the order of {@link #registers}. */
   static Value read(V v, long[] w, int[] at, List<Value> held) {
@@ -43,7 +66,7 @@ final class V2 {
     if (v instanceof V.Held) return held.get((int) w[at[0]++]);
     if (v instanceof V.Set) return members((V.Set) v, w[at[0]++]);
     if (v instanceof V.Range) { int lo = (int) w[at[0]++]; return new IntervalValue(lo, (int) w[at[0]++]); }
-    if (v instanceof V.Seq) { V.Seq s = (V.Seq) v; int n = (int) w[at[0]++]; Value[] e = new Value[n]; for (int i = 0; i < s.vals.length; i++) if (i < n) e[i] = read(s.vals[i], w, at, held); else at[0] += registers(s.vals[i], new ArrayList<>()).size(); return new TupleValue(e); }
+    if (v instanceof V.Seq) { V.Seq s = (V.Seq) v; int n = (int) w[at[0]++]; Value[] e = new Value[n]; for (int i = 0; i < s.vals.length; i++) if (i < n) e[i] = read(s.vals[i], w, at, held); else at[0] += words(s.vals[i]); return new TupleValue(e); }
     V.Fcn f = (V.Fcn) v; Value[] e = new Value[f.vals.length];
     for (int i = 0; i < e.length; i++) e[i] = read(f.vals[i], w, at, held);
     return whole(f, e);

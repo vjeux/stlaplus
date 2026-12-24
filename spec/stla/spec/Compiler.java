@@ -112,6 +112,10 @@ final class Compiler implements ToolGlobals {
   }
   /** An invariant, constraint or other test of one state. */
   void test(Action a) { int k = bool(eval(a.pred, scope(a.con), old, null)); code.add(new Code.Ins(Code.RESULT, 0, k, 0, 0, 0)); }
+  /** Whether all of these are true, in TLC's order: on the next state alone, or on both states. */
+  int all(int k, ExprNode[] l, V[] s0, V[] s1) { for (ExprNode x : l) k = lazily(k, () -> bool(eval(x, Scope.Empty, s0, s1)), 0); return k; }
+  int all(int k, Action[] l, V[] s0, V[] s1) { for (Action a : l) k = lazily(k, () -> bool(eval(a.pred, scope(a.con), s0, s1)), 0); return k; }
+  void result(int k) { code.add(new Code.Ins(Code.RESULT, 0, k, 0, 0, 0)); }
   static boolean TLCGlobals_warn() { return tlc2.TLCGlobals.warn; }
 
   void appl(OpApplNode e, Rest rest, Scope c, V[] now) {

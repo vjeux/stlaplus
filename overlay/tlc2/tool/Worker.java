@@ -78,9 +78,8 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		this.squeue = this.tlc.theStateQueue;
 		this.theFPSet = this.tlc.theFPSet;
 		this.allStateWriter = this.tlc.allStateWriter;
-		// Without constraints, properties, and a dump of the states, nobody but the invariants looks at a next state.
-		this.compiled = stla.spec.Run.of(this.tool, this.allStateWriter, this, !this.checkLiveness && this.allStateWriter.isNoop()
-				&& this.tool.getModelConstraints().length == 0 && this.tool.getActionConstraints().length == 0 && this.tool.getImpliedActions().length == 0);
+		// Without temporal properties and a dump of the states, only tests that can be compiled look at a next state.
+		this.compiled = stla.spec.Run.of(this.tool, this.allStateWriter, this, !this.checkLiveness && this.allStateWriter.isNoop());
 		this.outDegree = new FixedSizedBucketStatistics(this.getName(), 32); // maximum outdegree of 32 appears sufficient for now.
 		this.setName("TLCWorkerThread-" + String.format("%03d", id));
 
@@ -507,7 +506,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	@SuppressWarnings("serial")
 	/**
 	 * sTLA+: what {@link #addElement(TLCState, Action, TLCState)} does with a next state of which only the fingerprint is known. The state
-	 * is made if it is new, or if something goes wrong.
+	 * is made if it is new, or if something goes wrong. The constraints and the implied actions hold.
 	 */
 	public final void addFingerprint(final TLCState curState, final long fp) {
 		this.statesGenerated++;
@@ -516,7 +515,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 			if (this.theFPSet.put(fp)) { return; }
 			succState = this.compiled.state();
 			this.writeState(curState, fp, succState);
-			if (this.doNextCheckInvariants(curState, succState)) {
+			if (!this.compiled.valid() && this.doNextCheckInvariants(curState, succState)) {
 				throw new InvariantViolatedException();
 			}
 			this.squeue.sEnqueue(succState);
@@ -524,6 +523,9 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 			throw new WrappingRuntimeException(e, succState == null ? this.compiled.state() : succState);
 		}
 	}
+
+	/** sTLA+: the same for a next state outside of the constraints, in which the invariants and the implied actions hold. */
+	public final void addOutside() { this.statesGenerated++; }
 
 	private static class WrappingRuntimeException extends RuntimeException {
 

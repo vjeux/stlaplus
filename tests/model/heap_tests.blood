@@ -1,0 +1,393 @@
+/// The heap of `runtime/gc.blood` as a model: threads that take memory while others do the same, and a collection that stops them all.
+/// Every access to something that threads share is a step of its own, so the checker sees every order in which they can happen.
+///
+/// The model has a few blocks of a few lines. A small object needs one line, a big one two lines in a row, a large one two blocks in a row.
+/// A thread takes a whole gap, and the collection may keep or drop each line that somebody got: so what is in the objects does not matter.
+/// Left out: how the collector follows references, the stacks of threads, how threads start and end, and the end of the memory by time.
+namespace model
+
+/// What a block is used for, as in gc.blood.
+@derive(Eq, Ord, Hash, Copy)
+priv enum Use { Fresh, Free, Small, Large, More, Taken, Look }
+
+/// Which access comes next. The groups are the functions of gc.blood and thread.blood.
+@derive(Eq, Ord, Hash, Copy)
+priv enum At {
+    /// The program runs, and may use its objects.
+    Idle,
+    // refill
+    Fill, Part, PartAdd, PartCas,
+    // freeBlock, fresh
+    FreeTest, FreeLoad, FreeAdd, FreeCas, TopLoad, TopCas, TopMark,
+    // refillBig
+    BigLoad, BigCas, BigGap, BigRead, BigWrite, BigFree, BigPlace, BigBack,
+    // largeRun
+    LargeLock, LargeLoad, LargeCas, LargeBack, LargeTop, LargeTopCas, LargeMark, LargeMore, LargeUnlock,
+    // collectFor
+    Stop, Wait, Collect, Sweep, Go,
+    // outside, inside, sync
+    Outside, Out, InsideLook, InsideBack, Spin, Sync,
+}
+/// What a thread wants memory for.
+@derive(Eq, Ord, Hash, Copy)
+priv enum For { Nothing, Small, Big, Large }
+
+@derive(Eq, Ord, Hash, Copy)
+priv struct Thread {
+    priv at: At, priv want: For,
+    /// T_STATE = RUNNING.
+    priv running: bool,
+    /// It has seen the last collection, so what it remembers of free memory is right.
+    priv known: bool,
+    /// It holds G_STOP and takes the room for itself.
+    priv mine: bool,
+    /// The block whose gaps it fills with small objects, and the next line in it. 0: none.
+    priv block: u8, priv line: u8,
+    // What it has read.
+    priv b: u8, priv i: u8, priv end: u8, priv run: u8, priv gap: u8, priv word: u8,
+}
+
+@derive(Eq, Ord, Hash, Copy)
+priv struct Heap {
+    priv t: [Thread; 3],
+    priv stop: u8, priv lock: u8,
+    priv top: u8, priv part_at: u8, priv part_end: u8, priv free_at: u8, priv free_end: u8, priv place: u8, priv large_at: u8,
+    priv part: [u8; 5], priv free: [u8; 5], priv uses: [Use; 5],
+    /// The mark of each line: something of a live object is in it, or a big gap was taken.
+    priv lines: u32,
+    // Not in the program: the lines that somebody has got and that no collection has taken back, and what went wrong.
+    priv given: u32, priv wrong: u8,
+}
+
+/// Mistakes put in on purpose. The checker has to find each of them.
+@derive(Eq, Ord, Hash, Copy)
+priv enum Bug { None, NoSync, NoSecondLook, NoWait, LookWithoutCas, FreeBeforeMark, FillWithoutCas, FreeWithoutCas, TopWithoutCas, KeepOldLists }
+
+@derive(Copy)
+priv struct Model {
+    priv threads: u8, priv blocks: u8, priv lines: u8,
+    priv small: bool, priv big: bool, priv large: bool,
+    /// Whether it can be time to collect although there is free memory.
+    priv budget: bool,
+    priv bug: Bug,
+}
+
+@derive(Eq, Ord, Hash, Copy)
+priv enum Do { Step, Small, Big, Large, Leave, Spent, Drop }
+@derive(Eq, Ord, Hash, Copy)
+priv struct Act { priv who: u8, priv what: Do }
+
+priv fn bit(m: Model, b: u8, l: u8) -> u32 { 1u32 << ((b - 1) * m.lines + l).to_u32() }
+priv fn whole(m: Model, b: u8) -> u32 { let g: u32 = 0; let l: u8 = 0; while l < m.lines { g |= bit(m, b, l); l += 1 }; g }
+/// The marks of a block, as the lowest bits.
+priv fn marks(m: Model, s: Heap, b: u8) -> u8 { let g: u8 = 0; let l: u8 = 0; while l < m.lines { if (s.lines & bit(m, b, l)) != 0 { g |= 1u8 << l }; l += 1 }; g }
+priv fn spread(m: Model, b: u8, g: u8) -> u32 { let r: u32 = 0; let l: u8 = 0; while l < m.lines { if (g & (1u8 << l)) != 0 { r |= bit(m, b, l) }; l += 1 }; r }
+
+/// A thread gets these lines. Nobody else may have them.
+priv fn take(mut s: Heap, g: u32) { if (s.given & g) != 0 { s.wrong = 1 }; s.given |= g }
+
+/// Where a thread begins to look for memory.
+priv fn start(t: Thread) -> At {
+    match t.want {
+        .Nothing => .Idle,
+        .Small => if t.block != 0 { .Fill } else { .Part },
+        .Big => .BigLoad,
+        .Large => .LargeLock,
+    }
+}
+priv fn forget(mut t: Thread) { t.b = 0; t.i = 0; t.end = 0; t.run = 0; t.gap = 0; t.word = 0 }
+priv fn done(mut t: Thread) { forget(mut t); if t.mine { t.at = .Go } else { t.at = .Idle; t.want = .Nothing } }
+/// There is no room. The thread that has just collected gives up; then there must not have been any.
+priv fn none(m: Model, mut s: Heap, mut t: Thread) {
+    forget(mut t)
+    if !t.mine { t.at = .Stop; return () }
+    t.at = .Go
+    let b: u8 = 1
+    while b <= m.blocks {
+        let free = whole(m, b) & ~s.given
+        let l: u8 = 0
+        while l < m.lines {
+            let one = (free & bit(m, b, l)) != 0
+            if one && t.want is .Small { s.wrong = 3 }
+            if one && t.want is .Big && l + 1 < m.lines && (free & bit(m, b, l + 1)) != 0 { s.wrong = 3 }
+            l += 1
+        }
+        // A free block at the end of the used part and one that was never used are not taken together. That only wastes some memory.
+        if t.want is .Large && b < m.blocks && b + 1 != s.top && free == whole(m, b) && (s.given & whole(m, b + 1)) == 0 { s.wrong = 3 }
+        b += 1
+    }
+}
+
+/// Memory for small and big objects.
+priv fn small(m: Model, s: Heap, mut n: Heap, mut t: Thread, spent: bool) -> bool {
+    match t.at {
+        .Fill => {
+            // The next free lines of its own block.
+            let k = marks(m, s, t.block)
+            let l = t.line
+            while l < m.lines && (k & (1u8 << l)) != 0 { l += 1 }
+            let g: u8 = 0
+            while l < m.lines && (k & (1u8 << l)) == 0 { g |= 1u8 << l; l += 1 }
+            if g != 0 { take(mut n, spread(m, t.block, g)) }
+            t.line = l
+            if l == m.lines { t.block = 0; t.line = 0 }
+            if g != 0 { done(mut t) } else { t.at = .Part }
+        },
+        .Part => t.at = if spent || s.part_at >= s.part_end { .FreeTest } else { .PartAdd },
+        .PartAdd => if s.part_at >= s.part_end { t.at = .FreeTest } else { t.b = s.part[s.part_at.to_u64()]; n.part_at += 1; t.at = .PartCas },
+        .PartCas => {
+            if !(s.uses[t.b.to_u64()] is .Small) && !(m.bug is .FillWithoutCas) { return false }
+            n.uses[t.b.to_u64()] = .Taken
+            t.block = t.b; t.line = 0; t.b = 0; t.at = .Fill
+        },
+        .FreeTest => if spent { none(m, mut n, mut t) } else { t.at = .FreeLoad },
+        .FreeLoad => t.at = if s.free_at < s.free_end { .FreeAdd } else { .TopLoad },
+        .FreeAdd => if s.free_at >= s.free_end { t.at = .TopLoad } else { t.b = s.free[s.free_at.to_u64()]; n.free_at += 1; t.at = .FreeCas },
+        .FreeCas => if s.uses[t.b.to_u64()] is .Free || m.bug is .FreeWithoutCas {
+            n.uses[t.b.to_u64()] = .Small
+            take(mut n, whole(m, t.b))
+            done(mut t)
+        } else { t.b = 0; t.at = .FreeLoad },
+        .TopLoad => if s.top > m.blocks { none(m, mut n, mut t) } else { t.b = s.top; t.at = .TopCas },
+        .TopCas => if s.top == t.b || m.bug is .TopWithoutCas { n.top = t.b + 1; t.at = .TopMark } else { t.b = 0; t.at = .TopLoad },
+        .TopMark => { n.uses[t.b.to_u64()] = .Small; take(mut n, whole(m, t.b)); done(mut t) },
+
+        .BigLoad => if spent { none(m, mut n, mut t) } else { t.i = if t.mine { 0 } else { s.place }; t.at = .BigCas },
+        .BigCas => if t.i >= s.part_end { n.place = s.part_end; t.i = 0; t.at = .FreeTest } else {
+            let b = s.part[t.i.to_u64()]
+            if s.uses[b.to_u64()] is .Small { n.uses[b.to_u64()] = .Look; t.b = b; t.at = .BigGap }
+            else if m.bug is .LookWithoutCas { t.b = b; t.at = .BigGap }
+            else { t.i += 1 }
+        },
+        .BigGap => {
+            // The first two free lines in a row, with all that follow them.
+            let k = marks(m, s, t.b)
+            let g: u8 = 0
+            let l: u8 = 0
+            while l < m.lines {
+                if (k & (1u8 << l)) == 0 { g |= 1u8 << l } else if (g & (g << 1)) != 0 { break } else { g = 0 }
+                l += 1
+            }
+            if (g & (g << 1)) == 0 { t.at = .BigBack } else { t.gap = g; t.at = if m.bug is .FreeBeforeMark { .BigFree } else { .BigRead } }
+        },
+        .BigRead => { t.word = marks(m, s, t.b); t.at = .BigWrite },
+        .BigWrite => {
+            n.lines = (s.lines & ~whole(m, t.b)) | spread(m, t.b, t.word | t.gap)
+            t.word = 0
+            t.at = if m.bug is .FreeBeforeMark { .BigPlace } else { .BigFree }
+        },
+        .BigFree => { n.uses[t.b.to_u64()] = .Small; t.at = if m.bug is .FreeBeforeMark { .BigRead } else { .BigPlace } },
+        .BigPlace => { n.place = t.i; take(mut n, spread(m, t.b, t.gap)); done(mut t) },
+        .BigBack => { n.uses[t.b.to_u64()] = .Small; t.b = 0; t.i += 1; t.at = .BigCas },
+        _ => return false,
+    }
+    true
+}
+
+/// Memory for large objects.
+priv fn large(m: Model, who: u8, s: Heap, mut n: Heap, mut t: Thread, spent: bool) -> bool {
+    match t.at {
+        .LargeLock => if spent { none(m, mut n, mut t) } else {
+            if s.lock != 0 { return false }
+            n.lock = who + 1
+            t.at = .LargeLoad
+        },
+        .LargeLoad => { t.end = s.top; t.i = s.large_at; t.at = .LargeCas },
+        .LargeCas => if t.i >= t.end { n.large_at = t.end; t.i = 0; t.end = 0; t.at = .LargeTop }
+            else if t.i + t.run < t.end && s.uses[(t.i + t.run).to_u64()] is .Free {
+                n.uses[(t.i + t.run).to_u64()] = .Large
+                t.run += 1
+                if t.run == 2 { t.b = t.i; n.large_at = t.i + 2; t.i = 0; t.run = 0; t.end = 0; t.at = .LargeMore }
+            }
+            else if t.run > 0 { t.at = .LargeBack } else { t.i += 1 },
+        .LargeBack => { n.uses[t.i.to_u64()] = .Free; t.i += 2; t.run = 0; t.at = .LargeCas },
+        .LargeTop => if s.top + 1 > m.blocks { t.at = .LargeUnlock } else { t.b = s.top; t.at = .LargeTopCas },
+        .LargeTopCas => if s.top == t.b { n.top = t.b + 2; t.at = .LargeMark } else { t.b = 0; t.at = .LargeTop },
+        .LargeMark => { n.uses[t.b.to_u64()] = .Large; t.at = .LargeMore },
+        .LargeMore => { n.uses[(t.b + 1).to_u64()] = .More; t.at = .LargeUnlock },
+        .LargeUnlock => {
+            n.lock = 0
+            if t.b == 0 { none(m, mut n, mut t) } else { take(mut n, whole(m, t.b) | whole(m, t.b + 1)); done(mut t) }
+        },
+        _ => return false,
+    }
+    true
+}
+
+/// Stopping, collecting, going on.
+priv fn stop(m: Model, who: u8, s: Heap, mut n: Heap, mut t: Thread, drop: bool) -> bool {
+    match t.at {
+        .Stop => if s.stop == 0 { n.stop = who + 1; t.at = .Wait } else { t.at = .Outside },
+        .Wait => {
+            if t.i == who { t.i += 1 }
+            if t.i < m.threads {
+                if s.t[t.i.to_u64()].running && !(m.bug is .NoWait) { return false }
+                t.i += 1
+                if t.i == who { t.i += 1 }
+            }
+            if t.i >= m.threads { t.i = 0; t.at = .Collect }
+        },
+        .Collect => {
+            // Decides for one line after the other, and for a large object as a whole, whether it is still in use.
+            let j = t.i
+            let all = m.blocks * m.lines
+            while j < all {
+                let u = s.uses[(j / m.lines + 1).to_u64()]
+                if (s.given & (1u32 << j.to_u32())) != 0 && !(u is .More) && (!(u is .Large) || j % m.lines == 0) { break }
+                j += 1
+            }
+            if j == all { if drop { return false }; t.i = 0; t.at = .Sweep } else {
+                if drop {
+                    let b = j / m.lines + 1
+                    n.given &= if s.uses[b.to_u64()] is .Large { ~(whole(m, b) | whole(m, b + 1)) } else { ~(1u32 << j.to_u32()) }
+                }
+                t.i = j + 1
+            }
+        },
+        .Sweep => {
+            n.lines = 0
+            n.part = [0, 0, 0, 0, 0]
+            n.free = [0, 0, 0, 0, 0]
+            let parts: u8 = 0
+            let frees: u8 = 0
+            let b: u8 = 1
+            while b < s.top {
+                let live = s.given & whole(m, b)
+                match s.uses[b.to_u64()] {
+                    .Small | .Free | .Taken => if live == 0 { n.uses[b.to_u64()] = .Free; n.free[frees.to_u64()] = b; frees += 1 } else {
+                        n.uses[b.to_u64()] = .Small
+                        n.lines |= live
+                        if live != whole(m, b) { n.part[parts.to_u64()] = b; parts += 1 }
+                    },
+                    .Large => if live == 0 {
+                        n.uses[b.to_u64()] = .Free
+                        n.uses[(b + 1).to_u64()] = .Free
+                        n.free[frees.to_u64()] = b
+                        n.free[(frees + 1).to_u64()] = b + 1
+                        frees += 2
+                    },
+                    .More => {},
+                    // Somebody was stopped in the middle of something.
+                    .Fresh | .Look => n.wrong = 2,
+                }
+                b += 1
+            }
+            n.part_at = 0; n.part_end = parts
+            n.free_at = if m.bug is .KeepOldLists { s.free_at } else { 0 }
+            n.free_end = frees; n.place = 0; n.large_at = 1
+            let k: u64 = 0
+            while k < m.threads.to_u64() { n.t[k].known = false; k += 1 }
+            t.known = true; t.block = 0; t.line = 0; t.mine = true
+            t.at = start(t)
+        },
+        .Go => { n.stop = 0; t.mine = false; t.at = .Idle; t.want = .Nothing },
+
+        .Outside => { t.running = false; t.at = .Out },
+        .Out => { t.running = true; t.at = .InsideLook },
+        .InsideLook => t.at = if s.stop == 0 || m.bug is .NoSecondLook { .Sync } else { .InsideBack },
+        .InsideBack => { t.running = false; t.at = .Spin },
+        .Spin => { if s.stop != 0 { return false }; t.at = .Out },
+        .Sync => {
+            if !t.known && !(m.bug is .NoSync) { t.known = true; t.block = 0; t.line = 0 }
+            t.at = start(t)
+        },
+        _ => return false,
+    }
+    true
+}
+
+priv fn go(m: Model, s: Heap, a: Act) -> Option<Heap> {
+    let n = s
+    let w = a.who.to_u64()
+    let t = s.t[w]
+    if t.at is .Idle {
+        match a.what {
+            .Small => { if !m.small { return .None }; t.want = .Small; t.at = start(t) },
+            .Big => { if !m.big { return .None }; t.want = .Big; t.at = .BigLoad },
+            .Large => { if !m.large { return .None }; t.want = .Large; t.at = .LargeLock },
+            .Leave => t.at = .Outside,
+            _ => return .None,
+        }
+        n.t[w] = t
+        return .Some(n)
+    }
+    let spent = a.what is .Spent
+    let drop = a.what is .Drop
+    if !spent && !drop && !(a.what is .Step) { return .None }
+    if spent && (!m.budget || t.mine || !(t.at is .Part | .FreeTest | .BigLoad | .LargeLock)) { return .None }
+    if drop && !(t.at is .Collect) { return .None }
+    let ok = small(m, s, mut n, mut t, spent) || large(m, a.who, s, mut n, mut t, spent) || stop(m, a.who, s, mut n, mut t, drop)
+    if !ok { return .None }
+    n.t[w] = t
+    .Some(n)
+}
+
+/// Whether a thread touches the heap, or something that it has read there, at this place.
+priv fn inside(at: At) -> bool { !(at is .Out | .InsideLook | .InsideBack | .Spin) }
+
+impl verify.Model<Heap, Act> for Model {
+    fn init(m: Self, mut out: Vec<Heap>) {
+        let t = Thread { at: .Idle, want: .Nothing, running: true, known: true, mine: false, block: 0, line: 0, b: 0, i: 0, end: 0, run: 0, gap: 0, word: 0 }
+        let no = Thread { at: .Out, want: .Nothing, running: false, known: true, mine: false, block: 0, line: 0, b: 0, i: 0, end: 0, run: 0, gap: 0, word: 0 }
+        out.push(Heap {
+            t: [t, if m.threads > 1 { t } else { no }, if m.threads > 2 { t } else { no }],
+            stop: 0, lock: 0, top: 1, part_at: 0, part_end: 0, free_at: 0, free_end: 0, place: 0, large_at: 1,
+            part: [0, 0, 0, 0, 0], free: [0, 0, 0, 0, 0], uses: [.Fresh, .Fresh, .Fresh, .Fresh, .Fresh],
+            lines: 0, given: 0, wrong: 0,
+        })
+    }
+    fn actions(m: Self, s: Heap, mut out: Vec<Act>) {
+        let who: u8 = 0
+        while who < m.threads {
+            for what in [Do.Step, Do.Small, Do.Big, Do.Large, Do.Leave, Do.Spent, Do.Drop] { let a = Act { who, what }; if go(m, s, a) is .Some(_) { out.push(a) } }
+            who += 1
+        }
+    }
+    fn step(m: Self, s: Heap, a: Act) -> Option<Heap> { go(m, s, a) }
+    fn check(m: Self, s: Heap, mut broken: Vec<verify.FailureId>) {
+        if s.wrong == 1 { broken.push(verify.FailureId.invariant("memory", verify.FailureKind.Custom("given to two"))) }
+        if s.wrong == 2 { broken.push(verify.FailureId.invariant("block", verify.FailureKind.Custom("in the middle of something at a collection"))) }
+        if s.wrong == 3 { broken.push(verify.FailureId.invariant("memory", verify.FailureKind.Custom("said to be full, but it is not"))) }
+        let i: u64 = 0
+        while i < m.threads.to_u64() {
+            let t = s.t[i]
+            if inside(t.at) && !(t.at is .Sync) && !t.known { broken.push(verify.FailureId.invariant("thread", verify.FailureKind.Custom("goes on with old free memory"))) }
+            if t.mine || t.at is .Collect | .Sweep {
+                let k: u64 = 0
+                while k < m.threads.to_u64() { if k != i && inside(s.t[k].at) { broken.push(verify.FailureId.invariant("thread", verify.FailureKind.Custom("runs during a collection"))) }; k += 1 }
+            }
+            i += 1
+        }
+    }
+}
+
+priv fn look(name: str, m: Model) -> verify.Proof<Act> { verify.spec<Model, Heap, Act>(m).try_explore(.{ name: name.clone(), deadlock: true }).verdict }
+priv fn sound(name: str, m: Model) needs { std.test.Asserts } { look(name, m).assert_proved() }
+priv fn caught(name: str, m: Model) needs { std.test.Asserts } { assert look(name, m) is .Violated { .. } }
+
+priv const TWO: Model = Model { threads: 2, blocks: 2, lines: 2, small: true, big: true, large: false, budget: false, bug: .None }
+priv const WIDE: Model = Model { threads: 2, blocks: 2, lines: 4, small: true, big: true, large: false, budget: false, bug: .None }
+priv const ALL: Model = Model { threads: 2, blocks: 3, lines: 2, small: true, big: true, large: true, budget: true, bug: .None }
+
+test "small and big objects" { sound("small and big", TWO) }
+test "small and big objects, collections at any time" { sound("small and big, any time", Model { budget: true, ..TWO }) }
+test "small and big objects, longer gaps" { sound("small and big, 3 lines", Model { lines: 3, ..TWO }) }
+test "small and large objects" { sound("small and large", Model { lines: 1, big: false, large: true, ..TWO }) }
+test "small and large objects, 3 blocks, collections at any time" { sound("small and large, 3 blocks", Model { blocks: 3, lines: 1, big: false, large: true, budget: true, ..TWO }) }
+test "3 threads, small and large objects" { sound("3 threads, small and large", Model { threads: 3, lines: 1, big: false, large: true, ..TWO }) }
+
+test "finds a thread that keeps old free memory" { caught("no sync", Model { bug: .NoSync, ..WIDE }) }
+test "finds a thread that does not look at G_STOP again" { caught("no second look", Model { bug: .NoSecondLook, ..TWO }) }
+test "finds a collection that does not wait" { caught("no wait", Model { bug: .NoWait, ..TWO }) }
+test "finds a look into the block of another thread" { caught("look without cas", Model { bug: .LookWithoutCas, ..WIDE }) }
+test "finds a block that is given back before its lines are marked" { caught("free before mark", Model { bug: .FreeBeforeMark, ..WIDE }) }
+test "finds a fill of the block of another thread" { caught("fill without cas", Model { bug: .FillWithoutCas, ..WIDE }) }
+test "finds a free block that a large object has taken" { caught("free without cas", Model { bug: .FreeWithoutCas, ..ALL }) }
+test "finds two threads that move the top" { caught("top without cas", Model { bug: .TopWithoutCas, ..TWO }) }
+test "finds lists of the last collection" { caught("old lists", Model { bug: .KeepOldLists, ..WIDE }) }
+
+// These need up to 70 GB of memory and some minutes: run one with `-k`.
+@tag("huge") test "all three sizes" { sound("all sizes", Model { budget: false, ..ALL }) }
+@tag("huge") test "all three sizes, collections at any time" { sound("all sizes, any time", ALL) }
+@tag("huge") test "3 threads, small and big objects" { sound("3 threads, small and big", Model { threads: 3, ..TWO }) }
+@tag("huge") test "small and big objects, blocks of 4 lines" { sound("small and big, 4 lines", WIDE) }

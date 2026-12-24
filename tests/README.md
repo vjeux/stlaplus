@@ -37,12 +37,13 @@ java tests/compare/Compare.java --java java --jar tla2tools.jar --port ./stla --
 ```
 javac -d /tmp/spec -cp tla2tools.jar spec/stla/spec/*.java spec/tlc2/tool/impl/*.java overlay/tlc2/tool/Worker.java tests/spec/*.java tests/spec/stla/spec/*.java
 java tests/spec/Gen.java /tmp/random 1 600                                          # 600 specifications, seed 1
+java tests/spec/Gen.java /tmp/checks 1 600 checks                                   # with invariants, constraints, properties of steps
 java tests/spec/All.java tla2tools.jar:/tmp/spec /tmp/out 2000 /tmp/random DIR...    # each step beside TLC's evaluator
 java tests/spec/Onoff.java /tmp/out 1 bin:./stla '-Dstla.compile.after=5 -Dstla.compile.machine=2' /tmp/random DIR...
 ```
 
 - `All.java` runs `Check` on every model below some directories: a search by TLC's evaluator, and for each state the next states by the compiler. Their order, texts and fingerprints and the invariants must be the same. It also counts how often the code asks, and why.
-- `Onoff.java` runs sTLA+ without and with the compiler and compares what it prints.
+- `Onoff.java` runs sTLA+ without and with the compiler and compares what it prints. With more than one worker, TLC itself prints other traces and depths from run to run, and with a limit on `TLCGet("level")` other numbers of states (tlaplus/tlaplus#1569). Compare such runs with several of Java.
 - `MachT.java` writes random code and what the interpreter makes of it; `macht.c` runs the machine code and compares: `java -cp ... stla.spec.MachT /tmp/m 1 20000 && macht /tmp/m/cases`.
 
 ## Java itself

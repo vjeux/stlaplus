@@ -74,7 +74,25 @@ final class Shape {
     return new Shape(HELD);
   }
 
-  int words() { if (kind == RANGE) return 2; if (kind != FCN && kind != SEQ) return 1; int n = kind == SEQ ? 1 : 0; for (Shape p : parts) if (p != null) n += p.words(); return n; }
+  /** The values of a function, record or tuple that has this form and domain, else null. */
+  private Value[] values(Value v) {
+    if (v instanceof TupleValue) { Value[] l = ((TupleValue) v).elems; return form == V.TUPLE && l.length == parts.length ? l : null; }
+    if (v instanceof RecordValue) {
+      RecordValue q = (RecordValue) v; V2.sorted(q);
+      if (form != V.RECORD || q.names.length != list.length) return null;
+      for (int i = 0; i < list.length; i++) if (!q.names[i].equals(((StringValue) list[i]).val)) return null;
+      return q.values;
+    }
+    if (v instanceof FcnRcdValue) {
+      FcnRcdValue f = (FcnRcdValue) v; V2.sorted(f);
+      if (f.intv != null) return form == V.INTERVAL && f.intv.size() == f.values.length && f.values.length == list.length && (list.length == 0 || f.intv.low == ((IntValue) list[0]).val) ? f.values : null;
+      return form == V.FUNCTION && (f.domain == list || f.domain.length > 0 && Shape.all(f.domain) && V2.same(f.domain, list)) ? f.values : null;
+    }
+    return null;
+  }
+  private int size = -1;
+  int words() { return size >= 0 ? size : (size = count()); }
+  private int count() { if (kind == RANGE) return 2; if (kind != FCN && kind != SEQ) return 1; int n = kind == SEQ ? 1 : 0; for (Shape p : parts) if (p != null) n += p.words(); return n; }
   V value(int[] next) {
     switch (kind) {
       case INT: return new V.Int(next[0]++);
@@ -111,7 +129,7 @@ final class Shape {
         for (Value x : e) { for (Value y : list) if (!fits(x, y)) return false; while (j < list.length && !list[j].equals(x)) j++; if (j == list.length) return false; bits |= 1L << j; }
         r[at[0]++] = bits; return true;
       }
-      default: { V.Fcn f = V2.open(v); if (f == null || f.kind != form || !V2.same(f.dom, list)) return false; for (int i = 0; i < parts.length; i++) if (!parts[i].write(((V.Known) f.vals[i]).v, r, at, held)) return false; return true; }
+      default: { Value[] l = values(v); if (l == null) return false; for (int i = 0; i < parts.length; i++) if (!parts[i].write(l[i], r, at, held)) return false; return true; }
     }
   }
 }

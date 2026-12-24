@@ -1,5 +1,9 @@
 import java.nio.file.*; import java.util.*;
-/** Random small specifications for the compiler: Gen DIR SEED COUNT. Each one has numbers, booleans, strings, model values, sets, sequences, records and functions. */
+/**
+ * Random small specifications for the compiler: Gen DIR SEED COUNT [checks]. Each one has numbers, booleans, strings, model values, sets, sequences,
+ * records and functions. With `checks`, most of them also have invariants, constraints, action constraints or a property of steps, which hold in
+ * many states but not in all.
+ */
 public class Gen {
   static Random r; static List<String[]> names; static boolean wild;
   static String num() { int n = r.nextInt(6) - 1; return n < 0 ? "(-1)" : "" + n; }
@@ -43,5 +47,33 @@ public class Gen {
     for (int i = 0; i < parts.size(); i++) b.append(i > 0 ? " /\\ " : "").append(parts.get(i));
     return b.append(")").toString();
   }
+  /** True more often than not. */
+  static String often(int d) { int n = 1 + r.nextInt(4); StringBuilder b = new StringBuilder("("); for (int i = 0; i < n; i++) b.append(i > 0 ? " \\/ " : "").append(e('b', d)); return b.append(")").toString(); }
+  /** What a variable mostly is. */
+  static String type(String v, char t) {
+    switch (t) {
+      case 'n': return v + " \\in " + pick("-1..6", "0..6", "-20..20", "Nat", "Int");
+      case 'b': return v + " \\in BOOLEAN";
+      case 's': return v + " \\in {\"a\", \"b\", \"c\"}";
+      case 'm': return v + " \\in " + pick("P", "{m1, m2}");
+      case 'N': return pick(v + " \\subseteq " + pick("0..3", "-9..9", "Int"), v + " \\in SUBSET (0..6)", "Cardinality(" + v + ") < 4");
+      case 'S': return v + " \\in SUBSET {\"a\", \"b\", \"c\"}";
+      case 'M': return v + pick(" \\subseteq P", " \\in SUBSET P", " # P");
+      case 'q': return pick(v + " \\in Seq(" + pick("Int", "Nat", "0..3", "-1..6") + ")", "Len(" + v + ") < " + (2 + r.nextInt(5)), "\\A i \\in DOMAIN " + v + " : " + v + "[i] < " + (3 + r.nextInt(5)));
+      case 'c': return v + " \\in [a : " + pick("Int", "-1..6") + ", b : BOOLEAN, s : {\"a\", \"b\", \"c\"}]";
+      case 'f': return v + " \\in [0..2 -> " + pick("Int", "-3..9", "0..4") + "]";
+      default: return v + " \\in [P -> " + pick("Int", "-3..9", "0..4") + "]";
+    }
+  }
+  /** Definitions for the module, and lines for the configuration. */
+  static void checks(List<String[]> vars, StringBuilder s, StringBuilder c) {
+    StringBuilder t = new StringBuilder("T == TRUE"), l = new StringBuilder("L == TRUE"), all = new StringBuilder();
+    for (String[] v : vars) { char k = v[1].charAt(0); t.append(" /\\ (").append(type(v[0], k)).append(")"); if (k == 'n') l.append(" /\\ " + v[0] + " < 9"); if (k == 'q') l.append(" /\\ Len(" + v[0] + ") < " + (3 + r.nextInt(3))); if (k == 'c') l.append(" /\\ " + v[0] + ".a < 9"); all.append(all.length() > 0 ? ", " : "").append(v[0]); }
+    s.append(t).append("\n").append(l).append("\nJ0 == " + often(3) + "\nJ1 == " + often(2) + "\nC0 == " + often(2) + "\n");
+    for (String[] v : vars) names.add(new String[] {v[0] + "'", v[1]});
+    s.append("D0 == " + often(2) + "\nQ0 == [][" + often(2) + "]_<<" + all + ">>\n");
+    int k = r.nextInt(64); if ((k & 1) != 0) c.append("INVARIANT J0\n"); if ((k & 6) == 6) c.append("INVARIANT J1\n"); if ((k & 8) != 0) c.append("INVARIANT T\n"); if ((k & 16) != 0) c.append("CONSTRAINT L\n"); if ((k & 32) != 0) c.append("CONSTRAINT C0\n");
+    k = r.nextInt(16); if ((k & 3) == 3) c.append("ACTION_CONSTRAINT D0\n"); if ((k & 12) == 12) c.append("PROPERTY Q0\n"); if (r.nextInt(12) == 0) c.append("CONSTRAINT Bound\n");
+  }
   public static void main(String[] a) throws Exception { Path d = Path.of(a[0]); Files.createDirectories(d); long seed = Long.parseLong(a[1]); int n = Integer.parseInt(a[2]);
-    for (int i = 0; i < n; i++) { r = new Random(seed * 1000003 + i); wild = i % 4 == 0; names = new ArrayList<>(); List<String[]> vars = new ArrayList<>(); int m = 1 + r.nextInt(4); for (int j = 0; j < m; j++) vars.add(new String[] {"v" + j, "" + TYPES.charAt(r.nextInt(TYPES.length()))}); String name = "R" + i; StringBuilder s = new StringBuilder("---- MODULE " + name + " ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\nCONSTANTS m1, m2, m3\nP == {m1, m2, m3}\nVARIABLES "); for (int j = 0; j < m; j++) s.append(j > 0 ? ", " : "").append("v" + j); s.append("\nInit == "); for (String[] v : vars) s.append("/\\ ").append(v[0]).append(" = ").append(e(v[1].charAt(0), 0)).append(" "); s.append("\n"); names.addAll(vars); int k = 1 + r.nextInt(3); StringBuilder nx = new StringBuilder("Next == "); for (int j = 0; j < k; j++) { s.append("A" + j + " == " + action(vars, 2) + "\n"); nx.append(j > 0 ? " \\/ " : "").append("A" + j); } for (int j = 0; j < 2; j++) s.append("I" + j + " == " + e('b', 3) + "\n"); s.append(nx).append("\nBound == TLCGet(\"level\") < 6\n====\n"); Files.writeString(d.resolve(name + ".tla"), s); Files.writeString(d.resolve(name + ".cfg"), "INIT Init\nNEXT Next\nCONSTANTS m1 = m1 m2 = m2 m3 = m3\n"); } } }
+    for (int i = 0; i < n; i++) { r = new Random(seed * 1000003 + i); wild = i % 4 == 0; names = new ArrayList<>(); List<String[]> vars = new ArrayList<>(); int m = 1 + r.nextInt(4); for (int j = 0; j < m; j++) vars.add(new String[] {"v" + j, "" + TYPES.charAt(r.nextInt(TYPES.length()))}); String name = "R" + i; StringBuilder s = new StringBuilder("---- MODULE " + name + " ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\nCONSTANTS m1, m2, m3\nP == {m1, m2, m3}\nVARIABLES "); for (int j = 0; j < m; j++) s.append(j > 0 ? ", " : "").append("v" + j); s.append("\nInit == "); for (String[] v : vars) s.append("/\\ ").append(v[0]).append(" = ").append(e(v[1].charAt(0), 0)).append(" "); s.append("\n"); names.addAll(vars); int k = 1 + r.nextInt(3); StringBuilder nx = new StringBuilder("Next == "); for (int j = 0; j < k; j++) { s.append("A" + j + " == " + action(vars, 2) + "\n"); nx.append(j > 0 ? " \\/ " : "").append("A" + j); } for (int j = 0; j < 2; j++) s.append("I" + j + " == " + e('b', 3) + "\n"); s.append(nx).append("\nBound == TLCGet(\"level\") < 6\n"); StringBuilder c = new StringBuilder(); if (a.length > 3) checks(vars, s, c); s.append("====\n"); Files.writeString(d.resolve(name + ".tla"), s); Files.writeString(d.resolve(name + ".cfg"), "INIT Init\nNEXT Next\nCONSTANTS m1 = m1 m2 = m2 m3 = m3\n" + c); } } }
