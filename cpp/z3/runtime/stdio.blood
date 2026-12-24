@@ -11,10 +11,10 @@ const F_ERROR: i32 = 32
 const F_HEAP: i32 = 64
 const F_NONE: i32 = 128
 
-@overflow(wrap) fn rt.initFile(f: u64, fd: i32, flags: i32, room: u64, mut mem: [u8]) needs { Os } {
+@overflow(wrap) fn rt.initFile(f: u64, fd: i32, flags: i32, room: u64, move mem: [u8]) needs { Os } {
     mem.set_i32(f, 0, fd)
     mem.set_i32(f, 4, flags)
-    mem.set_u64(f, 8, c.malloc(room, mut mem))
+    mem.set_u64(f, 8, c.malloc(room, mem))
     mem.set_u64(f, 16, room)
     mem.set_u64(f, 24, 0)
     mem.set_u64(f, 32, 0)
@@ -22,15 +22,15 @@ const F_NONE: i32 = 128
     mem.set_u64(0, C_FILES, f)
 }
 /// Standard input, output and errors.
-@overflow(wrap) pub fn rt.initFiles(mut mem: [u8]) needs { Os } {
-    rt.initFile(C_FILE0, 0, F_READ, 65536, mut mem)
-    rt.initFile(C_FILE0 + 64, 1, F_WRITE | (if Os.isatty(1) == 1 { F_LINE } else { 0 }), 65536, mut mem)
-    rt.initFile(C_FILE0 + 128, 2, F_WRITE | F_NONE, 1024, mut mem)
+@overflow(wrap) pub fn rt.initFiles(move mem: [u8]) needs { Os } {
+    rt.initFile(C_FILE0, 0, F_READ, 65536, mem)
+    rt.initFile(C_FILE0 + 64, 1, F_WRITE | (if Os.isatty(1) == 1 { F_LINE } else { 0 }), 65536, mem)
+    rt.initFile(C_FILE0 + 128, 2, F_WRITE | F_NONE, 1024, mem)
     mem.set_u64(16, 0, C_FILE0)
     mem.set_u64(24, 0, C_FILE0 + 64)
     mem.set_u64(32, 0, C_FILE0 + 128)
 }
-@overflow(wrap) fn rt.writeAll(fd: i32, a: u64, n: u64, mut mem: [u8]) -> bool needs { Os } {
+@overflow(wrap) fn rt.writeAll(fd: i32, a: u64, n: u64, move mem: [u8]) -> bool needs { Os } {
     let i: u64 = 0
     while i < n {
         let k = try { Os.write(fd, mem[a + i..a + n])? } catch { std.os.Errno { code } => { if code == 4 { 0i64 } else { mem.set_i32(0, C_ERRNO, code); -1i64 } } }
@@ -39,15 +39,15 @@ const F_NONE: i32 = 128
     }
     true
 }
-@overflow(wrap) pub fn c.fflush(f: u64, mut mem: [u8]) -> i32 needs { Os } {
-    if f == 0 { rt.flush_all(mut mem); return 0 }
+@overflow(wrap) pub fn c.fflush(f: u64, move mem: [u8]) -> i32 needs { Os } {
+    if f == 0 { rt.flush_all(mem); return 0 }
     if (mem.i32(f, 4) & F_WRITE) == 0 { return 0 }
     let n = mem.u64(f, 24)
     mem.set_u64(f, 24, 0)
-    if n != 0 && !rt.writeAll(mem.i32(f), mem.u64(f, 8), n, mut mem) { mem.set_i32(f, 4, mem.i32(f, 4) | F_ERROR); return -1 }
+    if n != 0 && !rt.writeAll(mem.i32(f), mem.u64(f, 8), n, mem) { mem.set_i32(f, 4, mem.i32(f, 4) | F_ERROR); return -1 }
     0
 }
-@overflow(wrap) pub fn rt.flush_all(mut mem: [u8]) needs { Os } { let f = mem.u64(0, C_FILES); while f != 0 { let _ = c.fflush(f, mut mem); f = mem.u64(f, 40) } }
+@overflow(wrap) pub fn rt.flush_all(move mem: [u8]) needs { Os } { let f = mem.u64(0, C_FILES); while f != 0 { let _ = c.fflush(f, mem); f = mem.u64(f, 40) } }
 /// The same for the end of the program: what is in the buffers stays there.
 @overflow(wrap) pub fn rt.last_flush(mem: [u8]) needs { Os } {
     let f = mem.u64(0, C_FILES)
@@ -63,42 +63,42 @@ const F_NONE: i32 = 128
     }
 }
 /// Puts bytes into a file's buffer.
-@overflow(wrap) fn rt.emit(f: u64, b: [u8], mut mem: [u8]) needs { Os } {
+@overflow(wrap) fn rt.emit(f: u64, b: [u8], move mem: [u8]) needs { Os } {
     let flags = mem.i32(f, 4)
     let i: u64 = 0
     let newline = false
     while i < b.len() {
         let at = mem.u64(f, 24)
-        if at == mem.u64(f, 16) { let _ = c.fflush(f, mut mem); at = 0 }
+        if at == mem.u64(f, 16) { let _ = c.fflush(f, mem); at = 0 }
         let x = b[i]
         if x == '\n' { newline = true }
         mem.set_u8(mem.u64(f, 8) + at, 0, x)
         mem.set_u64(f, 24, at + 1)
         i += 1
     }
-    if (flags & F_NONE) != 0 || ((flags & F_LINE) != 0 && newline) { let _ = c.fflush(f, mut mem) }
+    if (flags & F_NONE) != 0 || ((flags & F_LINE) != 0 && newline) { let _ = c.fflush(f, mem) }
 }
-@overflow(wrap) pub fn c.fwrite(a: u64, size: u64, n: u64, f: u64, mut mem: [u8]) -> u64 needs { Os } {
+@overflow(wrap) pub fn c.fwrite(a: u64, size: u64, n: u64, f: u64, move mem: [u8]) -> u64 needs { Os } {
     let k = size * n
     let i: u64 = 0
-    while i < k { let b = std.bytes.Bytes.new(); let e = if i + 4096 < k { i + 4096 } else { k }; while i < e { b.push_byte(mem.u8(a + i)); i += 1 }; rt.emit(f, b.view_of(), mut mem) }
+    while i < k { let b = std.bytes.Bytes.new(); let e = if i + 4096 < k { i + 4096 } else { k }; while i < e { b.push_byte(mem.u8(a + i)); i += 1 }; rt.emit(f, b.view_of(), mem) }
     n
 }
-pub fn c.fputs(s: u64, f: u64, mut mem: [u8]) -> i32 needs { Os } { let _ = c.fwrite(s, 1, c.strlen(s, mem), f, mut mem); 1 }
-pub fn c.puts(s: u64, mut mem: [u8]) -> i32 needs { Os } { let _ = c.fputs(s, C_FILE0 + 64, mut mem); let nl: [u8; 1] = [10]; rt.emit(C_FILE0 + 64, nl, mut mem); 1 }
-pub fn c.fputc(x: i32, f: u64, mut mem: [u8]) -> i32 needs { Os } { let b: [u8; 1] = [x.to_u8()]; rt.emit(f, b, mut mem); x & 255 }
-pub fn c.putc(x: i32, f: u64, mut mem: [u8]) -> i32 needs { Os } { c.fputc(x, f, mut mem) }
-pub fn c.putchar(x: i32, mut mem: [u8]) -> i32 needs { Os } { c.fputc(x, C_FILE0 + 64, mut mem) }
+pub fn c.fputs(s: u64, f: u64, move mem: [u8]) -> i32 needs { Os } { let _ = c.fwrite(s, 1, c.strlen(s, mem), f, mem); 1 }
+pub fn c.puts(s: u64, move mem: [u8]) -> i32 needs { Os } { let _ = c.fputs(s, C_FILE0 + 64, mem); let nl: [u8; 1] = [10]; rt.emit(C_FILE0 + 64, nl, mem); 1 }
+pub fn c.fputc(x: i32, f: u64, move mem: [u8]) -> i32 needs { Os } { let b: [u8; 1] = [x.to_u8()]; rt.emit(f, b, mem); x & 255 }
+pub fn c.putc(x: i32, f: u64, move mem: [u8]) -> i32 needs { Os } { c.fputc(x, f, mem) }
+pub fn c.putchar(x: i32, move mem: [u8]) -> i32 needs { Os } { c.fputc(x, C_FILE0 + 64, mem) }
 
 // `args` is the address of the first argument, 8 bytes for each. A `va_list` is the address of a variable with that address.
-fn rt.fprintf(f: u64, fmt: u64, args: u64, mut mem: [u8]) -> i32 needs { Os } { let b = std.bytes.Bytes.new(); rt.formatTo(fmt, args, mut b, mut mem); rt.emit(f, b.view_of(), mut mem); b.len().to_i32() }
-pub fn c.fprintf(f: u64, fmt: u64, args: u64, mut mem: [u8]) -> i32 needs { Os } { rt.fprintf(f, fmt, args, mut mem) }
-pub fn c.vfprintf(f: u64, fmt: u64, va: u64, mut mem: [u8]) -> i32 needs { Os } { rt.fprintf(f, fmt, mem.u64(va), mut mem) }
-pub fn c.printf(fmt: u64, args: u64, mut mem: [u8]) -> i32 needs { Os } { rt.fprintf(C_FILE0 + 64, fmt, args, mut mem) }
-pub fn c.vprintf(fmt: u64, va: u64, mut mem: [u8]) -> i32 needs { Os } { rt.fprintf(C_FILE0 + 64, fmt, mem.u64(va), mut mem) }
-@overflow(wrap) fn rt.snprintf(to: u64, n: u64, fmt: u64, args: u64, mut mem: [u8]) -> i32 needs { Os } {
+fn rt.fprintf(f: u64, fmt: u64, args: u64, move mem: [u8]) -> i32 needs { Os } { let b = std.bytes.Bytes.new(); rt.formatTo(fmt, args, mut b, mem); rt.emit(f, b.view_of(), mem); b.len().to_i32() }
+pub fn c.fprintf(f: u64, fmt: u64, args: u64, move mem: [u8]) -> i32 needs { Os } { rt.fprintf(f, fmt, args, mem) }
+pub fn c.vfprintf(f: u64, fmt: u64, va: u64, move mem: [u8]) -> i32 needs { Os } { rt.fprintf(f, fmt, mem.u64(va), mem) }
+pub fn c.printf(fmt: u64, args: u64, move mem: [u8]) -> i32 needs { Os } { rt.fprintf(C_FILE0 + 64, fmt, args, mem) }
+pub fn c.vprintf(fmt: u64, va: u64, move mem: [u8]) -> i32 needs { Os } { rt.fprintf(C_FILE0 + 64, fmt, mem.u64(va), mem) }
+@overflow(wrap) fn rt.snprintf(to: u64, n: u64, fmt: u64, args: u64, move mem: [u8]) -> i32 needs { Os } {
     let b = std.bytes.Bytes.new()
-    rt.formatTo(fmt, args, mut b, mut mem)
+    rt.formatTo(fmt, args, mut b, mem)
     if n > 0 {
         let k = if b.len() < n - 1 { b.len() } else { n - 1 }
         mem.put(to, b.view_of()[0..k])
@@ -106,55 +106,55 @@ pub fn c.vprintf(fmt: u64, va: u64, mut mem: [u8]) -> i32 needs { Os } { rt.fpri
     }
     b.len().to_i32()
 }
-pub fn c.snprintf(to: u64, n: u64, fmt: u64, args: u64, mut mem: [u8]) -> i32 needs { Os } { rt.snprintf(to, n, fmt, args, mut mem) }
-pub fn c.vsnprintf(to: u64, n: u64, fmt: u64, va: u64, mut mem: [u8]) -> i32 needs { Os } { rt.snprintf(to, n, fmt, mem.u64(va), mut mem) }
-pub fn c.sprintf(to: u64, fmt: u64, args: u64, mut mem: [u8]) -> i32 needs { Os } { rt.snprintf(to, 1099511627776, fmt, args, mut mem) }
-pub fn c.vsprintf(to: u64, fmt: u64, va: u64, mut mem: [u8]) -> i32 needs { Os } { rt.snprintf(to, 1099511627776, fmt, mem.u64(va), mut mem) }
-pub fn c.perror(s: u64, mut mem: [u8]) needs { Os } { let t = mem.text(s); let e = mem.i32(0, C_ERRNO); let m = "$t: error $e\n"; rt.emit(C_FILE0 + 128, m, mut mem) }
+pub fn c.snprintf(to: u64, n: u64, fmt: u64, args: u64, move mem: [u8]) -> i32 needs { Os } { rt.snprintf(to, n, fmt, args, mem) }
+pub fn c.vsnprintf(to: u64, n: u64, fmt: u64, va: u64, move mem: [u8]) -> i32 needs { Os } { rt.snprintf(to, n, fmt, mem.u64(va), mem) }
+pub fn c.sprintf(to: u64, fmt: u64, args: u64, move mem: [u8]) -> i32 needs { Os } { rt.snprintf(to, 1099511627776, fmt, args, mem) }
+pub fn c.vsprintf(to: u64, fmt: u64, va: u64, move mem: [u8]) -> i32 needs { Os } { rt.snprintf(to, 1099511627776, fmt, mem.u64(va), mem) }
+pub fn c.perror(s: u64, move mem: [u8]) needs { Os } { let t = mem.text(s); let e = mem.i32(0, C_ERRNO); let m = "$t: error $e\n"; rt.emit(C_FILE0 + 128, m, mem) }
 
 @overflow(wrap) fn rt.path(p: u64, mem: [u8]) -> Vec<u8> { let r: Vec<u8> = []; let i = p; while mem.u8(i) != 0 { r.push(mem.u8(i)); i += 1 }; r.push(0); r }
 /// open(2): a descriptor, or -1.
-pub fn c.open(path: u64, flags: i32, mode: u64, mut mem: [u8]) -> i32 needs { Os } {
+pub fn c.open(path: u64, flags: i32, mode: u64, move mem: [u8]) -> i32 needs { Os } {
     let p = rt.path(path, mem)
     let m: u32 = if mode == 0 { 0 } else { mem.u32(mode) }
     try { Os.open(p, flags, m)? } catch { std.os.Errno { code } => { mem.set_i32(0, C_ERRNO, code); -1 } }
 }
 pub fn c.close(fd: i32) -> i32 needs { Os } { try { Os.close(fd)? } catch { std.os.Errno { .. } => -1 } }
 /// read(2) into memory: how much, 0 at the end, or -1.
-@overflow(wrap) pub fn c.read(fd: i32, to: u64, n: u64, mut mem: [u8]) -> i64 needs { Os } {
+@overflow(wrap) pub fn c.read(fd: i32, to: u64, n: u64, move mem: [u8]) -> i64 needs { Os } {
     let k = try { Os.read(fd, mut mem[to..to + n])? } catch { std.os.Errno { code } => -(code.to_i64()) }
     if k < 0 { mem.set_i32(0, C_ERRNO, (-k).to_i32()); return -1 }
     k
 }
-@overflow(wrap) pub fn c.write(fd: i32, a: u64, n: u64, mut mem: [u8]) -> i64 needs { Os } { if rt.writeAll(fd, a, n, mut mem) { n.to_i64() } else { -1 } }
-@overflow(wrap) pub fn c.fdopen(fd: i32, mode: u64, mut mem: [u8]) -> u64 needs { Os } {
-    let f = c.malloc(64, mut mem)
-    rt.initFile(f, fd, (if mem.u8(mode) == 'r' { F_READ } else { F_WRITE }) | F_HEAP, 65536, mut mem)
+@overflow(wrap) pub fn c.write(fd: i32, a: u64, n: u64, move mem: [u8]) -> i64 needs { Os } { if rt.writeAll(fd, a, n, mem) { n.to_i64() } else { -1 } }
+@overflow(wrap) pub fn c.fdopen(fd: i32, mode: u64, move mem: [u8]) -> u64 needs { Os } {
+    let f = c.malloc(64, mem)
+    rt.initFile(f, fd, (if mem.u8(mode) == 'r' { F_READ } else { F_WRITE }) | F_HEAP, 65536, mem)
     f
 }
-pub fn c.fopen(path: u64, mode: u64, mut mem: [u8]) -> u64 needs { Os } {
+pub fn c.fopen(path: u64, mode: u64, move mem: [u8]) -> u64 needs { Os } {
     let m = mem.u8(mode)
     let p = rt.path(path, mem)
     let fd = try { Os.open(p, if m == 'r' { 0 } else if m == 'w' { 577 } else { 1089 }, 438)? } catch { std.os.Errno { code } => { mem.set_i32(0, C_ERRNO, code); -1 } }
     if fd < 0 { return 0 }
-    c.fdopen(fd, mode, mut mem)
+    c.fdopen(fd, mode, mem)
 }
-@overflow(wrap) pub fn c.fclose(f: u64, mut mem: [u8]) -> i32 needs { Os } {
-    let r = c.fflush(f, mut mem)
+@overflow(wrap) pub fn c.fclose(f: u64, move mem: [u8]) -> i32 needs { Os } {
+    let r = c.fflush(f, mem)
     let _ = c.close(mem.i32(f))
     // Takes it out of the list of open files.
     let p: u64 = C_FILES
     while mem.u64(p) != 0 && mem.u64(p) != f { p = mem.u64(p) + 40 }
     if mem.u64(p) == f { mem.set_u64(p, 0, mem.u64(f, 40)) }
-    c.free(mem.u64(f, 8), mut mem)
-    if (mem.i32(f, 4) & F_HEAP) != 0 { c.free(f, mut mem) }
+    c.free(mem.u64(f, 8), mem)
+    if (mem.i32(f, 4) & F_HEAP) != 0 { c.free(f, mem) }
     r
 }
 /// The next byte, or -1.
-@overflow(wrap) pub fn c.fgetc(f: u64, mut mem: [u8]) -> i32 needs { Os } {
+@overflow(wrap) pub fn c.fgetc(f: u64, move mem: [u8]) -> i32 needs { Os } {
     let at = mem.u64(f, 24)
     if at == mem.u64(f, 32) {
-        let k = c.read(mem.i32(f), mem.u64(f, 8), mem.u64(f, 16), mut mem)
+        let k = c.read(mem.i32(f), mem.u64(f, 8), mem.u64(f, 16), mem)
         mem.set_u64(f, 24, 0)
         mem.set_u64(f, 32, if k > 0 { k.to_u64() } else { 0 })
         if k <= 0 { mem.set_i32(f, 4, mem.i32(f, 4) | (if k == 0 { F_EOF } else { F_ERROR })); return -1 }
@@ -163,13 +163,13 @@ pub fn c.fopen(path: u64, mode: u64, mut mem: [u8]) -> u64 needs { Os } {
     mem.set_u64(f, 24, at + 1)
     mem.u8(mem.u64(f, 8) + at).to_i32()
 }
-pub fn c.getc(f: u64, mut mem: [u8]) -> i32 needs { Os } { c.fgetc(f, mut mem) }
-pub fn c.getchar(mut mem: [u8]) -> i32 needs { Os } { c.fgetc(C_FILE0, mut mem) }
-@overflow(wrap) pub fn c.ungetc(x: i32, f: u64, mut mem: [u8]) -> i32 needs { Os } { let at = mem.u64(f, 24); if x == -1 || at == 0 { return -1 }; mem.set_u64(f, 24, at - 1); mem.set_u8(mem.u64(f, 8) + at - 1, 0, x.to_u8()); mem.set_i32(f, 4, mem.i32(f, 4) & ~F_EOF); x }
-@overflow(wrap) pub fn c.fread(to: u64, size: u64, n: u64, f: u64, mut mem: [u8]) -> u64 needs { Os } {
+pub fn c.getc(f: u64, move mem: [u8]) -> i32 needs { Os } { c.fgetc(f, mem) }
+pub fn c.getchar(move mem: [u8]) -> i32 needs { Os } { c.fgetc(C_FILE0, mem) }
+@overflow(wrap) pub fn c.ungetc(x: i32, f: u64, move mem: [u8]) -> i32 needs { Os } { let at = mem.u64(f, 24); if x == -1 || at == 0 { return -1 }; mem.set_u64(f, 24, at - 1); mem.set_u8(mem.u64(f, 8) + at - 1, 0, x.to_u8()); mem.set_i32(f, 4, mem.i32(f, 4) & ~F_EOF); x }
+@overflow(wrap) pub fn c.fread(to: u64, size: u64, n: u64, f: u64, move mem: [u8]) -> u64 needs { Os } {
     let k = size * n
     let i: u64 = 0
-    while i < k { let x = c.fgetc(f, mut mem); if x < 0 { break }; mem.set_u8(to + i, 0, x.to_u8()); i += 1 }
+    while i < k { let x = c.fgetc(f, mem); if x < 0 { break }; mem.set_u8(to + i, 0, x.to_u8()); i += 1 }
     if size == 0 { 0 } else { i / size }
 }
 pub fn c.feof(f: u64, mem: [u8]) -> i32 { mem.i32(f, 4) & F_EOF }
@@ -179,17 +179,17 @@ pub fn c.fileno(f: u64, mem: [u8]) -> i32 { mem.i32(f) }
 // ---------------------------------------------------------------- the process
 
 pub fn c.__errno_location() -> u64 { C_ERRNO }
-pub fn c.exit(code: i32, mut mem: [u8], sp: u64) needs { Os } { rt.run_atexit(mut mem, sp); rt.flush_all(mut mem); Os.exit(code) }
+pub fn c.exit(code: i32, move mem: [u8], sp: u64) needs { Os } { rt.run_atexit(mem, sp); rt.flush_all(mem); Os.exit(code) }
 pub fn c._exit(code: i32) needs { Os } { Os.exit(code) }
 pub fn c._Exit(code: i32) needs { Os } { Os.exit(code) }
 pub fn c.sysconf(name: i32) -> i64 needs { Os } { Os.sysconf(name) }
 pub fn c.pthread_atfork(a: u64, b: u64, d: u64) -> i32 { 0 }
-pub fn c.abort(mut mem: [u8]) needs { Os } { Os.abort() }
-pub fn c.__assert_fail(e: u64, file: u64, line: u32, f: u64, mut mem: [u8]) needs { Os } {
+pub fn c.abort(move mem: [u8]) needs { Os } { Os.abort() }
+pub fn c.__assert_fail(e: u64, file: u64, line: u32, f: u64, move mem: [u8]) needs { Os } {
     let a = mem.text(e)
     let b = mem.text(file)
     let d = if f == 0 { "" } else { mem.text(f) }
-    rt.flush_all(mut mem)
+    rt.flush_all(mem)
     let m = "$b:$line: $d: Assertion `$a' failed.\n"
     let _ = try { Os.write(2, m)? } catch { std.os.Errno { .. } => 0 }
     Os.abort()
@@ -197,18 +197,18 @@ pub fn c.__assert_fail(e: u64, file: u64, line: u32, f: u64, mut mem: [u8]) need
 pub fn c.getenv(name: u64, mem: [u8]) -> u64 { 0 }
 pub fn c.signal(n: i32, f: u64) -> u64 { 0 }
 pub fn c.isatty(fd: i32) -> i32 needs { Os } { Os.isatty(fd) }
-@overflow(wrap) pub fn c.clock_gettime(id: i32, at: u64, mut mem: [u8]) -> i32 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let r = Os.clock(id, mut t); mem.set_i64(at, 0, t.s); mem.set_i64(at, 8, t.n); r }
-@overflow(wrap) pub fn c.gettimeofday(at: u64, zone: u64, mut mem: [u8]) -> i32 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let r = Os.clock(0, mut t); mem.set_i64(at, 0, t.s); mem.set_i64(at, 8, t.n / 1000); r }
-@overflow(wrap) pub fn c.time(at: u64, mut mem: [u8]) -> i64 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let _ = Os.clock(0, mut t); if at != 0 { mem.set_i64(at, 0, t.s) }; t.s }
+@overflow(wrap) pub fn c.clock_gettime(id: i32, at: u64, move mem: [u8]) -> i32 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let r = Os.clock(id, mut t); mem.set_i64(at, 0, t.s); mem.set_i64(at, 8, t.n); r }
+@overflow(wrap) pub fn c.gettimeofday(at: u64, zone: u64, move mem: [u8]) -> i32 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let r = Os.clock(0, mut t); mem.set_i64(at, 0, t.s); mem.set_i64(at, 8, t.n / 1000); r }
+@overflow(wrap) pub fn c.time(at: u64, move mem: [u8]) -> i64 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let _ = Os.clock(0, mut t); if at != 0 { mem.set_i64(at, 0, t.s) }; t.s }
 @overflow(wrap) pub fn c.clock() -> i64 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let _ = Os.clock(2, mut t); t.s * 1000000 + t.n / 1000 }
-@overflow(wrap) pub fn c.getrusage(who: i32, at: u64, mut mem: [u8]) -> i32 needs { Os } {
+@overflow(wrap) pub fn c.getrusage(who: i32, at: u64, move mem: [u8]) -> i32 needs { Os } {
     let b: Vec<u64> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     let r = Os.rusage(who, mut b)
     let i: u64 = 0
     while i < 18 { mem.set_u64(at + 8 * i, 0, b[i]); i += 1 }
     r
 }
-pub fn c.getrlimit(what: i32, at: u64, mut mem: [u8]) -> i32 needs { Os } { let l = Limit { soft: 0, hard: 0 }; let r = Os.getrlimit(what, mut l); mem.set_u64(at, 0, l.soft); mem.set_u64(at, 8, l.hard); r }
+pub fn c.getrlimit(what: i32, at: u64, move mem: [u8]) -> i32 needs { Os } { let l = Limit { soft: 0, hard: 0 }; let r = Os.getrlimit(what, mut l); mem.set_u64(at, 0, l.soft); mem.set_u64(at, 8, l.hard); r }
 pub fn c.setrlimit(what: i32, at: u64, mem: [u8]) -> i32 needs { Os } { Os.setrlimit(what, Limit { soft: mem.u64(at), hard: mem.u64(at, 8) }) }
 
 // ---------------------------------------------------------------- mathematics
@@ -243,13 +243,13 @@ pub fn c.acosh(x: f64) -> f64 needs { Os } { Os.acosh(x) }
 pub fn c.atanh(x: f64) -> f64 needs { Os } { Os.atanh(x) }
 pub fn c.atan2(x: f64, y: f64) -> f64 needs { Os } { Os.atan2(x, y) }
 pub fn c.nextafter(x: f64, y: f64) -> f64 needs { Os } { Os.nextafter(x, y) }
-@overflow(wrap) pub fn c.frexp(x: f64, e: u64, mut mem: [u8]) -> f64 {
+@overflow(wrap) pub fn c.frexp(x: f64, e: u64, move mem: [u8]) -> f64 {
     let b = x.to_bits()
     let k = (b >> 52) & 2047
     mem.set_i32(e, 0, 0)
     if x == 0.0 || k == 2047 { return x }
     // A number below the normal range: 54 bits up first.
-    if k == 0 { let r = c.frexp(x * 18014398509481984.0, e, mut mem); mem.set_i32(e, 0, mem.i32(e) - 54); return r }
+    if k == 0 { let r = c.frexp(x * 18014398509481984.0, e, mem); mem.set_i32(e, 0, mem.i32(e) - 54); return r }
     mem.set_i32(e, 0, k.to_i32() - 1022)
     std.f64.from_bits((b & 0x800fffffffffffff) | 0x3fe0000000000000)
 }

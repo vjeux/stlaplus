@@ -35,7 +35,6 @@ struct Func {
   int mem = 0;
   string name;
   int origin = 0;                 // unit
-  bool fresh = false;             // hands `mut mem[..]` on, see runtime/mem.blood
   bool small = false;             // becomes part of its callers
   int cost = 0;                   // of a call, see `weight`
 };
@@ -217,7 +216,7 @@ struct Linker {
       if (!std::regex_search(l, m, sig)) continue;
       Runtime r;
       string ps = m[2];
-      r.mem = ps.find("mut mem: [u8]") != string::npos ? 2 : ps.find("mem: [u8]") != string::npos ? 1 : 0;
+      r.mem = ps.find("move mem: [u8]") != string::npos ? 2 : ps.find("mem: [u8]") != string::npos ? 1 : 0;
       r.sp = ps.find("sp: u64") != string::npos;
       r.needs = m[3].length() != 0;
       r.fails = m[4].length() != 0;
@@ -236,7 +235,12 @@ struct Linker {
     if (syms[s].key == "_ZSt19uncaught_exceptionsv") name = "rt.uncaught";
     else if (syms[s].key == "_ZSt9terminatev") name = "rt.terminate_now";
     else if (instead.count(syms[s].name)) name = "rt." + syms[s].name;
-    else name = "c." + (syms[s].key.compare(0, 10, "__builtin_") == 0 ? syms[s].key.substr(10) : syms[s].key);
+    else {
+      // The GNU C library calls some functions `__isoc23_strtol` and so on, depending on its version.
+      name = syms[s].key;
+      for (const char *w : {"__builtin_", "__isoc23_"}) if (name.compare(0, strlen(w), w) == 0) { name.erase(0, strlen(w)); break; }
+      name = "c." + name;
+    }
     auto it = runtime.find(name);
     return it == runtime.end() ? nullptr : &it->second;
   }
@@ -369,21 +373,6 @@ struct Linker {
     return r;
   }
 
-  /// Whether a function works enough on memory itself to keep its slice to itself.
-  bool keeps(const Nodes &ns) {
-    int n = 0;
-    bool loop = false;
-    std::function<void(const Nodes &)> go = [&](const Nodes &ns) {
-      for (auto &x : ns) {
-        if (x.k == 'M' || x.k == 'L' || x.k == 'W') n++;
-        else if (!x.k && x.t.find("while ") != string::npos) loop = true;
-        for (auto &a : x.args) go(a);
-      }
-    };
-    go(ns);
-    return n >= 3 || (n && loop);
-  }
-
   /// Functions up to this weight become part of their callers. With more the program gets longer but not quicker: what
   /// it loses in the processor's instruction cache is as much as what it gains.
   static constexpr int SMALL = 8;
@@ -432,7 +421,6 @@ struct Linker {
       size_t p = n.rfind('.');
       if (stops.count(p == string::npos ? n : n.substr(p + 1))) stopInstead(f.body, f.f.sym);
     }
-    for (auto &f : funcs) f.fresh = keeps(f.body);
     for (size_t i = 0; i < funcs.size(); i++) smallWeight(i);
     for (auto &f : funcs) { f.mem = f.f.mem & ir::MEM_WRITE ? 2 : f.f.mem ? 1 : 0; f.sp = f.f.frame > 0; }
     bool changed = true;
@@ -553,7 +541,7 @@ struct Linker {
 
   string hidden(const Need &n, const Ctx &x, bool first) {
     string s;
-    if (n.mem) { s += (first ? "" : ", ") + string(n.mem != 2 ? "mem" : x.f && x.f->fresh ? "mut mem[..]" : "mut mem"); first = false; }
+    if (n.mem) { s += (first ? "" : ", ") + string(n.mem == 2 ? "mut mem" : "mem"); first = false; }
     if (n.sp) s += (first ? "" : ", ") + x.sp;
     return s;
   }
@@ -837,7 +825,17 @@ struct Linker {
     return r;
   }
 
-  void writeFile(const string &name, const string &t) {
+  /// The memory goes from function to function as a slice by value. In the texts up to here, `mut mem` says that a call changes it.
+  static string byValue(const string &s) {
+    static const string W = "mut mem", P = ": [u8]";
+    string t;
+    size_t i = 0;
+    for (size_t at; (at = s.find(W, i)) != string::npos; i = at + W.size()) t.append(s, i, at - i).append(s.compare(at + W.size(), P.size(), P) == 0 ? "move mem" : "mem");
+    return t.append(s, i);
+  }
+
+  void writeFile(const string &name, const string &internal) {
+    const string t = name.compare(0, 8, "runtime/") == 0 ? internal : byValue(internal);
     fs::path p = fs::path(out) / name;
     fs::create_directories(p.parent_path());
     // Files that did not change keep their time.

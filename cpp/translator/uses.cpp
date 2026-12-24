@@ -139,6 +139,8 @@ void Uses::expr(const Expr *E, bool A) {
         unsigned id = D->getBuiltinID();
         if (id == Builtin::BImove || id == Builtin::BIforward || id == Builtin::BIas_const || id == Builtin::BImove_if_noexcept) { expr(K->getArg(0), A); return; }
         if (id == Builtin::BIaddressof || id == Builtin::BI__addressof || id == Builtin::BI__builtin_addressof) { expr(K->getArg(0), true); return; }
+        // `x.f()` with a static `f` evaluates `x` all the same.
+        if (auto *M = dyn_cast<MemberExpr>(K->getCallee()->IgnoreParenImpCasts())) expr(M->getBase(), false);
       } else expr(K->getCallee(), false);
       const FunctionProtoType *P = nullptr;
       if (D) P = D->getType()->getAs<FunctionProtoType>();

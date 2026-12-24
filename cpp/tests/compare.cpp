@@ -1,10 +1,10 @@
 // Runs an original prover and its port on the same files and compares what they print and their exit codes.
 //
-//   compare z3 ORIGINAL PORT [-t SECONDS] [-m GIGABYTES] [-j JOBS] FILES...     files that the proof manager writes for Z3
+//   compare z3 ORIGINAL PORT [-t SECONDS] [-m GIGABYTES] [-j JOBS] [-o OPTIONS] FILES...     files that the proof manager writes for Z3
 //   compare ls4 ORIGINAL PORT [-t SECONDS] [-m GIGABYTES] [-j JOBS] FILES...    what ptl_to_trp prints for the proof manager's formulas
 //
-// Without FILES their names are read from the input, one in a line. Z3 gets the options that the proof manager gives it,
-// and -st, so that it prints how the search went: conflicts, decisions, instantiations and so on. Only times and memory
+// Without FILES their names are read from the input, one in a line. Z3 gets the options that the proof manager gives it, or
+// those after -o in one string, which may be empty, and -st, so that it prints how the search went: conflicts, decisions, instantiations and so on. Only times and memory
 // are left out of the comparison.
 //
 //   clang++ -std=c++17 -O1 -pthread compare.cpp -o compare
@@ -90,10 +90,12 @@ int main(int argc, char **argv) {
   }
   bool z3 = a[0] == "z3";
   int limit = 30, jobs = 4, gigabytes = 8;
+  string options = "-v:0 AUTO_CONFIG=false smt.MBQI=true";
   for (size_t i = 3; i < a.size(); i++) {
     if (a[i] == "-t" && i + 1 < a.size()) limit = std::stoi(a[++i]);
     else if (a[i] == "-m" && i + 1 < a.size()) gigabytes = std::stoi(a[++i]);
     else if (a[i] == "-j" && i + 1 < a.size()) jobs = std::stoi(a[++i]);
+    else if (a[i] == "-o" && i + 1 < a.size()) options = a[++i];
     else files.push_back(a[i]);
   }
   if (files.empty()) for (string f; std::getline(std::cin, f);) files.push_back(f);
@@ -115,7 +117,12 @@ int main(int argc, char **argv) {
       Run r[2];
       for (int k = 0; k < 2; k++) {
         std::vector<string> args;
-        if (z3) args = {"-smt2", "-v:0", "-st", "AUTO_CONFIG=false", "smt.MBQI=true", files[i]};
+        if (z3) {
+          args = {"-smt2", "-st"};
+          std::istringstream in(options);
+          for (string o; in >> o;) args.push_back(o);
+          args.push_back(files[i]);
+        }
         r[k] = run(a[1 + k], args, z3 ? "" : files[i], limit, gigabytes);
         if (z3) r[k].out = steady(r[k].out);
       }
