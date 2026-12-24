@@ -5,7 +5,8 @@
 
    For the port: STLA_OCAML=stress=1,always=1,slice=1,check=1, also with log=2 and list=3, or least=300 in place of stress=1. *)
 
-type cell = { id : int; text : string; mutable x : value; mutable y : value }
+type node = Leaf | Node of { size : int; mutable v : value }
+and cell = { id : int; text : string; mutable x : value; mutable y : value }
 and value = Nothing | Cell of cell
 
 let argument i d = if Array.length Sys.argv > i then int_of_string Sys.argv.(i) else d
@@ -35,16 +36,20 @@ let most = 200_000
 let first = numbers most
 let second = numbers most
 let count = ref 0
+
+(* For objects that depend on the collector. *)
+let count2 = ref (most / 2)
 let number_of = function Nothing -> 0 | Cell c -> c.id
 let text id = String.make (1 + (id mod 40)) (Char.chr (65 + (id mod 26)))
 
-let cell x y =
+let cell_with count x y =
   incr count;
   let id = !count in
   set_number first id (number_of x);
   set_number second id (number_of y);
   Cell { id; text = text id; x; y }
 
+let cell x y = cell_with count x y
 let set_x c v = set_number first c.id (number_of v); c.x <- v
 let set_y c v = set_number second c.id (number_of v); c.y <- v
 
@@ -117,6 +122,8 @@ let fiber () =
 
 let there = function Some v -> v | None -> raise (Wrong "an ephemeron without its data")
 
+let signals = ref [ Sys.sigint; Sys.sigterm; Sys.sighup; Sys.sigusr1; Sys.sigusr2; Sys.sigalrm ]
+
 let kinds : (string * (unit -> (unit -> value) * (value -> unit))) list = [
   "field", (fun () -> let r = { id = 0; text = ""; x = Nothing; y = Nothing } in (fun () -> r.x), fun v -> r.x <- v);
   "last field", (fun () -> let r = { id = 0; text = ""; x = Nothing; y = Nothing } in (fun () -> r.y), fun v -> r.y <- v);
@@ -166,19 +173,43 @@ let kinds : (string * (unit -> (unit -> value) * (value -> unit))) list = [
         Obj.Ephemeron.blit_key f 1 g 0 1; churn 1; Obj.Ephemeron.blit_data f g; e := g
       end);
   "fiber", fiber;
+  "field of a constructor", (fun () -> let n = Node { size = 1; v = Nothing } in
+    (fun () -> match n with Node r -> r.v | Leaf -> Nothing), fun v -> match n with Node r -> r.v <- v | Leaf -> ());
+  "Obj.set_field", (fun () -> let r = Obj.repr (ref Nothing) in (fun () -> Obj.obj (Obj.field r 0)), fun v -> Obj.set_field r 0 (Obj.repr v));
+  "dynamic array", (fun () -> let d = Dynarray.create () in for _ = 1 to 6 do Dynarray.add_last d Nothing done;
+    (fun () -> Dynarray.get d 3), fun v -> Dynarray.set d 3 v; if rnd 2 = 0 then Dynarray.add_last d Nothing else if Dynarray.length d > 4 then Dynarray.remove_last d);
+  "value of the domain", (fun () -> let k = Domain.DLS.new_key (fun () -> Nothing) in (fun () -> Domain.DLS.get k), fun v -> Domain.DLS.set k v);
+  "function for a signal", (fun () -> let s = List.hd !signals in signals := List.tl !signals;
+    let out = ref Nothing in
+    let put v = ignore (Sys.signal s (Signal_handle (fun _ -> out := v))) in
+    put Nothing;
+    (fun () -> match Sys.signal s Signal_default with
+      | Signal_handle f as h -> ignore (Sys.signal s h); f 0; let v = !out in out := Nothing; v
+      | _ -> raise (Wrong "a signal")), put);
 ]
 
-let places =
+let make_places () =
   let l = ref [] in
-  for _ = 1 to 4 do List.iter (fun (name, make) -> let get, set = make () in l := { name; get; set } :: !l) kinds done;
+  for _ = 1 to 3 do List.iter (fun (name, make) -> let get, set = make () in l := { name; get; set } :: !l) kinds done;
   Array.of_list (List.rev !l)
 
-let wanted = numbers (Array.length places)
-let put i v = set_number wanted i (number_of v); places.(i).set v
+(* The second half of the places is behind a long chain, so the collector comes there late. *)
+type chain = End of place array | Link of chain * string
+
+let early = make_places ()
+let half = Array.length early
+let chain = let c = ref (End (make_places ())) in for i = 1 to 700 do c := Link (!c, String.make (1 + (i mod 9)) 'x') done; !c
+let rec behind = function End a -> a | Link (c, _) -> behind c
+let place i = if i < half then early.(i) else (behind chain).(i - half)
+let all = 2 * half
+let each f = for i = 0 to all - 1 do f i (place i) done
+let wanted = numbers all
+let put i v = set_number wanted i (number_of v); (place i).set v
 
 let take i =
-  let v = places.(i).get () in
-  if number_of v <> number wanted i then raise (Wrong (Printf.sprintf "%s: %d in place of %d" places.(i).name (number_of v) (number wanted i)));
+  let p = place i in
+  let v = p.get () in
+  if number_of v <> number wanted i then raise (Wrong (Printf.sprintf "%s: %d in place of %d" p.name (number_of v) (number wanted i)));
   v
 
 (* Weak pointers, and what was found with them: what is there has to be whole. *)
@@ -209,6 +240,29 @@ let look_at_weak () =
   check "something found" 3 found.(k) (number found_ids k);
   if rnd2 4 = 0 then keep Nothing
 
+(* Objects that after a while only weak pointers know. *)
+let short = Array.make 60 Nothing
+let short_weak = Weak.create 60
+let short_ids = numbers 60
+
+let step_with_short () =
+  let k = rnd2 60 in
+  let cell = cell_with count2 in
+  match rnd2 5 with
+  | 0 | 1 ->
+      let c = match cell (cell (cell Nothing Nothing) Nothing) (cell Nothing Nothing) with Cell c -> c | Nothing -> assert false in
+      short.(k) <- Cell c; Weak.set short_weak k (Some c); set_number short_ids k c.id
+  | 2 -> short.(k) <- Nothing
+  | 3 -> (match Weak.get_copy short_weak k with Some c -> check "a copy" 4 (Cell c) (number short_ids k); keep c.x; keep c.y | None -> ())
+  | _ -> (match Weak.get short_weak k with Some c -> check "a weak pointer" 4 (Cell c) (number short_ids k); keep (Cell c) | None -> ())
+
+(* A recursive value with numbers in it, which are not references. *)
+let rec_with_numbers () =
+  let n = float_of_int (rnd 1000) in
+  let rec a = [| (churn 4; n +. 0.5); n; 1e300 |] and f = fun () -> a.(0) +. b.(1) and b = [| n; (churn 4; n *. 2.) |] in
+  churn 3;
+  if f () <> n +. 0.5 +. (n *. 2.) || a.(1) <> n then raise (Wrong "numbers")
+
 (* A long list that makes the marking long. Its middle moves to its end and back. *)
 let ballast =
   let l = ref Nothing in
@@ -218,8 +272,10 @@ let ballast =
 let rec down v n = match v with Cell c when n > 0 && c.x <> Nothing -> down c.x (n - 1) | v -> v
 
 let step () =
-  let n = Array.length places in
-  let i = rnd n and j = rnd n in
+  let n = all in
+  (* Often from a place where the collector comes late to one where it was already. *)
+  let i = if rnd 2 = 0 then half + rnd half else rnd n in
+  let j = if rnd 2 = 0 then rnd half else rnd n in
   match rnd 16 with
   | 0 | 1 | 2 | 3 ->
       (* The only reference goes to another place, sometimes after a while. *)
@@ -238,13 +294,14 @@ let step () =
       | _ -> put i (cell Nothing Nothing))
   | 10 -> (match take i with Cell c -> let v = c.x in set_x c c.y; churn (rnd 3); set_y c v | Nothing -> put i (cell (take j) Nothing))
   | 11 -> (match take i with Cell c -> put j (cell c.x c.y) | Nothing -> ())
-  | 12 -> check places.(i).name 6 (take i) (number wanted i)
+  | 12 -> check (place i).name 6 (take i) (number wanted i)
   | 13 -> (
       match take i with
       | Cell c -> let a = rnd 6 and k = rnd 10 in Weak.set weak.(a) k (Some c); set_number weak_ids ((10 * a) + k) c.id
       | Nothing -> ())
   | 14 -> look_at_weak ()
   | _ -> (
+      if rnd 20 = 0 then rec_with_numbers ();
       if rnd 40 = 0 then (
         match take i with
         | Cell c when c.x == Nothing || c.y == Nothing ->
@@ -261,16 +318,17 @@ let () =
   try
     for s = 1 to steps do
       step ();
+      step_with_short ();
       if s mod 500 = 0 then begin
-        Array.iteri (fun i p -> check p.name 5 (take i) (number wanted i)) places;
+        each (fun i p -> check p.name 5 (take i) (number wanted i));
         check "the list" 1600 ballast 1500;
         Array.iteri (fun k v -> check "something found" 3 v (number found_ids k)) found;
         let sum = ref 0 in
-        Array.iteri (fun i _ -> sum := ((!sum * 31) + number wanted i) land 0xffffff) places;
+        each (fun i _ -> sum := ((!sum * 31) + number wanted i) land 0xffffff);
         Printf.printf "%d: %d objects, %d\n%!" s !count !sum
       end
     done;
     Gc.full_major ();
-    Array.iteri (fun i p -> check p.name 5 (take i) (number wanted i)) places;
+    each (fun i p -> check p.name 5 (take i) (number wanted i));
     print_endline "all right"
   with Wrong s -> Printf.printf "wrong: %s\n" s; exit 1
