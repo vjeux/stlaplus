@@ -96,7 +96,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		TLCState curState = null;
 		try {
 			while (true) {
-				if (this.compiled != null) this.compiled.store(this, this.theFPSet, this.squeue); // sTLA+: goes on with plain numbers as long as that is possible
+				if (this.compiled != null) this.compiled.store(this, this.theFPSet, this.squeue, this.tlc.trace); // sTLA+: goes on with plain numbers until TLC has to do a state
 				curState = this.squeue.sDequeue();
 				if (curState == null) {
 					synchronized (this.tlc) {
@@ -306,6 +306,11 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	public final synchronized void writeState(final TLCState curState, final long sucStateFp, final TLCState sucState) throws IOException {
 		// Keep track of maximum diameter.
 		maxLevel = Math.max(curState.getLevel() + 1, maxLevel);
+		if (this.compiled != null && this.compiled.wrote(sucStateFp, sucState)) { // sTLA+: the record is written when somebody needs it
+			sucState.setPredecessor(curState);
+			unseenSuccessorStates++;
+			return;
+		}
 		
 		// Write to trace file.
 		this.lastPtr = this.raf.getFilePointer();
@@ -542,8 +547,8 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		this.outDegree.addSample(unseen);
 	}
 	public final boolean checksDeadlock() { return this.checkDeadlock; }
-	/** The fingerprints of all states that TLC has found. */
-	public final TLCTrace.Enumerator prints() throws IOException { synchronized (this) { this.raf.flush(); } return this.tlc.trace.elements(); }
+	/** What was written is in the file now, for those who read it. */
+	public final synchronized void flush() throws IOException { this.raf.flush(); }
 
 	/** sTLA+: the same for a next state outside of the constraints, in which the invariants and the implied actions hold. */
 	public final void addOutside() { this.statesGenerated++; }

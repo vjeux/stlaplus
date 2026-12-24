@@ -34,20 +34,32 @@ public final class Run {
   public static tlc2.tool.queue.IStateQueue queue(tlc2.tool.queue.IStateQueue q) { return ON && STORE && TLCGlobals.getNumWorkers() == 1 ? Store.Queue.of(q) : q; }
   /** `-Dstla.compile.store=false`: all states stay with TLC. */
   private static final boolean STORE = !"false".equals(System.getProperty("stla.compile.store"));
+  public static tlc2.tool.ConcurrentTLCTrace trace(String dir, String file, TraceApp t) throws java.io.IOException { return ON && STORE && TLCGlobals.getNumWorkers() == 1 ? new Store.Trace(dir, file, t) : new tlc2.tool.ConcurrentTLCTrace(dir, file, t); }
   /** After leaving the store, TLC does so many states before the next try. */
   private static final int AGAIN = Integer.getInteger("stla.compile.again", 1000);
-  private long enter; private int wait = AGAIN; public long left;
-  /** Between two states: goes on in the store if the code is ready. Afterwards TLC takes the next state from its queue, if there is one. */
-  public void store(Worker w, tlc2.tool.fp.FPSet s, tlc2.tool.queue.IStateQueue q) throws java.io.IOException {
-    if (!machine || !engine.ready() || plain == null || !(s instanceof Store.Set) || !(q instanceof Store.Queue) || seen < enter) return;
-    if (((Store.Set) s).store != null) return; // all states are done
-    tlc2.tool.TLCTrace.Enumerator l = w.prints();
-    Store t;
-    try { t = Store.enter(this, engine, w, (Store.Set) s, (Store.Queue) q, l); } finally { l.close(); }
-    if (t != null && t.run()) return;
-    if (t != null) left++;
-    enter = seen + wait; if (Store.LEAVE == 0 && wait < 1 << 24) wait *= 4; // what TLC takes back costs as much as all states so far
+  private long enter; private int wait = AGAIN; private Store in;
+  /**
+   * Between two states: goes on in the store if the code is ready. Afterwards the worker takes the next state from the queue as always: one
+   * that TLC has to do itself, or none if all are done.
+   */
+  public void store(Worker w, tlc2.tool.fp.FPSet s, tlc2.tool.queue.IStateQueue q, tlc2.tool.ConcurrentTLCTrace t) throws java.io.IOException {
+    if (plain == null || !(s instanceof Store.Set) || !(q instanceof Store.Queue) || !(t instanceof Store.Trace)) return;
+    Store.Trace f = (Store.Trace) t;
+    if (in != null && f.store == null) { // it was left in the middle of a state
+      out();
+    }
+    if (in == null) {
+      if (!machine || !engine.ready() || seen < enter) return;
+      in = Store.enter(this, engine, w, (Store.Set) s, (Store.Queue) q, f);
+      if (in == null) { out(); return; }
+    }
+    in.run();
+    if (f.store == null) out();
   }
+  // What TLC takes back costs as much as all states so far, so there must not be many tries.
+  private void out() { in = null; enter = seen + wait; if (!Store.TEST && wait < 1 << 24) wait *= 4; }
+  /** For `Worker`: whether the store writes down where a new state came from. */
+  public boolean wrote(long fp, TLCState s) throws java.io.IOException { if (in == null || !in.used()) return false; in.wrote(fp, s); return true; }
   private static Run of(Tool tool, tlc2.util.IStateWriter all) { return !ON || all.isConstrained() || TLCGlobals.Coverage.isEnabled() || tool.getMode() != Tool.Mode.MC ? null : new Run(tool); }
 
   /** The search, if it takes fingerprints instead of states. */
@@ -112,6 +124,7 @@ public final class Run {
       return;
     }
     long[] in = machine ? engine.read(s, engine.regs) : engine.read(s);
+    if (in == null && this.in != null && this.in.used()) throw new IllegalStateException("a state from the store without a row");
     if (in == null) { // a value of another form: learn from some more states, then compile again
       engine.learn(s); next = seen + Math.min(seen, 100000);
       tool.getNextStates(to, s); evaluated += actions.length;

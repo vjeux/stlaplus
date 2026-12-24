@@ -119,7 +119,7 @@ public class ModelChecker extends AbstractChecker
         this.theStateQueue = stla.spec.Run.queue(IStateQueue.get(this.metadir)); // sTLA+: the same
 
         // Finally, initialize the trace file:
-        this.trace = new ConcurrentTLCTrace(this.metadir, this.tool.getRootName(), this.tool);
+        this.trace = stla.spec.Run.trace(this.metadir, this.tool.getRootName(), this.tool); // sTLA+: the same
 
         this.checkpointSettings = new CheckpointSettings(this.metadir, this.fromChkpt, TLCGlobals.getNumWorkers());
     }
