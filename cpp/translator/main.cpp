@@ -84,11 +84,31 @@ struct Roots : RecursiveASTVisitor<Roots> {
   }
 };
 
+/// `__LINE__` in the text of a macro that is used over several lines: GCC gives the line where the use begins, Clang the one
+/// where it ends. The originals are compiled with GCC.
+struct Lines : RecursiveASTVisitor<Lines> {
+  ASTContext &C;
+  explicit Lines(ASTContext &C) : C(C) {}
+  bool shouldVisitTemplateInstantiations() const { return true; }
+  bool shouldVisitImplicitCode() const { return true; }
+  bool VisitIntegerLiteral(IntegerLiteral *I) {
+    auto &SM = C.getSourceManager();
+    SourceLocation L = I->getLocation();
+    while (L.isMacroID() && SM.isMacroArgExpansion(L)) L = SM.getImmediateSpellingLoc(L);
+    if (!L.isMacroID() || !SM.isWrittenInScratchSpace(SM.getSpellingLoc(L))) return true;
+    L = SM.getImmediateExpansionRange(L).getBegin();
+    if (!StringRef(SM.getCharacterData(SM.getSpellingLoc(L))).starts_with("__LINE__")) return true;
+    I->setValue(C, llvm::APInt(C.getIntWidth(I->getType()), SM.getPresumedLoc(SM.getFileLoc(L)).getLine()));
+    return true;
+  }
+};
+
 struct Consumer : ASTConsumer {
   CompilerInstance &CI;
   explicit Consumer(CompilerInstance &CI) : CI(CI) {}
   void HandleTranslationUnit(ASTContext &C) override {
     if (CI.getDiagnostics().hasErrorOccurred()) { std::cerr << "errors, nothing translated" << std::endl; std::_Exit(2); }
+    Lines(C).TraverseDecl(C.getTranslationUnitDecl());
     std::unique_ptr<ItaniumMangleContext> MC(ItaniumMangleContext::create(C, CI.getDiagnostics()));
     ir::Unit U;
     Unit u(C, *MC, U);
@@ -166,8 +186,9 @@ static int translate(const char *self, const std::vector<std::string> &a) {
       c.insert(c.end(), unit.begin(), unit.end());
       if (!dir.empty()) { c.push_back("--dir"); c.push_back(dir + "=cxx/lib/"); last.insert(last.begin(), {"--source", "cxx/lib/=" + dir}); }
       for (const char *x : {"--", "-nostdinc++", "-Wno-everything"}) c.push_back(x);
-      c.push_back("-fmacro-prefix-map=" + src.string() + "/=");
       bool plainC = f.size() > 2 && f.compare(f.size() - 2, 2, ".c") == 0;
+      // `__FILE__`. The proof manager compiles LS4's file in C where it lies, with `cc -c aiger.c`.
+      c.push_back("-fmacro-prefix-map=" + (plainC && dir.empty() ? (src / f).parent_path() : src).string() + "/=");
       if (plainC) c.insert(c.end(), {"-x", "c", "-std=gnu11"});
       for (auto &x : flags) if (!plainC || x.compare(0, 5, "-std=") != 0) c.push_back(x);
       c.push_back(dir.empty() ? (src / f).string() : f);

@@ -39,14 +39,14 @@ bool Body::clashReg(const Fx &a, const Fx &b) {
   return hit(a.w, b.r) || hit(a.w, b.w) || hit(a.r, b.w);
 }
 bool Body::clash(const Fx &a, const Fx &b) {
-  if (a.wr && (b.rd || b.wr)) return true;
-  if (b.wr && (a.rd || a.wr)) return true;
+  if (a.changes() && (b.rd || b.wr)) return true;
+  if (b.changes() && (a.rd || a.wr)) return true;
   return clashReg(a, b);
 }
 
 /// Puts a statement before the expression that is being written. What was evaluated before it and minds goes first.
 void Body::hoist(const std::string &s, const Fx &fx) {
-  for (size_t i = region->base; i < pend.size(); i++) if (clash(pend[i]->fx, fx)) spill(i);
+  for (size_t i = region->base; i < pend.size(); i++) if (!pend[i]->late && clash(pend[i]->fx, fx)) spill(i);
   region->pre.push_back(s);
   region->fx |= fx;
 }
@@ -54,7 +54,7 @@ void Body::hoist(const std::string &s, const Fx &fx) {
 void Body::spill(size_t i) {
   Val &v = *pend[i];
   if (v.fx.none()) return;
-  for (size_t j = region->base; j < i; j++) if (clash(pend[j]->fx, v.fx)) spill(j);
+  for (size_t j = region->base; j < i; j++) if (!pend[j]->late && clash(pend[j]->fx, v.fx)) spill(j);
   std::string t = fresh("t");
   region->pre.push_back("let " + t + ": " + v.ty + " = " + v.s);
   region->fx |= v.fx;
@@ -71,6 +71,31 @@ void Body::settle(Val &v) {
   if (v.lit) return;
   bool simple = !v.fx.rd && !v.fx.wr && v.fx.w.empty() && v.s.size() < 60 && v.s.find('{') == std::string::npos && v.s.find(ir::OPEN + std::string("C")) == std::string::npos;
   if (!simple) spill(v);
+}
+
+void Body::apart(Val &a, Val &b) { if (clashReg(a.fx, b.fx)) spill(a.late ? b : a); }
+
+void Body::Operands::put(size_t i, Val x) {
+  v[i] = std::move(x);
+  b.pend.push_back(&v[i]);
+  for (size_t k : turn) b.apart(v[k], v[i]);
+  turn.push_back(i);
+}
+
+/// Blood evaluates a line from left to right. What has to come before something on its left gets a line of its own.
+void Body::Operands::done() {
+  for (size_t a = 0; a < turn.size(); a++)
+    for (size_t c = a + 1; c < turn.size(); c++)
+      if (turn[c] < turn[a] && clash(v[turn[a]].fx, v[turn[c]].fx)) { b.spill(v[turn[a]]); break; }
+}
+
+void Body::Operands::write(size_t but) { for (size_t i : turn) if (i != but && v[i].fx.changes()) b.spill(v[i]); }
+
+void Body::inOrder(Order o, int n, const std::function<void(int)> &f) {
+  bool last = o == Order::Right || o == Order::Assign;
+  if (!last) f(-1);
+  if (o == Order::Left) for (int i = 0; i < n; i++) f(i); else for (int i = n; i-- > 0;) f(i);
+  if (last) f(-1);
 }
 
 std::string Body::block(const std::vector<std::string> &pre, const std::string &v) {

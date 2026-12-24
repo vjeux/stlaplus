@@ -3,6 +3,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <exception>
 #include <initializer_list>
@@ -70,7 +71,8 @@ static void structures() {
 // ---- classes: order of construction, destruction, virtual functions
 struct Noisy { const char *n; Noisy(const char *n) : n(n) { printf("%*s+%s\n", depth++, "", n); } Noisy(const Noisy &o) : n(o.n) { printf("%*s=%s\n", depth++, "", n); } Noisy(Noisy &&o) : n(o.n) { o.n = "moved"; printf("%*s>%s\n", depth++, "", n); } ~Noisy() { printf("%*s-%s\n", --depth, "", n); } Noisy &operator=(const Noisy &o) { printf("%s:=%s\n", n, o.n); n = o.n; return *this; } };
 static Noisy make(const char *n) { return Noisy(n); }
-static Noisy named(const char *n, bool b) { Noisy r(n); if (b) return r; Noisy s("other"); return s; }
+static Noisy named(const char *n, bool b) { Noisy r(n); if (b) return r; return Noisy("other"); }
+static Noisy only(const char *n) { Noisy r(n); r.n = "only"; return r; }
 static int use(const Noisy &a, const Noisy &b) { return strlen(a.n) + strlen(b.n); }
 struct Base { Noisy m; int v = 3; Base() : m("base.m") { hello(); } virtual ~Base() { printf("~Base\n"); hello(); } virtual void hello() const { printf("Base %d\n", v); } virtual int sum(int a, int b = 5) { return a + b + v; } };
 struct Side { long s = 77; virtual void side() { printf("Side %ld\n", s); } virtual ~Side() { printf("~Side\n"); } };
@@ -79,7 +81,7 @@ struct Pure { virtual int f(int) const = 0; virtual ~Pure() = default; };
 template <int N> struct Times final : Pure { int f(int x) const override { return x * N; } };
 static void classes() {
   { Noisy a("a"), b("b"); a = b; Noisy c = a; Noisy d = std::move(b); say("use", use(make("t1"), Noisy("t22"))); }
-  { Noisy r = make("made"); const Noisy &k = make("kept"); say("len", strlen(k.n) + strlen(r.n)); Noisy x = named("one", true), y = named("two", false); }
+  { Noisy r = make("made"); const Noisy &k = make("kept"); say("len", strlen(k.n) + strlen(r.n)); Noisy x = named("one", true), y = named("two", false), z = only("three"); }
   bool b = depth == 0 && use(make("yes"), make("no")) > 3; say("b", b);
   int z = b ? use(Noisy("p"), Noisy("q")) : use(Noisy("r"), Noisy("s")); say("z", z);
   { Derived d; Base &r = d; Side *s = &d; r.hello(); s->side(); say("sum", r.sum(1)); say("same", static_cast<Derived *>(s) == &d); say("cast", dynamic_cast<Derived *>(s) == &d); say("null", dynamic_cast<Derived *>(static_cast<Side *>(nullptr)) == nullptr); Side t; say("not", dynamic_cast<Derived *>(&t) == nullptr); }
@@ -194,7 +196,8 @@ static void numbers() {
     int e = 7; double m = frexp(x, &e); printf("%.17g %d %.17g %.17g %.17g %.17g\n", m, e, sin(x), cos(x), tan(x), atan(x));
     printf("%.17g %.17g %.17g %.17g\n", atan2(x, 2), nextafter(x, 1), tanh(x), asinh(x));
   }
-  printf("%.17g %.17g %.17g %.17g %.17g %.17g\n", asin(0.4), acos(0.4), sinh(0.4), cosh(0.4), acosh(1.4), atanh(0.4));
+  double x = strtod("0.4", nullptr);     // a number that the compiler does not know, so that it does not calculate itself
+  printf("%.17g %.17g %.17g %.17g %.17g %.17g\n", asin(x), acos(x), sinh(x), cosh(x), acosh(x + 1), atanh(x));
   __builtin_prefetch(&depth, 0, 3);
 }
 static void variadic() { printf("%.2f\n", sum(5, 1, 2.5, 3, 4.25, 5)); note("line %u, expected '%s' %c %ld", 7u, "and", 'x', -5l); note("%5.1f|%-6s|%06d|%x|%%", 3.14159, "ab", 42, 255); }

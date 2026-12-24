@@ -43,10 +43,10 @@ void Uses::change(const Expr *E) {
 }
 
 void Uses::args(const FunctionDecl *D, llvm::ArrayRef<const Expr *> A, const FunctionProtoType *P) {
-  bool pure = D && u.pure(D).pure;
+  bool pure = !all && D && u.pure(D).pure;
   for (unsigned i = 0; i < A.size(); i++) {
     bool ref = P && i < P->getNumParams() && P->getParamType(i)->isReferenceType();
-    expr(A[i], ref && !pure && !(D && u.readOnlyParam(D, i)));
+    expr(A[i], ref && !pure && (all || !(D && u.readOnlyParam(D, i))));
   }
 }
 

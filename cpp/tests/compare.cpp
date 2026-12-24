@@ -4,8 +4,8 @@
 //   compare ls4 ORIGINAL PORT [-t SECONDS] [-m GIGABYTES] [-j JOBS] FILES...    what ptl_to_trp prints for the proof manager's formulas
 //
 // Without FILES their names are read from the input, one in a line. Z3 gets the options that the proof manager gives it, or
-// those after -o in one string, which may be empty, and -st, so that it prints how the search went: conflicts, decisions, instantiations and so on. Only times and memory
-// are left out of the comparison.
+// those after -o in one string, which may be empty, and -st, so that it prints how the search went: conflicts, decisions, instantiations and so on. Times, memory
+// and the number of allocations are left out of the comparison; the port has other numbers for the last two.
 //
 //   clang++ -std=c++17 -O1 -pthread compare.cpp -o compare
 
@@ -63,7 +63,8 @@ static Run run(const string &program, const std::vector<string> &args, const str
           double(to.tv_sec - from.tv_sec) + double(to.tv_nsec - from.tv_nsec) / 1e9};
 }
 
-/// Z3's output without what changes from run to run: times and memory. The columns depend on the longest number.
+/// Z3's output without the times, which change from run to run, and without memory and the number of allocations, in which the port
+/// differs from the original (see README.md). The columns depend on the longest number.
 static string steady(const string &s) {
   std::istringstream in(s);
   string line, r;
@@ -99,6 +100,10 @@ int main(int argc, char **argv) {
     else files.push_back(a[i]);
   }
   if (files.empty()) for (string f; std::getline(std::cin, f);) files.push_back(f);
+
+  // Z3 adds up the sizes of its blocks as the allocator rounds them, and gives up some attempts when the sum gets too large: another
+  // allocator can change its statistics.
+  if (const char *other = getenv("LD_PRELOAD"); other && *other) std::cout << "LD_PRELOAD is set for both programs: " << other << "\n";
 
   std::atomic<size_t> next{0};
   std::mutex lock;

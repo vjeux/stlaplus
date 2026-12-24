@@ -7,13 +7,16 @@ using namespace clang;
 
 // ---------------------------------------------------------------- variables
 
-std::string Body::local(const std::string &n) {
-  std::string s = u.ident(n);
+std::string Body::local(const std::string &name, const std::string &as) {
+  std::string s = u.ident(name);
+  const std::string &n = as.empty() ? name : as;
   auto generated = [](const std::string &x) { size_t i = 0; while (i < x.size() && isalpha((unsigned char)x[i])) i++; if (i == 0 || i > 2 || i == x.size()) return false; for (; i < x.size(); i++) if (!isdigit((unsigned char)x[i])) return false; return true; };
   if (generated(s) || u.outer.count(s) || s == "va" || s == "ret" || s.compare(0, 5, "bool_") == 0 || s.compare(0, 4, "f64_") == 0) s += "_";
-  used.insert(s);
+  // Two names of C++ never get the same one here: `t1` and `t1_` would. One name can stand for several variables, as in C++.
+  while (used.try_emplace(s, n).first->second != n) s += "_";
   return s;
 }
+std::string Body::nameless() { std::string n = std::to_string(++ids); return local("d" + n + "_", " " + n); }
 
 void Body::declare(const VarDecl *V) {
   if (u.audit) u.declared.insert(V);
@@ -45,7 +48,7 @@ void Body::declare(const VarDecl *V) {
     return;
   }
   bool before = hoisted.count(V);
-  std::string n = before ? locals[V].name : local(V->getIdentifier() ? V->getNameAsString() : "d" + std::to_string(++ids) + "_");
+  std::string n = before ? locals[V].name : (V->getIdentifier() ? local(V->getNameAsString()) : nameless());
   Local &L = locals[V];
   L.name = n;
   auto let = [&](const std::string &t, const std::string &v) { line((before ? n : "let " + n + (t.empty() ? "" : ": " + t)) + " = " + v); };
@@ -239,16 +242,17 @@ std::vector<Body::Flagged> Body::share(const std::vector<std::vector<const Stmt 
       auto *V = dyn_cast<VarDecl>(K);
       if (!V || !V->hasLocalStorage()) continue;
       if (i + 1 < parts.size() && V->getInit()) keep(V->getInit(), V, int(i), r);
-      bool shared = i + 1 < parts.size() && u.destructible(V->getType()) && !V->getType()->isReferenceType();
+      // A variable in memory keeps its place to the end of the block: a pointer or a reference to it can be used in a later part.
+      bool shared = i + 1 < parts.size() && !V->getType()->isReferenceType() && (u.destructible(V->getType()) || u.isMem(V->getType()) || taken.count(V));
       for (size_t j = 0; j < parts.size() && !shared; j++) if (j != i) for (auto *Y : parts[j]) if (mentions(Y, V)) { shared = true; break; }
       if (!shared) continue;
       QualType T = V->getType();
-      std::string n = local(V->getIdentifier() ? V->getNameAsString() : "d" + std::to_string(++ids) + "_");
+      std::string n = (V->getIdentifier() ? local(V->getNameAsString()) : nameless());
       if (auto *D = dyn_cast<DecompositionDecl>(V)) for (auto *B : D->bindings()) if (auto *H = B->getHoldingVar()) {
         if (!H->getType()->isReferenceType()) u.fail(H->getLocation(), "a part of a pair that is not a reference");
         Local &P = locals[H];
         P.k = Local::Ref;
-        P.name = local(H->getIdentifier() ? H->getNameAsString() : "d" + std::to_string(++ids) + "_");
+        P.name = (H->getIdentifier() ? local(H->getNameAsString()) : nameless());
         line("let " + P.name + ": u64 = 0");
         hoisted.insert(H);
       }

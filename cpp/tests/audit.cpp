@@ -82,12 +82,27 @@ static string lambdaAt(const string &s, size_t i) {
   z = z == string::npos ? 0 : z + 1;
   return s.substr(z, e - z) + s.substr(i, n - i);
 }
+/// Where the types in the name of the function around a lambda are shortened to `S3_`, its line is not found by that name.
+/// The number `$_6` alone has to do then, if only one function of the file has a lambda with this number.
+static void remember(Lines &lines, const string &lambda, int line) {
+  lines[lambda] = line;
+  auto n = lines.try_emplace(lambda.substr(lambda.find("$_")), line);
+  if (n.first->second != line) n.first->second = 0;
+}
+/// Puts such lambdas in the order of their lines if all of them are known, else in the order of their numbers.
+template <class T, class F> static void sortLambdas(std::vector<T> &v, const Lines &lines, F name) {
+  auto number = [&](const T &t) { string s = name(t); return std::atoi(s.c_str() + s.find("$_") + 2); };
+  auto line = [&](const T &t) { auto l = lines.find("$_" + std::to_string(number(t))); return l == lines.end() ? 0 : l->second; };
+  bool all = std::all_of(v.begin(), v.end(), [&](const T &t) { return line(t) != 0; });
+  std::sort(v.begin(), v.end(), [&](const T &a, const T &b) { return all && line(a) != line(b) ? line(a) < line(b) : number(a) < number(b); });
+}
 static string plain(const string &s, const Lines &lines) {
   size_t bar = s.find('|');
   string r;
   for (size_t i = bar == string::npos ? 0 : bar + 1; i < s.size(); i++) {
     r += s[i];
     if (s[i] != '_' || !i || s[i - 1] != '$') continue;
+    if (r.size() > 2 && isdigit((unsigned char)r[r.size() - 3])) r.erase(r.size() - 3, 1);      // the length of the name, `4$_10`
     auto l = lines.find(lambdaAt(s, i - 1));
     while (i + 1 < s.size() && isdigit((unsigned char)s[i + 1])) i++;
     r += l == lines.end() ? "?" : std::to_string(l->second);
@@ -149,13 +164,14 @@ int main(int argc, char **argv) {
       if (k.find("$_") != string::npos) {
         // The lines come after the names, so this waits.
         numbered.push_back(k);
-        if (string n = lambdaOf(k); !n.empty()) linesOf[k.substr(0, k.find('|'))][n] = std::atoi(at.c_str() + at.rfind(':') + 1);
+        if (string n = lambdaOf(k); !n.empty()) remember(linesOf[k.substr(0, k.find('|'))], n, std::atoi(at.c_str() + at.rfind(':') + 1));
       }
       bloodName[k] = n, kind[k] = w, key[n] = k;
       size_t bar = k.find('|');
       if (bar != string::npos) keysOf[k.substr(bar + 1)].push_back(k);
     }
     for (auto &k : numbered) lambdas[k.substr(0, k.find('|') + 1) + plain(k, linesOf[k.substr(0, k.find('|'))])].push_back(k);
+    for (auto &p : lambdas) if (p.first.find('?') != string::npos) sortLambdas(p.second, linesOf[p.first.substr(0, p.first.find('|'))], [](const string &k) { return k; });
   }
   // ---- Clang's code
   std::unordered_map<string, Does> cxx;
@@ -184,14 +200,15 @@ int main(int argc, char **argv) {
     for (char &c : tu) if (c == '!') c = '/';
     known.clear();
     Lines lines;
-    for (auto &F : *M) if (auto *P = F.getSubprogram()) if (string n = lambdaOf(canonical(F.getName().str())); !n.empty()) lines[n] = P->getLine();
+    for (auto &F : *M) if (auto *P = F.getSubprogram()) if (string n = lambdaOf(canonical(F.getName().str())); !n.empty()) remember(lines, n, P->getLine());
     std::map<string, std::vector<std::pair<int, const llvm::Function *>>> here;
     for (auto &F : *M) if (F.getName().contains("$_")) {
       string n = canonical(F.getName().str());
       here[tu + "|" + plain(n, lines)].push_back({std::atoi(n.c_str() + n.find("$_") + 2), &F});
     }
     for (auto &p : here) {
-      std::sort(p.second.begin(), p.second.end());
+      if (p.first.find('?') == string::npos) std::sort(p.second.begin(), p.second.end());
+      else sortLambdas(p.second, lines, [](const std::pair<int, const llvm::Function *> &f) { return f.second->getName().str(); });
       auto it = lambdas.find(p.first);
       if (it != lambdas.end()) for (size_t k = 0; k < p.second.size() && k < it->second.size(); k++) known[p.second[k].second] = it->second[k];
     }
@@ -288,7 +305,7 @@ int main(int argc, char **argv) {
         size_t open = l.find(") ", b);
         if (l.find("fails { Ex }") != string::npos) canFail.insert(name);
         // Blood checks that such a function changes nothing: it gets no memory that it could write to, and no system.
-        else if (l.find("mut ") == string::npos && l.find("needs {") == string::npos) nothing.insert(name);
+        else if (l.find("mut ") == string::npos && l.find("move mem") == string::npos && l.find("needs {") == string::npos) nothing.insert(name);
         if (f.size() > 15 && f.compare(f.size() - 15, 15, "/dispatch.blood") == 0) dispatchers.insert(name);
         bodies[name] += l.substr(open == string::npos ? b : open) + "\n";
         if (l.size() > 1 && l.back() == '}' && std::count(l.begin(), l.end(), '{') == std::count(l.begin(), l.end(), '}')) name.clear();
@@ -370,7 +387,8 @@ int main(int argc, char **argv) {
       calls += c.second;
       auto w = b.calls.find(c.first);
       int n = w == b.calls.end() ? 0 : w->second;
-      if (!n) { auto x = b.calls.find("c." + c.first); if (x != b.calls.end()) n = x->second; }
+      // Newer headers of the GNU C library call `strtol` by the name `__isoc23_strtol`.
+      if (!n) { auto x = b.calls.find("c." + (c.first.compare(0, 9, "__isoc23_") == 0 ? c.first.substr(9) : c.first)); if (x != b.calls.end()) n = x->second; }
       if (auto o = own.find(c.first); o != own.end()) for (auto *q : o->second) { auto x = b.calls.find(q); if (x != b.calls.end()) n += x->second; }
       if (n >= c.second || (n && isDestructor(c.first))) continue;
       if (auto k = bloodName.find(c.first); k != bloodName.end() && nothing.count(k->second)) { without += c.second - n; continue; }

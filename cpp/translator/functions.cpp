@@ -26,7 +26,9 @@ void Body::params() {
     if (u.isMem(T)) { f.params.push_back({n, "u64"}); L.k = Local::Addr; continue; }
     std::string t = u.bty(T);
     if (taken.count(P)) {
-      f.params.push_back({n + "0", t});
+      std::string given = n + "0";
+      while (used.count(given) || !names.insert(given).second) given += "_";
+      f.params.push_back({given, t});
       L.k = Local::Addr;
       std::string a = slot(u.size(T), u.alignOf(T));
       line("let " + n + " = " + a);
@@ -34,7 +36,7 @@ void Body::params() {
       begin(x);
       LV l;
       l.a = atom(n, "u64");
-      store(l, atom(n + "0", t), T);
+      store(l, atom(given, t), T);
       end(x);
       for (auto &p : x.top.pre) line(p);
       continue;
@@ -126,7 +128,7 @@ void Body::constructorInits(const CXXConstructorDecl *D) {
     auto *FD = I->getMember();
     if (value) {
       Val v = I->getInit()->isGLValue() ? load(lv(I->getInit()), FD->getType()) : rv(I->getInit());
-      const ClassRepr &r = u.repr(R);
+      ClassRepr r = u.repr(R);
       hoist((r.kind == 2 ? "this." + u.ident(FD->getNameAsString()) : std::string("this")) + " = " + v.s, v.fx);
     } else {
       Val a = add(atom("this", "u64"), fieldOffset(FD));
@@ -213,6 +215,10 @@ void Body::run(GlobalDecl GD) {
   us.function(F);
   taken = us.taken;
   assigned = us.assigned;
+  Uses all(u);
+  all.all = true;
+  all.function(F);
+  named = all.taken;
   const Stmt *B = F->getBody();
   if (B) targets(B, nullptr, nullptr);
   if (M && M->getParent()->isLambda() && F->getOverloadedOperator() == OO_Call) {

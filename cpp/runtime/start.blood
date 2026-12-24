@@ -9,6 +9,26 @@ namespace NAMESPACE
     size / 4 * 3
 }
 
+/// The program's name and the arguments, each with a zero byte behind it, as the system has them. Blood's own list has them as
+/// text, and the name of a file need not be text.
+fn rt.arguments() -> Vec<u8> needs { Os, std.sys.Env } {
+    let r: Vec<u8> = []
+    let part = std.Vec.zeroed_u8(4096)
+    let fd = try { Os.open("/proc/self/cmdline\0", 0, 0)? } catch { std.os.Errno { .. } => -1 }
+    let k: i64 = if fd < 0 { 0 } else { 1 }
+    while k > 0 {
+        k = try { Os.read(fd, mut part[0..4096])? } catch { std.os.Errno { .. } => 0 }
+        let i: u64 = 0
+        while i < k.to_u64() { r.push(part[i]); i += 1 }
+    }
+    if fd >= 0 { let _ = c.close(fd) }
+    if r.len() == 0 {
+        for x in std.bytes.of_str("PROGRAM\0") { r.push(x) }
+        for a in std.os.args() { for x in std.bytes.of_str(a) { r.push(x) }; r.push(0) }
+    }
+    r
+}
+
 fn rt.run(move mem: [u8]) -> i32 needs { Os, std.sys.Env } {
     // The stack for locals that need an address.
     let stack: u64 = if mem.len() / 4 < 268435456 { mem.len() / 4 & ~15u64 } else { 268435456 }
@@ -16,22 +36,26 @@ fn rt.run(move mem: [u8]) -> i32 needs { Os, std.sys.Env } {
     mem.set_u64(0, C_TOP, sp + 8)
     rt.load_static(mem)
     rt.initFiles(mem)
-    // The arguments, the program's name first.
-    let args = std.os.args()
-    let argv = c.malloc((args.len() + 2) * 8, mem)
-    let name = c.malloc(16, mem)
-    mem.put(name, "PROGRAM\0")
-    mem.set_u64(argv, 0, name)
+    // They lie above the stack, as on Linux, so that no address on the heap depends on them.
+    let args = rt.arguments()
+    let argc: u64 = 0
+    for x in args { if x == 0 { argc += 1 } }
+    let at = sp - args.len() & ~15u64
+    mem.put(at, args)
+    let argv = at - 8 * (argc + 1) & ~15u64
+    sp = argv
     let i: u64 = 0
-    for a in args {
-        let p = c.malloc(a.len() + 1, mem)
-        mem.put(p, a)
-        mem.set_u8(p + a.len(), 0, 0)
+    while i < argc {
+        mem.set_u64(argv + 8 * i, 0, at)
+        while mem.u8(at) != 0 { at += 1 }
+        at += 1
         i += 1
-        mem.set_u64(argv + 8 * i, 0, p)
     }
-    mem.set_u64(argv + 8 * (i + 1), 0, 0)
-    let code = try { rt.program((i + 1).to_i32(), argv, mem, sp)? } catch { Ex { v } => { rt.terminate(v, mem); 1 } }
+    mem.set_u64(argv + 8 * argc, 0, 0)
+    // The name without its directory, for the message of `assert`.
+    let slash = c.strrchr(mem.u64(argv), 47, mem)
+    mem.set_u64(0, C_NAME, if slash == 0 { mem.u64(argv) } else { slash + 1 })
+    let code = try { rt.program(argc.to_i32(), argv, mem, sp)? } catch { Ex { v } => { rt.terminate(v, mem); 1 } }
     rt.run_atexit(mem, sp)
     rt.flush_all(mem)
     code
@@ -44,6 +68,9 @@ pub fn main() -> u8 needs { std.sys.Env } {
         let size = rt.memorySize()
         let all = std.Vec.zeroed_u8(size)
         let mem = all.slice_mut(0, size)
+        // When the program aborts, the system may write its memory to a file. Without this it would write all that is reserved.
+        // The address has to begin a page; the system's `malloc` puts 16 bytes before a block of this size.
+        if Os.madvise(mem, 16) != 0 { let _ = Os.madvise(mem[4080..size], 16) }
         rt.run(mem).to_u8()
     }
 }

@@ -931,6 +931,9 @@ struct Linker {
     // Which classes a class is derived from, for exceptions and dynamic_cast. Only classes that the program asks for.
     set<int> asked;
     for (auto &f : funcs) walk(f.body, [&](const Node &n) { if (n.k == 'I') asked.insert(n.a); });
+    set<int> named = asked;
+    int exception = -1;
+    for (size_t i = 0; i < types.size(); i++) if (types[i].key == "class std::exception") { exception = int(i); asked.insert(exception); }
     s += "/// Where the part of type `to` lies in an object of type `from`, or -1.\npub fn rt.class_part(from_: u64, to: u64) -> i64 {\n    if from_ == to { return 0 }\n    match to {\n";
     for (int to : asked) {
       if (types[to].rec < 0) continue;
@@ -948,6 +951,18 @@ struct Linker {
       s += "_ => -1 },  // " + clean(types[to].key) + "\n";
     }
     s += "        _ => -1,\n    }\n}\n";
+    // The name of a type as GNU's C++ library prints it when nobody catches an exception.
+    s += "/// What the C++ library says when nobody catches this exception.\n@cold pub fn rt.thrown(e: u64, mem: [u8]) -> str needs { Os } {\n    let n = match mem.u64(e - 32) {\n";
+    for (int t : named) {
+      string n = clean(types[t].key);
+      for (const char *w : {"class ", "struct ", "union ", "enum "}) for (size_t at = 0; (at = n.find(w, at)) != string::npos;) if (at && (isalnum((unsigned char)n[at - 1]) || n[at - 1] == '_')) at++; else n.erase(at, strlen(w));
+      if (n.find_first_of("\"\\$") == string::npos) s += "        " + to_string(t + 1) + " => \"" + n + "\",\n";
+    }
+    s += "        t => \"$t\",\n    }\n    let m = \"terminate called after throwing an instance of '$n'\\n\"\n";
+    bool what = false;
+    for (auto &p : virt) what |= p.second.name == "cxx.exception.what.v";
+    if (what && exception >= 0) s += "    let k = rt.class_part(mem.u64(e - 32), " + to_string(exception + 1) + ")\n    if k >= 0 { let w = mem.text(cxx.exception.what.v(e + k.to_u64(), mem)); return \"$m  what():  $w\\n\" }\n";
+    s += "    m\n}\n";
     return s;
   }
 

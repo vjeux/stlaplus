@@ -7,6 +7,7 @@ public:
   Unit &u;
   llvm::DenseSet<const clang::ValueDecl *> taken, assigned;
   bool byRef = false;       // the function returns a reference
+  bool all = false;         // count every reference, also those that the translation needs no address for
   explicit Uses(Unit &u) : u(u) {}
   void function(const FunctionDecl *F);
   void stmt(const Stmt *S);

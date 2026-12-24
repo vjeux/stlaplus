@@ -4,6 +4,7 @@ namespace ls4
 
 // Addresses of its variables.
 const C_ERRNO: u64 = 48
+const C_NAME: u64 = 88
 const C_TOP: u64 = 96
 const C_FILES: u64 = 104
 const C_FILE0: u64 = 128
@@ -11,31 +12,39 @@ const C_BINS: u64 = 1024
 
 // ---------------------------------------------------------------- memory
 
-// Before each block stands its size, 8 bytes. A free block holds the next free one of its size.
-// Sizes up to 1 KB are multiples of 16; above that there are 8 sizes between a power of two and the next.
+// Before each block stands its size, 8 bytes: a multiple of 16, as a rule the same number as in the C library of GNU. (That one
+// rounds up to whole pages what it maps on its own, from about 128 KB on, and now and then gives 16 bytes more.) Z3 adds these
+// sizes up, and some of its tactics give up when the sum gets too large. A free block holds the next free one of its kind.
+// Up to 1 KB each size is a kind of its own. Above that there are 8 kinds between a power of two and the next, and a block has
+// the room of its kind.
 
-@inline(always) @overflow(wrap) fn rt.blockSize(size: u64) -> u64 {
-    if size <= 1016 { return if size <= 24 { 32 } else { (size + 23) & ~15u64 } }
-    let n = size + 8
+@inline(always) @overflow(wrap) fn rt.blockSize(size: u64) -> u64 { if size <= 24 { 32 } else { (size + 23) & ~15u64 } }
+@inline(always) @overflow(wrap) fn rt.roomOf(n: u64) -> u64 {
+    if n <= 1024 { return n }
     let step = 1u64 << (60 - n.leading_zeros())
     (n + step - 1) & ~(step - 1)
 }
 @inline(always) @overflow(wrap) fn rt.binOf(n: u64) -> u64 {
     if n <= 1024 { return C_BINS + (n >> 4) * 8 }
-    let k = 63 - n.leading_zeros()
-    C_BINS + (64 + (k - 10) * 8 + ((n >> (k - 3)) & 7)) * 8
+    let room = rt.roomOf(n)
+    let k = 63 - room.leading_zeros()
+    C_BINS + (64 + (k - 10) * 8 + ((room >> (k - 3)) & 7)) * 8
 }
 @inline @overflow(wrap) pub fn c.malloc(size: u64, move mem: [u8]) -> u64 {
     let n = rt.blockSize(size)
     let bin = rt.binOf(n)
     let p = mem.u64(bin)
-    if p != 0 { mem.set_u64(bin, 0, mem.u64(p)); return p }
+    if p != 0 {
+        mem.set_u64(bin, 0, mem.u64(p))
+        if n > 1024 { mem.set_u64(p - 8, 0, n) }
+        return p
+    }
     rt.newBlock(n, size, mem)
 }
 @inline(never) @overflow(wrap) fn rt.newBlock(n: u64, size: u64, move mem: [u8]) -> u64 {
     let at = mem.u64(0, C_TOP)
-    if size > 0x100000000000 || at + n > mem.len - BEHIND { mem.set_i32(0, C_ERRNO, 12); return 0 }
-    mem.set_u64(0, C_TOP, at + n)
+    if size > 0x100000000000 || at + rt.roomOf(n) > mem.len - BEHIND { mem.set_i32(0, C_ERRNO, 12); return 0 }
+    mem.set_u64(0, C_TOP, at + rt.roomOf(n))
     mem.set_u64(at, 0, n)
     at + 8
 }
@@ -55,9 +64,14 @@ const C_BINS: u64 = 1024
     if size == 0 { c.free(p, mem); return 0 }
     let old = mem.u64(p - 8)
     let n = rt.blockSize(size)
-    if n <= old { return p }
+    let had = rt.roomOf(old)
+    let room = rt.roomOf(n)
+    if room <= had {
+        if room == had { mem.set_u64(p - 8, 0, n) }
+        return p
+    }
     // The last block grows where it is.
-    if p - 8 + old == mem.u64(0, C_TOP) && p - 8 + n <= mem.len - BEHIND { mem.set_u64(0, C_TOP, p - 8 + n); mem.set_u64(p - 8, 0, n); return p }
+    if p - 8 + had == mem.u64(0, C_TOP) && p - 8 + room <= mem.len - BEHIND { mem.set_u64(0, C_TOP, p - 8 + room); mem.set_u64(p - 8, 0, n); return p }
     let q = c.malloc(size, mem)
     if q == 0 { return 0 }
     mem.move_bytes(q, p, old - 8)

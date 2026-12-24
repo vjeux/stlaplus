@@ -41,8 +41,9 @@ struct Fx {
   bool quiet = false;                          // `wr` only stands for calls of functions that change nothing, see Unit::quiet
   llvm::SmallVector<const void *, 2> r, w;     // variables that are not in memory
   void write() { wr = true; quiet = false; }
+  bool changes() const { return wr && !quiet; }
   /// Whether something is changed. An expression that only reads can go when nobody wants its value.
-  bool acts() const { return (wr && !quiet) || !w.empty(); }
+  bool acts() const { return changes() || !w.empty(); }
   void touch() { rd = true; write(); }
   Fx &operator|=(const Fx &o) {
     quiet = (wr || o.wr) && (!wr || quiet) && (!o.wr || o.quiet);
@@ -64,6 +65,7 @@ struct Val {
   bool lit = false;       // a number without a type of its own
   uint64_t n = 0;         // that number, extended to 64 bits
   bool raw = false;       // a floating point number without a type of its own
+  bool late = false;      // a variable that is read when the call or sum it stands in is done, see Body::operand
   std::string at(int min) const { return p < min ? "(" + s + ")" : s; }
 };
 
@@ -75,6 +77,16 @@ struct LV {
   const FieldDecl *bit = nullptr;
   bool pack = false;
 };
+
+/// In which order the object and the arguments of a call are evaluated. C++ leaves most of it open, and it shows when two of
+/// them change something. The originals are compiled with GCC, so this is what GCC does.
+enum class Order {
+  Method,      // `x.f(a, b)`, `T(a, b)`, `f(a, b)`: the object, then the arguments from right to left
+  Right,       // `x + y`: from right to left
+  Left,        // `x[y]`, `x << y`, `T{a, b}`: from left to right, as C++17 says
+  Assign       // `x = y`, `x += y`: the right side first, as C++17 says
+};
+Order orderOf(const clang::CallExpr *E);
 
 /// How objects of a class appear outside of memory.
 struct ClassRepr {
@@ -132,7 +144,7 @@ public:
   bool isMem(QualType T);                       // a class or array that lives in memory only
   std::string bty(QualType T);                  // type in Blood of anything else
   std::string scalarName(QualType T);           // u32, i8, ...
-  const ClassRepr &repr(const clang::RecordDecl *RD);
+  ClassRepr repr(const clang::RecordDecl *RD);
   uint64_t size(QualType T) { return C.getTypeSizeInChars(T).getQuantity(); }
   uint64_t alignOf(QualType T) { return C.getTypeAlignInChars(T).getQuantity(); }
   std::string zero(QualType T);
@@ -153,7 +165,7 @@ public:
   // Functions without memory.
   llvm::DenseMap<const FunctionDecl *, Pure> pures;
   llvm::DenseSet<const FunctionDecl *> asking;
-  const Pure &pure(const FunctionDecl *F);
+  Pure pure(const FunctionDecl *F);
   llvm::DenseMap<const FunctionDecl *, bool> quiets;
   /// Whether a function changes nothing: no memory, no variable but its own.
   bool quiet(const FunctionDecl *F);
@@ -244,6 +256,26 @@ public:
   void spill(size_t i);
   void spill(Val &v);
   void settle(Val &v);           // makes its text cheap and safe to repeat
+  void apart(Val &a, Val &b);    // `a` is evaluated before `b`: neither may change a variable that the other reads
+  /// Operands that are evaluated in another order than the text has them.
+  struct Operands {
+    Body &b;
+    size_t base;
+    std::vector<Val> v;          // in the order of the text
+    std::vector<size_t> turn;    // in the order of their evaluation
+    Operands(Body &b, size_t n) : b(b), base(b.pend.size()), v(n) {}
+    ~Operands() { close(); }
+    void put(size_t i, Val x);
+    void done();                 // everything is evaluated
+    void close() { b.pend.resize(std::min(base, b.pend.size())); }
+    /// What writes memory comes before everything that is not evaluated yet, except the operand `but`.
+    void write(size_t but);
+  };
+  /// Calls `f` for the object, which is -1, and for each argument in the order of their evaluation.
+  static void inOrder(Order o, int n, const std::function<void(int)> &f);
+  /// A call that is assigned as it is, `*p = f(x)`: GCC evaluates `x`, then the place on the left, then it calls `f`. This evaluates the place.
+  std::function<void()> between;
+  const clang::CallExpr *callOf(const Expr *E);
   Val inner(const std::function<Val()> &g);
   std::vector<std::string> innerStmts(const std::function<void()> &g, Fx &fx);
   static std::string block(const std::vector<std::string> &pre, const std::string &v);
@@ -292,6 +324,13 @@ public:
   Val bin(const char *op, int prec, Val a, Val b, const std::string &ty);
   Val conv(Val v, const std::string &to, const std::string &from);
   Val rv(const Expr *E);
+  /// An operand of a call or a sum. GCC leaves a variable in its place when nobody has its address: if it changes before the
+  /// call or the sum is done, its new value counts.
+  Val operand(const Expr *E);
+  bool isVariable(const Expr *E);
+  bool hasEffects(const Expr *E);
+  bool rightFirst(const clang::BinaryOperator *E);
+  const Expr *copied(const Expr *E);
   Val plainValue(const Expr *E);
   Val truth(const Expr *E);
   Val rvCast(const clang::CastExpr *E);
@@ -299,13 +338,14 @@ public:
   Val rvBinary(const clang::BinaryOperator *E);
   LV lv(const Expr *E);
   LV lvCast(const clang::CastExpr *E);
-  Val addr(const Expr *E);       // address of a glvalue, or of a copy if it has none
+  Val addr(const Expr *E) { return addr(lv(E), E->getType()); }       // address of a glvalue, or of a copy if it has none
+  Val addr(const LV &l, QualType T);
   Val load(const LV &l, QualType T);
-  void store(const LV &l, Val v, QualType T);
+  void store(const LV &l, Val v, QualType T, bool fresh = false);      // fresh: into memory that nothing else in the expression reads
   Val loadAt(Val a, QualType T);
   void agg(const Expr *E, const std::string &dest);
   void init(const Expr *E, QualType T, Val dest);   // initializes the memory at `dest`
-  void copy(const std::string &dest, Val src, QualType T);
+  void copy(const std::string &dest, Val src, QualType T, bool fresh = false);
   void zeroAt(const std::string &dest, QualType T);
   std::string tmp(const Expr *E, bool extended = false, const clang::MaterializeTemporaryExpr *M = nullptr);
   /// Temporaries that live as long as a variable in a block that is cut into parts: their memory, and what says that they are there.
@@ -313,12 +353,18 @@ public:
   void effect(const Expr *E);
   LV incdec(const clang::UnaryOperator *E);
   LV assign(const clang::BinaryOperator *E, bool used);     // used: somebody wants the place afterwards
+  Val sides(const clang::BinaryOperator *E, LV &l);         // both sides of it: evaluates the right one, and the place
   LV compound(const clang::CompoundAssignOperator *E);
   Val arith(clang::BinaryOperatorKind op, Val a, Val b, QualType T, SourceLocation L);
   Val call(const clang::CallExpr *E, const std::string &dest);
-  Val invoke(GlobalDecl GD, Val *self, std::vector<std::pair<const Expr *, QualType>> args, const std::string &dest, QualType ret, bool virt, bool variadic, SourceLocation L, unsigned fixed);
-  /// `object`: the place of the object, when the caller has evaluated it already.
-  Val valueCall(const FunctionDecl *FD, const Expr *self, bool arrow, llvm::ArrayRef<const Expr *> args, const LV *object = nullptr);
+  /// The object of a method: the expression, and how to evaluate it.
+  struct Object { const Expr *E = nullptr; std::function<Val()> value; };
+  typedef std::vector<std::pair<const Expr *, QualType>> Args;        // with the types of the parameters
+  /// Evaluates the object and the arguments of a call. Those from `fixed` on go into memory, where a function with `...` finds them.
+  std::vector<std::string> arguments(const Object &self, const Args &args, Order order, Fx &fx, unsigned fixed = ~0u, const std::function<void()> &last = nullptr);
+  Val invoke(GlobalDecl GD, const Object &self, const Args &args, const std::string &dest, QualType ret, bool virt, Order order, const std::function<void()> &last = nullptr);
+  /// `object` gets the place of the object, for a method that gives it back.
+  Val valueCall(const FunctionDecl *FD, const Expr *self, bool arrow, llvm::ArrayRef<const Expr *> args, Order order, LV *object = nullptr);
   Val builtin(const clang::CallExpr *E, unsigned id);
   Val construct(const clang::CXXConstructExpr *E);          // of a class that has a value
   void constructAt(const clang::CXXConstructExpr *E, const std::string &dest);
@@ -360,11 +406,13 @@ public:
   struct Local { std::string name; enum { Reg, Addr, Ref } k = Reg; };
   llvm::DenseMap<const clang::ValueDecl *, Local> locals;
   llvm::DenseSet<const clang::ValueDecl *> taken, assigned, hoisted;
-  std::set<std::string> used;
+  llvm::DenseSet<const clang::ValueDecl *> named;      // variables that something refers to in C++, so that GCC has them in memory
+  std::map<std::string, std::string> used;      // names of variables, and what they are in C++
   llvm::DenseMap<const clang::ValueDecl *, FieldDecl *> captures;
   FieldDecl *thisCapture = nullptr;
   llvm::DenseMap<const VarDecl *, std::string> nrvoFlags;
-  std::string local(const std::string &n);
+  std::string local(const std::string &name, const std::string &as = "");      // the name of a variable; `as` when it has none in C++
+  std::string nameless();
   void declare(const VarDecl *V);
   /// A variable with a destructor that several parts of a scope use: whether it is there, and how it goes.
   struct Flagged { int part; std::string on, destroy; };

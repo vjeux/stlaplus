@@ -152,7 +152,7 @@ Val Body::load(const LV &l, QualType T) {
   return conv(r, t, un);
 }
 
-void Body::store(const LV &l, Val v, QualType T) {
+void Body::store(const LV &l, Val v, QualType T, bool fresh) {
   Fx fx = v.fx;
   if (l.k == LV::Reg) {
     fx.w.push_back(l.var);
@@ -161,7 +161,7 @@ void Body::store(const LV &l, Val v, QualType T) {
   }
   writes();
   fx |= l.a.fx;
-  fx.write();
+  if (!fresh) fx.write();
   if (l.k == LV::Bits) {
     std::string un = unitType(C, l.bit), t = u.bty(l.bit->getType());
     uint64_t w = C.getTypeSize(l.bit->getType()), off = C.getFieldOffset(l.bit) % w, n = l.bit->getBitWidthValue();
@@ -174,12 +174,13 @@ void Body::store(const LV &l, Val v, QualType T) {
   hoist(memory("set_" + u.bty(T), {l.a.s, v.s}) + tag(), fx);
 }
 
-void Body::copy(const std::string &dest, Val src, QualType T) {
+void Body::copy(const std::string &dest, Val src, QualType T, bool fresh) {
   auto *R = T->getAsCXXRecordDecl();
   if (R && R->isEmpty()) { if (src.fx.wr) spill(src); if (u.audit && now) u.tally["assignments of objects without content, which do nothing"]++, u.written[now] = 1; return; }
   writes();
   Fx fx = src.fx;
-  fx.touch();
+  fx.rd = true;
+  if (!fresh) fx.write();
   hoist(memory("copy_object", {dest, src.s, sizeOf(T).s}) + tag(), fx);
 }
 
@@ -298,7 +299,7 @@ LV Body::lv(const Expr *E) {
         if (auto *D = dyn_cast<CXXMethodDecl>(M->getMemberDecl())) { l.a = atom(mark('F', std::to_string(u.sym(D))), "u64"); return l; }
         u.fail(E->getExprLoc(), "member");
       }
-      const ClassRepr &r = u.repr(F->getParent());
+      ClassRepr r = u.repr(F->getParent());
       if (r.kind) {
         // A part of an object that is not in memory.
         const Expr *B = M->getBase();
@@ -397,45 +398,31 @@ LV Body::lv(const Expr *E) {
       else if (isa<CXXOperatorCallExpr>(K) && M && !M->isStatic()) O = K->getArg(0);
       if (M && O && (M->isCopyAssignmentOperator() || M->isMoveAssignmentOperator()) && M->isTrivial() && isa<CXXOperatorCallExpr>(K)) {
         QualType T = O->getType();
-        if (!u.isMem(T)) {
-          // The right side is a reference: its place comes first, but it is read last.
-          bool place = K->getArg(1)->isGLValue();
-          LV from;
-          Val v;
-          if (place) from = lv(K->getArg(1)); else v = rv(K->getArg(1));
-          if (place && from.k != LV::Reg) v = from.a;
-          std::optional<Pend> pv(std::in_place, *this, v);
-          LV p = lv(O);
-          if (p.k == LV::Mem) {
-            Pend pl(*this, p.a);
-            if (clash(p.a.fx, v.fx)) spill(v);
-            settle(p.a);
-          }
-          pv.reset();
-          if (place) { if (from.k != LV::Reg) from.a = v; v = load(from, T); }
-          { Now n(*this, E); store(p, v, T); }
-          return p;
-        }
-        Val v = lv(K->getArg(1)).a;
+        // The right side is a reference: its place comes first, but it is read last. `*p = f()` reads `p` before `f` is called.
+        const Expr *R = K->getArg(1);
+        LV from, p;
+        bool placed = false;
+        if (callOf(R) && !hasEffects(O)) between = [&] { p = lv(O); placed = true; if (p.k != LV::Reg && p.a.fx.rd) spill(p.a); };
+        if (u.isMem(T) || R->isGLValue()) from = lv(R); else { from.k = LV::Reg; from.a = rv(R); }
+        between = nullptr;
+        Val none = atom("", "");
+        Val &v = from.k == LV::Reg && R->isGLValue() ? none : from.a;
         std::optional<Pend> pv(std::in_place, *this, v);
-        LV p = lv(O);
-        {
+        if (!placed) p = lv(O);
+        if (p.k == LV::Mem) {
           Pend pl(*this, p.a);
-          if (clash(p.a.fx, v.fx)) spill(v);
+          if (!placed && clash(p.a.fx, v.fx)) spill(v);
           settle(p.a);
         }
         pv.reset();
-        { Now n(*this, E); copy(p.a.s, v, T); }
+        Now n(*this, E);
+        if (u.isMem(T)) copy(p.a.s, from.a, T); else store(p, load(from, T), T);
         return p;
       }
       if (M && O && u.pure(M).pure && u.pure(M).self) {
-        if (arrow && value && isa<CXXThisExpr>(O->IgnoreParenImpCasts())) { l.k = LV::Reg; l.a = atom("this", u.bty(C.getCanonicalTagType(M->getParent()))); l.var = this; l.a.fx.r.push_back(this); }
-        else if (arrow) l.a = rv(O);
-        else l = lv(O);
-        if (l.k == LV::Mem) settle(l.a);
-        else if (l.k == LV::Reg && !l.var) { spill(l.a); if (l.a.lit) l.a = atom(l.a.s, l.a.ty); l.var = K; }
-        Val r = valueCall(M, O, arrow, llvm::ArrayRef<const Expr *>(K->getArgs() + (isa<CXXOperatorCallExpr>(K) ? 1 : 0), K->getNumArgs() - (isa<CXXOperatorCallExpr>(K) ? 1 : 0)), &l);
-        (void)r;
+        unsigned first = isa<CXXOperatorCallExpr>(K) ? 1 : 0;
+        Val r = valueCall(M, O, arrow, llvm::ArrayRef<const Expr *>(K->getArgs() + first, K->getNumArgs() - first), orderOf(K), &l);
+        if (r.fx.acts()) hoist(r.s, r.fx);
         return l;
       }
       l.a = call(K, "");
@@ -454,7 +441,7 @@ LV Body::lv(const Expr *E) {
       LV p;
       auto k = kept.find(M);
       p.a = atom(k != kept.end() ? k->second.first : slot(u.size(S->getType()), u.alignOf(S->getType())), "u64");
-      store(p, v, S->getType());
+      store(p, v, S->getType(), k == kept.end());
       return p;
     }
     case Stmt::CXXTypeidExprClass: {
@@ -472,7 +459,14 @@ LV Body::lv(const Expr *E) {
       l.a = atom(mark('S', std::to_string(u.str(S->getBytes().str() + std::string(1, '\0')))), "u64");
       return l;
     }
-    case Stmt::PredefinedExprClass: return lv(cast<PredefinedExpr>(E)->getFunctionName());
+    case Stmt::PredefinedExprClass: {
+      auto *P = cast<PredefinedExpr>(E);
+      // In C, `__PRETTY_FUNCTION__` is the name alone for GCC, and the declaration for Clang. `assert` prints it.
+      if (P->getIdentKind() != PredefinedIdentKind::PrettyFunction || C.getLangOpts().CPlusPlus) return lv(P->getFunctionName());
+      u.see(P->getFunctionName());
+      l.a = atom(mark('S', std::to_string(u.str(F->getNameAsString() + std::string(1, '\0')))), "u64");
+      return l;
+    }
     case Stmt::OpaqueValueExprClass: {
       auto *O = cast<OpaqueValueExpr>(E);
       auto it = opaque.find(O);
@@ -497,14 +491,12 @@ LV Body::lv(const Expr *E) {
 }
 
 /// The address of a place. One that is not in memory gets a copy there: only for functions that cannot tell.
-Val Body::addr(const Expr *E) {
-  LV l = lv(E);
+Val Body::addr(const LV &l, QualType T) {
   if (l.k == LV::Mem) return l.a;
-  if (l.k == LV::Bits) u.fail(E->getExprLoc(), "address of bits");
-  Val v = l.a;
+  if (l.k == LV::Bits) u.fail(SourceLocation(), "address of bits");
   LV p;
-  p.a = atom(slot(u.size(E->getType()), u.alignOf(E->getType())), "u64");
-  store(p, v, E->getType());
+  p.a = atom(slot(u.size(T), u.alignOf(T)), "u64");
+  store(p, l.a, T, true);
   return p.a;
 }
 

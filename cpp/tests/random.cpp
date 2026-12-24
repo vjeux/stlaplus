@@ -6,13 +6,16 @@
 // before `main`. With the directory of the runtime (cpp/runtime) it also writes what the translator and Blood need:
 //
 //   random T/src 100 1 cpp/runtime
-//   clang++ -std=gnu++20 -fwrapv -w T/src/main.cpp T/src/p{0..99}.cpp -o T/original
+//   g++ -march=x86-64 -std=gnu++20 -fwrapv -w T/src/main.cpp T/src/p{0..99}.cpp -o T/original
 //   translator all T/src/translate.txt T/src T/units
 //   cd T/src/blood && blood build --dev -o ../../port
 //
 // Nearly every operand, argument, index, condition and initializer prints, changes something, or throws when its turn
 // comes, so that a wrong order or a lost evaluation shows at once. Where C++ leaves the order open the programs use it
-// all the same: the port has to do what Clang does. Signed overflow wraps (-fwrapv).
+// all the same: the port has to do what GCC does, which the originals are compiled with. Signed overflow wraps (-fwrapv).
+// What GCC does with nested sums and with sums that are stored in a smaller type depends on more than the C++ code shows;
+// the programs keep such operands apart, see `own`. Some GCCs make code for newer processors by default; with -O2 they join
+// a multiplication and an addition into one instruction, which rounds once instead of twice. So -march=x86-64 is there.
 
 #include <cstdint>
 #include <filesystem>
@@ -65,10 +68,16 @@ template <class T> T b(int id, T v) { boom(id); return t(id, v); }
 template <class T> T &r(int id, T &v) { boom(id); show(id, (long long)v); return v; }
 template <class T> T bump(int id, T &v) { v = T(v * 3 + 1); show(id, (long long)v); return v; }
 template <class T> T *adr(int id, T &v) { show(id, 0); return &v; }
+#ifdef __clang__
+#define ALONE __attribute__((noinline))
+#else
+#define ALONE __attribute__((noipa))
+#endif
 // Shifts by too much: not in C++, but the processor does something, and a program compiled without knowing the number, too.
-template <class A, class B> __attribute__((noinline)) A over(A a, B n) { return a << n; }
-template <class A> __attribute__((noinline)) A down(A a, int n) { return a >> n; }
+template <class A, class B> ALONE A over(A a, B n) { return a << n; }
+template <class A> ALONE A down(A a, int n) { return a >> n; }
 inline int whole(double d) { return d >= -1e9 && d <= 1e9 ? (int)d : -7; }
+template <class T> inline T own(T v) { return v; }
 
 // Says what happens to it.
 struct N {
@@ -104,7 +113,7 @@ template <class T> struct Box {
   T v; static int made;
   Box(T x) : v(x) { made++; }
   Box(const Box &o) : v(o.v) { made += 10; }
-  ~Box() { made--; }
+  ALONE ~Box() { made--; }      // from -O1 on, GCC 14 and 15 lose the decrement when it is inlined and runs because of an exception
   const T &get() const { return v; }
   T take() { T x = v; v = T(); return x; }
   template <class U> U as(int id) const { return U(t(id, v)); }
@@ -165,8 +174,8 @@ inline int free2(int k) { boom(k & 1023); return k ^ 77; }
 template <class F> int apply(int id, F f) { boom(id); return f(id & 3) + f(2); }
 inline int hold(int id, const std::function<int(int)> &f) { boom(id); return f ? f(id & 7) * 3 + f(1) : -1; }
 // Numbers that do not fit: not in C++ either, but the processor does something.
-template <class T> __attribute__((noinline)) T cut(double d) { return T(d); }
-template <class T> __attribute__((noinline)) T cut(float d) { return T(d); }
+template <class T> ALONE T cut(double d) { return T(d); }
+template <class T> ALONE T cut(float d) { return T(d); }
 )";
 
 /// Everything about one program.
@@ -180,6 +189,9 @@ struct Gen {
   std::vector<string> methods;        // of the class that is being written
   int loops = 0, ind = 1, fn = 0, nest = 0;
   bool inSwitch = false, inTry = false, result = true;
+  // No temporary object may throw in its destructor while a variable, a member or a thrown object gets its value: GCC destroys
+  // what has just been built then, or ends the program, and Clang and the port do not.
+  bool still = false;
   explicit Gen(std::ostream &o) : o(o) {}
 
   string id() { return S(++ids % 8999 + 1); }
@@ -191,6 +203,25 @@ struct Gen {
     static const std::vector<string> v = {"0", "1", "2", "3", "7", "-1", "-5", "100", "255", "256", "65535", "2147483647", "(-2147483647 - 1)", "4294967295u", "4000000000u", "9223372036854775807l", "(-9223372036854775807l - 1)", "18446744073709551615ul", "'a'", "'\\xff'", "true", "false", "0x80u", "(1ul << 40)"};
     return one(3) ? pick(v) : S(R(40) - 10);
   }
+  /// A sum of variables and numbers, which does nothing else.
+  string pure(int d) {
+    if (d <= 0) return one(3) ? literal() : place(0);
+    switch (R(6)) {
+      case 0: return "-(" + pure(d - 1) + ")";
+      case 1: return "~(" + pure(d - 1) + ")";
+      case 2: return "(" + type(kind()) + ")(" + pure(d - 1) + ")";
+      default: return "(" + pure(d - 1) + pick<string>({" + ", " - ", " * ", " & ", " | ", " ^ ", " < ", " == "}) + pure(d - 1) + ")";
+    }
+  }
+  /// An operand of a sum. GCC rearranges sums with a comma, a minus sign or another sum in them, and calculates a sum in the
+  /// type in which it is stored; then its order depends on more than the C++ code shows. `own` keeps it from that. An object in
+  /// front of a static member counts as a comma, and so does `c ? x : x`, also inside of `fabs`.
+  static string own(const string &s) {
+    auto ends = [&](const string &e) { return s.size() > e.size() && s.compare(s.size() - e.size(), e.size(), e) == 0; };
+    return s[0] == '(' || s.rfind("fabs(", 0) == 0 || s[0] == '-' || s[0] == '~' || s[0] == '!' || s[0] == '+' || ends(".now()") || ends(".alive") ? "own(" + s + ")" : s;
+  }
+  string A(int d) { return own(one(6) ? pure(d) : I(d)); }
+  string DA(int d) { return own(D(d)); }
   /// A number that is an integer, of any type.
   string I(int d) {
     if (d <= 0) {
@@ -207,7 +238,7 @@ struct Gen {
       case 51: return "times<" + S(1 + R(5)) + ">(" + I(d - 1) + ")";
       case 52: return "list(" + id() + ", {(int)" + I(d - 1) + ", (int)" + I(d - 1) + ", (int)" + I(d - 1) + "})";
       case 53: return "back([](void *p, int k) { return ++*(int *)p * k; }, &" + ints(0) + ", (int)" + I(d - 1) + ")";
-      case 54: return "(Num((long)" + I(d - 1) + ") + " + I(d - 1) + ")";
+      case 54: return "own(Num((long)" + I(d - 1) + ") + " + A(d - 1) + ")";
       case 55: return "(long)-Num((long)" + I(d - 1) + ")";
       case 56: return "fact(" + id() + ", (int)" + I(d - 1) + " & 3)";
       case 58: return "Sorted<Rule>(rule(" + id() + "), (int)" + I(d - 1) + ", (int)" + I(d - 1) + ").best()";
@@ -220,26 +251,26 @@ struct Gen {
       case 42: return "made(" + id() + ", (int)" + I(d - 1) + ")(" + I(d - 1) + ", 2)";
       case 43: return "cell(" + id() + ", " + T2(d - 1) + ")" + pick<string>({".t.sum()", ".l.x", ".n"});
       case 44: return "plus2(" + I(d - 1) + ", " + I(d - 1) + ")";
-      case 46: return "Loud{(int)" + id() + "}.get()";
+      case 46: return still ? "free1((int)" + I(d - 1) + ")" : "Loud{(int)" + id() + "}.get()";
       case 47: return "count_(" + id() + ", (int)" + I(d - 1) + ").now()";
       case 48: return "Counter(" + id() + ", (int)" + I(d - 1) + ")" + pick<string>({".up().up().k", ".up().now()", ".alive"});
       case 49: return "(" + O(d - 1) + ", " + I(d - 1) + ")";
-      case 45: return "(sizeof(int) * " + I(d - 1) + ")";
+      case 45: return "own(sizeof(int) * " + A(d - 1) + ")";
       case 34: return "alias(" + id() + ", " + ints(d - 1) + ", " + ints(d - 1) + ")";
       case 35: return "cut<" + type("iulmchyw"[R(8)]) + ">((" + pick<string>({"double", "float"}) + ")" + D(d - 1) + ")";
       case 36: return "apply(" + id() + ", " + grab + "(int z) { show(" + id() + ", z); return z + (int)" + I(d - 1) + "; })";
       case 37: return "hold(" + id() + ", " + grab + "(int z) { return z * 2 + (int)" + I(d - 1) + "; })";
       case 38: return "dflt" + tag + "((int)" + I(d - 1) + (one(2) ? ", (int)" + I(d - 1) : "") + ")";
       case 39: return pick<string>({"free1", "free2"}) + "((int)" + I(d - 1) + ")";
-      case 0: case 1: return "(" + I(d - 1) + " + " + I(d - 1) + ")";
-      case 2: return "(" + I(d - 1) + " - " + I(d - 1) + ")";
-      case 3: return "(" + I(d - 1) + " * " + I(d - 1) + ")";
-      case 4: return "(" + I(d - 1) + " / ((" + I(d - 1) + " & 15) + 1))";
-      case 5: return "(" + I(d - 1) + " % ((" + I(d - 1) + " & 31) + 3))";
-      case 6: return "(" + I(d - 1) + pick<string>({" & ", " | ", " ^ "}) + I(d - 1) + ")";
-      case 7: return "(" + I(d - 1) + " << (" + I(d - 1) + " & 31))";
-      case 8: return "(" + I(d - 1) + " >> (" + I(d - 1) + " & 31))";
-      case 9: return pick<string>({"-", "~", "+", "!"}) + "(" + I(d - 1) + ")";
+      case 0: case 1: return "own(" + A(d - 1) + " + " + A(d - 1) + ")";
+      case 2: return "own(" + A(d - 1) + " - " + A(d - 1) + ")";
+      case 3: return "own(" + A(d - 1) + " * " + A(d - 1) + ")";
+      case 4: return "own(" + A(d - 1) + " / ((" + A(d - 1) + " & 15) + 1))";
+      case 5: return "own(" + A(d - 1) + " % ((" + A(d - 1) + " & 31) + 3))";
+      case 6: return "own(" + A(d - 1) + pick<string>({" & ", " | ", " ^ "}) + A(d - 1) + ")";
+      case 7: return "own(" + A(d - 1) + " << (" + A(d - 1) + " & 31))";
+      case 8: return "own(" + A(d - 1) + " >> (" + A(d - 1) + " & 31))";
+      case 9: return pick<string>({"-", "~", "+", "!"}) + "(" + A(d - 1) + ")";
       case 10: return "(" + C(d - 1) + " ? " + I(d - 1) + " : " + I(d - 1) + ")";
       case 11: return "(" + I(d - 1) + ", " + I(d - 1) + ")";
       case 12: case 13: return "(" + place(d - 1) + " = " + I(d - 1) + ")";
@@ -286,8 +317,10 @@ struct Gen {
     }
     while (true) { auto &v = pick(vars); if (!number || v.k != 'B') return v.s; }
   }
+  /// Two different variables: GCC knows that `x < x` is false.
+  string two(const string &op) { string a = place(0), b = place(0); while (a == b) b = place(0); return "(" + a + op + b + ")"; }
   string C(int d) {
-    if (d <= 0) return one(3) ? "(" + place(0) + " != 0)" : one(2) ? "b(" + id() + ", " + pick<string>({"true", "false"}) + ")" : "(" + place(0) + pick<string>({" < ", " > ", " == "}) + place(0) + ")";
+    if (d <= 0) return one(3) ? "(" + place(0) + " != 0)" : one(2) ? "b(" + id() + ", " + pick<string>({"true", "false"}) + ")" : two(pick<string>({" < ", " > ", " == "}));
     switch (R(14)) {
       case 11: return "(" + T2(d - 1) + " != " + T2(d - 1) + ")";
       case 12: return "(" + O(d - 1) + " != " + O(d - 1) + ")";
@@ -295,8 +328,8 @@ struct Gen {
       case 0: case 1: return "(" + C(d - 1) + " && " + C(d - 1) + ")";
       case 2: return "(" + C(d - 1) + " || " + C(d - 1) + ")";
       case 3: return "!(" + C(d - 1) + ")";
-      case 4: case 5: return "(" + I(d - 1) + pick<string>({" < ", " <= ", " > ", " >= ", " == ", " != "}) + I(d - 1) + ")";
-      case 6: return "(" + D(d - 1) + pick<string>({" < ", " <= ", " > ", " >= ", " == ", " != "}) + D(d - 1) + ")";
+      case 4: case 5: return "(" + A(d - 1) + pick<string>({" < ", " <= ", " > ", " >= ", " == ", " != "}) + A(d - 1) + ")";
+      case 6: return "(" + DA(d - 1) + pick<string>({" < ", " <= ", " > ", " >= ", " == ", " != "}) + DA(d - 1) + ")";
       case 7: return "(" + O(d - 1) + pick<string>({" < ", " == "}) + O(d - 1) + ")";
       case 8: return "(" + L(d - 1) + " == " + L(d - 1) + ")";
       case 9: return "(bool(" + O(d - 1) + "))";
@@ -307,11 +340,11 @@ struct Gen {
     static const std::vector<string> v = {"0.0", "-0.0", "1.5", "-2.25", "1e300", "1e-310", "0.1", "INFINITY", "(double)NAN", "3.0", "0.5f", "1e10f"};
     if (d <= 0) return one(3) ? pick(v) : one(2) && !doubles.empty() ? pick(doubles) : "t(" + id() + ", " + pick(v) + ")";
     switch (R(10)) {
-      case 0: return "(" + D(d - 1) + " + " + D(d - 1) + ")";
-      case 1: return "(" + D(d - 1) + " - " + D(d - 1) + ")";
-      case 2: return "(" + D(d - 1) + " * " + D(d - 1) + ")";
-      case 3: return "(" + D(d - 1) + " / " + D(d - 1) + ")";
-      case 4: return "-(" + D(d - 1) + ")";
+      case 0: return "own(" + DA(d - 1) + " + " + DA(d - 1) + ")";
+      case 1: return "own(" + DA(d - 1) + " - " + DA(d - 1) + ")";
+      case 2: return "own(" + DA(d - 1) + " * " + DA(d - 1) + ")";
+      case 3: return "own(" + DA(d - 1) + " / " + DA(d - 1) + ")";
+      case 4: return "-(" + DA(d - 1) + ")";
       case 5: return "(" + pick<string>({"double", "float"}) + ")(" + I(d - 1) + ")";
       case 6: return "b(" + id() + ", " + "(double)" + D(d - 1) + ")";
       case 7: return doubles.empty() ? D(0) : "(" + pick(doubles) + pick<string>({" = ", " += ", " *= ", " -= "}) + D(d - 1) + ")";
@@ -377,8 +410,9 @@ struct Gen {
   string name(const char *p) { return p + S(++names); }
   int E() { return one(3) ? 2 + R(2) : 1; }
 
-  void declare() {
-    switch (R(43)) {
+  void declare() { still = true; variable(); still = false; }
+  void variable() {
+    switch (R(45)) {
       case 39: { string n = name("sl"); line("Square " + n + "(" + id() + ", (int)" + I(1) + ", 3); Shape " + n + "b = " + n + "; " + n + "b = " + n + ".grow((int)" + I(1) + "); show(" + id() + ", " + n + "b.area(2) + " + n + "b.twice(1));"); break; }
       case 40: { string n = name("gr"); line("int " + n + "[2][3] = {{1, (int)" + I(1) + "}, {(int)" + I(1) + ", 5, 6}}; " + n + "[(" + I(1) + ") & 1][1] += " + n + "[1][(" + I(1) + ") & 1]--; show(" + id() + ", grid(" + id() + ", " + n + ", (int)" + I(1) + ") + " + n + "[0][1] * 7 + " + n + "[1][2]);"); break; }
       case 41: { string n = name("df"); line("Deft " + n + "[2] = {{" + id() + ", (int)" + I(1) + "}, {" + id() + "}}; Deft " + n + "c = " + n + "[" + S(R(2)) + "]; " + n + "[1] = " + n + "c; show(" + id() + ", " + n + "[0].b + " + n + "[1].c + " + n + "c.n.v);"); vars.push_back({n + "c.b", 'i'}); objects.push_back(n + "[1].n"); break; }
@@ -399,6 +433,12 @@ struct Gen {
       case 20: { string n = name("co"); line("Color " + n + " = (Color)((int)" + I(1) + " & 7); Level " + n + "l = (Level)((int)" + I(1) + " & 255); switch (" + n + ") { case Red: show(" + id() + ", 1); break; case Green: show(" + id() + ", 2); default: " + n + " = Blue; } show(" + id() + ", " + n + " + (" + n + "l > Level::Low ? (int)" + n + "l : -(int)" + n + "l));"); break; }
       case 21: { string n = name("fp"); line("int (*" + n + ")(int) = " + C(1) + " ? free1 : &free2; show(" + id() + ", " + n + "((int)" + I(1) + ") + (*" + n + ")(3)); Mem2 " + n + "m((int)" + I(1) + "); int (Mem::*" + n + "v)(int) = " + C(1) + " ? &Mem::virt : &Mem::set; int Mem::*" + n + "f = " + C(1) + " ? &Mem::x : &Mem::y; Mem *" + n + "q = &" + n + "m; show(" + id() + ", (" + n + "m.*" + n + "v)((int)" + I(1) + ") + (" + n + "q->*" + n + "v)(2) + " + n + "m.*" + n + "f + " + n + "q->*" + n + "f);"); vars.push_back({n + "m.x", 'i'}); break; }
       case 22: { string n = name("sb"); line("auto [" + n + "a, " + n + "c] = " + T2(1) + "; show(" + id() + ", " + n + "a + (int)" + n + "c);"); if (!twos.empty()) { line("auto &[" + n + "x, " + n + "y] = " + pick(twos) + "; " + n + "x += 3;"); vars.push_back({n + "x", 'i'}); } break; }
+      case 43: {      // of a pair the names are references, of an array they are variables
+        string n = name("sp");
+        if (one(3)) { line("int " + n + "[2] = {(int)" + I(1) + ", (int)" + I(1) + "}; auto &[" + n + "x, " + n + "y] = " + n + ";"); vars.push_back({n + "y", 'i'}); }
+        else { line("std::pair<int, unsigned> " + n + "((int)" + I(1) + ", (unsigned)" + I(1) + "); auto " + pick<string>({"&", "", "&&"}) + "[" + n + "x, " + n + "y] = " + n + ";"); vars.push_back({n + "y", 'u'}); }
+        vars.push_back({n + "x", 'i'}); break;
+      }
       case 23: { string n = name("h"); line("N *" + n + " = new N(" + id() + ", (int)" + I(1) + "); " + n + "->v ^= (int)" + I(1) + "; show(" + id() + ", " + n + "->twice().v); delete " + n + "; N *" + n + "a = new N[(" + I(1) + " & 1) + 1]; " + n + "a[0] = " + O(1) + "; show(" + id() + ", " + n + "a[0].v); delete[] " + n + "a;"); break; }
       case 24: { string n = name("dy"), x = "(" + id() + ", (int)" + I(1) + ", (int)" + I(1) + ")"; line("Shape *" + n + " = " + C(1) + " ? new Square" + x + " : " + C(1) + " ? (Shape *)new Both" + x + " : new Shape(" + id() + ", 2); if (auto *z = dynamic_cast<Square *>(" + n + ")) show(" + id() + ", z->h); if (auto *z = dynamic_cast<Named *>(" + n + ")) show(" + id() + ", z->name()); show(" + id() + ", " + n + "->twice((int)" + I(1) + ")); delete " + n + ";"); break; }
       case 25: { string n = name("sf"); auto v = vars[R(vars.size())]; line("std::function<int(int)> " + n + " = [&](int z) { show(" + id() + ", z); return z + (int)bump(" + id() + ", " + v.s + "); }; if (" + C(1) + ") " + n + " = free2; show(" + id() + ", " + n + "((int)" + I(1) + ") + hold(" + id() + ", " + n + "));"); break; }
@@ -412,6 +452,12 @@ struct Gen {
       case 7: { string n = name("q"); line("Two " + n + " = " + T2(E()) + ";"); twos.push_back(n); break; }
       case 8: { string n = name("a"); char k = "iul"[R(3)]; line(type(k) + " " + n + "[4] = {(" + type(k) + ")" + I(2) + ", (" + type(k) + ")" + I(1) + ", (" + type(k) + ")" + I(1) + "};"); arrays.push_back(n); vars.push_back({n + "[" + S(R(4)) + "]", k}); break; }
       case 9: { auto v = vars[R(vars.size())]; string n = name("ref"); line(type(v.k) + " &" + n + " = " + (one(2) ? v.s : "r(" + id() + ", " + v.s + ")") + ";"); vars.push_back({n, v.k}); break; }
+      case 44: {      // references and pointers to variables that nothing names afterwards
+        string n = name("al");
+        if (one(2)) { line("long " + n + "v = " + I(1) + "; long &" + n + " = " + n + "v; long *" + n + "p = &" + n + "v;"); vars.push_back({"(*" + n + "p)", 'l'}); vars.push_back({n, 'l'}); }
+        else { line("Two " + n + "v = " + T2(1) + "; int &" + n + " = " + n + "v.a; const Two &" + n + "w = " + n + "v; unsigned *" + n + "p = &" + n + "v.c;"); vars.push_back({"(*" + n + "p)", 'u'}); vars.push_back({n, 'i'}); line("show(" + id() + ", " + n + "w.sum());"); }
+        break;
+      }
       case 10: { string n = name("s"); line("static " + type('i') + " " + n + " = " + "(int)" + I(2) + ";"); vars.push_back({n, 'i'}); break; }
       case 11: { string n = name("so"); line("static N " + n + "(" + id() + ", (int)" + I(1) + ");"); objects.push_back(n); break; }
       case 12: { string n = name("k"), c = pick<string>({"Shape", "Square", "Both"}); string x = "(" + id() + ", (int)" + I(1) + (c == "Shape" ? "" : ", (int)" + I(1)) + ")"; line(c + " " + n + x + ";"); string p = name("kp"); line("Shape *" + p + " = &" + n + ";"); shapes.push_back(p); if (c == "Both") line("Named *" + p + "n = &" + n + "; show(" + id() + ", " + p + "n->name());"); break; }
@@ -444,7 +490,7 @@ struct Gen {
       case 0: case 1: if (loops) { line("break;"); return; } break;
       case 2: if (real) { line("continue;"); return; } break;
       case 4: case 5: if (!outs.empty()) { line("goto " + pick(outs) + ";"); return; } break;
-      case 3: line("throw " + pick<string>({"(int)" + I(1), "Worse((int)" + I(1) + ")", "Other{(int)" + I(1) + ", 3}", "std::string(\"left\")"}) + ";"); return;
+      case 3: still = true; line("throw " + pick<string>({"(int)" + I(1), "Worse((int)" + I(1) + ")", "Other{(int)" + I(1) + ", 3}", "std::string(\"left\")"}) + ";"); still = false; return;
       default: break;
     }
     line("return " + I(2) + ";");
@@ -460,7 +506,7 @@ struct Gen {
       case 25: { string n = name("in"); line("{ int " + n + "c = 0; if (" + C(1) + ") goto " + n + "; while (true) { if (" + n + "c++ > 2 || " + C(1) + ") break;"); loops++; real++; bool w = inSwitch; inSwitch = false; line("{"); block(1 + R(2)); line("}"); line(n + ":;"); block(1 + R(2)); inSwitch = w; loops--; real--; line("} }"); break; }
       case 26: { string n = name("ci"); line("if (int " + n + " = (int)" + I(2) + ") {"); { Scope s(*this); vars.push_back({n, 'i'}); block(1 + R(2)); line("} else { show(" + id() + ", " + n + ");"); } line("}"); break; }
       case 27: { string n = name("cw"); line("int " + n + "k = 3; while (int " + n + " = (--" + n + "k > 0 ? (int)" + I(1) + " : 0)) {"); loops++; real++; bool w = inSwitch; inSwitch = false; { Scope s(*this); vars.push_back({n, 'i'}); block(1 + R(2)); } inSwitch = w; loops--; real--; line("}"); break; }
-      case 28: { string n = name("cn"); line("if (N " + n + "(" + id() + ", (int)" + I(1) + "); " + n + ".v & 1) {"); { Scope s(*this); objects.push_back(n); block(1 + R(2)); if (one(2)) { line("} else {"); block(1); } } line("}"); break; }
+      case 28: { string n = name("cn"); still = true; line("if (N " + n + "(" + id() + ", (int)" + I(1) + "); " + n + ".v & 1) {"); still = false; { Scope s(*this); objects.push_back(n); block(1 + R(2)); if (one(2)) { line("} else {"); block(1); } } line("}"); break; }
       case 29: { string n = name("cs"); line("switch (int " + n + " = (int)" + I(1) + "; " + n + " & 3) {"); loops++; bool w = inSwitch; inSwitch = true; { Scope s(*this); vars.push_back({n, 'i'}); line("case 0: case 1:"); line("{"); block(1); line("}"); line("[[fallthrough]];"); line("default: {"); block(1); line("} break;"); line("case 2: show(" + id() + ", " + n + ");"); } inSwitch = w; loops--; line("}"); break; }
       case 0: case 1: case 2: case 3: case 4: case 5: declare(); break;
       case 6: case 7: unused(); break;
@@ -538,9 +584,11 @@ struct Gen {
     std::vector<V> mine;
     for (int i = 0; i < 3 + R(3); i++) { char k = kind(); mine.push_back({"m" + S(i) + "_", k}); o << "  " << type(k) << " m" << i << "_" << (one(5) && k != 'B' ? " : 7" : "") << ";\n"; }
     o << "  int arr_[4]; N obj_; static int shared_;\n";
+    still = true;
     o << "  " << c << "(int a, unsigned u) : " << base << "(" << id() << ", a, (int)" << I(1) << ")";
     for (auto &m : mine) o << ", " << m.s << "(" << I(1) << ")";
     o << ", arr_{(int)" << I(1) << ", a, 3, (int)u}, obj_(" << id() << ", (int)" << I(1) << ") { show(" << id() << ", area(1)); shared_++; }\n";
+    still = false;
     o << "  ~" << c << "() { show(" << id() << ", shared_--); }\n";
     // The members with a random type are only read, in `area`: some are bit fields, which have no address.
     vars.push_back({"arr_[1]", 'i'}); vars.push_back({"obj_.v", 'i'}); vars.push_back({"shared_", 'i'}); vars.push_back({"w", 'i'}); vars.push_back({"this->h", 'i'});

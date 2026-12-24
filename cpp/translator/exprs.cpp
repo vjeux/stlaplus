@@ -149,7 +149,7 @@ Val Body::plainValue(const Expr *E) {
       if (u.isMem(T)) return atom(tmp(E), "u64");
       auto *R = T->getAsRecordDecl();
       if (!R) { if (L->getNumInits() == 0) return rv(new (C) ImplicitValueInitExpr(T)); return rv(L->getInit(0)); }
-      const ClassRepr &r = u.repr(R);
+      ClassRepr r = u.repr(R);
       if (r.kind == 1) { if (L->getNumInits() == 0) return atom(u.zero(T), u.bty(T)); return r.field->getType()->isReferenceType() ? addr(L->getInit(L->getNumInits() - 1)) : rv(L->getInit(L->getNumInits() - 1)); }
       std::deque<Val> vs;
       size_t base = pend.size();
@@ -347,6 +347,7 @@ Val Body::rvUnary(const UnaryOperator *E) {
     case UO_Minus: {
       Val v = rv(S);
       if (v.raw) { v.s = v.s[0] == '-' ? v.s.substr(1) : "-" + v.s; v.p = v.s[0] == '-' ? P_UNARY : P_ATOM; return v; }
+      if (v.lit) return conv(number(0 - v.n), v.ty, "u64");
       Val r = atom("-" + v.at(P_UNARY + 1), v.ty); r.p = P_UNARY; r.fx = v.fx; if (v.ty[0] == 'u') { r.s = "0 - " + v.at(P_ADD + 1); r.p = P_ADD; r.s = "0" + v.ty + " - " + v.at(P_ADD + 1); }
       return r;
     }
@@ -406,6 +407,86 @@ Val Body::arith(BinaryOperatorKind op, Val a, Val b, QualType T, SourceLocation 
   }
 }
 
+/// Whether an expression names a variable. Conversions that keep the bits do not count.
+bool Body::isVariable(const Expr *E) {
+  while (true) {
+    E = E->IgnoreParens();
+    auto *K = dyn_cast<CastExpr>(E);
+    if (!K) break;
+    QualType T = E->getType(), S = K->getSubExpr()->getType();
+    auto k = K->getCastKind();
+    bool bits = (k == CK_IntegralCast || k == CK_BitCast || k == CK_PointerToIntegral || k == CK_IntegralToPointer) && C.getTypeSize(T) == C.getTypeSize(S) && T->isBooleanType() == S->isBooleanType();
+    if (k != CK_LValueToRValue && k != CK_NoOp && !bits) return false;
+    E = K->getSubExpr();
+  }
+  if (auto *M = dyn_cast<MemberExpr>(E)) return isa<VarDecl>(M->getMemberDecl()) && !M->getMemberDecl()->getType()->isReferenceType() && !M->getBase()->HasSideEffects(C);
+  auto *R = dyn_cast<DeclRefExpr>(E);
+  if (!R || R->getDecl()->getType()->isReferenceType()) return false;
+  auto c = captures.find(R->getDecl());
+  if (c != captures.end()) return !c->second->getType()->isReferenceType();
+  // `auto [x, y] = p`: for a pair or a tuple, or a member that is a reference, `x` is a reference, and a bit-field is converted.
+  // Otherwise it is a variable for GCC.
+  if (auto *B = dyn_cast<BindingDecl>(R->getDecl())) {
+    auto *M = dyn_cast_or_null<MemberExpr>(B->getBinding());
+    auto *F = M ? dyn_cast<FieldDecl>(M->getMemberDecl()) : nullptr;
+    return !B->getHoldingVar() && !(F && (F->getType()->isReferenceType() || F->isBitField()));
+  }
+  return isa<VarDecl>(R->getDecl());
+}
+
+/// Whether an expression changes something, as GCC sees it: for GCC, `std::move` is a function like any other.
+bool Body::hasEffects(const Expr *E) {
+  if (E->HasSideEffects(C)) return true;
+  std::function<bool(const Stmt *)> moves = [&](const Stmt *S) {
+    if (auto *K = dyn_cast<CallExpr>(S)) switch (K->getBuiltinCallee()) { case Builtin::BImove: case Builtin::BIforward: case Builtin::BIas_const: case Builtin::BImove_if_noexcept: case Builtin::BIaddressof: return true; default: break; }
+    for (auto *X : S->children()) if (X && moves(X)) return true;
+    return false;
+  };
+  return moves(E);
+}
+
+/// Whether the right operand is evaluated before the left one. GCC turns sums and comparisons around so that a variable stands
+/// last, and a pointer first.
+bool Body::rightFirst(const BinaryOperator *E) {
+  const Expr *L = E->getLHS(), *R = E->getRHS();
+  switch (E->getOpcode()) {
+    case BO_Add: if (R->getType()->isPointerType()) return true; if (L->getType()->isPointerType()) return false; break;
+    case BO_Mul: break;
+    case BO_And: case BO_Or: case BO_Xor: case BO_LT: case BO_GT: case BO_LE: case BO_GE: case BO_EQ: case BO_NE: {
+      // Two small numbers are compared as they are, not as an `int`.
+      auto small = [](const Expr *X) { while (true) { X = X->IgnoreParens(); auto *K = dyn_cast<CastExpr>(X); if (!K || K->getCastKind() != CK_IntegralCast) return X; X = K->getSubExpr(); } };
+      auto bits = [&](const Expr *X) { return X->getType()->isBooleanType() ? 1 : C.getTypeSize(X->getType()); };
+      const Expr *l = small(L), *r = small(R);
+      if (bits(l) == bits(r) && bits(l) < bits(L) && l->getType()->isUnsignedIntegerOrEnumerationType() == r->getType()->isUnsignedIntegerOrEnumerationType()) { L = l; R = r; }
+      break;
+    }
+    default: return false;
+  }
+  return isVariable(L) && !isVariable(R);
+}
+
+Val Body::operand(const Expr *E) {
+  Val v = rv(E);
+  while (true) {
+    E = E->IgnoreParens();
+    if (auto *K = dyn_cast<CastExpr>(E)) {
+      if (u.bty(K->getType()) != v.ty || K->getType()->isPointerType() != K->getSubExpr()->getType()->isPointerType() || K->getSubExpr()->getType()->isFunctionType()) return v;
+      E = K->getSubExpr();
+    } else if (auto *B = dyn_cast<BinaryOperator>(E)) {
+      if (B->getOpcode() != BO_Comma && !B->isAssignmentOp()) return v;
+      E = B->isAssignmentOp() ? B->getLHS() : B->getRHS();
+    } else if (auto *O = dyn_cast<UnaryOperator>(E)) {
+      if (!O->isPrefix() || !O->isIncrementDecrementOp()) return v;
+      E = O->getSubExpr();
+    } else break;
+  }
+  auto *R = dyn_cast<DeclRefExpr>(E);
+  if (!R || named.count(R->getDecl()) || R->getType()->isRecordType()) return v;
+  auto it = locals.find(R->getDecl());
+  v.late = it != locals.end() && it->second.k == Local::Reg && v.s == it->second.name;
+  return v;
+}
+
 LV Body::assign(const BinaryOperator *E, bool used) {
   QualType T = E->getLHS()->getType();
   if (u.isMem(T)) {        // C only
@@ -421,29 +502,53 @@ LV Body::assign(const BinaryOperator *E, bool used) {
     copy(l.a.s, v, T);
     return l;
   }
-  // The right side is evaluated first.
-  Val v = rv(E->getRHS());
-  std::optional<Pend> pv(std::in_place, *this, v);
-  LV l = lv(E->getLHS());
-  if (l.k != LV::Reg) {
-    Pend pl(*this, l.a);
-    if (clash(l.a.fx, v.fx)) spill(v);
-    if (used) settle(l.a);
-  }
-  pv.reset();
+  LV l;
+  Val v = sides(E, l);
+  if (used && l.k != LV::Reg) { Pend pv(*this, v); Pend pl(*this, l.a); settle(l.a); }
   Now n(*this, E);
   store(l, v, T);
   return l;
 }
 
+/// Evaluates both sides of an assignment, the right one first. Two cases are different in GCC: `*p = f()` reads `p` before `f`
+/// is called, and `(c ? x : y) = v` looks at `c` first if evaluating `v` changes nothing.
+Val Body::sides(const BinaryOperator *E, LV &l) {
+  const Expr *L = E->getLHS(), *R = E->getRHS(), *X = L->IgnoreParens();
+  while (auto *B = dyn_cast<BinaryOperator>(X)) { if (B->getOpcode() != BO_Comma) break; X = B->getRHS()->IgnoreParens(); }
+  if (isa<ConditionalOperator>(X) && !hasEffects(R)) {
+    l = lv(L);
+    std::optional<Pend> pl;
+    if (l.k != LV::Reg) { pl.emplace(*this, l.a); spill(l.a); }
+    return rv(R);
+  }
+  bool placed = false;
+  if (callOf(R) && !hasEffects(L)) between = [&] { l = lv(L); placed = true; if (l.k != LV::Reg && l.a.fx.rd) spill(l.a); };
+  Val v = rv(R);
+  between = nullptr;
+  if (placed) return v;
+  Pend pv(*this, v);
+  l = lv(L);
+  if (l.k != LV::Reg) { Pend pl(*this, l.a); if (clash(l.a.fx, v.fx)) spill(v); }
+  return v;
+}
+
 LV Body::compound(const CompoundAssignOperator *E) {
   QualType T = E->getLHS()->getType(), CT = E->getComputationLHSType(), RT = E->getComputationResultType();
-  Val b = rv(E->getRHS());
-  std::optional<Pend> pb(std::in_place, *this, b);
-  LV l = lv(E->getLHS());
-  if (l.k != LV::Reg) { Pend pl(*this, l.a); settle(l.a); }
-  if (b.fx.wr || clashReg(l.a.fx, b.fx)) spill(b);
-  pb.reset();
+  Val b;
+  LV l;
+  if (E->getLHS()->HasSideEffects(C) && !hasEffects(E->getRHS())) {
+    // GCC evaluates the right side first only if that changes something.
+    l = lv(E->getLHS());
+    std::optional<Pend> pl;
+    if (l.k != LV::Reg) { pl.emplace(*this, l.a); settle(l.a); }
+    b = rv(E->getRHS());
+  } else {
+    b = rv(E->getRHS());
+    Pend pb(*this, b);
+    l = lv(E->getLHS());
+    if (l.k != LV::Reg) { Pend pl(*this, l.a); settle(l.a); }
+    if (b.fx.wr || clashReg(l.a.fx, b.fx)) spill(b);
+  }
   BinaryOperatorKind op = BinaryOperator::getOpForCompoundAssignment(E->getOpcode());
   std::string t = u.bty(T);
   if (T->isPointerType()) {
@@ -488,12 +593,11 @@ Val Body::rvBinary(const BinaryOperator *E) {
     if (E->getLHS()->getType()->isRecordType() && u.isMem(T)) return assign(E, true).a;
     // The value of an assignment is what is in the place then.
     if (op == BO_Assign) {
-      Val v = rv(R);
-      std::optional<Pend> pv(std::in_place, *this, v);
-      LV l = lv(L);
-      if (l.k == LV::Reg) { pv.reset(); Now n(*this, E); store(l, v, L->getType()); return l.a; }
-      std::optional<Pend> pl(std::in_place, *this, l.a);
-      if (l.k == LV::Bits) { if (clash(l.a.fx, v.fx)) spill(v); settle(l.a); pl.reset(); pv.reset(); { Now n(*this, E); store(l, v, L->getType()); } return load(l, L->getType()); }
+      LV l;
+      Val v = sides(E, l);
+      if (l.k == LV::Reg) { Now n(*this, E); store(l, v, L->getType()); return l.a; }
+      std::optional<Pend> pv(std::in_place, *this, v), pl(std::in_place, *this, l.a);
+      if (l.k == LV::Bits) { settle(l.a); pl.reset(); pv.reset(); { Now n(*this, E); store(l, v, L->getType()); } return load(l, L->getType()); }
       if (!v.lit && !v.fx.none()) spill(v);
       else if (!v.lit && v.s.size() > 20) { std::string t = fresh("t"); hoist("let " + t + ": " + v.ty + " = " + v.s, v.fx); v = atom(t, v.ty); }
       pl.reset();
@@ -504,10 +608,13 @@ Val Body::rvBinary(const BinaryOperator *E) {
     LV l = compound(cast<CompoundAssignOperator>(E));
     return load(l, L->getType());
   }
-  Val a = rv(L);
+  Operands o(*this, 2);
+  bool right = rightFirst(E), shift = E->isShiftOp() || op == BO_Cmp;
+  for (int i : {int(right), int(!right)}) { const Expr *X = i ? R : L; o.put(i, shift ? rv(X) : operand(X)); }
+  o.done();
+  Val a = o.v[0], b = o.v[1];
+  o.close();
   Pend pa(*this, a);
-  Val b = rv(R);
-  if (clashReg(a.fx, b.fx)) spill(a);
   bool lp = L->getType()->isPointerType(), rp = R->getType()->isPointerType();
   if ((op == BO_Add || op == BO_Sub) && (lp || rp)) {
     if (lp && rp) {
@@ -616,8 +723,9 @@ void Body::effect(const Expr *E) {
         hoist(nest("if " + (B->getOpcode() == BO_LAnd ? c.s : "!" + c.at(P_UNARY)) + " {", s, "}"), fx);
         return;
       }
-      effect(B->getLHS());
-      effect(B->getRHS());
+      bool right = rightFirst(B);
+      effect(right ? B->getRHS() : B->getLHS());
+      effect(right ? B->getLHS() : B->getRHS());
       return;
     }
     case Stmt::ConditionalOperatorClass: {

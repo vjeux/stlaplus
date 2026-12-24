@@ -6,83 +6,131 @@ using namespace clang;
 
 static llvm::ArrayRef<const Expr *> list(const CallExpr *E, unsigned from) { return llvm::ArrayRef<const Expr *>(E->getArgs() + from, E->getNumArgs() - from); }
 
+/// Which operand of a call comes first.
+Order orderOf(const CallExpr *E) {
+  auto *O = dyn_cast<CXXOperatorCallExpr>(E);
+  if (!O) return Order::Method;
+  if (O->isAssignmentOp()) return Order::Assign;
+  switch (O->getOperator()) {
+    case OO_Call: return Order::Method;
+    case OO_Subscript: case OO_LessLess: case OO_GreaterGreater: case OO_ArrowStar: case OO_AmpAmp: case OO_PipePipe: case OO_Comma: return Order::Left;
+    default: return Order::Right;
+  }
+}
+static Order orderOf(const CXXConstructExpr *E) { return E->isListInitialization() ? Order::Left : Order::Method; }
+
+/// The object whose bytes an argument is, when it is handed over by value and copying it is nothing but copying the bytes.
+const Expr *Body::copied(const Expr *E) {
+  llvm::SmallVector<const Expr *, 4> way;
+  while (!E->isGLValue()) {
+    way.push_back(E = E->IgnoreParens());
+    if (auto *K = dyn_cast<CXXConstructExpr>(E)) {
+      auto *D = K->getConstructor();
+      if (K->getNumArgs() != 1 || !D->isCopyOrMoveConstructor() || !D->isTrivial() || !D->getParent()->canPassInRegisters()) return nullptr;
+      E = K->getArg(0);
+    } else {
+      auto *X = dyn_cast<CastExpr>(E);
+      if (!X || !E->getType()->isRecordType() || (X->getCastKind() != CK_NoOp && X->getCastKind() != CK_ConstructorConversion && X->getCastKind() != CK_LValueToRValue)) return nullptr;
+      E = X->getSubExpr();
+    }
+  }
+  for (auto *X : way) u.see(X);
+  return E;
+}
+
+/// The call whose result an expression is, unless a conversion changes it.
+const CallExpr *Body::callOf(const Expr *E) {
+  QualType T = E->getType();
+  auto same = [&](QualType X) { return u.isMem(X) ? C.hasSameUnqualifiedType(X, T) : !u.isMem(T) && u.bty(X) == u.bty(T); };
+  while (true) {
+    E = E->IgnoreParens();
+    if (auto *M = dyn_cast<MaterializeTemporaryExpr>(E)) { E = M->getSubExpr(); continue; }
+    auto *K = dyn_cast<CastExpr>(E);
+    if (!K) break;
+    auto k = K->getCastKind();
+    if (k != CK_NoOp && k != CK_IntegralCast && k != CK_BitCast && k != CK_UserDefinedConversion && k != CK_DerivedToBase && k != CK_UncheckedDerivedToBase) return nullptr;
+    if (k == CK_IntegralCast && u.size(K->getType()) < u.size(T)) return nullptr;
+    E = K->getSubExpr();
+  }
+  auto *K = dyn_cast<CallExpr>(E);
+  return K && !K->isGLValue() && same(K->getType()) ? K : nullptr;
+}
+
 /// Calls a function that touches no memory: objects go in and out as values.
-Val Body::valueCall(const FunctionDecl *D, const Expr *self, bool arrow, llvm::ArrayRef<const Expr *> args, const LV *object) {
-  const Pure &p = u.pure(D);
+Val Body::valueCall(const FunctionDecl *D, const Expr *self, bool arrow, llvm::ArrayRef<const Expr *> args, Order order, LV *object) {
+  Pure p = u.pure(D);
   auto *M = dyn_cast<CXXMethodDecl>(D);
-  bool method = M && !M->isStatic() && u.repr(M->getParent()).kind != 0;
-  std::deque<Val> vs;
-  size_t base = pend.size();
+  bool method = M && !M->isStatic() && !isa<CXXConstructorDecl>(M) && u.repr(M->getParent()).kind != 0;
+  bool early = order == Order::Left || order == Order::Assign;
+  size_t at = method;
+  Operands o(*this, at + args.size());
+  auto &vs = o.v;
+  QualType OT;
+  if (method) OT = C.getCanonicalTagType(M->getParent());
   LV place;
-  // What goes in for a reference has to be read when the function runs, after the other arguments. Until then `vs` has the address.
+  // What goes in for a reference has to be read when the function runs, after everything was evaluated. Until then `vs` has
+  // the address. An object that goes in by value is read then, too.
   struct Late { size_t i; LV l; QualType T; };
   std::vector<Late> late;
-  auto later = [&](const LV &l, QualType T) {
-    late.push_back({vs.size(), l, T});
-    vs.push_back(l.k == LV::Reg ? atom("", "") : l.a);
-    pend.push_back(&vs.back());
-  };
-  if (method && !isa<CXXConstructorDecl>(M)) {
-    QualType T = C.getCanonicalTagType(M->getParent());
-    if (object) place = *object;
-    else if (arrow) {
-      if (value && isa<CXXThisExpr>(self->IgnoreParenImpCasts())) { place.k = LV::Reg; place.a = atom("this", u.bty(T)); place.var = this; place.a.fx.r.push_back(this); }
-      else place.a = rv(self);
-    } else if (self->isGLValue()) place = lv(self);
+  auto later = [&](size_t i, const LV &l, QualType T) { late.push_back({i, l, T}); o.put(i, l.k == LV::Reg ? atom("", "") : l.a); };
+  inOrder(order, args.size(), [&](int i) {
+    if (i >= 0) {
+      const Expr *A = args[i];
+      QualType T = i < int(D->getNumParams()) ? D->getParamDecl(i)->getType().getNonReferenceType() : A->getType();
+      if (A->isGLValue()) later(at + i, lv(A), T);
+      else if (const Expr *S = early ? nullptr : copied(A)) later(at + i, lv(S), T);
+      else o.put(at + i, early ? rv(A) : operand(A));
+      return;
+    }
+    if (!method) { if (self && self->HasSideEffects(C)) effect(self); else if (self) u.drop(self); return; }      // it does not look at its object
+    if (arrow && value && isa<CXXThisExpr>(self->IgnoreParenImpCasts())) { place.k = LV::Reg; place.a = atom("this", u.bty(OT)); place.var = this; place.a.fx.r.push_back(this); }
+    else if (arrow) place.a = rv(self);
+    else if (self->isGLValue()) place = lv(self);
     else { place.k = LV::Reg; place.a = rv(self); }
-    if (p.mutThis && place.k == LV::Reg && !place.var) { spill(place.a); place.var = self; }
-    if (p.mutThis && place.k == LV::Mem) {
-      vs.push_back(place.a);
-      pend.push_back(&vs.back());
-      settle(vs.back());
-      place.a = vs.back();
-    } else if (arrow || self->isGLValue()) later(place, T);
-    else vs.push_back(place.a);
-    if (pend.size() == base) pend.push_back(&vs.back());
-  } else if (self && self->HasSideEffects(C)) effect(self);     // the method does not look at its object
-  else if (self) u.drop(self);
-  size_t first = vs.size();
-  for (unsigned i = 0; i < args.size(); i++) {
-    const Expr *A = args[i];
-    QualType T = i < D->getNumParams() ? D->getParamDecl(i)->getType().getNonReferenceType() : A->getType();
-    if (A->isGLValue()) later(lv(A), T);
-    else { vs.push_back(rv(A)); pend.push_back(&vs.back()); }
-    for (size_t k = 0; k + 1 < vs.size(); k++) if (clashReg(vs[k].fx, vs.back().fx)) spill(vs[k]);
-  }
+    if (p.mutThis || object) {
+      if (place.k == LV::Mem) settle(place.a);
+      else if (!place.var) { spill(place.a); place.a = atom(place.a.s, place.a.ty); place.var = self; }
+    }
+    if (place.k == LV::Mem && p.mutThis) o.put(0, place.a);
+    else if (place.k == LV::Mem || place.var) later(0, place, OT);
+    else o.put(0, place.a);
+  });
+  o.done();
   for (auto &x : late) {
+    if (x.l.k != LV::Reg) o.write(x.i);
     Fx f = x.l.a.fx;
-    if (x.l.k == LV::Reg) f.r.push_back(x.l.var);
-    for (size_t j = x.i + 1; j < vs.size(); j++) if ((x.l.k != LV::Reg && vs[j].fx.wr && !vs[j].fx.quiet) || clashReg(f, vs[j].fx)) spill(vs[j]);
+    if (x.l.k == LV::Reg && x.l.var) f.r.push_back(x.l.var);
+    for (size_t j : o.turn) if (j != x.i && clashReg(f, vs[j].fx)) spill(vs[j]);
   }
   for (auto &x : late) {
     if (x.l.k != LV::Reg) x.l.a = vs[x.i];
+    if (method && x.i == 0) place = x.l;
     vs[x.i] = load(x.l, x.T);
   }
-  // A method that changes its object works on a copy: what the arguments do comes before the copy is made.
-  if (p.mutThis && place.k == LV::Mem) for (size_t j = 1; j < vs.size(); j++) if (vs[j].fx.wr && !vs[j].fx.quiet) spill(vs[j]);
+  if (p.mutThis) {
+    // The method changes its object. An argument that reads the object, too, does that before. When the object is in memory,
+    // the method works on a copy, and what the arguments do comes before the copy is made.
+    if (place.k == LV::Mem) { o.write(0); place.a = vs[0]; }
+    else for (size_t j = 1; j < vs.size(); j++) if (std::find(vs[j].fx.r.begin(), vs[j].fx.r.end(), place.var) != vs[j].fx.r.end()) spill(vs[j]);
+  }
+  if (object) *object = place;
   Val r;
   r.ty = p.self ? "" : u.bty(D->getReturnType());
   if (isa<CXXConstructorDecl>(D)) r.ty = u.bty(C.getCanonicalTagType(M->getParent()));
   std::vector<std::string> a;
   for (auto &v : vs) { a.push_back(v.s); r.fx |= v.fx; }
   int s = u.sym(isa<CXXConstructorDecl>(D) ? GlobalDecl(cast<CXXConstructorDecl>(D), Ctor_Complete) : GlobalDecl(D));
-  pend.resize(base);
+  o.close();
   if (!p.mutThis) {
     r.s = mark('C', std::to_string(s), a);
     return r;
   }
-  (void)first;
-  // The method changes its object.
-  QualType T = C.getCanonicalTagType(M->getParent());
   std::string obj;
   if (place.k == LV::Reg) {
     obj = place.a.s;
-    // An argument that reads the object, too, does that before.
-    for (size_t j = 1; j < vs.size(); j++) if (std::find(vs[j].fx.r.begin(), vs[j].fx.r.end(), place.var) != vs[j].fx.r.end()) { spill(vs[j]); a[j] = vs[j].s; }
     r.fx.w.push_back(place.var);
-  }
-  else {
-    Val v = loadAt(place.a, T);
+  } else {
+    Val v = loadAt(place.a, OT);
     obj = fresh("t");
     hoist("let " + obj + ": " + v.ty + " = " + v.s, v.fx);
     a[0] = obj;
@@ -92,56 +140,84 @@ Val Body::valueCall(const FunctionDecl *D, const Expr *self, bool arrow, llvm::A
   Val res = atom("()", "");
   if (r.ty.empty()) hoist(text, r.fx);
   else { std::string t = fresh("t"); hoist("let " + t + ": " + r.ty + " = " + text, r.fx); res = atom(t, r.ty); }
-  if (place.k == LV::Mem) { Pend pr(*this, res); store(place, atom(obj, u.bty(T)), T); }
+  if (place.k == LV::Mem) { Pend pr(*this, res); store(place, atom(obj, u.bty(OT)), OT); }
   return res;
 }
 
-Val Body::invoke(GlobalDecl GD, Val *self, std::vector<std::pair<const Expr *, QualType>> args, const std::string &dest, QualType ret, bool virt, bool variadic, SourceLocation L, unsigned fixed) {
-  std::deque<Val> vs;
-  size_t base = pend.size();
-  auto push = [&](Val v) {
-    vs.push_back(std::move(v));
-    pend.push_back(&vs.back());
-    for (size_t k = 0; k + 1 < vs.size(); k++) if (clashReg(vs[k].fx, vs.back().fx)) spill(vs[k]);
-  };
-  if (self) push(*self);
-  std::vector<std::pair<const Expr *, QualType>> extra;
-  for (unsigned i = 0; i < args.size(); i++) {
+std::vector<std::string> Body::arguments(const Object &self, const Args &args, Order order, Fx &fx, unsigned fixed, const std::function<void()> &last) {
+  size_t at = self.value ? 1 : 0, n = args.size();
+  bool early = order == Order::Left || order == Order::Assign;
+  Operands o(*this, at + n);
+  // Whether something that is evaluated after an operand can change what it reads.
+  std::vector<bool> changes(n);
+  std::vector<int> turns;
+  inOrder(order, n, [&](int i) { turns.push_back(i); });
+  for (bool any = false; !turns.empty(); turns.pop_back()) {
+    int i = turns.back();
+    if (i >= 0) changes[i] = any;
+    any |= i >= 0 ? args[i].first->HasSideEffects(C) : self.E && self.E->HasSideEffects(C);
+  }
+  // What is read when the function is called: objects that are nothing but bytes, and variables behind a reference that are
+  // not in memory. Until then only their places are known.
+  struct Late { size_t i; LV l; QualType T; bool ref; };
+  std::vector<Late> late;
+  inOrder(order, n, [&](int i) {
+    if (i < 0) { if (self.value) o.put(0, self.value()); return; }
     const Expr *A = args[i].first;
     QualType T = args[i].second;
-    if (variadic && i >= fixed) { extra.push_back(args[i]); continue; }
-    if (T->isReferenceType()) push(addr(A));
-    else if (u.isMem(T)) push(A->isGLValue() ? lv(A).a : atom(tmp(A), "u64"));
-    else push(rv(A));
+    size_t k = at + i;
+    if (T->isReferenceType()) {
+      LV l = lv(A);
+      if (l.k == LV::Reg && l.var && changes[i]) { late.push_back({k, l, A->getType(), true}); o.put(k, atom("", "")); }
+      else o.put(k, addr(l, A->getType()));
+    } else if (const Expr *S = changes[i] && !early ? copied(A) : nullptr) {
+      LV l = lv(S);
+      late.push_back({k, l, T, false});
+      o.put(k, l.k == LV::Reg ? atom("", "") : l.a);
+    } else if (u.isMem(T)) o.put(k, A->isGLValue() ? lv(A).a : atom(tmp(A), "u64"));
+    else o.put(k, early ? rv(A) : operand(A));
+  });
+  o.done();
+  for (auto &x : late) {
+    if (x.l.k != LV::Reg) o.write(x.i);
+    Fx f = x.l.a.fx;
+    if (x.l.k == LV::Reg && x.l.var) f.r.push_back(x.l.var);
+    for (size_t j : o.turn) if (j != x.i && clashReg(f, o.v[j].fx)) spill(o.v[j]);
   }
-  std::string tail;
-  if (variadic) {
+  for (auto &x : late) {
+    Val none = atom("", "");
+    if (x.l.k != LV::Reg) { x.l.a = o.v[x.i]; o.v[x.i] = none; }
+    if (x.ref) o.v[x.i] = addr(x.l, x.T);
+    else if (u.isMem(x.T)) { std::string s = slot(u.size(x.T), u.alignOf(x.T)); copy(s, x.l.a, x.T, true); o.v[x.i] = atom(s, "u64"); }
+    else o.v[x.i] = load(x.l, x.T);
+  }
+  std::string tail = "0";
+  if (fixed < n) {
     // The other arguments lie in memory, 8 bytes each.
-    tail = "0";
-    if (!extra.empty()) {
-      tail = slot(8 * extra.size(), 8);
-      unsigned i = 0;
-      for (auto &x : extra) {
-        LV p;
-        p.a = atom("(" + tail + ") + " + std::to_string(8 * i++), "u64");
-        if (tail.find('+') == std::string::npos) p.a.s = tail + " + " + std::to_string(8 * (i - 1));
-        else { uint64_t o = std::stoull(tail.substr(tail.rfind(' ') + 1)); p.a.s = plus("fp", o + 8 * (i - 1)); }
-        QualType T = x.first->getType();
-        if (u.isMem(T)) { Val v = lv(x.first).a; store(p, v, C.VoidPtrTy); continue; }
-        Val v = rv(x.first);
-        std::string t = v.ty;
-        if (t == "f64") store(p, v, C.DoubleTy);
-        else store(p, conv(v, "u64", t), C.UnsignedLongTy);
-      }
+    tail = slot(8 * (n - fixed), 8);
+    for (size_t i = fixed; i < n; i++) {
+      LV p;
+      p.a = atom(tail, "u64");
+      if (i > fixed) p.a.s = tail.find('+') == std::string::npos ? tail + " + " + std::to_string(8 * (i - fixed)) : plus("fp", std::stoull(tail.substr(tail.rfind(' ') + 1)) + 8 * (i - fixed));
+      Val v = o.v[at + i];
+      o.v[at + i] = atom("", "");
+      if (v.ty == "f64") store(p, v, C.DoubleTy, true);
+      else store(p, u.isMem(args[i].second) ? v : conv(v, "u64", v.ty), C.UnsignedLongTy, true);
     }
   }
-  Val r;
+  if (last) { o.write(~size_t(0)); last(); }
   std::vector<std::string> a;
-  if (!dest.empty()) a.push_back(dest);
-  for (auto &v : vs) { a.push_back(v.s); r.fx |= v.fx; }
-  if (variadic) a.push_back(tail);
-  pend.resize(base);
-  bool quiet = !virt && dest.empty() && (!r.fx.wr || r.fx.quiet) && u.quiet(cast<FunctionDecl>(GD.getDecl()));
+  for (size_t i = 0; i < at + std::min<size_t>(n, fixed); i++) { a.push_back(o.v[i].s); fx |= o.v[i].fx; }
+  if (fixed != ~0u) a.push_back(tail);
+  return a;
+}
+
+Val Body::invoke(GlobalDecl GD, const Object &self, const Args &args, const std::string &dest, QualType ret, bool virt, Order order, const std::function<void()> &last) {
+  auto *D = cast<FunctionDecl>(GD.getDecl());
+  Val r;
+  std::vector<std::string> a = arguments(self, args, order, r.fx, D->isVariadic() ? D->getNumParams() : ~0u, last);
+  if (!dest.empty()) a.insert(a.begin(), dest);
+  bool quiet = !virt && dest.empty() && (!r.fx.wr || r.fx.quiet) && u.quiet(D);
   r.fx.touch();
   r.fx.quiet = quiet;
   r.ty = ret->isReferenceType() ? "u64" : u.isMem(ret) ? "" : u.bty(ret);
@@ -150,9 +226,11 @@ Val Body::invoke(GlobalDecl GD, Val *self, std::vector<std::pair<const Expr *, Q
 }
 
 Val Body::call(const CallExpr *E, const std::string &dest) {
+  auto last = std::exchange(between, nullptr);
   if (auto *P = dyn_cast<CXXPseudoDestructorExpr>(E->getCallee()->IgnoreParens())) { effect(P); return atom("()", ""); }
   auto *D = E->getDirectCallee();
   QualType RT = E->getCallReturnType(C);
+  Order order = orderOf(E);
   // A static method called through an object, which counts for nothing but is evaluated.
   if (D && !isa<CXXMemberCallExpr>(E)) if (auto *ME = dyn_cast<MemberExpr>(E->getCallee()->IgnoreParenImpCasts())) effect(ME->getBase());
   if (D) {
@@ -169,15 +247,25 @@ Val Body::call(const CallExpr *E, const std::string &dest) {
       else if (op) self = E->getArg(0);
       bool selfRet = u.pure(D).self;
       if (selfRet) { LV l = lv(E); return load(l, E->getType()); }
-      return valueCall(D, self, arrow, list(E, op ? 1 : 0));
+      return valueCall(D, self, arrow, list(E, op ? 1 : 0), order);
     }
   }
   std::string out = dest;
   if (u.isMem(RT) && !RT->isReferenceType() && out.empty()) out = slot(u.size(RT), u.alignOf(RT));
   auto *P = D ? D->getType()->getAs<FunctionProtoType>() : nullptr;
-  std::vector<std::pair<const Expr *, QualType>> args;
+  Args args;
   auto collect = [&](llvm::ArrayRef<const Expr *> A, const FunctionProtoType *P) {
     for (unsigned i = 0; i < A.size(); i++) args.push_back({A[i], P && i < P->getNumParams() ? P->getParamType(i) : A[i]->getType()});
+  };
+  auto objectAt = [&](const Expr *O) { return !O->isGLValue() && u.isMem(O->getType()) ? atom(tmp(O), "u64") : addr(O); };
+  // Through a pointer to a function.
+  auto pointer = [&](QualType F, bool method, const std::vector<std::string> &a, Fx fx) {
+    Val r;
+    r.fx = fx;
+    r.fx.touch();
+    r.ty = RT->isReferenceType() ? "u64" : u.isMem(RT) ? "" : u.bty(RT);
+    r.s = mark('P', std::to_string(u.ftype(F, method)), a);
+    return r;
   };
   if (auto *X = dyn_cast<CXXMemberCallExpr>(E)) {
     auto *ME = dyn_cast<MemberExpr>(X->getCallee()->IgnoreParens());
@@ -189,31 +277,27 @@ Val Body::call(const CallExpr *E, const std::string &dest) {
       Val f = rv(B->getRHS());
       Pend pf(*this, f);
       auto *FP = B->getRHS()->getType()->castAs<MemberPointerType>()->getPointeeType()->castAs<FunctionProtoType>();
-      std::deque<Val> vs;
-      size_t base = pend.size();
-      for (unsigned i = 0; i < E->getNumArgs(); i++) { vs.push_back(FP->getParamType(i)->isReferenceType() ? addr(E->getArg(i)) : u.isMem(FP->getParamType(i)) ? atom(tmp(E->getArg(i)), "u64") : rv(E->getArg(i))); pend.push_back(&vs.back()); }
-      std::vector<std::string> a = {f.s};
-      if (!out.empty()) a.push_back(out);
-      a.push_back(o.s);
-      for (auto &v : vs) a.push_back(v.s);
-      pend.resize(base);
-      Val r;
-      r.fx.touch();
-      r.ty = RT->isReferenceType() ? "u64" : u.isMem(RT) ? "" : u.bty(RT);
-      r.s = mark('P', std::to_string(u.ftype(QualType(FP, 0), true)), a);
-      return r;
+      collect(list(E, 0), FP);
+      Fx fx;
+      std::vector<std::string> a = arguments({}, args, order, fx, ~0u, last);
+      a.insert(a.begin(), o.s);
+      if (!out.empty()) a.insert(a.begin(), out);
+      a.insert(a.begin(), f.s);
+      fx |= o.fx;
+      fx |= f.fx;
+      return pointer(QualType(FP, 0), true, a, fx);
     }
     auto *M = X->getMethodDecl();
-    if (isa<CXXDestructorDecl>(M)) {
-      Val o = ME->isArrow() ? rv(ME->getBase()) : lv(ME->getBase()).a;
-      auto *DD = cast<CXXDestructorDecl>(M);
+    const Expr *O = ME->getBase();
+    if (auto *DD = dyn_cast<CXXDestructorDecl>(M)) {
+      Val o = ME->isArrow() ? rv(O) : lv(O).a;
       if (DD->isTrivial()) { if (o.fx.wr) return o; return atom("()", ""); }
-      return invoke(GlobalDecl(DD, Dtor_Complete), &o, {}, "", C.VoidTy, M->isVirtual() && !ME->hasQualifier(), false, E->getExprLoc(), 0);
+      return invoke(GlobalDecl(DD, Dtor_Complete), {O, [&] { return o; }}, {}, "", C.VoidTy, M->isVirtual() && !ME->hasQualifier(), order);
     }
-    if (M->isStatic()) { effect(ME->getBase()); collect(list(E, 0), P); return invoke(M, nullptr, args, out, RT, false, M->isVariadic(), E->getExprLoc(), M->getNumParams()); }
-    Val o = ME->isArrow() ? rv(ME->getBase()) : ME->getBase()->isGLValue() ? addr(ME->getBase()) : u.isMem(ME->getBase()->getType()) ? atom(tmp(ME->getBase()), "u64") : addr(ME->getBase());
-    if (!ME->isArrow() && !ME->getBase()->isGLValue() && !u.isMem(ME->getBase()->getType())) { /* addr made a copy */ }
+    if (M->isStatic()) { effect(O); collect(list(E, 0), P); return invoke(M, {}, args, out, RT, false, order, last); }
+    auto object = [&] { return ME->isArrow() ? rv(O) : objectAt(O); };
     if ((M->isCopyAssignmentOperator() || M->isMoveAssignmentOperator()) && M->isTrivial()) {
+      Val o = object();
       { Pend po(*this, o); settle(o); }
       Val v = lv(E->getArg(0)).a;
       { Now n(*this, E); copy(o.s, v, C.getCanonicalTagType(M->getParent())); }
@@ -221,100 +305,43 @@ Val Body::call(const CallExpr *E, const std::string &dest) {
     }
     collect(list(E, 0), P);
     bool virt = M->isVirtual() && !ME->hasQualifier() && !M->hasAttr<FinalAttr>() && !M->getParent()->isEffectivelyFinal();
-    return invoke(M, &o, args, out, RT, virt, M->isVariadic(), E->getExprLoc(), M->getNumParams());
+    return invoke(M, {O, object}, args, out, RT, virt, order, last);
   }
-  if (auto *O = dyn_cast<CXXOperatorCallExpr>(E)) {
+  if (isa<CXXOperatorCallExpr>(E)) {
     auto *M = dyn_cast_or_null<CXXMethodDecl>(D);
     if (M && !M->isStatic()) {
       const Expr *S = E->getArg(0);
       if ((M->isCopyAssignmentOperator() || M->isMoveAssignmentOperator()) && M->isTrivial()) return lv(E).a;
-      if (O->isAssignmentOp() && E->getNumArgs() == 2) {
-        // The right side first.
-        QualType PT = P->getParamType(0);
-        const Expr *A = E->getArg(1);
-        Val a = PT->isReferenceType() ? addr(A) : u.isMem(PT) ? (A->isGLValue() ? lv(A).a : atom(tmp(A), "u64")) : rv(A);
-        Pend pa(*this, a);
-        Val o = S->isGLValue() ? addr(S) : atom(tmp(S), "u64");
-        Pend po(*this, o);
-        if (clash(a.fx, o.fx)) spill(a);
-        Val r;
-        r.fx = a.fx; r.fx |= o.fx;
-        r.fx.touch();
-        r.ty = RT->isReferenceType() ? "u64" : u.isMem(RT) ? "" : u.bty(RT);
-        std::vector<std::string> v;
-        if (!out.empty()) v.push_back(out);
-        v.push_back(o.s);
-        v.push_back(a.s);
-        bool virt = M->isVirtual();
-        r.s = mark(virt ? 'V' : 'C', std::to_string(u.sym(M)), v);
-        return r;
-      }
-      Val o = S->isGLValue() ? addr(S) : u.isMem(S->getType()) ? atom(tmp(S), "u64") : addr(S);
       collect(list(E, 1), P);
-      return invoke(M, &o, args, out, RT, M->isVirtual() && !M->getParent()->isEffectivelyFinal(), M->isVariadic(), E->getExprLoc(), M->getNumParams());
+      return invoke(M, {S, [&] { return objectAt(S); }}, args, out, RT, M->isVirtual() && !M->getParent()->isEffectivelyFinal(), order, last);
     }
     if (!D) u.fail(E->getExprLoc(), "operator without a function");
-    if (O->isAssignmentOp() && E->getNumArgs() == 2) {
-      const Expr *A = E->getArg(1);
-      QualType PT = P->getParamType(1);
-      Val a = PT->isReferenceType() ? addr(A) : u.isMem(PT) ? (A->isGLValue() ? lv(A).a : atom(tmp(A), "u64")) : rv(A);
-      Pend pa(*this, a);
-      Val o = P->getParamType(0)->isReferenceType() ? addr(E->getArg(0)) : rv(E->getArg(0));
-      Pend po(*this, o);
-      if (clash(a.fx, o.fx)) spill(a);
-      Val r;
-      r.fx.touch();
-      r.ty = RT->isReferenceType() ? "u64" : u.isMem(RT) ? "" : u.bty(RT);
-      std::vector<std::string> v;
-      if (!out.empty()) v.push_back(out);
-      v.push_back(o.s);
-      v.push_back(a.s);
-      r.s = mark('C', std::to_string(u.sym(D)), v);
-      return r;
-    }
     collect(list(E, 0), P);
-    return invoke(D, nullptr, args, out, RT, false, D->isVariadic(), E->getExprLoc(), D->getNumParams());
+    return invoke(D, {}, args, out, RT, false, order, last);
   }
   if (D) {
     if (D->isReplaceableGlobalAllocationFunction() && D->getOverloadedOperator() == OO_Delete) { Val v = rv(E->getArg(0)); return runtime("c.free", {v}, "", true, true); }
     if (D->isReplaceableGlobalAllocationFunction() && D->getOverloadedOperator() == OO_New) { Val v = rv(E->getArg(0)); return runtime("c.malloc", {v}, "u64", true, true); }
     collect(list(E, 0), P);
-    return invoke(D, nullptr, args, out, RT, false, D->isVariadic(), E->getExprLoc(), D->getNumParams());
+    return invoke(D, {}, args, out, RT, false, order, last);
   }
-  // Through a pointer to a function.
-  Val f = rv(E->getCallee());
-  Pend pf(*this, f);
-  QualType FT = E->getCallee()->getType()->getPointeeType();
-  auto *FP = FT->getAs<FunctionProtoType>();
-  std::deque<Val> vs;
-  size_t base = pend.size();
-  for (unsigned i = 0; i < E->getNumArgs(); i++) {
-    QualType T = FP && i < FP->getNumParams() ? FP->getParamType(i) : E->getArg(i)->getType();
-    vs.push_back(T->isReferenceType() ? addr(E->getArg(i)) : u.isMem(T) ? (E->getArg(i)->isGLValue() ? lv(E->getArg(i)).a : atom(tmp(E->getArg(i)), "u64")) : rv(E->getArg(i)));
-    pend.push_back(&vs.back());
-  }
-  std::vector<std::string> a = {f.s};
-  if (!out.empty()) a.push_back(out);
-  for (auto &v : vs) a.push_back(v.s);
-  pend.resize(base);
-  Val r;
-  r.fx.touch();
-  r.ty = RT->isReferenceType() ? "u64" : u.isMem(RT) ? "" : u.bty(RT);
-  r.s = mark('P', std::to_string(u.ftype(FT)), a);
-  return r;
+  const Expr *Callee = E->getCallee();
+  QualType FT = Callee->getType()->getPointeeType();
+  collect(list(E, 0), FT->getAs<FunctionProtoType>());
+  Fx fx;
+  std::vector<std::string> a = arguments({Callee, [&] { return rv(Callee); }}, args, order, fx, ~0u, last);
+  if (!out.empty()) a.insert(a.begin() + 1, out);
+  return pointer(FT, false, a, fx);
 }
 
 Val Body::builtin(const CallExpr *E, unsigned id) {
   Val no;
   no.ty = "?";
-  auto args = [&](unsigned n) {
-    std::vector<Val> r;
-    std::deque<Val> vs;
-    size_t base = pend.size();
-    for (unsigned i = 0; i < n; i++) { vs.push_back(rv(E->getArg(i))); pend.push_back(&vs.back()); }
-    pend.resize(base);
-    for (auto &v : vs) r.push_back(v);
-    return r;
+  auto args = [&](int n) {
+    Operands o(*this, n);
+    inOrder(Order::Right, n, [&](int i) { if (i >= 0) o.put(i, operand(E->getArg(i))); });
+    o.done();
+    return std::vector<Val>(o.v);
   };
   std::string t = E->getType()->isVoidType() ? "" : u.isMem(E->getType().getNonReferenceType()) ? "u64" : u.bty(E->getType().getNonReferenceType());
   auto fn = [&](const char *name, unsigned n, bool rd, bool wr) { return runtime(name, args(n), t, rd, wr); };
@@ -387,7 +414,7 @@ Val Body::construct(const CXXConstructExpr *E) {
     const Expr *A = E->getArg(0);
     return A->isGLValue() ? load(lv(A), T) : rv(A);
   }
-  if (u.pure(D).pure) return valueCall(D, nullptr, false, llvm::ArrayRef<const Expr *>(E->getArgs(), E->getNumArgs()));
+  if (u.pure(D).pure) return valueCall(D, nullptr, false, llvm::ArrayRef<const Expr *>(E->getArgs(), E->getNumArgs()), orderOf(E));
   std::string a = slot(u.size(T), u.alignOf(T));
   constructAt(E, a);
   return loadAt(atom(a, "u64"), T);
@@ -411,18 +438,17 @@ void Body::constructAt(const CXXConstructExpr *E, const std::string &dest) {
     auto body = innerStmts([&] {
       std::string p = fresh("p");
       region->pre.push_back("let " + p + " = " + dest + " + " + i + " * " + sizeOf(ET).s);
-      std::vector<std::pair<const Expr *, QualType>> args;
+      Args args;
       auto *P = D->getType()->castAs<FunctionProtoType>();
       for (unsigned k = 0; k < E->getNumArgs(); k++) args.push_back({E->getArg(k), P->getParamType(k)});
       if (!u.isMem(ET) && u.pure(D).pure) {
         LV l;
         l.a = atom(p, "u64");
-        store(l, valueCall(D, nullptr, false, llvm::ArrayRef<const Expr *>(E->getArgs(), E->getNumArgs())), ET);
+        store(l, valueCall(D, nullptr, false, llvm::ArrayRef<const Expr *>(E->getArgs(), E->getNumArgs()), orderOf(E)), ET);
         region->pre.push_back(i + " += 1");
         return;
       }
-      Val self = atom(p, "u64");
-      Val v = invoke(GlobalDecl(D, Ctor_Complete), &self, args, "", C.VoidTy, false, false, E->getExprLoc(), 0);
+      Val v = invoke(GlobalDecl(D, Ctor_Complete), {nullptr, [&] { return atom(p, "u64"); }}, args, "", C.VoidTy, false, orderOf(E));
       region->pre.push_back(v.s);
       region->pre.push_back(i + " += 1");
     }, fx);
@@ -441,12 +467,11 @@ void Body::constructAt(const CXXConstructExpr *E, const std::string &dest) {
     copy(dest, lv(A).a, T);
     return;
   }
-  if (!u.isMem(T) && u.pure(D).pure) { LV l; l.a = atom(dest, "u64"); store(l, valueCall(D, nullptr, false, llvm::ArrayRef<const Expr *>(E->getArgs(), E->getNumArgs())), T); return; }
-  std::vector<std::pair<const Expr *, QualType>> args;
+  if (!u.isMem(T) && u.pure(D).pure) { LV l; l.a = atom(dest, "u64"); store(l, valueCall(D, nullptr, false, llvm::ArrayRef<const Expr *>(E->getArgs(), E->getNumArgs()), orderOf(E)), T); return; }
+  Args args;
   auto *P = D->getType()->castAs<FunctionProtoType>();
   for (unsigned k = 0; k < E->getNumArgs(); k++) args.push_back({E->getArg(k), k < P->getNumParams() ? P->getParamType(k) : E->getArg(k)->getType()});
-  Val self = atom(dest, "u64");
-  Val v = invoke(GlobalDecl(D, Ctor_Complete), &self, args, "", C.VoidTy, false, D->isVariadic(), E->getExprLoc(), D->getNumParams());
+  Val v = invoke(GlobalDecl(D, Ctor_Complete), {nullptr, [&] { return atom(dest, "u64"); }}, args, "", C.VoidTy, false, orderOf(E));
   hoist(v.s, v.fx);
 }
 
@@ -696,10 +721,10 @@ Val Body::newExpr(const CXXNewExpr *E) {
   if (N->isReservedGlobalPlacementOperator()) { p = rv(E->getPlacementArg(0)); placement = true; }
   else if (N->isReplaceableGlobalAllocationFunction() || N->getBuiltinID()) p = runtime("c.malloc", {size}, "u64", true, true);
   else {
-    std::vector<std::pair<const Expr *, QualType>> args;
+    Args args;
     auto *P = N->getType()->castAs<FunctionProtoType>();
     for (unsigned i = 0; i < E->getNumPlacementArgs(); i++) args.push_back({E->getPlacementArg(i), P->getParamType(i + 1)});
-    p = invoke(N, &size, args, "", N->getReturnType(), false, false, E->getExprLoc(), 0);
+    p = invoke(N, {nullptr, [&] { return size; }}, args, "", N->getReturnType(), false, Order::Method);
     placement = E->getNumPlacementArgs() != 0;
   }
   Pend pp(*this, p);
@@ -745,12 +770,12 @@ Val Body::newExpr(const CXXNewExpr *E) {
     auto body = innerStmts([&] {
       std::string q = fresh("p");
       region->pre.push_back("let " + q + " = " + p.s + " + " + i + " * " + sizeOf(ET).s);
-      std::vector<std::pair<const Expr *, QualType>> args;
+      Args args;
       auto *P = D->getType()->castAs<FunctionProtoType>();
       for (unsigned k = 0; k < K->getNumArgs(); k++) args.push_back({K->getArg(k), P->getParamType(k)});
       Val self = atom(q, "u64");
-      if (!u.isMem(ET) && u.pure(D).pure) { LV l; l.a = self; store(l, valueCall(D, nullptr, false, llvm::ArrayRef<const Expr *>(K->getArgs(), K->getNumArgs())), ET); }
-      else { Val v = invoke(GlobalDecl(D, Ctor_Complete), &self, args, "", C.VoidTy, false, false, E->getExprLoc(), 0); region->pre.push_back(v.s); }
+      if (!u.isMem(ET) && u.pure(D).pure) { LV l; l.a = self; store(l, valueCall(D, nullptr, false, llvm::ArrayRef<const Expr *>(K->getArgs(), K->getNumArgs()), orderOf(K)), ET); }
+      else { Val v = invoke(GlobalDecl(D, Ctor_Complete), {nullptr, [&] { return self; }}, args, "", C.VoidTy, false, orderOf(K)); region->pre.push_back(v.s); }
       region->pre.push_back(i + " += 1");
     }, fx);
     hoist("let " + i + ": u64 = 0", Fx());
@@ -825,5 +850,5 @@ void Body::throwExpr(const CXXThrowExpr *E) {
   writes();
   hoist("let " + e + " = " + mark('R', "rt.exception", {sizeOf(T).s, mark('I', std::to_string(u.typeId(T))), d}), fx);
   init(S, T, atom(e, "u64"));
-  hoist(mark('J', "", {"fail Ex { v: " + e + " }"}), fx);
+  hoist(mark('J', "", {"fail rt.throw(" + e + ", mut mem)"}), fx);
 }

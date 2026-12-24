@@ -17,7 +17,7 @@ void Unit::fail(SourceLocation L, const std::string &why) {
 
 // ---------------------------------------------------------------- types
 
-const ClassRepr &Unit::repr(const RecordDecl *R) {
+ClassRepr Unit::repr(const RecordDecl *R) {
   static ClassRepr memory;
   R = R->getDefinition() ? R->getDefinition() : R;
   static llvm::DenseMap<const RecordDecl *, ClassRepr> known;
@@ -91,7 +91,7 @@ std::string Unit::bty(QualType T) {
   T = T.getCanonicalType();
   if (T->isVoidType()) return "";
   if (auto *R = T->getAsRecordDecl()) {
-    const ClassRepr &r = repr(R);
+    ClassRepr r = repr(R);
     if (r.kind == 1) return scalarName(r.leaf);
     if (r.kind == 2) return anyClass(R);
     return "u64";
@@ -103,7 +103,7 @@ std::string Unit::bty(QualType T) {
 std::string Unit::zero(QualType T) {
   T = T.getCanonicalType();
   if (auto *R = T->getAsRecordDecl()) {
-    const ClassRepr &r = repr(R);
+    ClassRepr r = repr(R);
     if (r.kind == 1) return zero(r.leaf);
     std::string s = anyClass(R) + " { ";
     bool first = true;
@@ -416,7 +416,7 @@ int Unit::rec(const RecordDecl *R) {
     const ASTRecordLayout &L = C.getASTRecordLayout(R);
     r.size = L.getSize().getQuantity();
     r.align = L.getAlignment().getQuantity();
-    const ClassRepr &p = repr(R);
+    ClassRepr p = repr(R);
     r.value = p.kind;
     if (p.kind == 1) r.scalar = scalarName(p.leaf);
     if (D) for (auto &B : D->bases()) {
@@ -538,7 +538,7 @@ struct PureWalk {
   bool callee(const FunctionDecl *D, const Expr *object, bool arrow, llvm::ArrayRef<const Expr *> args) {
     unsigned id = D->getBuiltinID();
     if (id == Builtin::BImove || id == Builtin::BIforward || id == Builtin::BIas_const || id == Builtin::BImove_if_noexcept) return ok(args[0]);
-    const Pure &p = u.pure(D);
+    Pure p = u.pure(D);
     if (!p.pure) return false;
     if (p.self) return false;
     if (object) {
@@ -806,7 +806,7 @@ bool Unit::canHold(const CXXRecordDecl *R, QualType T) {
   return false;
 }
 
-const Pure &Unit::pure(const FunctionDecl *F0) {
+Pure Unit::pure(const FunctionDecl *F0) {
   static const Pure no;
   const FunctionDecl *F = nullptr;
   F0 = F0->getCanonicalDecl();
