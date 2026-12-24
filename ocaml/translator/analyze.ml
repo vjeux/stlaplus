@@ -429,6 +429,13 @@ type plan = { first : (int * exp) list;  (** need variables of their own, in the
 (** Written where it stands without doing anything. A closure with variables of its own has to be allocated. *)
 let still e = simple e && match e.d with FnVal f -> f.free = [] || f.named | _ -> true
 
+(** Whether nobody can notice which of two expressions is evaluated first. *)
+let any_order a b =
+  let x = eff a and y = eff b in
+  let acts e = e.wr || e.os in
+  let meet x y = (acts x && (acts y || y.rd || y.fail)) || (x.fail && y.fail) in
+  not (meet x y || meet y x)
+
 (** A value that comes from the heap when it is evaluated. A collection may move the block, and nobody would tell the place where
     the value waits. Variables are different: the collector knows those that are needed later, and leaves their blocks alone. *)
 let loose a =

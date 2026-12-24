@@ -872,7 +872,8 @@ and stmt c e =
   | For (v, lo, hi, up, b) ->
       c.flush c e.loc;
       let a = value c I lo in
-      let a = if simple lo || not ((Analyze.eff hi).wr || (Analyze.eff hi).fail) then a else (let t = temp c in line c (Printf.sprintf "let %s: i64 = %s" t (fst a)); t, 10) in
+      (* The start comes first. Below, what the end needs before the loop stands in front of it. *)
+      let a = if simple lo || Analyze.any_order lo hi then a else (let t = temp c in line c (Printf.sprintf "let %s: i64 = %s" t (fst a)); t, 10) in
       let z = value c I hi in
       v.bits <- min 63 (max (bits lo) (bits hi));
       let scope = c.scope in
