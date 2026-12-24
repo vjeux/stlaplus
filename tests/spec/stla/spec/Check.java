@@ -27,6 +27,7 @@ public final class Check {
     try { for (TLCState s : all) n.check(s); } catch (Throwable e) { java.io.StringWriter w = new java.io.StringWriter(); e.printStackTrace(new java.io.PrintWriter(w)); o.println("BUG " + w.toString().replace("\n", " ").replace("\t", "").substring(0, Math.min(400, w.toString().length()))); }
     long t = n.same + n.asked + n.other;
     o.println((n.other + n.wrong > 0 ? "DIFFERENT " : "ok ") + end + " " + n.states + " states, " + tool.getActions().length + " actions: " + n.same + " the same, " + n.asked + " asked, " + n.other + " different, " + n.late + " states of another form; invariants " + n.right + " the same, " + n.open + " asked, " + n.wrong + " different; fingerprints " + n.printed + " compared, " + n.unprinted + " not made" + (n.hit.isEmpty() ? "" : " | " + n.hit));
+    o.println("ROWS " + n.fitted + " " + n.unfitted);
     if (n.first != null) o.println(n.first);
   }
 }

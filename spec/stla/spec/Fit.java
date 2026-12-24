@@ -1,0 +1,100 @@
+package stla.spec;
+
+import java.util.*;
+import tlc2.value.impl.*;
+
+/**
+ * Writes a next state as a row: the words that {@link Shape#write} would make of its values, but from the words of the code and without the
+ * values. The code may describe a value in another way than the row: a constant, a set with another list, a tuple whose length is known.
+ * `of` answers false if the state has no place in the row; then somebody has to look at the state itself.
+ */
+final class Fit {
+  private static final int COPY = 0, CONST = 1, MAP = 2, MOST = 3, SAME = 4, BEHIND = 5;
+  private int[] p = new int[32]; private int n;
+  private long[] consts = new long[8]; private int m;
+  private final List<int[]> maps = new ArrayList<>();
+  /** Words of the row. */
+  final int words;
+
+  /** Null if no state of this form can be written, or if a value would have to be kept as it is. */
+  static Fit of(V[] state, Shape[] shapes, Kept kept) { try { return new Fit(state, shapes, kept); } catch (Code.Ask e) { return null; } }
+  private Fit(V[] state, Shape[] shapes, Kept kept) {
+    int[] from = {0}, to = {0};
+    for (int i = 0; i < state.length; i++) add(state[i], shapes[i], from, to, kept, -1, 0);
+    words = to[0];
+  }
+  private void op(int... l) { if (n + l.length > p.length) p = Arrays.copyOf(p, p.length * 2); for (int x : l) p[n++] = x; }
+  /** A constant, but 0 in an element behind the end of its sequence: `len` is the word with the length, `at` the place of the element. */
+  private void constant(long k, int to, int len, int at) {
+    if (m == consts.length) consts = Arrays.copyOf(consts, m * 2);
+    consts[m] = k; if (len < 0) op(CONST, m++, to); else op(BEHIND, m++, to, len, at);
+  }
+  private static Code.Ask no() { return new Code.Ask("a value that has no place in the row"); }
+
+  private void add(V v, Shape s, int[] from, int[] to, Kept kept, int len, int at) {
+    if (s == null || s.holds() || v instanceof V.Held) throw no();
+    if (v instanceof V.Known) {
+      long[] r = new long[s.words()];
+      if (!s.write(((V.Known) v).v, r, new int[1], kept)) throw no();
+      for (long k : r) constant(k, to[0]++, len, at);
+      return;
+    }
+    switch (s.kind) {
+      case Shape.INT: if (!(v instanceof V.Int)) throw no(); op(COPY, from[0]++, to[0]++); return;
+      case Shape.BOOL: if (!(v instanceof V.Bool)) throw no(); op(COPY, from[0]++, to[0]++); return;
+      case Shape.STR: if (!(v instanceof V.Str)) throw no(); op(COPY, from[0]++, to[0]++); return;
+      case Shape.MOD: if (!(v instanceof V.Mod)) throw no(); op(COPY, from[0]++, to[0]++); return;
+      case Shape.RANGE: if (!(v instanceof V.Range)) throw no(); op(COPY, from[0]++, to[0]++); op(COPY, from[0]++, to[0]++); return;
+      case Shape.SET: {
+        if (!(v instanceof V.Set)) throw no();
+        Value[] l = ((V.Set) v).list;
+        if (l == s.list || V2.same(l, s.list)) { op(COPY, from[0]++, to[0]++); return; }
+        int[] t = new int[l.length];
+        for (int i = 0; i < l.length; i++) { t[i] = -1; for (int j = 0; j < s.list.length; j++) if (Shape.fits(l[i], s.list[j]) && l[i].equals(s.list[j])) t[i] = j; }
+        maps.add(t); op(MAP, from[0]++, to[0]++, maps.size() - 1); return;
+      }
+      case Shape.SEQ: {
+        int room = s.parts.length;
+        if (v instanceof V.Seq) {
+          V[] l = ((V.Seq) v).vals; int k = from[0]++; op(MOST, k, room); op(COPY, k, to[0]++);
+          // Elements for which the row has no room: the length says that they are not there.
+          for (int i = 0; i < l.length; i++) if (i < room && s.parts[i] != null) add(l[i], s.parts[i], from, to, kept, k, i); else { if (i < room) op(MOST, k, 0); from[0] += V2.words(l[i]); }
+          for (int i = l.length; i < room; i++) zeros(s.parts[i], to);
+          return;
+        }
+        if (!(v instanceof V.Fcn) || ((V.Fcn) v).kind != V.TUPLE) throw no();
+        V[] l = ((V.Fcn) v).vals; if (l.length > room) throw no();
+        constant(l.length, to[0]++, len, at);
+        for (int i = 0; i < l.length; i++) add(l[i], s.parts[i], from, to, kept, len, at);
+        for (int i = l.length; i < room; i++) zeros(s.parts[i], to);
+        return;
+      }
+      default: {
+        if (v instanceof V.Seq) {
+          V[] l = ((V.Seq) v).vals; if (s.form != V.TUPLE || l.length < s.parts.length || len >= 0) throw no();
+          int k = from[0]++; op(SAME, k, s.parts.length);
+          for (int i = 0; i < l.length; i++) if (i < s.parts.length) add(l[i], s.parts[i], from, to, kept, -1, 0); else from[0] += V2.words(l[i]);
+          return;
+        }
+        if (!(v instanceof V.Fcn)) throw no();
+        V.Fcn f = (V.Fcn) v;
+        if (f.kind != s.form || f.vals.length != s.parts.length || f.kind != V.TUPLE && !V2.same(f.dom, s.list)) throw no();
+        for (int i = 0; i < f.vals.length; i++) add(f.vals[i], s.parts[i], from, to, kept, len, at);
+      }
+    }
+  }
+  private void zeros(Shape s, int[] to) { if (s != null) for (int i = s.words(); i > 0; i--) constant(0, to[0]++, -1, 0); }
+
+  /** The words of the state begin at `from`, those of the row at `to`. */
+  boolean of(long[] w, int from, long[] row, int to) {
+    for (int i = 0; i < n; ) switch (p[i]) {
+      case COPY: row[to + p[i + 2]] = w[from + p[i + 1]]; i += 3; break;
+      case CONST: row[to + p[i + 2]] = consts[p[i + 1]]; i += 3; break;
+      case MAP: { int[] t = maps.get(p[i + 3]); long r = 0; for (long b = w[from + p[i + 1]]; b != 0; b &= b - 1) { int k = t[Long.numberOfTrailingZeros(b)]; if (k < 0) return false; r |= 1L << k; } row[to + p[i + 2]] = r; i += 4; break; }
+      case MOST: if (w[from + p[i + 1]] > p[i + 2]) return false; i += 3; break;
+      case SAME: if (w[from + p[i + 1]] != p[i + 2]) return false; i += 3; break;
+      default: row[to + p[i + 2]] = p[i + 4] < w[from + p[i + 3]] ? consts[p[i + 1]] : 0; i += 5;
+    }
+    return true;
+  }
+}

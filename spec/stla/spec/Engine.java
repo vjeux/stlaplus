@@ -166,6 +166,19 @@ public final class Engine {
     printed++;
     return a.equals(b) ? null : "fingerprint of next state " + (k + 1) + ": TLC " + a + ", here " + b;
   }
+  public long fitted, unfitted; private final Map<V[], Fit> fits = new IdentityHashMap<>();
+  /** Compares the row made from the words of a next state with the one made from TLC's values. */
+  private String fits(TLCState n, V[] state, long[] r, int k) {
+    if (!fits.containsKey(state)) fits.put(state, Fit.of(state, shapes, kept));
+    Fit f = fits.get(state); if (f == null) { unfitted++; return null; }
+    List<Integer> l = new ArrayList<>(); for (V v : state) V2.registers(v, l);
+    long[] w = new long[l.size() + 1], a = new long[words + 1], b = new long[words + 1]; for (int i = 0; i < l.size(); i++) w[i + 1] = r[l.get(i)];
+    int[] at = {1}; boolean x = true;
+    try { for (int i = 0; i < shapes.length && x; i++) x = shapes[i].write(value(n, i), a, at, kept); } catch (Code.Ask u) { return null; }
+    boolean y = f.of(w, 1, b, 1); if (f.words != words) return "row of next state " + (k + 1) + " has " + f.words + " words instead of " + words;
+    if (y) fitted++; else unfitted++;
+    return x == y && (!x || Arrays.equals(a, b)) ? null : "row of next state " + (k + 1) + ": by TLC's values " + (x ? Arrays.toString(a) : "none") + ", here " + (y ? Arrays.toString(b) : "none");
+  }
   /** Compares the next states of all actions for one state. */
   public void check(TLCState s) {
     if (codes == null) compile();
@@ -183,7 +196,7 @@ public final class Engine {
         if (t.size() != out.size()) bad = t.size() + " next states in TLC, " + out.size() + " here";
         else for (int k = 0; k < out.size() && bad == null; k++) { TLCState n = t.elementAt(k); for (int j = 0; j < shapes.length; j++) { Value x = value(n, j), y = V2.build(out.get(k)[j], regs.get(k), kept); boolean f = print(x).equals(print(y)); String p = f && states > 60 ? "" : x.toString(), q = f && states > 60 ? "" : y.toString(); if (!f || !p.equals(q)) { bad = "next state " + (k + 1) + ", " + s.getVars()[j].getName() + ": " + p + " in TLC, " + q + " here"; break; } } }
       }
-      if (bad == null && t != null) for (int k = 0; k < out.size() && bad == null; k++) bad = prints(t.elementAt(k), out.get(k), regs.get(k), k);
+      if (bad == null && t != null) for (int k = 0; k < out.size() && bad == null; k++) { bad = prints(t.elementAt(k), out.get(k), regs.get(k), k); if (bad == null) bad = fits(t.elementAt(k), out.get(k), regs.get(k), k); }
       if (bad == null) same++; else { other++; if (first == null) first = "action " + (i + 1) + " " + actions[i].getLocation() + " from\n" + s + "\n" + bad; }
     }
   }

@@ -61,7 +61,8 @@ final class Shape {
     if (n > 12 || e != null && e.holds()) return new Shape(HELD);
     Shape s = new Shape(SEQ); s.parts = new Shape[n]; Arrays.fill(s.parts, e); return s;
   }
-  private boolean holds() { if (kind == HELD) return true; if (parts != null) for (Shape p : parts) if (p != null && p.holds()) return true; return false; }
+  /** Whether a part of it is kept as TLC's value. */
+  boolean holds() { if (kind == HELD) return true; if (parts != null) for (Shape p : parts) if (p != null && p.holds()) return true; return false; }
   private boolean tuple() { return kind == SEQ || kind == FCN && form == V.TUPLE; }
   static Shape join(Shape a, Shape b) {
     if (a.tuple() && b.tuple() && (a.kind == SEQ || b.kind == SEQ || a.parts.length != b.parts.length)) return seq(a, b);
