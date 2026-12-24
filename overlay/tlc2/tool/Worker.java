@@ -96,6 +96,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		TLCState curState = null;
 		try {
 			while (true) {
+				if (this.compiled != null) this.compiled.store(this, this.theFPSet, this.squeue); // sTLA+: goes on with plain numbers as long as that is possible
 				curState = this.squeue.sDequeue();
 				if (curState == null) {
 					synchronized (this.tlc) {
@@ -523,6 +524,26 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 			throw new WrappingRuntimeException(e, succState == null ? this.compiled.state() : succState);
 		}
 	}
+
+	// sTLA+: what `stla.spec.Store` tells a worker about the states that it has done itself.
+
+	/** Writes down the way to a new state, as {@link #writeState(TLCState, long, TLCState)} does. */
+	public final synchronized long record(final long uid, final int worker, final long fp) throws IOException {
+		this.lastPtr = this.raf.getFilePointer();
+		this.raf.writeLongNat(uid);
+		this.raf.writeShortNat(worker);
+		this.raf.writeLong(fp);
+		return this.lastPtr;
+	}
+	/** One state is done: how many next states there were, how many of them were new, and their level. */
+	public final void done(final long generated, final int unseen, final int level) {
+		this.statesGenerated += generated;
+		if (level > maxLevel) { maxLevel = level; }
+		this.outDegree.addSample(unseen);
+	}
+	public final boolean checksDeadlock() { return this.checkDeadlock; }
+	/** The fingerprints of all states that TLC has found. */
+	public final TLCTrace.Enumerator prints() throws IOException { synchronized (this) { this.raf.flush(); } return this.tlc.trace.elements(); }
 
 	/** sTLA+: the same for a next state outside of the constraints, in which the invariants and the implied actions hold. */
 	public final void addOutside() { this.statesGenerated++; }

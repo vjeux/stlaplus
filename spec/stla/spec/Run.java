@@ -14,7 +14,7 @@ import tlc2.value.impl.Value;
 public final class Run {
   private static final boolean ON = Boolean.getBoolean("stla.compile");
   /** 1: machine code; 2: machine code and the interpreter beside it, which must agree; 0: the interpreter alone. */
-  private static final int MACHINE = Integer.getInteger("stla.compile.machine", 1);
+  static final int MACHINE = Integer.getInteger("stla.compile.machine", 1);
   private boolean machine;
   private static final int FIRST = Integer.getInteger("stla.compile.after", 200);
   private final Engine engine; private final Action[] actions;
@@ -28,6 +28,25 @@ public final class Run {
     if (r == null || !plain || tool.getViewSpec() != null || tool.hasSymmetry() || !(TLCState.Empty instanceof TLCStateMut)) return r;
     r.plain = w; r.constrained = tool.getModelConstraints().length + tool.getActionConstraints().length > 0; r.implied = tool.getImpliedActions().length > 0; r.checked = tool.getInvariants().length > 0; r.tested = r.constrained || r.implied || r.checked;
     return r;
+  }
+  /** TLC's set of fingerprints and its queue. With the compiler, the store can take their place for a while. */
+  public static tlc2.tool.fp.FPSet set(tlc2.tool.fp.FPSet s) throws java.rmi.RemoteException { return ON && STORE && TLCGlobals.getNumWorkers() == 1 ? Store.Set.of(s) : s; }
+  public static tlc2.tool.queue.IStateQueue queue(tlc2.tool.queue.IStateQueue q) { return ON && STORE && TLCGlobals.getNumWorkers() == 1 ? Store.Queue.of(q) : q; }
+  /** `-Dstla.compile.store=false`: all states stay with TLC. */
+  private static final boolean STORE = !"false".equals(System.getProperty("stla.compile.store"));
+  /** After leaving the store, TLC does so many states before the next try. */
+  private static final int AGAIN = Integer.getInteger("stla.compile.again", 1000);
+  private long enter; private int wait = AGAIN; public long left;
+  /** Between two states: goes on in the store if the code is ready. Afterwards TLC takes the next state from its queue, if there is one. */
+  public void store(Worker w, tlc2.tool.fp.FPSet s, tlc2.tool.queue.IStateQueue q) throws java.io.IOException {
+    if (!machine || !engine.ready() || plain == null || !(s instanceof Store.Set) || !(q instanceof Store.Queue) || seen < enter) return;
+    if (((Store.Set) s).store != null) return; // all states are done
+    tlc2.tool.TLCTrace.Enumerator l = w.prints();
+    Store t;
+    try { t = Store.enter(this, engine, w, (Store.Set) s, (Store.Queue) q, l); } finally { l.close(); }
+    if (t != null && t.run()) return;
+    if (t != null) left++;
+    enter = seen + wait; if (Store.LEAVE == 0 && wait < 1 << 24) wait *= 4; // what TLC takes back costs as much as all states so far
   }
   private static Run of(Tool tool, tlc2.util.IStateWriter all) { return !ON || all.isConstrained() || TLCGlobals.Coverage.isEnabled() || tool.getMode() != Tool.Mode.MC ? null : new Run(tool); }
 
@@ -58,7 +77,7 @@ public final class Run {
   /** For `Worker`: the state whose fingerprint it has got. */
   public TLCState state() { return engine.state(action, from, place); }
   /** Compares the machine code with the interpreter, and the fingerprints with TLC's. */
-  private void verify(int i, TLCState s, long[] in) {
+  void verify(int i, TLCState s, long[] in) {
     List<TLCState> a = engine.run(i, s, in), b = null;
     if (engine.done) {
       b = new ArrayList<>();

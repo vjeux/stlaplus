@@ -9,9 +9,9 @@ import util.UniqueString;
 
 /** For now the check of the compiler: runs the code of each action for each state, and compares the next states with TLC's own, in order. */
 public final class Engine {
-  final Kept kept = new Kept(); final Tool tool; final Compiler comp; final Action[] actions; Shape[] shapes; Code[] codes, tests; int words; Mach[] machs; long[] at; long[] regs, out = new long[4096]; final Action[] invariants;
+  boolean constrained, implies; final Kept kept = new Kept(); final Tool tool; final Compiler comp; final Action[] actions; Shape[] shapes; Code[] codes, tests; int words; Mach[] machs; long[] at; long[] regs, out = new long[4096]; final Action[] invariants;
   public long states, same, asked, other, late; public final Map<String, Integer> why = new TreeMap<>(); public final Map<String, Long> hit = new TreeMap<>(); public String first;
-  public Engine(Tool tool) { this.tool = tool; comp = new Compiler(tool, kept); actions = tool.getActions(); invariants = tool.getInvariants(); }
+  public Engine(Tool tool) { this.tool = tool; comp = new Compiler(tool, kept); actions = tool.getActions(); invariants = tool.getInvariants(); constrained = tool.getModelConstraints().length + tool.getActionConstraints().length > 0; implies = tool.getImpliedActions().length > 0; }
   /** The fingerprint, or what TLC says when there is none. */
   static String print(Value v) { try { return String.valueOf(v.fingerPrint(1)); } catch (RuntimeException e) { return String.valueOf(e.getMessage()); } }
   static Value value(TLCState s, int i) { return (Value) s.lookup(s.getVars()[i].getName()); }
@@ -24,6 +24,8 @@ public final class Engine {
     try { for (int i = 0; i < shapes.length; i++) if (!shapes[i].write((Value) s.lookup(n[i]), in, at, kept)) return null; } catch (Code.Ask e) { return null; }
     return in;
   }
+  /** Whether there is machine code, made for the forms as they are now. */
+  boolean ready() { return at != null && codes != null; }
   /** Turns the code of all actions into machine code. Answers false where that is not possible. */
   boolean machine() { try { return load(); } catch (LinkageError e) { free(); return false; } }
   private boolean load() {
@@ -53,6 +55,20 @@ public final class Engine {
     for (int j = 0; j < v.length; j++) if (v[j] == old[j]) { t.bind(n[j], s.lookup(n[j])); q[0] += wide[j]; } else t.bind(n[j], V2.read(v[j], out, q, kept));
     return t;
   }
+  /** The state in a row: its level, and behind that its words. */
+  TLCState state(long[] row, int at) {
+    TLCState t = TLCState.Empty.createEmpty(); UniqueString[] n = names(t); int[] q = {at + 1};
+    for (int j = 0; j < old.length; j++) t.bind(n[j], V2.read(old[j], row, q, kept));
+    return level(t, (int) row[at]);
+  }
+  // TLC only lets a state follow another one, so one that is a level higher has to stand in front of it.
+  private TLCState before; private int top;
+  private TLCState level(TLCState t, int level) {
+    if (level == TLCState.INIT_LEVEL) return t;
+    if (top == 0 || top >= level) { before = TLCState.Empty.createEmpty(); top = 1; }
+    while (top < level - 1) { TLCState n = TLCState.Empty.createEmpty(); n.setPredecessor(before); before = n; top++; }
+    return t.setPredecessor(before);
+  }
   /** Where the words of the next one begin. */
   int after(int action, int p) { return p + 1 + machs[action].states.get((int) out[p]).length; }
   /** Makes the fingerprint of a state from its words; null if that is not possible. */
@@ -77,7 +93,7 @@ public final class Engine {
     int n = s.getVars().length; boolean changed = shapes == null; kept.clear();
     if (shapes == null) shapes = new Shape[n];
     for (int i = 0; i < n; i++) try { Value v = value(s, i); if (shapes[i] == null) { shapes[i] = Shape.of(v); continue; } long[] r = new long[shapes[i].words()]; if (!shapes[i].write(v, r, new int[1], kept)) { shapes[i] = Shape.join(shapes[i], Shape.of(v)); changed = true; } } catch (Code.Ask x) { shapes[i] = new Shape(Shape.HELD); changed = true; }
-    if (changed) codes = null;
+    if (changed) { free(); codes = null; } // the words of a state mean something else from now on
     return changed;
   }
   void compile() {
