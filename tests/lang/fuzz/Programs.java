@@ -524,7 +524,8 @@ public class Programs {
         }
         static void put(StringBuilder b, Object v) { b.append(name(v)).append(';'); }
         static String text(Throwable t) {
-          String c = t.getClass().getName(), m = t instanceof ClassCastException ? "" : t.getMessage();
+          // Java's interpreter forgets the text for `chars[i]` when the code runs for the second time.
+          String c = t.getClass().getName(), m = t instanceof ClassCastException || t instanceof NullPointerException && (t.getMessage() == null || t.getMessage().startsWith("Cannot load from char array")) ? "" : t.getMessage();
           StringBuilder b = new StringBuilder(c.substring(c.lastIndexOf('.') + 1)).append(": ").append(m);
           for (Throwable s : t.getSuppressed()) b.append(" (").append(text(s)).append(')');
           if (t.getCause() != null && t.getCause() != t) b.append(" <- ").append(text(t.getCause()));

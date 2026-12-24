@@ -145,6 +145,7 @@ public static Class<?> forName(String name, boolean start, ClassLoader l) throws
   }
   public Field getField(String name) throws NoSuchFieldException { return getDeclaredField(name); }
   @SuppressWarnings("unchecked") public <A extends java.lang.annotation.Annotation> A getAnnotation(Class<A> c) { for (java.lang.annotation.Annotation a : Reflection.annotationsOf(this)) if (c.isInstance(a)) return (A) a; return null; }
+  public java.lang.annotation.Annotation[] getDeclaredAnnotations() { return Reflection.annotationsOf(this).toArray(new java.lang.annotation.Annotation[0]); }
   public boolean isAnnotationPresent(Class<? extends java.lang.annotation.Annotation> c) { return getAnnotation(c) != null; }
   public java.lang.reflect.Constructor<?>[] getDeclaredConstructors() { return Reflection.constructors(this); }
 }

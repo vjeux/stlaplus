@@ -22,6 +22,7 @@ final class Body extends Emit {
     final Set<JCTree> breaks = Collections.newSetFromMap(new IdentityHashMap<>()), continues = Collections.newSetFromMap(new IdentityHashMap<>());
     Runnable update;
     final Set<Jump> pending = new LinkedHashSet<>();
+    boolean left; // by `break` or `return`
   }
   /** A Blood `try` with Java's catch clauses; exceptions of finalizers that run inside it pass through. */
   static class Catch extends Level { final Set<String> flags = new LinkedHashSet<>(); }
@@ -298,16 +299,19 @@ final class Body extends Emit {
     }
   }
 
-  /** A loop that runs once, so that `break` can leave the code in it. */
+  /** A loop that runs once, so that `break` can leave the code in it. Without a way out, which Blood does not take, it is a `while`. */
   void once(Loop l, java.util.function.BooleanSupplier code) {
-    line("loop {");
-    levels.add(l);
     int keep = slots;
-    ind++;
-    if (code.getAsBoolean()) line("break");
-    ind--;
+    String body = capture(() -> {
+      levels.add(l);
+      ind++;
+      if (code.getAsBoolean()) { line("break"); l.left = true; }
+      ind--;
+      levels.remove(levels.size() - 1);
+    });
     slots = keep;
-    levels.remove(levels.size() - 1);
+    line(l.left ? "loop {" : "while true {");
+    out.append(body);
     line("}");
     after(l);
   }
@@ -333,6 +337,7 @@ final class Body extends Emit {
           usesJump = true;
           line("jmp = " + j.code);
           line("break");
+          crossed.get(0).left = true;
           return;
         }
         crossed.add(l);
@@ -343,6 +348,7 @@ final class Body extends Emit {
 
   void leaveLoop(Loop l, int level, boolean cont) {
     if (cont && l.update != null) at(level, l.update);
+    l.left |= !cont;
     line(cont ? "continue" : "break");
   }
 
@@ -370,7 +376,7 @@ final class Body extends Emit {
       line("if jmp == " + j.code + " {");
       ind++;
       if ((j.cont ? o.continues : o.breaks).contains(j.target)) { line("jmp = 0"); leaveLoop(o, i, j.cont); }
-      else line("break");
+      else { line("break"); o.left = true; }
       ind--;
       line("}");
     }
@@ -378,7 +384,7 @@ final class Body extends Emit {
 
   void ret(JCReturn s) {
     boolean fin = false;
-    for (Level v : levels) fin |= v instanceof Fin;
+    for (Level v : levels) { fin |= v instanceof Fin; if (v instanceof Loop) ((Loop) v).left = true; }
     X x = s.expr == null ? null : ex(s.expr, m.ret);
     if (fin && x != null && !(x.pure && x.reads.isEmpty() && x.k != null)) {
       String r = fresh("r");

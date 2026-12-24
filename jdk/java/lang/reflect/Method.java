@@ -34,10 +34,12 @@ public final class Method extends AccessibleObject implements Member {
     return Reflection.invoke(number, self, args);
   }
   @SuppressWarnings("unchecked") public <A extends Annotation> A getAnnotation(Class<A> c) {
-    if (annotations == null) annotations = Reflection.annotations(notes);
-    for (Annotation a : annotations) if (c.isInstance(a)) return (A) a;
+    for (Annotation a : annotations()) if (c.isInstance(a)) return (A) a;
     return null;
   }
+  private synchronized List<Annotation> annotations() { if (annotations == null) annotations = Reflection.annotations(notes); return annotations; }
+  public Annotation[] getDeclaredAnnotations() { return annotations().toArray(new Annotation[0]); }
+  public Annotation[] getAnnotations() { return getDeclaredAnnotations(); }
   public boolean isAnnotationPresent(Class<? extends Annotation> c) { return getAnnotation(c) != null; }
   public boolean equals(Object o) { return o instanceof Method && number == ((Method) o).number; }
   public int hashCode() { return owner.getName().hashCode() ^ name.hashCode(); }

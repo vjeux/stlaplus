@@ -16,7 +16,11 @@ java tests/compare/Compare.java --java java --jar tla2tools.jar --port ./stla --
 
 - `compare/Mutants.java` copies modules and configurations with one to three small mistakes in each: a token too many or too few, a value of another type, a line further left, a prime too much. Then run `Compare.java` over the copies.
 - The modules in `tlatools/org.lamport.tlatools/test` of tlaplus have at least one for each error of the parser. Give that directory to `Compare.java`.
-- `compare/lines/lines.txt` has command lines with wrong, missing and unusual options for each tool: suite `lines`.
+- `compare/lines/lines.txt` has command lines with wrong, missing and unusual options for each tool: suite `lines`. A few of them print other
+  numbers in every run, also in Java: `-simulate` without a limit, `-dfid` with an error (it takes a random initial state), `-debug` (memory
+  and threads).
+- `compare/cases/*.txt` have small specifications, most of them wrong in one place, for as many messages of the tools as possible: suite
+  `cases`. `--arg -tool` makes TLC print the numbers of its messages.
 
 ## Random specifications
 

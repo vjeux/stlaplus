@@ -10,8 +10,8 @@ import java.util.*;
  */
 public final class Reflection {
   @Fx("gc io") static native void start(int id);
-  /** Calls the class's `main`. */
-  @Fx("gc io") static native void main(int id, String[] args);
+  /** Calls the class's `main`. False if it has none. */
+  @Fx("gc io") static native boolean main(int id, String[] args);
   @Fx("gc io") static native Object[] enumConstants(int id);
   @Fx("gc") private static native String describe(int id);
   @Fx("gc io") private static native Object call(int member, Object self, Object[] args);
@@ -84,7 +84,7 @@ public final class Reflection {
   @Fx("gc") private static native String serial(int id);
   /** What serialization needs to know about a class, see java.io.ObjectStreamClass. */
   public static String serial(Class<?> c) { return c.user != null ? Calls.serial(c.user) : serial(c.id()); }
-  static List<Annotation> annotationsOf(Class<?> c) { if (c.user != null) return c.user.file == null ? new ArrayList<>() : c.user.file.annotations(c.user.notes); for (String[] m : members(c, "A")) return annotations(m[1]); return new ArrayList<>(); }
+  static List<Annotation> annotationsOf(Class<?> c) { if (c.user != null) return c.user.file == null ? new ArrayList<>() : annotations(c.user.file.notes(c.user.notes)); for (String[] m : members(c, "A")) return annotations(m[1]); return new ArrayList<>(); }
   public static Object invoke(int member, Object self, Object[] args) throws InvocationTargetException { try { return any(member, self, args); } catch (Throwable t) { throw new InvocationTargetException(t); } }
   /** An object for serialization: only the constructor of the first class above that is not serializable runs. Null if there is none that may. */
   public static Object fresh(Class<?> c, int start) {

@@ -1,35 +1,96 @@
 package java.util.logging;
 
 import java.util.*;
+import java.util.function.Supplier;
 
-/** Logs to the error stream, like Java's default configuration. */
+/**
+ * Logs to the error stream, like Java with its default configuration: one handler at the root shows INFO and above.
+ *
+ * Java looks at the stack to find out who logs. Here the caller says it: the translator calls the versions of these methods that take a
+ * class and a method first.
+ */
 public class Logger {
   public static final String GLOBAL_LOGGER_NAME = "global";
-  private static final Map<String, Logger> ALL = new HashMap<>();
+  private static final Hashtable<String, Logger> ALL = new Hashtable<>();
+  private static final Logger ROOT = new Logger("");
+  static { ROOT.level = Level.INFO; ALL.put("", ROOT); }
   private final String name;
-  private Level level = Level.INFO;
+  private volatile Level level; // null: that of the parent
+  private volatile boolean up = true;
   protected Logger(String n) { name = n; }
-  public static synchronized Logger getLogger(String n) { return ALL.computeIfAbsent(n, k -> new Logger(k)); }
-  public static Logger getGlobal() { return getLogger(GLOBAL_LOGGER_NAME); }
+  public static Logger getLogger(String name) { synchronized (ALL) { Logger l = ALL.get(name); if (l == null) ALL.put(name, l = new Logger(name)); return l; } }
+  public static final Logger getGlobal() { return getLogger(GLOBAL_LOGGER_NAME); }
   public static Logger getAnonymousLogger() { return new Logger(null); }
   public String getName() { return name; }
-  public Level getLevel() { return level; }
-  public void setLevel(Level l) { level = l == null ? Level.INFO : l; }
-  public boolean isLoggable(Level l) { return l.intValue() >= level.intValue() && level != Level.OFF; }
-  public void setUseParentHandlers(boolean b) {}
-  public void log(Level l, String m) { print(l, m, null); }
-  public void log(Level l, String m, Object a) { log(l, m, new Object[] {a}); }
-  public void log(Level l, String m, Object[] a) { if (isLoggable(l)) print(l, m != null && m.indexOf("{0") >= 0 ? java.text.MessageFormat.format(m, a) : m, null); }
-  public void log(Level l, String m, Throwable t) { print(l, m, t); }
-  private void print(Level l, String m, Throwable t) {
-    // The console shows INFO and above.
-    if (!isLoggable(l) || l.intValue() < 800) return;
-    synchronized (Logger.class) { System.err.println(new java.text.SimpleDateFormat("MMM dd, yyyy h:mm:ss a").format(new Date()) + " " + name + "\n" + l + ": " + m); if (t != null) t.printStackTrace(); }
+  /** The logger whose name is the longest part of this one's, up to a dot. */
+  public Logger getParent() {
+    if (this == ROOT) return null;
+    if (name != null) for (int i = name.lastIndexOf('.'); i > 0; i = name.lastIndexOf('.', i - 1)) { Logger l = ALL.get(name.substring(0, i)); if (l != null) return l; }
+    return ROOT;
   }
-  public void severe(String m) { log(Level.SEVERE, m); }
-  public void warning(String m) { log(Level.WARNING, m); }
-  public void info(String m) { log(Level.INFO, m); }
-  public void fine(String m) { log(Level.FINE, m); }
-  public void finer(String m) { log(Level.FINER, m); }
-  public void finest(String m) { log(Level.FINEST, m); }
+  public Level getLevel() { return level; }
+  public void setLevel(Level l) { level = l; }
+  public boolean getUseParentHandlers() { return up; }
+  public void setUseParentHandlers(boolean b) { up = b; }
+  public boolean isLoggable(Level level) {
+    Logger l = this;
+    while (l.level == null && l != ROOT) l = l.getParent();
+    int v = l.level == null ? Level.INFO.intValue() : l.level.intValue();
+    return level.intValue() >= v && v != Level.OFF.intValue();
+  }
+
+  private void print(Level level, String c, String m, String text, Object[] a, Throwable t) {
+    if (level.intValue() < Level.INFO.intValue()) return; // the handler
+    for (Logger l = this; l != ROOT; l = l.getParent()) if (!l.up) return;
+    if (a != null && a.length > 0 && text != null) try { for (int i = text.indexOf('{'); i >= 0 && i < text.length() - 1; i = text.indexOf('{', i + 1)) if (text.charAt(i + 1) >= '0' && text.charAt(i + 1) <= '9') { text = java.text.MessageFormat.format(text, a); break; } } catch (Exception e) { }
+    StringBuilder b = new StringBuilder(new java.text.SimpleDateFormat("MMM dd, yyyy h:mm:ss a").format(new Date())).append(' ').append(c == null ? name : m == null ? c : c + " " + m).append('\n').append(level.getName()).append(": ").append(text);
+    if (t != null) { java.io.StringWriter w = new java.io.StringWriter(); t.printStackTrace(new java.io.PrintWriter(w, true)); b.append('\n').append(w); }
+    synchronized (ROOT) { System.err.println(b); }
+  }
+  public void logp(Level level, String c, String m, String text) { if (isLoggable(level)) print(level, c, m, text, null, null); }
+  public void logp(Level level, String c, String m, Supplier<String> text) { if (isLoggable(level)) print(level, c, m, text.get(), null, null); }
+  public void logp(Level level, String c, String m, String text, Object a) { if (isLoggable(level)) print(level, c, m, text, new Object[] {a}, null); }
+  public void logp(Level level, String c, String m, String text, Object[] a) { if (isLoggable(level)) print(level, c, m, text, a, null); }
+  public void logp(Level level, String c, String m, String text, Throwable t) { if (isLoggable(level)) print(level, c, m, text, null, t); }
+
+  public void log(Level level, String text) { logp(level, null, null, text); }
+  public void log(Level level, Supplier<String> text) { logp(level, null, null, text); }
+  public void log(Level level, String text, Object a) { logp(level, null, null, text, a); }
+  public void log(Level level, String text, Object[] a) { logp(level, null, null, text, a); }
+  public void log(Level level, String text, Throwable t) { logp(level, null, null, text, t); }
+  public void severe(String text) { log(Level.SEVERE, text); }
+  public void warning(String text) { log(Level.WARNING, text); }
+  public void info(String text) { log(Level.INFO, text); }
+  public void config(String text) { log(Level.CONFIG, text); }
+  public void fine(String text) { log(Level.FINE, text); }
+  public void finer(String text) { log(Level.FINER, text); }
+  public void finest(String text) { log(Level.FINEST, text); }
+  public void severe(Supplier<String> text) { log(Level.SEVERE, text); }
+  public void warning(Supplier<String> text) { log(Level.WARNING, text); }
+  public void info(Supplier<String> text) { log(Level.INFO, text); }
+  public void config(Supplier<String> text) { log(Level.CONFIG, text); }
+  public void fine(Supplier<String> text) { log(Level.FINE, text); }
+  public void finer(Supplier<String> text) { log(Level.FINER, text); }
+  public void finest(Supplier<String> text) { log(Level.FINEST, text); }
+
+  // The same, with who calls.
+  void log(String c, String m, Level level, String text) { logp(level, c, m, text); }
+  void log(String c, String m, Level level, Supplier<String> text) { logp(level, c, m, text); }
+  void log(String c, String m, Level level, String text, Object a) { logp(level, c, m, text, a); }
+  void log(String c, String m, Level level, String text, Object[] a) { logp(level, c, m, text, a); }
+  void log(String c, String m, Level level, String text, Throwable t) { logp(level, c, m, text, t); }
+  void severe(String c, String m, String text) { logp(Level.SEVERE, c, m, text); }
+  void warning(String c, String m, String text) { logp(Level.WARNING, c, m, text); }
+  void info(String c, String m, String text) { logp(Level.INFO, c, m, text); }
+  void config(String c, String m, String text) { logp(Level.CONFIG, c, m, text); }
+  void fine(String c, String m, String text) { logp(Level.FINE, c, m, text); }
+  void finer(String c, String m, String text) { logp(Level.FINER, c, m, text); }
+  void finest(String c, String m, String text) { logp(Level.FINEST, c, m, text); }
+  void severe(String c, String m, Supplier<String> text) { logp(Level.SEVERE, c, m, text); }
+  void warning(String c, String m, Supplier<String> text) { logp(Level.WARNING, c, m, text); }
+  void info(String c, String m, Supplier<String> text) { logp(Level.INFO, c, m, text); }
+  void config(String c, String m, Supplier<String> text) { logp(Level.CONFIG, c, m, text); }
+  void fine(String c, String m, Supplier<String> text) { logp(Level.FINE, c, m, text); }
+  void finer(String c, String m, Supplier<String> text) { logp(Level.FINER, c, m, text); }
+  void finest(String c, String m, Supplier<String> text) { logp(Level.FINEST, c, m, text); }
 }

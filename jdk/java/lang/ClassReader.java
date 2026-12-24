@@ -105,6 +105,7 @@ final class ClassReader {
           for (int i = 0; i < m.handlers.length; i++) m.handlers[i] = u2();
           m.attributes = pos;
         } else if (a.equals("RuntimeVisibleAnnotations")) m.notes = Arrays.copyOfRange(file, pos, next);
+        else if (a.equals("AnnotationDefault")) m.standard = Arrays.copyOfRange(file, pos, next);
         else if (a.equals("Exceptions")) { StringJoiner j = new StringJoiner(","); for (int i = u2(); i > 0; i--) j.add(className(u2())); m.thrown = j.toString(); }
         pos = next;
       }
@@ -154,10 +155,16 @@ final class ClassReader {
   // They are proxies, with numbers below 0 for java.lang.Reflection.
   private static final List<Annotation> NOTES = new ArrayList<>();
   static Annotation note(int n) { synchronized (NOTES) { return NOTES.get(-n - 1); } }
-  String notes(byte[] b) {
+  private final Map<byte[], String> known = new IdentityHashMap<>();
+  synchronized String notes(byte[] b) {
+    if (b == null) return "-";
+    String k = known.get(b);
+    if (k != null) return k;
     StringBuilder s = new StringBuilder();
     for (Annotation a : annotations(b)) synchronized (NOTES) { NOTES.add(a); s.append(s.length() > 0 ? "," : "").append(-NOTES.size()); }
-    return s.length() == 0 ? "-" : s.toString();
+    k = s.length() == 0 ? "-" : s.toString();
+    known.put(b, k);
+    return k;
   }
   List<Annotation> annotations(byte[] b) {
     List<Annotation> l = new ArrayList<>();
@@ -170,12 +177,15 @@ final class ClassReader {
 
   private Annotation annotation(byte[] b, int[] p) {
     String t = utf(u2(b, p)).replace('/', '.');
-    Map<String, Object> v = new LinkedHashMap<>();
     Class<?> c = null;
     try { c = cls.type(t); } catch (NoClassDefFoundError e) { }
+    // The elements that have a default come first, in the order of a HashMap. That is the order in which an annotation is printed.
+    Map<String, Object> d = new HashMap<>(0);
+    if (c != null && c.user == null) { for (String[] x : Reflection.members(c, "E")) if (!x[3].equals("-")) d.put(x[1], standard(x[2], x[3])); }
+    else if (c != null && c.user.file != null) for (Meth m : c.user.meths) if (m.standard != null) d.put(m.name, c.user.file.element(m.standard, new int[1], c, m.name));
+    Map<String, Object> v = new LinkedHashMap<>(d);
     for (int n = u2(b, p); n > 0; n--) { String k = utf(u2(b, p)); v.put(k, element(b, p, c, k)); }
     if (c == null) return null;
-    if (c.user == null) for (String[] x : Reflection.members(c, "E")) if (!v.containsKey(x[1]) && !x[3].equals("-")) v.put(x[1], standard(x[2], x[3]));
     return (Annotation) Proxy.newProxyInstance(cls.loader, new Class<?>[] {c}, new Values(c, v));
   }
   /** The value of an element that the annotation does not mention, as the translator writes it. */
@@ -225,13 +235,52 @@ final class ClassReader {
     final Class<?> type;
     final Map<String, Object> values;
     Values(Class<?> type, Map<String, Object> values) { this.type = type; this.values = values; }
-    @Override public Object invoke(Object proxy, Method m, Object[] args) {
+    /** An element as it would stand in the source. */
+    private static String text(Object o) {
+      if (o instanceof String) { StringBuilder b = new StringBuilder("\""); for (int i = 0; i < ((String) o).length(); i++) b.append(text(((String) o).charAt(i))); return b.append('"').toString(); }
+      if (o instanceof Character) return "'" + text(((Character) o).charValue()) + "'";
+      if (o instanceof Class) return ((Class<?>) o).getCanonicalName() + ".class";
+      if (o instanceof Long) return o + "L";
+      if (o instanceof Byte) return "(byte)0x" + String.format("%02x", o);
+      if (o instanceof Float) { float f = (Float) o; return Float.isNaN(f) ? "0.0f/0.0f" : Float.isInfinite(f) ? f > 0 ? "1.0f/0.0f" : "-1.0f/0.0f" : f + "f"; }
+      if (o instanceof Double) { double f = (Double) o; return Double.isNaN(f) ? "0.0/0.0" : Double.isInfinite(f) ? f > 0 ? "1.0/0.0" : "-1.0/0.0" : String.valueOf(f); }
+      if (o instanceof Enum) return ((Enum<?>) o).name();
+      if (o == null || !o.getClass().isArray()) return String.valueOf(o);
+      StringJoiner j = new StringJoiner(", ", "{", "}");
+      for (int i = 0; i < java.lang.reflect.Array.getLength(o); i++) j.add(text(java.lang.reflect.Array.get(o, i)));
+      return j.toString();
+    }
+    private static String text(char c) {
+      int i = "\b\f\n\r\t'\"\\".indexOf(c);
+      return i >= 0 ? "\\" + "bfnrt'\"\\".charAt(i) : c >= ' ' && c < 127 ? String.valueOf(c) : String.format("\\u%04x", (int) c);
+    }
+    @Override public String toString() {
+      StringBuilder b = new StringBuilder("@").append(type.getCanonicalName()).append('(');
+      boolean one = values.size() == 1 && values.containsKey("value"), first = true;
+      for (Map.Entry<String, Object> e : values.entrySet()) { if (!first) b.append(", "); first = false; if (!one) b.append(e.getKey()).append('='); b.append(text(e.getValue())); }
+      return b.append(')').toString();
+    }
+    private static Object[] all(Object o) { return new Object[] {o}; }
+    private static int hash(Object o) { return o.getClass().isArray() ? Arrays.deepHashCode(all(o)) - 31 : o.hashCode(); }
+    private boolean same(Object o) throws Throwable {
+      if (!type.isInstance(o)) return false;
+      for (Map.Entry<String, Object> e : values.entrySet()) if (!Arrays.deepEquals(all(e.getValue()), all(type.getMethod(e.getKey()).invoke(o)))) return false;
+      return true;
+    }
+    @Override public Object invoke(Object proxy, Method m, Object[] args) throws Throwable {
       String n = m.getName();
       if (n.equals("annotationType")) return type;
-      if (n.equals("toString") && m.getParameterCount() == 0) return "@" + type.getCanonicalName() + "(" + values + ")";
-      if (n.equals("hashCode") && m.getParameterCount() == 0) return values.hashCode();
-      if (n.equals("equals") && m.getParameterCount() == 1) return args[0] == proxy;
-      return values.get(n);
+      if (n.equals("toString") && m.getParameterCount() == 0) return toString();
+      if (n.equals("hashCode") && m.getParameterCount() == 0) { int h = 0; for (Map.Entry<String, Object> e : values.entrySet()) h += 127 * e.getKey().hashCode() ^ hash(e.getValue()); return h; }
+      if (n.equals("equals") && m.getParameterCount() == 1) return args[0] == proxy || same(args[0]);
+      Object v = values.get(n);
+      if (v == null) throw new java.lang.annotation.IncompleteAnnotationException((Class<? extends Annotation>) type.asSubclass(Annotation.class), n);
+      if (!v.getClass().isArray() || java.lang.reflect.Array.getLength(v) == 0) return v;
+      // Whoever changes the array does not change the annotation.
+      int k = java.lang.reflect.Array.getLength(v);
+      Object c = java.lang.reflect.Array.newInstance(v.getClass().getComponentType(), k);
+      System.arraycopy(v, 0, c, 0, k);
+      return c;
     }
   }
 }

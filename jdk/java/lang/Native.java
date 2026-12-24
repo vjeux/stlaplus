@@ -52,12 +52,27 @@ final class Native {
     try {
       Class<?> c;
       try { c = Class.forName(tool(cls)); } catch (ClassNotFoundException e) { System.err.println("Error: Could not find or load main class " + cls + "\nCaused by: " + e); System.exit(1); return; }
-      if (c.user != null) Calls.call(UserClass.method(c, "main", "([Ljava.lang.String;)V"), true, new Object[] {args}); else Reflection.main(c.id(), args);
+      main(c, args);
     } catch (Throwable e) { t.uncaught(e); Thread.awaitUsers(); System.exit(1); }
     Thread.awaitUsers();
     System.exit(0);
   }
-  static void uncaught(Throwable e) { Thread.currentThread().uncaught(e); }
+/** Calls the first `main` of a class or of those above it, or says what is wrong with it. */
+private static void main(Class<?> c, String[] args) throws Throwable {
+  for (Class<?> k = c; k != null; k = k.getSuperclass()) {
+    if (k.user == null) { if (Reflection.main(k.id(), args)) return; continue; }
+    for (UserClass.Meth m : k.user.meths) if (m.name.equals("main") && m.desc.startsWith("([Ljava.lang.String;)") && (m.flags & 1) != 0) {
+      String please = "define the main method as:\n   public static void main(String[] args)";
+      if (!m.isStatic()) System.err.println("Error: Main method is not static in class " + k.getName() + ", please " + please);
+      else if (!m.desc.endsWith(")V")) System.err.println("Error: Main method must return a value of type void in class " + k.getName() + ", please \n" + please);
+      else { Calls.call(m, true, new Object[] {args}); return; }
+      System.exit(1);
+    }
+  }
+  System.err.println("Error: Main method not found in class " + c.getName() + ", please define the main method as:\n   public static void main(String[] args)\nor a JavaFX application class must extend javafx.application.Application");
+  System.exit(1);
+}
+static void uncaught(Throwable e) { Thread.currentThread().uncaught(e); }
 
   /** Why System.arraycopy did not do it. */
   static RuntimeException badCopy(Object a, int from, Object b, int to, int n) {

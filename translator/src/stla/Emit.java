@@ -956,6 +956,13 @@ static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.
     Cls o = w.cls(f, (ClassSymbol) s.owner);
     Meth k = lookup(o, s.name.toString(), ps, ret, e);
     String text = recv == null ? null : nulls.invoke(e.meth);
+    if (recv != null && Build.logs(c, s)) {
+      // Java looks at the stack to find out who logs. Here the call says it.
+      List<String> more = new ArrayList<>(List.of("Ljava.lang.String;", "Ljava.lang.String;"));
+      more.addAll(ps);
+      Meth from = w.find(o, Model.key(k.jname, more, ret));
+      if (from != null) { k = from; args.add(0, constant(c.flat, "Ljava.lang.String;")); args.add(1, constant(m.jname, "Ljava.lang.String;")); }
+    }
     if (recv != null && !direct) return invoke(k, recv, args, text);
     if (s.isStatic() && meth instanceof JCFieldAccess) {
       String first = base(((JCFieldAccess) meth).selected);

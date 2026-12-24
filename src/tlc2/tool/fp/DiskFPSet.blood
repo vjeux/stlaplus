@@ -34,10 +34,10 @@ namespace stla
 pub const DiskFPSet.null: DiskFPSet = DiskFPSet { r: 0 }
 @inline(always) pub fn DiskFPSet.nn(this: DiskFPSet, site: u64) -> DiskFPSet fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
 @inline(always) pub fn DiskFPSet.keep(this: DiskFPSet, at: u32, vm: VM) -> DiskFPSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn DiskFPSet.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_DiskFPSet && k <= 2142) || (k >= CLASS_COUNT && vm.isUser(k, C_DiskFPSet)) }
+@inline(always) pub fn DiskFPSet.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_DiskFPSet && k <= 2146) || (k >= CLASS_COUNT && vm.isUser(k, C_DiskFPSet)) }
 @inline(always) pub fn DiskFPSet.cast(o: u32, vm: VM) -> DiskFPSet fails { Ex } { if o != 0 && !DiskFPSet.is(o, vm) { fail badCast(o, C_DiskFPSet, vm) }; DiskFPSet { r: o } }
-@inline(always) pub fn DiskFPSet.LOGGER_(vm: VM) -> Logger { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Logger { r: m[1807].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn DiskFPSet.LOGGER_set(v: Logger, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[1807].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn DiskFPSet.LOGGER_(vm: VM) -> Logger { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Logger { r: m[1826].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn DiskFPSet.LOGGER_set(v: Logger, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[1826].store(v.r, std.sync.Ordering.Relaxed) }
 pub const DiskFPSet.MARK_FLUSHED: i64 = I64_MIN
 pub const DiskFPSet.FLUSHED_MASK: i64 = 9223372036854775807i64
 @inline(always) @overflow(wrap) pub fn DiskFPSet.maxTblCnt_(this: DiskFPSet, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
@@ -455,7 +455,7 @@ pub fn DiskFPSet.diskLookupBinarySearch(this: DiskFPSet, fp: i64, indexLength: i
             // Invariant: If "fp" exists in the file, its (zero-based)
             // position within the file is in the half-open interval
             // "[loEntry, hiEntry)".
-            midEntry = DiskFPSet.calculateMidEntry(this, loVal, hiVal, dfp, loEntry, hiEntry)
+            midEntry = DiskFPSet.calculateMidEntry_v(this, loVal, hiVal, dfp, loEntry, hiEntry, vm, mut th)?
             Assert_util.check_boolean_int((loEntry <= midEntry) && (midEntry < hiEntry), EC.SYSTEM_INDEX_ERROR, vm, mut th)?
             // midEntry calculation done on logical indices,
             // addressing done on bytes, thus convert to long-addressing (* LongSize)
@@ -662,7 +662,7 @@ pub fn DiskFPSet.checkFPs(this: DiskFPSet, vm: VM, mut th: Th) -> i64 needs { Os
     // executed after model checking has finished. Lock the disk
     // fingerprint sets though. Acquiring the locks is cheap.
     DiskFPSet.acquireTblWriteLock_v(this, vm, mut th)?
-    DiskFPSet_Flusher.flushTable(this.flusher_(vm).keep(sf, vm).nn(0x8f8db7d)?, vm, mut th)?
+    DiskFPSet_Flusher.flushTable_v(this.flusher_(vm).keep(sf, vm).nn(0x8f8db7d)?, vm, mut th)?
     DiskFPSet.releaseTblWriteLock_v(this, vm, mut th)?
     let braf: RandomAccessFile_java = RandomAccessFile_java { r: ({ let _ = BufferedRandomAccessFile.on(vm, mut th)?; BufferedRandomAccessFile.new_Str_Str(this.fpFilename_(vm).keep(sf, vm), S_r, vm, mut th)? }).r }.keep(sf, vm)
     let fileLen: i64 = RandomAccessFile_java.length_v(braf.nn(0x7fea76a)?, vm, mut th)?
@@ -689,7 +689,7 @@ pub fn DiskFPSet.beginChkpt_Str(this: DiskFPSet, fname: Str, vm: VM, mut th: Th)
     let sf = th.enter(2, vm)?
     AtomicBoolean.set(this.flusherChosen_(vm).nn(0x38584aa)?, true, vm)
     DiskFPSet.acquireTblWriteLock_v(this, vm, mut th)?
-    DiskFPSet_Flusher.flushTable(this.flusher_(vm).keep(sf, vm).nn(0x8f8db7d)?, vm, mut th)?
+    DiskFPSet_Flusher.flushTable_v(this.flusher_(vm).keep(sf, vm).nn(0x8f8db7d)?, vm, mut th)?
     FileUtil.copyFile_Str_Str(this.fpFilename_(vm).keep(sf + 1, vm), DiskFPSet.getChkptName(this, fname, S_tmp, vm, mut th)?.keep(sf, vm), FileUtil.on(vm, mut th)?, mut th)?
     this.checkPointMark_set(this.checkPointMark_(vm) + 1, vm)
     DiskFPSet.releaseTblWriteLock_v(this, vm, mut th)?
@@ -822,7 +822,7 @@ pub fn DiskFPSet.recoverFP(this: DiskFPSet, fp: i64, vm: VM, mut th: Th) needs {
         MP.printWarning_int_Str(EC.SYSTEM_CHECKPOINT_RECOVERY_CORRUPT, Str.format_Str_Objects(S_Encountered_duplicate_fingerprint_valu, Arr.from([Object { r: Long.toString_long(fp0, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), MP.on(vm, mut th)?, mut th)?
     }
     if DiskFPSet.needsDiskFlush_v(this, vm, mut th)? {
-        DiskFPSet_Flusher.flushTable(this.flusher_(vm).keep(sf, vm).nn(0x8f8db7d)?, vm, mut th)?
+        DiskFPSet_Flusher.flushTable_v(this.flusher_(vm).keep(sf, vm).nn(0x8f8db7d)?, vm, mut th)?
     }
     th.sp = sf; return ()
 }
@@ -850,7 +850,7 @@ pub fn DiskFPSet.getChkptName(this: DiskFPSet, fname: Str, name: Str, vm: VM, mu
 pub fn DiskFPSet.checkInvariant(this: DiskFPSet, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     let sf = th.enter(2, vm)?
     DiskFPSet.acquireTblWriteLock_v(this, vm, mut th)?
-    DiskFPSet_Flusher.flushTable(this.flusher_(vm).keep(sf, vm).nn(0x8f8db7d)?, vm, mut th)?
+    DiskFPSet_Flusher.flushTable_v(this.flusher_(vm).keep(sf, vm).nn(0x8f8db7d)?, vm, mut th)?
     // No need for any lock here
     let braf: RandomAccessFile_java = RandomAccessFile_java { r: ({ let _ = BufferedRandomAccessFile.on(vm, mut th)?; BufferedRandomAccessFile.new_Str_Str(this.fpFilename_(vm).keep(sf, vm), S_r, vm, mut th)? }).r }.keep(sf, vm)
     let ff1: bool = false
@@ -1144,13 +1144,13 @@ pub fn DiskFPSet.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     DiskFPSet.LOGGER_set(Logger.getLogger(Class.getName(classOf(C_DiskFPSet), vm, mut th)?.keep(sf, vm), Logger.on(vm, mut th)?, mut th)?, vm)
     th.sp = sf; return ()
 }
-@inline(always) pub fn DiskFPSet.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(1806) { return vm }; DiskFPSet.start(vm, mut th)?; vm }
+@inline(always) pub fn DiskFPSet.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(1825) { return vm }; DiskFPSet.start(vm, mut th)?; vm }
 @cold pub fn DiskFPSet.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if !initBegin(1806, C_DiskFPSet, vm, mut th)? { return () }
+    if !initBegin(1825, C_DiskFPSet, vm, mut th)? { return () }
     try {
         DiskFPSet.clinit(vm, mut th)?
-    } catch { e => { fail initFailed(1806, C_DiskFPSet, e, vm, mut th) } }
-    initEnd(1806, vm)
+    } catch { e => { fail initFailed(1825, C_DiskFPSet, e, vm, mut th) } }
+    initEnd(1825, vm)
 }
 
 // **
@@ -1203,7 +1203,7 @@ pub fn DiskFPSet.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
 pub const DiskFPSet_Flusher.null: DiskFPSet_Flusher = DiskFPSet_Flusher { r: 0 }
 @inline(always) pub fn DiskFPSet_Flusher.nn(this: DiskFPSet_Flusher, site: u64) -> DiskFPSet_Flusher fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
 @inline(always) pub fn DiskFPSet_Flusher.keep(this: DiskFPSet_Flusher, at: u32, vm: VM) -> DiskFPSet_Flusher { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn DiskFPSet_Flusher.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_DiskFPSet_Flusher && k <= 2135) || (k >= CLASS_COUNT && vm.isUser(k, C_DiskFPSet_Flusher)) }
+@inline(always) pub fn DiskFPSet_Flusher.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_DiskFPSet_Flusher && k <= 2139) || (k >= CLASS_COUNT && vm.isUser(k, C_DiskFPSet_Flusher)) }
 @inline(always) pub fn DiskFPSet_Flusher.cast(o: u32, vm: VM) -> DiskFPSet_Flusher fails { Ex } { if o != 0 && !DiskFPSet_Flusher.is(o, vm) { fail badCast(o, C_DiskFPSet_Flusher, vm) }; DiskFPSet_Flusher { r: o } }
 @inline(always) pub fn DiskFPSet_Flusher.this_0_(this: DiskFPSet_Flusher, vm: VM) -> DiskFPSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; DiskFPSet { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn DiskFPSet_Flusher.this_0_set(this: DiskFPSet_Flusher, v: DiskFPSet, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }

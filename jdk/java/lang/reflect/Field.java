@@ -19,6 +19,8 @@ public final class Field extends AccessibleObject implements Member {
   }
   public void setInt(Object self, int v) throws IllegalArgumentException, IllegalAccessException { set(self, v); }
   @SuppressWarnings("unchecked") public <A extends Annotation> A getAnnotation(Class<A> c) { for (Annotation a : Reflection.annotations(notes)) if (c.isInstance(a)) return (A) a; return null; }
+  public Annotation[] getDeclaredAnnotations() { return Reflection.annotations(notes).toArray(new Annotation[0]); }
+  public Annotation[] getAnnotations() { return getDeclaredAnnotations(); }
   public boolean isAnnotationPresent(Class<? extends Annotation> c) { return getAnnotation(c) != null; }
   public int getInt(Object self) throws IllegalArgumentException, IllegalAccessException { return ((Number) get(self)).intValue(); }
   public long getLong(Object self) throws IllegalArgumentException, IllegalAccessException { Object o = get(self); return o instanceof Character ? (Character) o : ((Number) o).longValue(); }

@@ -23,6 +23,7 @@ final class UserClass {
     int[] handlers;        // from, to, at, type
     int attributes;        // where those of the code are in the file
     byte[] notes;          // annotations
+    byte[] standard;       // of an element of an annotation: its default
     String thrown = "-";
     Object site;           // of a lambda or proxy
     boolean isStatic() { return (flags & 8) != 0; }
