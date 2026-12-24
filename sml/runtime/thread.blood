@@ -142,6 +142,15 @@ pub const S_WORDS: u32 = 4
 fn stack_address() -> u64 needs { Os } { let b: [u8; 8] = [1; 8]; Os.memchr(b, 1, 8) }
 /// Bytes that are left before the reserve.
 fn VM.room(vm: VM) -> u64 needs { Os } { let used = vm.base - std.num.min<u64>(stack_address(), vm.base); let all = vm.native / 16 * 15; if used >= all { 0 } else { all - used } }
+/// When a deep recursion is over, the memory that the real stack took for it goes back to the system: from the end that it may have
+/// to 1 MB below the end that it has now. Nothing is there any more.
+@overflow(wrap) fn VM.give_back(mut vm: VM) needs { Os } {
+    let end = stack_address() - 1048576
+    if end < vm.low + 67108864 { return () }
+    let from_ = (vm.base - vm.native / 16 * 15 + 4095) / 4096 * 4096
+    if from_ < end { let _ = Os.madvise(from_, (end - from_) / 4096 * 4096, 4) }
+    vm.low = end
+}
 /// In tests with a collection at every look the limit stays at 0.
 pub fn VM.next_limit(vm: VM) -> u32 needs { Os } {
     if vm.w.stress != 0 { return 0 }
@@ -153,8 +162,8 @@ pub fn VM.next_limit(vm: VM) -> u32 needs { Os } {
     // What it has for itself.
     let vm = VM {
         limit: w.limits[id], stack: w.t(id, T_STACK), stack_end: w.t(id, T_STACK) + STACK
-        sp: w.t(id, T_SP), hp: 0, hl: 0, line: 0, line_end: 0, spent: 0, big: 0, big_end: 0, start: at(w.ctl, G_FIRST) * BLOCK
-        id: id, self_: V { r: w.t(id, T_OBJ) }, round: 0, count: 0, w: w, mem: w.mem.view_of(), program: 0, base: stack_address(), native: native, deep: false
+        sp: w.t(id, T_SP), hp: 0, hl: 0, line: 0, line_end: 0, spent: 0, big: 0, big_end: 0, to: 0, to_end: 0, start: at(w.ctl, G_FIRST) * BLOCK
+        id: id, self_: V { r: w.t(id, T_OBJ) }, round: 0, count: 0, w: w, mem: w.mem.view_of(), program: 0, base: stack_address(), native: native, deep: false, low: stack_address()
     }
     any_thread(image, mut vm)
 }
@@ -169,15 +178,15 @@ fn any_thread(image: str, mut vm: VM) -> i32 needs { Os } {
 /// From here on the thread does not touch the heap. All its references are on the second stack.
 pub fn VM.outside(mut vm: VM) { vm.settle(); vm.w.set_t(vm.id, T_SEGMENT, vm.stack); vm.w.set_t(vm.id, T_SP, vm.sp); vm.w.set_t(vm.id, T_STATE, OUTSIDE) }
 /// Back to the heap, after a collection that is under way.
-pub fn VM.inside(mut vm: VM) {
+pub fn VM.inside(mut vm: VM) needs { Os } {
     loop {
         vm.w.set_t(vm.id, T_STATE, RUNNING)
         if seq_at(vm.w.ctl, G_STOP) == 0 { break }
         vm.w.set_t(vm.id, T_STATE, OUTSIDE)
         let spins: u32 = 0
-        while seq_at(vm.w.ctl, G_STOP) != 0 { vm.w.help(vm.start); spins += 1; if spins > 2000 { vm.w.nap(20) } }
+        while seq_at(vm.w.ctl, G_STOP) != 0 { vm.help(); spins += 1; if spins > 2000 { vm.w.nap(20) } }
     }
-    if vm.round != at(vm.w.ctl, G_ROUNDS) { vm.fresh_gaps() }
+    if vm.round != at(vm.w.ctl, G_ROUNDS) { vm.fresh_gaps(); vm.give_back() }
 }
 
 /// The rare part of looking at the limit: another thread wants to collect, this one has to do it, or somebody interrupts it.
@@ -198,6 +207,7 @@ pub fn VM.inside(mut vm: VM) {
         if vm.count >= vm.w.stress { vm.count = 0; vm.collect() }
     } else if at(vm.w.ctl, G_SPENT) >= at(vm.w.ctl, G_BUDGET) { vm.collect() }
     vm.deep = stuck || vm.room() == 0
+    vm.low = std.num.min<u64>(vm.low, stack_address())
     if !vm.deep && (vm.w.t(vm.id, T_REQUEST) != R_INTERRUPT || (vm.flags() & P_ASYNCH) == 0) { return false }
     vm.set_limit(0)
     true
@@ -230,7 +240,7 @@ fn VM.flags(vm: VM) -> u32 { vm.self_.field(O_FLAGS, vm).w() }
 fn World.signal(w: World, id: u32) { if w.t(id, T_WAITS) != 0 { w.set_t(id, T_WAITS, 0); w.gates[id].release(1) } }
 
 /// Waits for a signal, or for some time if that is not negative. The lock of the threads is held, and is free afterwards.
-fn VM.sit(mut vm: VM, nanos: i64) {
+fn VM.sit(mut vm: VM, nanos: i64) needs { Os } {
     let w: view World = vm.w
     w.set_t(vm.id, T_WAITS, 1)
     vm.outside()
@@ -455,6 +465,7 @@ pub fn starter(w: World) needs { std.tasks.Tasks, Os } {
 fn other_thread(mut vm: VM) needs { Os } {
     let f = V { r: seq_at(vm.w.mem, vm.stack + S_WORDS) }
     let _ = try { ap_0(f, mut vm)? } catch { Ex { .. } => unit }
+    vm.leave_room()
     vm.w.remove_thread(vm.id)
 }
 fn World.remove_thread(w: World, id: u32) {

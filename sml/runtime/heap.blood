@@ -51,6 +51,8 @@ pub struct World {
     /// Blocks to fill, found by the last collection: those that are partly used, and free ones.
     pub part: Vec<std.sync.Atomic<u32>>
     pub free: Vec<std.sync.Atomic<u32>>
+    /// Words of small objects in each block, as the last collection of everything found them.
+    pub live: Vec<std.sync.Atomic<u32>>
     /// Old objects that were written since the last collection.
     pub log: Vec<std.sync.Atomic<u32>>
     /// Objects that were reached, for threads that have no other work in a collection.
@@ -63,8 +65,11 @@ pub struct World {
     pub args: Vec<str>
     pub env: Vec<str>
     pub started: i64
+    /// So many lines a thread takes before the common counter hears of them.
+    pub report: u32
     // For tests, see gc.blood.
     pub stress: u32
+    pub every: u32
     pub stop: u32
     pub trap: u32
 }
@@ -85,6 +90,9 @@ pub struct VM {
     /// A gap for objects that are larger than a line.
     pub big: u32
     pub big_end: u32
+    /// The block to which it moves objects: from here to there it is empty.
+    pub to: u32
+    pub to_end: u32
     /// First word of the part that is collected.
     pub start: u32
     /// The thread: its number, and its object.
@@ -97,6 +105,8 @@ pub struct VM {
     pub base: u64
     pub native: u64
     pub deep: bool
+    /// The lowest place at which the real stack was seen to end since `give_back`.
+    pub low: u64
     /// The number of the last collection that this thread knows, and looks since then.
     pub round: u32
     pub count: u32
@@ -130,7 +140,11 @@ pub const THREADS: u32 = 64
     if CHECKS && (x.r >= POISON && x.ptr() || !v.ptr()) { let _ = lost_object(v.r, x.r) }
     x
 }
-@inline(always) @overflow(wrap) pub fn V.tag(v: V, mem: [std.sync.Atomic<u32>]) -> u32 { (mem[v.r & BITS].load(std.sync.Ordering.Relaxed) >> 4) & 0xfff }
+@inline(always) @overflow(wrap) pub fn V.tag(v: V, mem: [std.sync.Atomic<u32>]) -> u32 {
+    let h = mem[v.r & BITS].load(std.sync.Ordering.Relaxed)
+    if CHECKS && ((h & F_GONE) != 0 || h >= POISON && h < IMM) { let _ = lost_object(v.r, h) }
+    (h >> 4) & 0xfff
+}
 /// The same for a value that may be a constructor without an argument, which has no tag.
 @inline(always) @overflow(wrap) pub fn V.kind(v: V, mem: [std.sync.Atomic<u32>]) -> u32 { if v.ptr() { v.tag(mem) } else { 0xffff } }
 @inline(always) pub fn V.is(v: V, tag: u32, mem: [std.sync.Atomic<u32>]) -> bool { v.ptr() && v.tag(mem) == tag }
@@ -220,7 +234,9 @@ pub fn VM.list(mut vm: VM, xs: [V]) -> V { isabelle.list(xs, whole(vm.mem), mut 
     let c = vm.ld(f.r + 1)
     fail_with("no function: object ${f.r}, header ${vm.ld(f.r)}, code ${c}", mut vm)
 }
-@cold pub fn lost_object(o: u32, x: u32) -> bool { let w = "object ${o} was freed by collection ${x - POISON}"; assert w.len() == 0; false }
+/// The trap names an index that no array has: the object, or a word in it, before the last ten digits, and what it has. A number from
+/// POISON on is that of the collection that freed the object.
+@cold pub fn lost_object(o: u32, x: u32) -> bool { let none: Vec<u32> = Vec.new(); none[o.to_u64() * 10000000000 + x.to_u64()] == 0 }
 @cold pub fn wrong_frame(c: u32, before: u32, vm: VM) -> bool { let w = "code ${c}: second stack at ${vm.sp}, was at ${before}"; assert w.len() == 0; false }
 @cold pub fn no_program(n: u32, mut vm: VM) -> Ex { fail_with("no program ${n}", mut vm) }
 /// Something that has no meaning. `what` tells a reader of the code; the trap shows this function.

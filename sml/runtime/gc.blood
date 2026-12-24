@@ -1,10 +1,15 @@
 namespace isabelle
 
 // Memory management. Memory is taken in blocks of 8192 words, and a block consists of lines of 32 words. A collection
-// marks what can be reached and finds out which lines are free again; new objects fill these gaps. Objects never move.
+// marks what can be reached and finds out which lines are free again; new objects fill these gaps.
 //
 // Most collections only look at objects that are new since the last one: the marks stay, so an object that has one is not
-// looked at again. An old object can lead to a new one only after somebody wrote into it, and `wrote` keeps a list of those.
+// looked at again. An old object can lead to a new one only after somebody wrote into it, and `wrote` keeps a list of those. The
+// new objects that are still needed move to other blocks, one behind the other, so the gaps where they were are free again. A
+// collection of everything moves objects only when they hold much more memory than they need.
+//
+// An object that a second stack or a value at the top level leads to never moves: a function may have its place in a register, too.
+// These are the only objects of which that can be so.
 //
 // Allocation never collects. When enough was handed out, the next thread that looks at its limit (`pause`) stops all others
 // and collects. A thread is stopped when it looks at its limit or waits for something: at these points all references that
@@ -23,6 +28,10 @@ pub const B_SMALL: u32 = 2
 pub const B_LARGE: u32 = 3
 /// The rest of a large object.
 pub const B_MORE: u32 = 4
+/// Its objects are moved to other blocks now.
+pub const B_MOVED: u32 = 5
+/// A thread moves objects to it, also in the next collection.
+pub const B_TO: u32 = 6
 
 // Counters and flags in `ctl`.
 /// Set while a thread wants to collect or does it.
@@ -68,15 +77,29 @@ pub const G_LOW: u32 = 24 * 16
 pub const G_END: u32 = 25 * 16
 /// The most that is ever handed out between two collections, in lines.
 pub const G_MOST: u32 = 26 * 16
-/// Set while other threads can help with marking; how many mark, how many of them have work, and what is in the pool.
-pub const G_MARKING: u32 = 27 * 16
+/// What other threads can help with now: nothing, marking, or one of the two steps of moving. Then: how many mark, how many of them
+/// have work, and what is in the pool.
+pub const G_HELP: u32 = 27 * 16
 pub const G_MARKERS: u32 = 28 * 16
 pub const G_BUSY: u32 = 29 * 16
 pub const G_POOL: u32 = 30 * 16
 pub const G_POOL_LOCK: u32 = 31 * 16
-/// Set when all threads were interrupted because the memory is nearly full, until there is room again.
+/// How many collections in a row found the memory nearly full. At the first one all threads are interrupted.
 pub const G_SHORT: u32 = 32 * 16
-pub const CTL_WORDS: u64 = 33 * 16
+/// Work on blocks: the next one with the kind of work above it, where they end, and how many are done.
+pub const G_NEXT: u32 = 33 * 16
+pub const G_LAST: u32 = 34 * 16
+pub const G_DONE: u32 = 35 * 16
+/// Whether memory is used again: always, but in tests only when most of it is used up.
+pub const G_AGAIN: u32 = 36 * 16
+/// Counts for tests, see `count`.
+pub const G_COUNTS: u32 = 37 * 16
+pub const CTL_WORDS: u64 = 38 * 16
+
+pub const H_MARK: u32 = 1
+pub const H_MOVE: u32 = 2
+pub const H_UPDATE: u32 = 3
+pub const H_NEW: u32 = 4
 
 /// With one thread a collection comes after 128 MiB, if that is not too much for the machine.
 pub const START_BUDGET: u32 = 1048576
@@ -159,15 +182,27 @@ const SHARE: u32 = 256
 /// now and then.
 @overflow(wrap) fn VM.spend(mut vm: VM, n: u32) {
     vm.spent += n
-    if vm.spent < 1024 { return () }
+    if vm.spent < vm.w.report { return () }
     let s = add_at(vm.w.ctl, G_SPENT, vm.spent) + vm.spent
     vm.spent = 0
     if s >= at(vm.w.ctl, G_BUDGET) { vm.set_limit(0) }
 }
 
+/// Empty blocks that nobody has taken yet.
+@overflow(wrap) fn World.empty_blocks(w: World) -> u32 {
+    let end = at(w.ctl, G_FREE_END)
+    let top = at(w.ctl, G_TOP)
+    let last = at(w.ctl, G_END)
+    end - std.num.min<u32>(at(w.ctl, G_FREE_AT), end) + (if top < last { last - top } else { 0 })
+}
 /// An empty block.
 @overflow(wrap) fn VM.free_block(mut vm: VM) -> u32 {
     vm.spend(BLOCK / LINE)
+    // Small gaps are no help for larger objects, so the next collection comes early when empty blocks get scarce.
+    if vm.w.empty_blocks() < vm.w.all_lines() / (BLOCK / LINE) / 64 {
+        if at(vm.w.ctl, G_SPENT) < at(vm.w.ctl, G_BUDGET) { let _ = add_at(vm.w.ctl, G_SPENT, at(vm.w.ctl, G_BUDGET)) }
+        vm.set_limit(0)
+    }
     while at(vm.w.ctl, G_FREE_AT) < at(vm.w.ctl, G_FREE_END) {
         let i = add_at(vm.w.ctl, G_FREE_AT, 1)
         if i >= at(vm.w.ctl, G_FREE_END) { break }
@@ -195,7 +230,7 @@ const SHARE: u32 = 256
     // block after a collection, so none is used again.
     vm.w.lock(G_LARGE_LOCK)
     let b = at(vm.w.ctl, G_FIRST)
-    let top = if vm.w.stress == 0 { at(vm.w.ctl, G_TOP) } else { 0 }
+    let top = if at(vm.w.ctl, G_AGAIN) != 0 { at(vm.w.ctl, G_TOP) } else { 0 }
     let found: u32 = 0
     while found == 0 && b < top {
         let run: u32 = 0
@@ -206,6 +241,19 @@ const SHARE: u32 = 256
         if got == k { found = b } else {
             while got > 0 { got -= 1; set_at(vm.w.blocks, b + got, B_FREE) }
             b += 1
+        }
+    }
+    // The last blocks that were used, when they are free, together with some that were never used.
+    let last = at(vm.w.ctl, G_TOP)
+    if found == 0 && top == last && last + k > at(vm.w.ctl, G_END) {
+        let run: u32 = 0
+        while run < k && last - run > at(vm.w.ctl, G_FIRST) && at(vm.w.blocks, last - run - 1) == B_FREE { run += 1 }
+        if last - run + k <= at(vm.w.ctl, G_END) && cas_at(vm.w.ctl, G_TOP, last, last - run + k) {
+            let got: u32 = 0
+            while got < run && cas_at(vm.w.blocks, last - 1 - got, B_FREE, B_MORE) { got += 1 }
+            let i = last
+            while i < last - run + k { set_at(vm.w.blocks, i, if got == run { B_MORE } else { B_FREE }); i += 1 }
+            if got == run { found = last - run } else { while got > 0 { got -= 1; set_at(vm.w.blocks, last - 1 - got, B_FREE) } }
         }
     }
     vm.w.unlock(G_LARGE_LOCK)
@@ -250,10 +298,23 @@ fn VM.log_object(vm: VM, o: u32) {
     if vm.w.stop != 0 && at(vm.w.ctl, G_ROUNDS) == vm.w.stop { vm.w.show_state() }
     vm.w.set_t(vm.id, T_SEGMENT, vm.stack)
     vm.w.set_t(vm.id, T_SP, vm.sp)
-    vm.w.mark(vm.start)
-    vm.w.sweep()
+    let all = at(vm.w.ctl, G_ALL) != 0
+    vm.mark(all)
+    vm.w.sweep(all)
+    if !all && vm.w.nearly_full() {
+        // Perhaps old objects are not needed any more.
+        all = true
+        vm.mark(all)
+        vm.w.sweep(all)
+    }
+    if all {
+        let _ = add_at(vm.w.ctl, G_FULL, 1)
+        vm.compact()
+    }
+    if CHECKS && (all || !vm.w.tests()) { vm.w.verify(vm.start) }
     let _ = add_at(vm.w.ctl, G_ROUNDS, 1)
     vm.fresh_gaps()
+    vm.give_back()
     let time = vm.w.gc_micros() + (std.perf.now_ns() - started) / 1000
     set_at(vm.w.ctl, G_TIME, (time & 0xffffffff).to_u32())
     set_at(vm.w.ctl, G_TIME + 1, (time >> 32).to_u32())
@@ -265,25 +326,36 @@ fn VM.log_object(vm: VM, o: u32) {
 /// Hardly anything is free, even after a collection. Then the threads are interrupted, as Poly/ML does it: the proof that needs so
 /// much fails, and what it had is free again. If that does not help, the program ends.
 @overflow(wrap) fn VM.check_store(mut vm: VM) needs { Os } {
-    let room = (at(vm.w.ctl, G_END) - at(vm.w.ctl, G_FIRST)) * (BLOCK / LINE)
-    let alive = at(vm.w.ctl, G_ALIVE)
-    if alive <= room / 16 * 15 {
-        if alive <= room / 4 * 3 { set_at(vm.w.ctl, G_SHORT, 0) }
+    if !vm.w.nearly_full() {
+        if at(vm.w.ctl, G_ALIVE) <= vm.w.all_lines() / 4 * 3 { set_at(vm.w.ctl, G_SHORT, 0) }
         return ()
     }
-    if at(vm.w.ctl, G_SHORT) != 0 {
+    let times = add_at(vm.w.ctl, G_SHORT, 1)
+    // What the threads had is free only when they have dealt with the interrupt.
+    if times == 0 {
+        say(2, "Run out of store - interrupting threads\n")
+        let _ = Rts.PolyThreadBroadcastInterrupt(mut vm)
+    } else if times > 3 {
         say(2, "Failed to recover - exiting\n")
         Os.exit(1)
     }
-    set_at(vm.w.ctl, G_SHORT, 1)
-    say(2, "Run out of store - interrupting threads\n")
-    let _ = Rts.PolyThreadBroadcastInterrupt(mut vm)
+}
+/// Lines of all blocks that new objects can have.
+@overflow(wrap) fn World.all_lines(w: World) -> u32 { (at(w.ctl, G_END) - at(w.ctl, G_FIRST)) * (BLOCK / LINE) }
+/// Whether hardly anything can be had: 15 of 16 lines are in use, or nearly no block is empty.
+@overflow(wrap) fn World.nearly_full(w: World) -> bool {
+    at(w.ctl, G_ALIVE) > w.all_lines() / 16 * 15 || !w.tests() && w.empty_blocks() < w.all_lines() / (BLOCK / LINE) / 64
 }
 /// After a collection others can use the lines that this thread had before.
 pub fn VM.fresh_gaps(mut vm: VM) {
     vm.round = at(vm.w.ctl, G_ROUNDS)
-    // In tests nothing is used twice, so that a lost object is not taken for a new one.
-    if vm.w.stress != 0 { return () }
+    // In tests nothing is used twice, so that a lost object is not taken for a new one, until most of the memory is used up.
+    if at(vm.w.ctl, G_AGAIN) == 0 {
+        // It goes on in its blocks, even if they were empty.
+        if vm.hl != 0 { set_at(vm.w.blocks, (vm.hl - 1) / BLOCK, B_SMALL) }
+        if vm.big_end != 0 { set_at(vm.w.blocks, vm.big_end / BLOCK - 1, B_SMALL) }
+        return ()
+    }
     vm.hp = 0
     vm.hl = 0
     vm.line = 0
@@ -306,55 +378,108 @@ pub fn VM.fresh_gaps(mut vm: VM) {
     m[i].store(0, std.sync.Ordering.Relaxed)
 }
 
-/// Marks everything that the first values, old objects that were written or the threads lead to.
-@overflow(wrap) fn World.mark(w: World, start: u32) {
+/// Marks everything that values at the top level, old objects that were written and the threads lead to: all of it, or only what is
+/// new, which moves then.
+@overflow(wrap) fn VM.mark(mut vm: VM, all: bool) {
+    let w: view World = vm.w
     let first = at(w.ctl, G_FIRST)
     let top = at(w.ctl, G_TOP)
-    if at(w.ctl, G_ALL) != 0 {
+    if all {
         let i = first * 8
         while i < top * 8 { set_at(w.lines, i, 0); i += 1 }
         i = first * 256
         while i < top * 256 { set_at(w.marks, i, 0); i += 1 }
+        i = first
+        while i < top { set_at(w.live, i, 0); i += 1 }
     }
-    let m: [std.sync.Atomic<u32>] = w.mem.view_of()
     let work: Vec<u32> = Vec.with_capacity(65536)
-    let a: u32 = 0
-    while a < SLOTS_END { w.reach(m[a].load(std.sync.Ordering.Relaxed), start, true, mut work); a += 1 }
+    // First what may not move.
+    w.roots(vm.start, if all { S_REACH } else { S_STAY }, mut work)
     // Objects of the image are written into the list only once: they are never looked at otherwise.
     let kept: u32 = 0
     let k: u32 = 0
     let logged = std.num.min<u64>(at(w.ctl, G_LOG).to_u64(), LOG_WORDS).to_u32()
     while k < logged {
         let o = at(w.log, k)
-        let h = m[o].load(std.sync.Ordering.Relaxed)
-        let n = words_of(h)
-        let j: u32 = 1
-        while j <= n { w.reach(m[o + j].load(std.sync.Ordering.Relaxed), start, true, mut work); j += 1 }
-        if o < start { set_at(w.log, kept, o); kept += 1 } else { m[o].store(h & ~F_LOGGED, std.sync.Ordering.Relaxed) }
+        let h = at(w.mem, o)
+        let a = o + 1
+        let end = o + words_of(h)
+        while a <= end {
+            if !all { vm.reach_new(a, true, if o < vm.start { C_IMAGE } else { C_OLD }, mut work) } else if o < vm.start { w.reach(at(w.mem, a), vm.start, true, mut work) }
+            a += 1
+        }
+        if o < vm.start { set_at(w.log, kept, o); kept += 1 } else { set_at(w.mem, o, h & ~F_LOGGED) }
         k += 1
     }
-    set_at(w.ctl, G_LOG, kept)
+    set_at(vm.w.ctl, G_LOG, kept)
+    // The threads that wait for the end of this collection join in.
+    let alone = at(vm.w.ctl, G_ACTIVE) <= 1
+    let kind = if all { H_MARK } else { H_NEW }
+    if !alone { seq_set(vm.w.ctl, G_HELP, kind) }
+    vm.join_marking(kind, alone, mut work)
+    seq_set(vm.w.ctl, G_HELP, 0)
+}
+// What to do with the objects that values at the top level and the threads lead to directly.
+const S_REACH: u32 = 0
+/// The same for an object that must not move when others do.
+const S_STAY: u32 = 1
+const S_HOLD: u32 = 2
+const S_RELEASE: u32 = 3
+const S_VERIFY: u32 = 4
+/// Goes through the values at the top level, the second stacks and the thread objects.
+@overflow(wrap) fn World.roots(w: World, start: u32, what: u32, mut work: Vec<u32>) {
+    let m: [std.sync.Atomic<u32>] = w.mem.view_of()
+    let i: u32 = 0
+    while i < SLOTS_END { w.root(i, start, what, C_TOP, mut work); i += 1 }
     let t: u32 = 0
     let threads = seq_at(w.ctl, G_THREADS)
     while t < threads {
         if w.t(t, T_STATE) != FREE {
-            w.reach(w.t(t, T_OBJ), start, true, mut work)
+            w.root_object(w.t(t, T_OBJ), start, what, C_THREAD, mut work)
+            let kind = if w.t(t, T_WAITS) != 0 { C_WAITING } else if w.t(t, T_STATE) == OUTSIDE { C_OUTSIDE } else { C_RUNNING }
             let s = w.t(t, T_SEGMENT)
             let end = w.t(t, T_SP)
             while s != 0 {
                 let a = s + S_WORDS
-                while a < end { w.reach(m[a].load(std.sync.Ordering.Relaxed), start, true, mut work); a += 1 }
+                while a < end { w.root(a, start, what, kind, mut work); a += 1 }
                 end = m[s + S_TOP].load(std.sync.Ordering.Relaxed)
                 s = m[s].load(std.sync.Ordering.Relaxed)
             }
         }
         t += 1
     }
-    // The threads that wait for the end of this collection join in.
-    let alone = at(w.ctl, G_ACTIVE) <= 1
-    if !alone { seq_set(w.ctl, G_MARKING, 1) }
-    w.join_marking(start, alone, mut work)
-    seq_set(w.ctl, G_MARKING, 0)
+}
+@inline(always) fn World.root(w: World, a: u32, start: u32, what: u32, kind: u32, mut work: Vec<u32>) {
+    if what == S_VERIFY { w.verify_word(a, start) } else { w.root_object(at(w.mem, a), start, what, kind, mut work) }
+}
+@inline(always) fn World.root_object(w: World, o: u32, start: u32, what: u32, kind: u32, mut work: Vec<u32>) {
+    if what == S_REACH { w.reach(o, start, true, mut work); return () }
+    if o < start || o >= IMM || what == S_VERIFY { return () }
+    if what == S_STAY {
+        if !w.marked(o) { w.count(kind, 1); w.stay(o, words_of(at(w.mem, o)) + 1, true, mut work) }
+        return ()
+    }
+    let h = at(w.mem, o)
+    set_at(w.mem, o, if what == S_HOLD { h | F_HELD } else { h & ~F_HELD })
+}
+@inline(always) @overflow(wrap) fn World.marked(w: World, o: u32) -> bool { ((at(w.marks, o >> 5) >> (o & 31)) & 1) != 0 }
+/// Marks an object of n words that is not marked yet, and its lines.
+@overflow(wrap) fn World.stay(w: World, o: u32, n: u32, alone: bool, mut work: Vec<u32>) {
+    if alone { set_at(w.marks, o >> 5, at(w.marks, o >> 5) | (1u32 << (o & 31))) } else { let _ = or_at(w.marks, o >> 5, 1u32 << (o & 31)) }
+    work.push(o)
+    w.use_lines(o, n, alone)
+}
+/// Notes that n words from p on are in use.
+@inline(always) @overflow(wrap) fn World.use_lines(w: World, p: u32, n: u32, alone: bool) {
+    if n >= LARGE && at(w.blocks, p / BLOCK) == B_LARGE { return () }
+    let l = p / LINE
+    let last = (p + n - 1) / LINE
+    while l <= last {
+        let used = at(w.lines, l >> 5)
+        let bit = 1u32 << (l & 31)
+        if (used & bit) == 0 { if alone { set_at(w.lines, l >> 5, used | bit) } else { let _ = or_at(w.lines, l >> 5, bit) } }
+        l += 1
+    }
 }
 @inline(always) @overflow(wrap) fn World.reach(w: World, o: u32, start: u32, alone: bool, mut work: Vec<u32>) {
     if o < start || o >= IMM { return () }
@@ -366,7 +491,8 @@ pub fn VM.fresh_gaps(mut vm: VM) {
     if alone { set_at(w.marks, i, m | bit) } else if (or_at(w.marks, i, bit) & bit) != 0 { return () }
     work.push(o)
 }
-/// Looks at objects that were reached, until there are none left here.
+/// Looks at objects that were reached, until there are none left here. The last word of an object is reached first and looked at last:
+/// then only one object waits for each list that is begun, not one for each element.
 @overflow(wrap) fn World.trace(w: World, start: u32, alone: bool, mut work: Vec<u32>) {
     let m: [std.sync.Atomic<u32>] = w.mem.view_of()
     let count: u32 = 0
@@ -376,22 +502,120 @@ pub fn VM.fresh_gaps(mut vm: VM) {
         let h = m[o].load(std.sync.Ordering.Relaxed)
         let n = words_of(h)
         if (h & KIND) != K_BYTES {
-            let i: u32 = 1
-            while i <= n { w.reach(m[o + i].load(std.sync.Ordering.Relaxed), start, alone, mut work); i += 1 }
+            let i = n
+            while i > 0 { w.reach(m[o + i].load(std.sync.Ordering.Relaxed), start, alone, mut work); i -= 1 }
         }
-        if n + 1 >= LARGE && at(w.blocks, o / BLOCK) == B_LARGE { continue }
-        let line = o / LINE
-        let last = (o + n) / LINE
-        while line <= last {
-            let used = at(w.lines, line >> 5)
-            let bit = 1u32 << (line & 31)
-            if (used & bit) == 0 { if alone { set_at(w.lines, line >> 5, used | bit) } else { let _ = or_at(w.lines, line >> 5, bit) } }
-            line += 1
+        if n + 1 < LARGE {
+            let b = o / BLOCK
+            let l: [std.sync.Atomic<u32>] = w.live.view_of()
+            if alone { set_at(w.live, b, at(w.live, b) + n + 1) } else { let _ = l[b].fetch_add(n + 1, std.sync.Ordering.Relaxed) }
         }
+        w.use_lines(o, n + 1, alone)
         count += 1
         if (count & 31) == 0 && work.len() > 32 && at(w.ctl, G_MARKERS) > at(w.ctl, G_BUSY) { w.share(mut work) }
     }
 }
+
+// New objects that are still needed move. In place of its first word such an object leaves its new place, with a bit that no first
+// word has. The thread that writes BUSY there moves it.
+
+pub const F_GONE: u32 = 4
+const BUSY: u32 = 0xffffffff
+@inline(always) @overflow(wrap) fn gone_to(p: u32) -> u32 { ((p >> 2) << 3) | F_GONE | (p & 3) }
+@inline(always) @overflow(wrap) fn place_of(h: u32) -> u32 { ((h >> 3) << 2) | (h & 3) }
+/// Larger objects stay.
+const MOVABLE: u32 = 1024
+
+/// Puts the new place of a new object into the word at a, if that leads to one.
+@inline(always) @overflow(wrap) fn VM.reach_new(mut vm: VM, a: u32, alone: bool, kind: u32, mut work: Vec<u32>) {
+    let o = at(vm.w.mem, a)
+    if o < vm.start || o >= IMM || vm.w.marked(o) { return () }
+    let p = vm.move_new(o, alone, mut work)
+    if p != o { vm.w.count(kind, 1); set_at(vm.w.mem, a, p) }
+}
+/// Moves an object that has no mark, unless another thread has done so. Answers its place.
+@overflow(wrap) fn VM.move_new(mut vm: VM, o: u32, alone: bool, mut work: Vec<u32>) -> u32 {
+    let m: [std.sync.Atomic<u32>] = vm.w.mem.view_of()
+    loop {
+        let h = m[o].load(std.sync.Ordering.Acquire)
+        if h == BUSY { cpu_pause(vm); continue }
+        if (h & F_GONE) != 0 { return place_of(h) }
+        if !alone {
+            if !cas_at(vm.w.mem, o, h, BUSY) { continue }
+            // Another thread had no room for it.
+            if vm.w.marked(o) { m[o].store(h, std.sync.Ordering.Release); return o }
+        }
+        let n = words_of(h) + 1
+        let p = if n > MOVABLE { 0 } else { vm.room_for(n) }
+        if p == 0 {
+            vm.w.stay(o, n, alone, mut work)
+            if !alone { m[o].store(h, std.sync.Ordering.Release) }
+            return o
+        }
+        m[p].store(h, std.sync.Ordering.Relaxed)
+        let j: u32 = 1
+        while j < n { m[p + j].store(m[o + j].load(std.sync.Ordering.Relaxed), std.sync.Ordering.Relaxed); j += 1 }
+        // The new block belongs to this thread alone.
+        vm.w.stay(p, n, true, mut work)
+        if CHECKS { vm.w.wipe(o, n) }
+        m[o].store(gone_to(p), std.sync.Ordering.Release)
+        vm.w.count(C_MOVED, 1)
+        return p
+    }
+}
+/// The same as `trace` for new objects.
+@overflow(wrap) fn VM.trace_new(mut vm: VM, alone: bool, mut work: Vec<u32>) {
+    let count: u32 = 0
+    while work.len() > 0 {
+        let o = work[work.len() - 1]
+        work.truncate(work.len() - 1)
+        let h = at(vm.w.mem, o)
+        if (h & KIND) != K_BYTES {
+            let a = o + words_of(h)
+            while a > o { vm.reach_new(a, alone, C_NEW, mut work); a -= 1 }
+        }
+        count += 1
+        if (count & 31) == 0 && work.len() > 32 && at(vm.w.ctl, G_MARKERS) > at(vm.w.ctl, G_BUSY) { vm.w.share(mut work) }
+    }
+}
+
+/// A place for n words among those to which this thread moves objects, or 0.
+@inline(always) @overflow(wrap) fn VM.room_for(mut vm: VM, n: u32) -> u32 {
+    if n > vm.to_end - vm.to && !vm.next_room() { return 0 }
+    let p = vm.to
+    vm.to = p + n
+    p
+}
+@overflow(wrap) fn VM.next_room(mut vm: VM) -> bool {
+    vm.leave_room()
+    let b = vm.w.empty_block()
+    if b == 0 { return false }
+    set_at(vm.w.blocks, b, B_TO)
+    vm.to = b * BLOCK
+    vm.to_end = vm.to + BLOCK
+    true
+}
+/// What is left of the block can be used by others after the next collection.
+@overflow(wrap) pub fn VM.leave_room(mut vm: VM) {
+    if vm.to_end != 0 { set_at(vm.w.blocks, vm.to_end / BLOCK - 1, B_SMALL) }
+    vm.to = 0
+    vm.to_end = 0
+}
+/// An empty block, or 0.
+@overflow(wrap) fn World.empty_block(w: World) -> u32 {
+    while at(w.ctl, G_FREE_AT) < at(w.ctl, G_FREE_END) {
+        let i = add_at(w.ctl, G_FREE_AT, 1)
+        if i >= at(w.ctl, G_FREE_END) { break }
+        let b = at(w.free, i)
+        if cas_at(w.blocks, b, B_FREE, B_SMALL) { return b }
+    }
+    if at(w.ctl, G_TOP) >= at(w.ctl, G_END) { return 0 }
+    let b = add_at(w.ctl, G_TOP, 1)
+    if b >= at(w.ctl, G_END) { take_from(w.ctl, G_TOP, 1); return 0 }
+    set_at(w.blocks, b, B_SMALL)
+    b
+}
+
 @inline(always) fn or_at(v: Vec<std.sync.Atomic<u32>>, i: u32, bits: u32) -> u32 { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].fetch_or(bits, std.sync.Ordering.Relaxed) }
 
 // Marking with several threads. Each has its own list of objects that were reached and that it has to look at. When another one
@@ -423,11 +647,12 @@ pub fn VM.fresh_gaps(mut vm: VM) {
     n != 0
 }
 /// Marks until nobody has anything left. A thread that comes too late finds the pool empty.
-@overflow(wrap) fn World.join_marking(w: World, start: u32, alone: bool, mut work: Vec<u32>) {
+@overflow(wrap) fn VM.join_marking(mut vm: VM, kind: u32, alone: bool, mut work: Vec<u32>) {
+    let w: view World = vm.w
     let _ = add_at(w.ctl, G_BUSY, 1)
     let _ = add_at(w.ctl, G_MARKERS, 1)
     loop {
-        w.trace(start, alone, mut work)
+        if kind == H_NEW { vm.trace_new(alone, mut work) } else { w.trace(vm.start, alone, mut work) }
         if w.take(mut work) { continue }
         take_from(w.ctl, G_BUSY, 1)
         let more = false
@@ -446,17 +671,19 @@ pub fn VM.fresh_gaps(mut vm: VM) {
         }
         if !more { break }
     }
-    take_from(w.ctl, G_MARKERS, 1)
+    take_from(vm.w.ctl, G_MARKERS, 1)
 }
-/// A thread that waits for the end of a collection helps to mark.
-pub fn World.help(w: World, start: u32) {
-    if seq_at(w.ctl, G_MARKING) == 0 { return () }
+/// A thread that waits for the end of a collection helps with it.
+pub fn VM.help(mut vm: VM) {
+    let kind = seq_at(vm.w.ctl, G_HELP)
+    if kind == 0 { return () }
+    if kind == H_MOVE || kind == H_UPDATE { vm.on_blocks(kind); return () }
     let work: Vec<u32> = Vec.with_capacity(4096)
-    w.join_marking(start, false, mut work)
+    vm.join_marking(kind, false, mut work)
 }
 
-/// Finds out which blocks are free, and which have room.
-@overflow(wrap) fn World.sweep(w: World) {
+/// Finds out which blocks are free, and which have room. `all`: everything was looked at.
+@overflow(wrap) fn World.sweep(w: World, all: bool) {
     let first = at(w.ctl, G_FIRST)
     let top = at(w.ctl, G_TOP)
     let part: u32 = 0
@@ -471,7 +698,7 @@ pub fn World.help(w: World, start: u32) {
     let b = first
     while b < top {
         let s = at(w.blocks, b)
-        if s == B_SMALL || s == B_FREE {
+        if s == B_SMALL || s == B_FREE || s == B_TO {
             let used: u32 = 0
             let room: u32 = 0
             let k: u32 = 0
@@ -492,9 +719,15 @@ pub fn World.help(w: World, start: u32) {
                 k += 1
             }
             alive += used
-            if used == 0 { set_at(w.blocks, b, B_FREE); set_at(w.free, free_, b); free_ += 1; usable += BLOCK / LINE } else if room >= least { set_at(w.part, part, b); part += 1; usable += room }
             // What was free before is overwritten already.
-            if w.stress != 0 && (s == B_SMALL || used != 0) { w.poison(b) }
+            if w.tests() && s != B_FREE { w.poison(b) }
+            if s == B_TO { b += 1; continue }
+            if used == 0 {
+                set_at(w.blocks, b, B_FREE)
+                set_at(w.free, free_, b)
+                free_ += 1
+                usable += BLOCK / LINE
+            } else if room >= least { set_at(w.part, part, b); part += 1; usable += room }
         } else if s == B_LARGE {
             let o = b * BLOCK
             let n: u32 = 1
@@ -502,35 +735,308 @@ pub fn World.help(w: World, start: u32) {
             if ((at(w.marks, o >> 5) >> (o & 31)) & 1) != 0 { alive += n * (BLOCK / LINE) } else {
                 let i: u32 = 0
                 usable += n * (BLOCK / LINE)
-                while i < n { set_at(w.blocks, b + i, B_FREE); set_at(w.free, free_, b + i); free_ += 1; if w.stress != 0 { w.poison(b + i) }; i += 1 }
+                while i < n { set_at(w.blocks, b + i, B_FREE); set_at(w.free, free_, b + i); free_ += 1; if w.tests() { w.poison(b + i) }; i += 1 }
             }
             b += n - 1
         }
         b += 1
     }
-    let use_again = w.stress == 0
+    let use_again = !w.tests() || at(w.ctl, G_TOP) > at(w.ctl, G_END) / 4 * 3
+    set_at(w.ctl, G_AGAIN, if use_again { 1 } else { 0 })
     set_at(w.ctl, G_PART_AT, 0)
     set_at(w.ctl, G_PART_END, if use_again { part } else { 0 })
     set_at(w.ctl, G_FREE_AT, 0)
     set_at(w.ctl, G_FREE_END, if use_again { free_ } else { 0 })
     set_at(w.ctl, G_SPENT, 0)
-    let room = (at(w.ctl, G_END) - first) * (BLOCK / LINE)
     set_at(w.ctl, G_ALIVE, alive)
-    if at(w.ctl, G_ALL) != 0 { set_at(w.ctl, G_KEPT, alive); let _ = add_at(w.ctl, G_FULL, 1) }
+    if all { set_at(w.ctl, G_KEPT, alive) }
     // Old objects that nothing needs any more are only found when everything is looked at.
     let kept = at(w.ctl, G_KEPT)
     let rounds = at(w.ctl, G_ROUNDS)
-    let all = alive > kept + kept + START_BUDGET || alive > room / 2 || w.stress != 0 && (w.stress % 2 == 1 || rounds % 3 == 0)
-    set_at(w.ctl, G_ALL, if all { 1 } else { 0 })
+    let grown = alive > kept + std.num.min<u32>(kept + START_BUDGET, (w.all_lines() - kept) / 2)
+    let next = grown || w.tests() && rounds % w.often_all() == 0
+    set_at(w.ctl, G_ALL, if next { 1 } else { 0 })
     // Several threads need more between two collections, which stop them all.
     let busy = std.num.max<u32>(1, std.num.min<u32>(at(w.ctl, G_ACTIVE), 8))
     let budget = std.num.min<u32>(START_BUDGET * busy, at(w.ctl, G_MOST))
     // Threads have some lines in hand that they have not counted yet, and allocate until they look the next time.
     let hidden = at(w.ctl, G_THREADS) * 2048
     let rest = if usable > 2 * hidden { (usable - hidden) / 2 } else { usable / 4 }
-    set_at(w.ctl, G_BUDGET, std.num.min<u32>(budget, std.num.max<u32>(rest, 256)))
+    set_at(w.ctl, G_BUDGET, if w.every != 0 { w.every } else { std.num.min<u32>(budget, std.num.max<u32>(rest, 256)) })
     let have = top - first
     set_at(w.ctl, G_WIDE, if usable / 2 > budget && have < at(w.ctl, G_END) / 8 * 7 && have < 3 * (alive / (BLOCK / LINE)) + 4 * budget / (BLOCK / LINE) { 1 } else { 0 })
+}
+
+// ---------------------------------------------------------------- moving objects
+
+// Old objects that stay lie between others that do not, and keep whole lines. When a collection of everything finds that much more is
+// kept in this way than what is alive, the objects of blocks with little in them move to empty blocks, one behind the other. Then
+// all references to them get the new places.
+
+/// An object that must not move, while others do. No first word has this bit otherwise.
+const F_HELD: u32 = 8
+
+/// Moves objects together if that is worth it.
+@overflow(wrap) fn VM.compact(mut vm: VM) {
+    let w: view World = vm.w
+    let none: Vec<u32> = Vec.new()
+    let round: u32 = 0
+    // One round can only move as much as there is room for, and makes more room.
+    while round < 8 && w.choose_blocks() {
+        if round == 0 { w.roots(vm.start, S_HOLD, mut none) }
+        vm.with_others(H_MOVE)
+        vm.with_others(H_UPDATE)
+        // Objects of the image that were written.
+        let k: u32 = 0
+        while k < at(w.ctl, G_LOG) {
+            let o = at(w.log, k)
+            let end = o + words_of(at(w.mem, o))
+            let a = o + 1
+            while a <= end { w.update(a, vm.start); a += 1 }
+            k += 1
+        }
+        let b = at(w.ctl, G_FIRST)
+        while b < at(w.ctl, G_TOP) { if at(w.blocks, b) == B_MOVED { set_at(w.blocks, b, B_SMALL) }; b += 1 }
+        w.sweep(true)
+        round += 1
+        if w.tests() { break }
+    }
+    if round != 0 { w.roots(vm.start, S_RELEASE, mut none) }
+}
+
+/// Chooses the blocks whose objects move: those with the fewest words, as many as there is room for. Answers whether there are any.
+@overflow(wrap) fn World.choose_blocks(w: World) -> bool {
+    let first = at(w.ctl, G_FIRST)
+    let top = at(w.ctl, G_TOP)
+    let end = at(w.ctl, G_END)
+    if w.tests() {
+        // Some blocks, whatever is in them.
+        let round = at(w.ctl, G_ROUNDS)
+        let b = first
+        while b < top {
+            if at(w.blocks, b) == B_SMALL && at(w.live, b) != 0 && (b + round) % 4 == 0 { set_at(w.blocks, b, B_MOVED) }
+            b += 1
+        }
+        return true
+    }
+    // How many words the blocks with 0 .. 1/16, 1/16 .. 2/16, .. of their size have together, and how many blocks these are.
+    let words: [u64; 17] = [0; 17]
+    let number: [u64; 17] = [0; 17]
+    let alive: u64 = 0
+    let b = first
+    while b < top {
+        if at(w.blocks, b) == B_SMALL {
+            let l = at(w.live, b).to_u64()
+            let i = l / (BLOCK / 16).to_u64()
+            words[i] += l
+            number[i] += 1
+            alive += l
+        }
+        b += 1
+    }
+    let empty = w.empty_blocks()
+    let threads = std.num.min<u32>(at(w.ctl, G_ACTIVE) + 1, empty)
+    let room = (empty - threads).to_u64() * (BLOCK / 16 * 15).to_u64()
+    // Worth it is a quarter of what is in use, or half of what is left when that is less.
+    let held = at(w.ctl, G_ALIVE).to_u64() * LINE.to_u64()
+    let rest = w.all_lines().to_u64() * LINE.to_u64() - held
+    let worth = held >= alive + 2097152 && held - alive >= std.num.min<u64>(held / 4, rest / 2)
+    // Some blocks have to be empty: one of 32.
+    let wanted = ((end - first) / 32).to_u64() * BLOCK.to_u64()
+    let have = empty.to_u64() * BLOCK.to_u64()
+    if !worth && have >= wanted { return false }
+    // More has to be moved when the memory is nearly full.
+    let most: u64 = if !worth { 15 } else if at(w.ctl, G_ALIVE) > w.all_lines() / 2 { 14 } else { 10 }
+    let level: u64 = 0
+    while level < most && words[level] <= room && (worth || have < wanted) {
+        room -= words[level]
+        have += number[level] * BLOCK.to_u64() - words[level]
+        level += 1
+    }
+    if !worth && have >= wanted { most = level }
+    // What that gives, in words.
+    let gain: u64 = 0
+    b = first
+    while b < top {
+        if at(w.blocks, b) == B_SMALL {
+            let l = at(w.live, b)
+            let i = (l / (BLOCK / 16)).to_u64()
+            // Of the next ones only some.
+            if l != 0 && (i < level || i == level && level < most && l.to_u64() <= room) {
+                if i == level { room -= l.to_u64() }
+                set_at(w.blocks, b, B_MOVED)
+                gain += (BLOCK - l).to_u64()
+            }
+        }
+        b += 1
+    }
+    if worth && gain != 0 || gain >= wanted / 8 { return true }
+    b = first
+    while b < top { if at(w.blocks, b) == B_MOVED { set_at(w.blocks, b, B_SMALL) }; b += 1 }
+    false
+}
+
+/// Does something with all blocks, together with the threads that wait for the end of the collection.
+@overflow(wrap) fn VM.with_others(mut vm: VM, kind: u32) {
+    let w: view World = vm.w
+    let first = at(w.ctl, G_FIRST)
+    let last = at(w.ctl, G_TOP)
+    set_at(w.ctl, G_LAST, last)
+    set_at(w.ctl, G_DONE, 0)
+    seq_set(w.ctl, G_NEXT, (kind << 24) | first)
+    seq_set(w.ctl, G_HELP, kind)
+    vm.on_blocks(kind)
+    seq_set(w.ctl, G_HELP, 0)
+    let spins: u32 = 0
+    while seq_at(w.ctl, G_DONE) != last - first { spins += 1; if spins > 1000 { w.nap(10) } }
+    seq_set(vm.w.ctl, G_NEXT, 0)
+}
+/// Takes blocks until there are none left. The kind of work is in the counter, too: a thread that comes too late takes nothing.
+@overflow(wrap) fn VM.on_blocks(mut vm: VM, kind: u32) {
+    let w: view World = vm.w
+    loop {
+        let next = seq_at(w.ctl, G_NEXT)
+        let last = at(w.ctl, G_LAST)
+        let b = next & 0xffffff
+        if (next >> 24) != kind || b >= last { return () }
+        let n = std.num.min<u32>(last - b, 16)
+        if !cas_at(w.ctl, G_NEXT, next, next + n) { continue }
+        let i = b
+        while i < b + n { if kind == H_MOVE { vm.move_block(i) } else { w.update_block(i, vm.start) }; i += 1 }
+        let _ = add_at(w.ctl, G_DONE, n)
+    }
+}
+
+/// Moves the objects of a block.
+@overflow(wrap) fn VM.move_block(mut vm: VM, b: u32) {
+    let w: view World = vm.w
+    if at(w.blocks, b) != B_MOVED { return () }
+    let m: [std.sync.Atomic<u32>] = w.mem.view_of()
+    let i = b * 8
+    while i < (b + 1) * 8 { set_at(w.lines, i, 0); i += 1 }
+    // Words that did not move because there was no room. Blocks with other ones that stay are not chosen again in the next round.
+    let left: u32 = 0
+    let stuck: u32 = 0
+    i = b * 256
+    while i < (b + 1) * 256 {
+        let bits = at(w.marks, i)
+        let stay: u32 = 0
+        while bits != 0 {
+            let k = std.u32.trailing_zeros(bits)
+            bits = bits & (bits - 1)
+            let o = i * 32 + k
+            let h = m[o].load(std.sync.Ordering.Relaxed)
+            let n = words_of(h & ~F_HELD) + 1
+            let fixed = (h & F_HELD) != 0 || n > MOVABLE
+            let p = if fixed { 0 } else { vm.room_for(n) }
+            if p == 0 {
+                stay = stay | (1u32 << k)
+                if fixed { stuck = BLOCK } else { left += n }
+                w.use_lines(o, n, true)
+                continue
+            }
+            m[p].store(h, std.sync.Ordering.Relaxed)
+            let j: u32 = 1
+            while j < n { m[p + j].store(m[o + j].load(std.sync.Ordering.Relaxed), std.sync.Ordering.Relaxed); j += 1 }
+            if CHECKS { w.wipe(o, n) }
+            m[o].store(gone_to(p), std.sync.Ordering.Relaxed)
+            w.count(C_MOVED_ALL, 1)
+            // The new block belongs to this thread alone.
+            set_at(w.marks, p >> 5, at(w.marks, p >> 5) | (1u32 << (p & 31)))
+            w.use_lines(p, n, true)
+            set_at(w.live, p / BLOCK, at(w.live, p / BLOCK) + n)
+        }
+        set_at(w.marks, i, stay)
+        i += 1
+    }
+    set_at(vm.w.live, b, if left == 0 { stuck } else { left })
+}
+/// Puts the new places into the objects of a block.
+@overflow(wrap) fn World.update_block(w: World, b: u32, start: u32) {
+    let kind = at(w.blocks, b)
+    if kind == B_NEW || kind == B_FREE || kind == B_MORE { return () }
+    let i = b * 256
+    while i < (b + 1) * 256 {
+        let bits = at(w.marks, i)
+        while bits != 0 {
+            let o = i * 32 + std.u32.trailing_zeros(bits)
+            bits = bits & (bits - 1)
+            let h = at(w.mem, o)
+            if (h & KIND) == K_BYTES { continue }
+            let a = o + 1
+            let end = o + words_of(h)
+            while a <= end { w.update(a, start); a += 1 }
+        }
+        i += 1
+    }
+}
+/// The same for one word.
+@inline(always) fn World.update(w: World, a: u32, start: u32) {
+    let v = at(w.mem, a)
+    if v < start || v >= IMM || at(w.blocks, v / BLOCK) != B_MOVED { return () }
+    let h = at(w.mem, v)
+    if (h & F_GONE) != 0 { w.count(C_ALL, 1); set_at(w.mem, a, place_of(h)) }
+}
+
+// ---------------------------------------------------------------- for tests
+
+// What is counted in a program with CHECKS. New objects that stay where they are because of a value at the top level, of a thread
+// that runs, of one that waits for a signal, of one that does something without the memory, of a thread object:
+const C_TOP: u32 = 0
+const C_RUNNING: u32 = 1
+const C_WAITING: u32 = 2
+const C_OUTSIDE: u32 = 3
+const C_THREAD: u32 = 4
+// References that got a new place, in objects of the image, in old objects that were written, in new objects:
+const C_IMAGE: u32 = 5
+const C_OLD: u32 = 6
+const C_NEW: u32 = 7
+// Objects that moved in a collection of new objects and in one of all, and the references to the latter:
+const C_MOVED: u32 = 8
+const C_MOVED_ALL: u32 = 9
+const C_ALL: u32 = 10
+@inline(always) @overflow(wrap) fn World.count(w: World, kind: u32, n: u32) { if CHECKS { let _ = add_at(w.ctl, G_COUNTS + kind, n) } }
+/// The counts, on one line.
+@overflow(wrap) pub fn World.say_counts(w: World) needs { Os } {
+    let t = "counts:"
+    let i: u32 = 0
+    while i <= C_ALL { t = "${t} ${at(w.ctl, G_COUNTS + i)}"; i += 1 }
+    say(2, "${t}, collections ${at(w.ctl, G_ROUNDS)}, of everything ${at(w.ctl, G_FULL)}\n")
+}
+
+fn World.tests(w: World) -> bool { w.stress != 0 || w.every != 0 }
+/// In tests this many collections come before one of everything. When there are very many, most of them have to be quick.
+@overflow(wrap) fn World.often_all(w: World) -> u32 { if w.stress < 1000 { 100 } else if w.stress % 2 == 1 { 1 } else { 3 } }
+/// Whether all references that are left after a collection lead to objects that are alive.
+@overflow(wrap) fn World.verify(w: World, start: u32) {
+    let none: Vec<u32> = Vec.new()
+    let k: u32 = 0
+    while k < at(w.ctl, G_LOG) { w.verify_object(at(w.log, k), start); k += 1 }
+    let i = at(w.ctl, G_FIRST) * 256
+    while i < at(w.ctl, G_TOP) * 256 {
+        let bits = at(w.marks, i)
+        while bits != 0 { w.verify_object(i * 32 + std.u32.trailing_zeros(bits), start); bits = bits & (bits - 1) }
+        i += 1
+    }
+    w.roots(start, S_VERIFY, mut none)
+}
+@overflow(wrap) fn World.verify_object(w: World, o: u32, start: u32) {
+    let h = at(w.mem, o)
+    if (h & KIND) == K_BYTES { return () }
+    let a = o + 1
+    while a <= o + words_of(h) { w.verify_word(a, start); a += 1 }
+}
+@overflow(wrap) fn World.verify_word(w: World, a: u32, start: u32) {
+    let v = at(w.mem, a)
+    if v < start || v >= IMM { return () }
+    if v >= MEMORY || !w.marked(v) || at(w.blocks, v / BLOCK) == B_FREE { let _ = lost_object(a, v) }
+}
+
+/// Overwrites an object of n words that has moved, but for its first word, which says where it is now. So a reference that was forgotten
+/// shows as soon as it is used, also when other objects in the same line stay.
+@overflow(wrap) fn World.wipe(w: World, o: u32, n: u32) {
+    let j: u32 = 1
+    while j < n { set_at(w.mem, o + j, POISON + at(w.ctl, G_ROUNDS)); j += 1 }
 }
 /// Overwrites the free lines of a block, so that a use of a lost object shows, and with it the number of the collection.
 @overflow(wrap) fn World.poison(w: World, b: u32) {
