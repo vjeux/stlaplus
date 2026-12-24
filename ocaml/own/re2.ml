@@ -235,3 +235,42 @@ let rewrite_exn t ~template s =
   in
   go 0 (-1);
   Buffer.contents b
+
+(* The package re2 brings the libraries Core and Base with it, and Core changes how an exception is reported that nobody
+   handles, see [Core] and [Base.Exn]. The names are those that [Sexplib0.Sexp_conv] registers. *)
+
+let print_exn ppf e =
+  let open Sexplib0.Sexp in
+  let place name (file, line, char) = Atom (Printf.sprintf "%s %s:%d:%d" name file line char) in
+  let with_text name s = List [ Atom name; Atom s ] in
+  let sexp =
+    match e with
+    | Assert_failure p -> Some (place "Assert_failure" p)
+    | Exit -> Some (Atom "Exit")
+    | End_of_file -> Some (Atom "End_of_file")
+    | Failure s -> Some (with_text "Failure" s)
+    | Not_found -> Some (Atom "Not_found")
+    | Invalid_argument s -> Some (with_text "Invalid_argument" s)
+    | Match_failure p -> Some (place "Match_failure" p)
+    | Sys_error s -> Some (with_text "Sys_error" s)
+    | Arg.Help s -> Some (with_text "Arg.Help" s)
+    | Arg.Bad s -> Some (with_text "Arg.Bad" s)
+    | Lazy.Undefined -> Some (Atom "Lazy.Undefined")
+    | Parsing.Parse_error -> Some (Atom "Parsing.Parse_error")
+    | Queue.Empty -> Some (Atom "Queue.Empty")
+    | Scanf.Scan_failure s -> Some (with_text "Scanf.Scan_failure" s)
+    | Stack.Empty -> Some (Atom "Stack.Empty")
+    | Sys.Break -> Some (Atom "Sys.Break")
+    | _ -> None
+  in
+  match sexp with Some s -> pp_hum ppf s | None -> Format.pp_print_string ppf (Printexc.to_string e)
+
+let () =
+  Printexc.set_uncaught_exception_handler (fun e backtrace ->
+      Format.eprintf "@[<2>Uncaught exception:@\n@\n@[%a@]@]@\n@." print_exn e;
+      if Printexc.backtrace_status () then Printexc.print_raw_backtrace stderr backtrace;
+      flush stderr)
+
+(* With this variable the modules of Core tell at the end how long each of them took to start. They are not here. *)
+let () =
+  if Sys.getenv_opt "PPX_MODULE_TIMER" <> None then at_exit (fun () -> prerr_endline "PPX_MODULE_TIMER: the modules that the original measures are not in this program")

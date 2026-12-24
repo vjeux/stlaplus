@@ -139,10 +139,10 @@ let classes (fs : fn list) =
                 let at = List.map (fun (n, x) -> Hashtbl.find methods n, x) l in
                 let xs = List.init (size methods (List.map fst l)) (fun i -> match List.assoc_opt i at with Some x -> x | None -> mk V (Const (Cint 0))) in
                 let known = List.for_all (fun x -> match x.d with FnVal g -> g.free = [] | _ -> true) xs in
-                if known then { e with d = Const (Cblock (0, List.map (fun x -> match x.d with FnVal g -> Cfn g | _ -> Cint 0) xs)) } else { e with d = Block (0, "", xs) }
-            | Object (m, l) -> { (Prims.app (Prims.op ~eff:Prims.allocs "object" (Printf.sprintf "vm.object(%%0, %d, sp)" (size variables l)) [ V ] V) [ m ]) with loc = e.loc }
-            | Ivar (a, n) -> { (Prims.field ~mut:true ~name:(name n) (place n) a) with loc = e.loc }
-            | SetIvar (a, n, b) -> { (Prims.set_field ~name:(name n) (place n) a b) with loc = e.loc }
+                if known then (List.iter (Check.excuse "are methods in a table that is a constant") xs; { e with d = Const (Cblock (0, List.map (fun x -> match x.d with FnVal g -> Cfn g | _ -> Cint 0) xs)) }) else { e with d = Block (0, "", xs) }
+            | Object (m, l) -> { (Prims.app (Prims.op ~eff:Prims.allocs "object" (Printf.sprintf "vm.object(%%0, %d, sp)" (size variables l)) [ V ] V) [ m ]) with loc = e.loc; n = e.n }
+            | Ivar (a, n) -> { (Prims.field ~mut:true ~name:(name n) (place n) a) with loc = e.loc; n = e.n }
+            | SetIvar (a, n, b) -> { (Prims.set_field ~name:(name n) (place n) a b) with loc = e.loc; n = e.n }
             | _ -> e)
           f.body)
     fs
@@ -211,9 +211,9 @@ let apply_file () =
     let call_it = Printf.sprintf "    let code = vm.info(f)\n    if (code & 255) == %d { return vm.call%d(f, %s, sp%s)? }\n" n n (xs 1 n) pass in
     p "\n/// Applies a function to %d argument%s.\n" n (if n = 1 then "" else "s");
     p "pub fn VM.apply%d%s {\n" n head;
-    p "    if vm.ld(G_ASK) != 0 { return vm.asked%d(f, %s, sp)? }\n" n (xs 1 n);
+    p "    if vm.must_ask(sp) { return vm.asked%d(f, %s, sp)? }\n" n (xs 1 n);
     p "%s    vm.other%d(f, %s, sp)?\n}\n" call_it n (xs 1 n);
-    p "/// The same after signals and finalizers had their turn.\n";
+    p "/// The same after a look at the stack, and after signals and finalizers had their turn.\n";
     p "@cold @overflow(wrap) fn VM.asked%d%s {\n" n head;
     p "    vm.root(sp, f)\n%s    vm.run_pending(sp + %d)?\n" (String.concat "" (List.init n (fun i -> Printf.sprintf "    vm.root(sp + %d, a%d)\n" (i + 1) (i + 1)))) (n + 1);
     p "%s    vm.other%d(f, %s, sp)?\n}\n" call_it n (xs 1 n);
@@ -331,7 +331,7 @@ let unit_file dir u =
             let pad = String.make (4 * c.Emit.ind) ' ' in
             List.iter (fun l -> Buffer.add_string c.Emit.buf (if l = "" then pad ^ "//\n" else pad ^ "// " ^ l ^ "\n")) (comment_lines s))
     in
-    let t = Emit.func ~space:src.Load.space ~flush ~public f in
+    let t = Check.arrive (Emit.func ~space:src.Load.space ~flush ~public f) in
     (* What stands behind the last expression. *)
     let rest = Buffer.create 10 in
     if f.floc != Location.none then
@@ -380,7 +380,7 @@ let unit_file dir u =
         | Slots l -> List.iter (fun g -> Buffer.add_string b (Printf.sprintf "@inline(always) pub fn %s(vm: VM) -> V { vm.global(%d) }\n" g.gname g.gslot)) l
         | Constant (n, x) ->
             let c = Emit.nowhere () in
-            Buffer.add_string b (Printf.sprintf "pub const %s: %s = %s\n" n (Emit.type_name x.r) (match x.d with Const k when x.r = V -> Printf.sprintf "V { v: %s }" (Data.value src.Load.uname k) | _ -> fst (Emit.value c x.r x)));
+            Buffer.add_string b (Check.arrive @@ Printf.sprintf "pub const %s: %s = %s\n" n (Emit.type_name x.r) (match x.d with Const k when x.r = V -> Printf.sprintf "V { v: %s }" (Data.value src.Load.uname k) | _ -> fst (Emit.value c x.r x)));
             (match x.d with Const k -> Buffer.add_string b (Printf.sprintf "// %s\n" (Emit.const_text k)) | _ -> ())
         | Exn d when live <> [] -> Buffer.add_string b (Printf.sprintf "pub const %s: V = V { v: %s }\n" d.xname (Data.value src.Load.uname (Cexn d)))
         | _ -> ()

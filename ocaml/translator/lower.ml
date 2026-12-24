@@ -73,7 +73,15 @@ type st = {
   later : (string, int) Hashtbl.t;  (** how many definitions of a name are still to come *)
 }
 
-type cx = { prefix : string;  (** of the module *) owner : string;  (** of the definition we are in *) static : bool }
+type cx = {
+  prefix : string;  (** of the module *)
+  owner : string;  (** of the definition we are in *)
+  static : bool;
+  path : Path.t option;  (** what the compiler calls the module, in the names of exceptions; it has no name inside of an expression *)
+}
+
+let inside cx id = { cx with path = Option.bind id (fun id -> Option.map (fun p -> Path.Pdot (p, Ident.name id)) cx.path) }
+let nowhere cx = { cx with path = None }
 
 (** Takes the namespace off a name of this unit. *)
 let local_ : (string -> string) ref = ref Fun.id
@@ -111,7 +119,7 @@ let is_left_out it =
   let rec calls e = match e.exp_desc with Texp_apply (f, _) -> calls f | Texp_ident (p, _, _) -> Hashtbl.find_opt left_out (head p) | _ -> None in
   let rec is_unit p = match p.pat_desc with Tpat_construct (_, { cstr_name = "()"; _ }, _, _) -> true | Tpat_alias (p, _, _, _, _) -> is_unit p | _ -> false in
   let e = match it.str_desc with Tstr_eval (e, _) -> Some e | Tstr_value (Nonrecursive, [ { vb_pat; vb_expr; _ } ]) when is_unit vb_pat -> Some vb_expr | _ -> None in
-  match Option.bind e calls with Some n -> incr n; true | None -> false
+  match Option.bind e calls with Some n -> incr n; Check.leave it; true | None -> false
 
 (* ---------------------------------------------------------------- types *)
 
@@ -291,6 +299,7 @@ let constant_con ?loc c n =
   else
     let name = con_name c in
     let e = mk ?loc V (Const (Cint n)) in
+    if name <> "" then Check.excuse "have a name" e;
     match name with "" -> e | "[]" -> mk ?loc V (Named ("NIL", e)) | "None" -> mk ?loc V (Named ("NONE", e)) | _ -> mk ?loc V (Named ("V.con(" ^ name ^ ")", e))
 
 let rec as_const e =
@@ -305,7 +314,12 @@ let rec as_const e =
   | Named (_, x) -> (match x.d with Const (Cint _) -> as_const x | _ -> None)
   | _ -> None
 
-let consts l = if List.for_all (fun e -> as_const e <> None) l then Some (List.map (fun e -> Option.get (as_const e)) l) else None
+let consts l =
+  if List.for_all (fun e -> as_const e <> None) l then begin
+    List.iter (fun e -> Check.excuse "are parts of a larger constant" e; Check.excuse_node "are parts of a larger constant" e) l;
+    Some (List.map (fun e -> Option.get (as_const e)) l)
+  end
+  else None
 
 let block ?loc ?(mut = false) ?(name = "") tag args =
   let args = List.map (coerce V) args in
@@ -412,7 +426,7 @@ let new_fn st cx ?(stub = false) name loc =
   ignore st;
   {
     fid = fresh (); funit = st.src.Load.short; fmod = cx.prefix; fname; params = []; body = dummy; ret = V; free = []; feff = pure; tupled = 0;
-    cvar = var name V; valued = false; code = -1; floc = loc; ftype = ""; stub; live = false; named = false; loops = false; rooted = Hashtbl.create 1; group = None;
+    cvar = var name V; valued = false; code = -1; floc = loc; ftype = ""; stub; live = false; named = false; loops = false; deep = false; rooted = Hashtbl.create 1; group = None;
   }
 
 let finish st f = st.pending <- f :: st.pending
@@ -445,9 +459,9 @@ let bound id a p = { id; from = a; benv = p.pat_env; bty = p.pat_type }
 
 let rec skip_alias p acc a =
   match p.pat_desc with
-  | Tpat_var (id, _, _) -> None, bound id a p :: acc
-  | Tpat_alias (q, id, _, _, _) -> skip_alias q (bound id a p :: acc) a
-  | Tpat_any -> None, acc
+  | Tpat_var (id, _, _) -> Check.see_pat p; None, bound id a p :: acc
+  | Tpat_alias (q, id, _, _, _) -> Check.see_pat p; skip_alias q (bound id a p :: acc) a
+  | Tpat_any -> Check.see_pat p; None, acc
   | _ -> Some p, acc
 
 let single c = match c.cstr_tag with Cstr_extension _ -> false | _ -> c.cstr_consts + c.cstr_nonconsts = 1
@@ -487,16 +501,28 @@ let rec open_row todo binds =
       | None -> open_row rest binds
       | Some q -> (
           match q.pat_desc with
-          | Tpat_tuple l -> open_row (List.mapi (fun i (_, p) -> Prims.field i a, p) l @ rest) binds
-          | Tpat_record (l, _) -> open_row (List.map (fun (_, l, p) -> label_field l a, p) l @ rest) binds
-          | Tpat_construct (_, c, l, _) when single c -> open_row (con_args c a l @ rest) binds
-          | Tpat_or (x, _, _) when irrefutable x -> open_row ((a, x) :: rest) binds
+          | Tpat_tuple l -> Check.see_pat q; open_row (List.mapi (fun i (_, p) -> Prims.field i a, p) l @ rest) binds
+          | Tpat_record (l, _) -> Check.see_pat q; open_row (List.map (fun (_, l, p) -> label_field l a, p) l @ rest) binds
+          | Tpat_construct (_, c, l, _) when single c -> Check.see_pat q; open_row (con_args c a l @ rest) binds
+          | Tpat_or (x, y, _) when irrefutable x -> Check.see_pat q; Check.leave_pat y; open_row ((a, x) :: rest) binds
           | _ ->
               let rest, binds = open_row rest binds in
               (a, q) :: rest, binds))
 
+(** Whether one does not notice that a pattern is looked at: it always fits, and reads nothing that can change. *)
+let rec quiet p =
+  match p.pat_desc with
+  | Tpat_any | Tpat_var _ -> true
+  | Tpat_alias (p, _, _, _, _) -> quiet p
+  | Tpat_tuple l -> List.for_all (fun (_, p) -> quiet p) l
+  | Tpat_record (l, _) -> List.for_all (fun (_, l, p) -> l.lbl_mut = Immutable && quiet p) l
+  | Tpat_construct (_, c, l, _) -> single c && List.for_all quiet l
+  | _ -> false
+
 let rec same_access a b =
+  a == b ||
   match a.d, b.d with
+  | (Unit | Int _ | Char _ | Bool _ | Float _), _ -> a.d = b.d
   | Var x, Var y -> x == y
   | Op (o, l), Op (p, m) -> o.text = p.text && List.length l = List.length m && List.for_all2 same_access l m
   | Glob x, Glob y -> x == y
@@ -535,15 +561,18 @@ let test a ls = mk ~loc:a.loc B (Test (a, ls))
 let raise_match_failure loc =
   let p = loc.Location.loc_start in
   let fname, line, char = Location.get_pos_info p in
-  mk V (Raise (block 0 [ predef_exn "Match_failure"; mk V (Const (Cblock (0, [ Cstr fname; Cint line; Cint char ]))) ]))
+  mk ~loc V (Raise (block 0 [ predef_exn "Match_failure"; mk V (Const (Cblock (0, [ Cstr fname; Cint line; Cint char ]))) ]))
 
 let raise_assert_failure loc =
   let fname, line, char = Location.get_pos_info loc.Location.loc_start in
-  mk V (Raise (block 0 [ predef_exn "Assert_failure"; mk V (Const (Cblock (0, [ Cstr fname; Cint line; Cint char ]))) ]))
+  mk ~loc V (Raise (block 0 [ predef_exn "Assert_failure"; mk V (Const (Cblock (0, [ Cstr fname; Cint line; Cint char ]))) ]))
 
 let str_equal a s =
-  if String.for_all (fun c -> (c >= ' ' && c < '\127') || c = '\n' || c = '\t') s then
-    Prims.app (Prims.op ~eff:Prims.looks "is" (Printf.sprintf "vm.is(%%0, %s)" (Text.quote s)) [ V ] B) [ a ]
+  if String.for_all (fun c -> (c >= ' ' && c < '\127') || c = '\n' || c = '\t') s then begin
+    let text = Printf.sprintf "vm.is(%%0, %s)" (Text.quote s) in
+    Hashtbl.replace Probe.literals text s;
+    Prims.app (Prims.op ~eff:Prims.looks "is" text [ V ] B) [ a ]
+  end
   else Prims.app (Prims.op ~eff:Prims.looks "streq" "vm.str_equal(%0, %1)" [ V; V ] B) [ a; str_const s ]
 
 (** The test for a constant that is no number. *)
@@ -570,6 +599,7 @@ let array_part env ty i a =
 
 (** The whole test of a pattern as one condition. *)
 let rec cond st env a p =
+  Check.see_pat p;
   match p.pat_desc with
   | Tpat_any | Tpat_var _ -> []
   | Tpat_alias (p, _, _, _, _) -> cond st env a p
@@ -585,7 +615,7 @@ let rec cond st env a p =
   | Tpat_variant (n, arg, _) -> test a [ variant_label n ] :: (match arg with Some p -> cond st env (Prims.field 1 a) p | None -> [])
   | Tpat_or (x, y, _) -> (
       match labels p with
-      | Some ls -> [ test (typed a p) ls ]
+      | Some ls -> Check.see_all p; [ test (typed a p) ls ]
       | None ->
           let c x = match cond st env a x with [] -> mk B (Bool true) | c :: l -> List.fold_left (fun a b -> mk B (And (a, b))) c l in
           [ mk B (Or (c x, c y)) ])
@@ -662,10 +692,10 @@ let rec steps_of st known rows : step list =
                 let same_part b = same_access a b in
                 let sub q =
                   match labels q, q.pat_desc with
-                  | Some ls, (Tpat_or _ | Tpat_constant _) -> Some (ls, [])
+                  | Some ls, (Tpat_or _ | Tpat_constant _) -> Check.see_all q; Some (ls, [])
                   | _, Tpat_construct (_, { cstr_tag = Cstr_extension _; _ }, _, _) -> None
-                  | _, Tpat_construct (_, c, l, _) -> Some ([ con_label c ], con_args c x l)
-                  | _, Tpat_variant (n, arg, _) -> Some ([ variant_label n ], match arg with Some p -> [ Prims.field 1 x, p ] | None -> [])
+                  | _, Tpat_construct (_, c, l, _) -> Check.see_pat q; Some ([ con_label c ], con_args c x l)
+                  | _, Tpat_variant (n, arg, _) -> Check.see_pat q; Some ([ variant_label n ], match arg with Some p -> [ Prims.field 1 x, p ] | None -> [])
                   | _ -> None
                 in
                 let rec take arms rows =
@@ -692,8 +722,9 @@ let rec steps_of st known rows : step list =
                 Switch (x, arms, complete) :: steps_of st known left)
           else
             match p.pat_desc with
-            | Tpat_constant c -> with_var (fun known x -> When (const_test x c, steps_of st known [ { r with todo = more } ]) :: steps_of st known rest)
+            | Tpat_constant c -> Check.see_pat p; with_var (fun known x -> When (const_test x c, steps_of st known [ { r with todo = more } ]) :: steps_of st known rest)
             | Tpat_construct (_, { cstr_tag = Cstr_extension (path, const); _ }, l, _) ->
+                Check.see_pat p;
                 with_var (fun known x ->
                     let e = resolve_ext st p.pat_env path in
                     let head = if const then x else Prims.field 0 x in
@@ -701,11 +732,13 @@ let rec steps_of st known rows : step list =
                     let parts = if inl then List.map (fun p -> x, p) l else List.mapi (fun i p -> Prims.field (i + 1) x, p) l in
                     When (Prims.app Prims.same [ head; e ], steps_of st known [ { r with todo = parts @ more } ]) :: steps_of st known rest)
             | Tpat_array (_, l) ->
+                Check.see_pat p;
                 with_var (fun known x ->
                     let parts = List.mapi (fun i q -> array_part p.pat_env p.pat_type i x, q) l in
                     When (Prims.app (Prims.op ~prec:1 ~eff:Prims.looks "size" (Printf.sprintf "vm.size(%%0) == %d" (List.length l)) [ V ] B) [ x ], steps_of st known [ { r with todo = parts @ more } ])
                     :: steps_of st known rest)
             | Tpat_lazy q ->
+                Check.see_pat p;
                 let v = var "forced" V in
                 Bind (v, !force_ st a) :: steps_of st known ({ r with todo = (mk V (Var v), q) :: more } :: rest)
             | Tpat_or _ ->
@@ -723,10 +756,63 @@ and known_binds known l =
 let rec close total last steps =
   match List.rev steps with
   | Done _ :: _ -> steps
-  | When (_, l) :: before when total -> List.rev_append before (close total last l)
+  | When (c, l) :: before when total ->
+      (* A condition that does something is a guard. The compiler does not count cases with one when it finds that a match is
+         complete, so this one is never reached. *)
+      Check.excuse "are guards of cases that are never reached" c;
+      List.rev_append before (close total last l)
   | [ Switch (e, arms, _) ] when total -> [ Switch (e, List.map (fun (ls, l) -> ls, close total last l) arms, true) ]
   | Switch (e, arms, _) :: before when total -> List.rev_append before [ Switch (e, List.map (fun (ls, l) -> ls, close total last l) arms, true) ]
   | _ -> steps @ [ Done (if total then mk V (Trap "match") else last ()) ]
+
+(* ---------------------------------------------------------------- trying out a match *)
+
+(** A case while it is tried out: its pattern, whether it has a guard, and what comes after it, to know the case again. *)
+type tried = { whole : pattern; guard : bool; after : Typedtree.expression option }
+
+let tried : tried list ref = ref []
+let of_cases l = List.filter_map (fun c -> if c.c_rhs.exp_desc = Texp_unreachable then None else Some { whole = c.c_lhs; guard = c.c_guard <> None; after = Some c.c_rhs }) l
+let of_pattern p = [ { whole = p; guard = false; after = None } ]
+
+(** The end of a case. While it is tried out, it says which case this is, and what the variables are. *)
+let arrive st ?after real =
+  if not !Probe.on then real ()
+  else
+    let rec find i = function
+      | c :: l -> if (match c.after, after with Some a, Some b -> a == b | None, None -> true | _ -> false) then i, c else find (i + 1) l
+      | [] -> assert false
+    in
+    let i, c = find 0 !tried in
+    let last = [ Done (Probe.arrived i (List.map (fun id -> match Hashtbl.find_opt st.ivals (key id) with Some (Val e) when e.d <> Unit -> e | _ -> Probe.unit_) (pat_bound_idents c.whole))) ] in
+    if c.guard then [ When (Probe.guard i, last) ] else last
+
+(** The steps that [build] makes for these cases. They are tried out first, see [Probe]. The value is in one expression, or each
+    part of a tuple in its own, if it is anywhere. *)
+let compiled st loc ~total value cases build =
+  let roots v =
+    (* What is matched can be a constant. *)
+    let known x v = Option.value ~default:v (Probe.fixed same_access x) in
+    match value, v with
+    | `Whole x, _ -> let v = known x v in v, [ x, v ]
+    | `Parts l, Probe.Blk (_, a) when Array.length a = List.length l ->
+        let parts = Array.of_list l in
+        Array.iteri (fun i x -> Option.iter (fun x -> a.(i) <- known x a.(i)) x) parts;
+        (* The same variable may be there twice. *)
+        for j = 1 to Array.length a - 1 do
+          for i = 0 to j - 1 do
+            match parts.(i), parts.(j) with Some x, Some y when same_access x y -> a.(j) <- a.(i) | _ -> ()
+          done
+        done;
+        v, List.concat (List.mapi (fun i x -> match x with Some x -> [ x, a.(i) ] | None -> []) l)
+    | `Parts _, _ -> v, []
+  in
+  tried := cases;
+  Probe.check
+    ~complain:(fun s -> Check.complain "%s: %s" (Check.place loc) s)
+    ~ext:(resolve_ext st) ~same:same_access ~positions:Prims.positions ~total ~roots
+    (List.map (fun c -> { Probe.pattern = c.whole; guarded = c.guard }) cases)
+    build;
+  build ()
 
 (* ---------------------------------------------------------------- expressions *)
 
@@ -779,9 +865,27 @@ let rec tidy r steps =
   | Bind (v, a) :: l -> mk r (Let (v, a, tidy r l))
   | _ -> mk r (Cases (coerce_steps r steps))
 
+(* Why an expression has no node of its own. *)
+let dissolved = "are tuples whose parts are used on their own"
+let with_name = "are functions that have a name"
+let rest_of_list = "are rests of lists"
+let called = "are names of what is called"
+let became_variable = "are references that became variables"
+let unneeded = "are names that are matched, but no case looks at the value"
+
+(** Whether a pattern does more than give a name to a value. *)
+let rec looks p =
+  let rec empty p = match p.pat_desc with Tpat_any -> true | Tpat_construct (_, c, l, _) -> single c && List.for_all empty l | Tpat_tuple l -> List.for_all (fun (_, p) -> empty p) l | _ -> false in
+  match p.pat_desc with Tpat_var _ -> false | Tpat_alias (p, _, _, _, _) -> looks p | Tpat_or (a, b, _) -> looks a || looks b | _ -> not (empty p)
+
+let rec looks_at_part i p =
+  match p.pat_desc with Tpat_tuple l -> looks (snd (List.nth l i)) | Tpat_or (a, b, _) -> looks_at_part i a || looks_at_part i b | _ -> false
+
 let rec exp st cx e : exp =
   let x = exp0 st cx e in
-  if x.loc == Location.none then { x with loc = e.exp_loc } else x
+  let x = if x.loc == Location.none then { x with loc = e.exp_loc } else x in
+  Check.becomes e x;
+  x
 
 and exp0 st cx e : exp =
   let loc = e.exp_loc in
@@ -791,7 +895,7 @@ and exp0 st cx e : exp =
   | Texp_ident (path, _, { val_kind = Val_prim p; _ }) -> prim_value st cx loc env path p e.exp_type
   | Texp_ident (path, _, _) -> (
       match resolve_value st env path with
-      | Val x -> { x with loc }
+      | Val x -> { x with loc; n = fresh () }
       | Fun f -> f.valued <- true; mk ~loc V (FnVal f)
       | Ext p -> prim_value st cx loc env path p e.exp_type)
   | Texp_constant c -> (
@@ -817,7 +921,7 @@ and exp0 st cx e : exp =
       if effs <> [] then bug loc "effect handler";
       let x = var "exn" V in
       let b = coerce ty (exp st cx body) in
-      let steps = handler st cx ty x cases in
+      let steps = handler st cx loc ty x cases in
       mk ~loc ty (Try (b, x, tidy ty steps))
   | Texp_tuple l -> mk_block st cx loc 0 "" (List.map snd l)
   | Texp_construct (_, c, args) -> construct st cx loc env c args
@@ -835,8 +939,8 @@ and exp0 st cx e : exp =
       let v' = if is_immediate v.exp_env v.exp_type && v'.r = V then mk V (Conv (mk I (Conv v'))) else v' in
       match l.lbl_repres with
       | Record_float -> Prims.app ~loc (Prims.op ~eff:Prims.writes "setffield" (Printf.sprintf "vm.fset(%%0, %d, %%1)" l.lbl_pos) [ V; F ] U) [ a; v' ]
-      | Record_extension _ -> { (Prims.set_field (l.lbl_pos + 1) a v') with loc }
-      | _ -> { (Prims.set_field ~name:(label_name l) l.lbl_pos a v') with loc })
+      | Record_extension _ -> Prims.set_field ~loc (l.lbl_pos + 1) a v'
+      | _ -> Prims.set_field ~loc ~name:(label_name l) l.lbl_pos a v')
   | Texp_array (_, l) -> (
       let xs = List.map (exp st cx) l in
       let kind = array_kind env e.exp_type in
@@ -862,13 +966,13 @@ and exp0 st cx e : exp =
       let v = var (Ident.name id) I in
       Hashtbl.replace st.ivals (key id) (Val (v_of v));
       mk ~loc U (For (v, lo, hi, dir = Upto, coerce U (exp st cx b)))
-  | Texp_assert ({ exp_desc = Texp_construct (_, { cstr_name = "false"; _ }, _); _ }, l) -> { (raise_assert_failure l) with r = ty; loc }
+  | Texp_assert (({ exp_desc = Texp_construct (_, { cstr_name = "false"; _ }, _); _ } as a), l) -> Check.explain "are the false of assert false" a; { (raise_assert_failure l) with r = ty; loc }
   | Texp_assert (c, l) ->
       let c = coerce B (exp st cx c) in
       mk ~loc U (If (c, unit_, coerce U (raise_assert_failure l)))
   | Texp_lazy a -> lazy_ st cx loc a
-  | Texp_pack m -> module_exp st cx m None
-  | Texp_struct_item (i, body) -> items st { cx with static = false } [ i ] None (fun _ -> exp st cx body)
+  | Texp_pack m -> module_exp st (nowhere cx) m None
+  | Texp_struct_item (i, body) -> items st { cx with static = false; path = None } [ i ] None (fun _ -> exp st cx body)
   | Texp_letop { let_; ands; param; body; partial } ->
       let use op = match op.bop_op_val.val_kind with Val_prim p -> prim_value st cx loc env op.bop_op_path p op.bop_op_type | _ -> ( match resolve_value st env op.bop_op_path with Val x -> x | Fun f -> f.valued <- true; mk V (FnVal f) | Ext p -> prim_value st cx loc env op.bop_op_path p op.bop_op_type) in
       let call f args = match f.d with FnVal g when List.length g.params = List.length args && g.tupled = 0 -> direct loc g args | _ -> mk ~loc V (Apply (f, List.map (coerce V) args)) in
@@ -918,12 +1022,12 @@ and list st cx loc args =
   match args with
   | [ a; b ] -> (
       let x = coerce V (exp st cx a) in
-      let rest = match b.exp_desc with Texp_construct (_, _, (_ :: _ as l)) -> list st cx b.exp_loc l | Texp_construct (_, _, []) -> mk V (Const (Cint 0)) | _ -> coerce V (exp st cx b) in
+      let rest = match b.exp_desc with Texp_construct (_, _, (_ :: _ as l)) -> Check.explain rest_of_list b; list st cx b.exp_loc l | Texp_construct (_, _, []) -> Check.explain rest_of_list b; mk V (Const (Cint 0)) | _ -> coerce V (exp st cx b) in
       match consts [ x; rest ] with
       | Some l -> mk ~loc V (Const (Cblock (0, l)))
       | None -> (
           match rest.d with
-          | List (l, t) -> mk ~loc V (List (x :: l, t))
+          | List (l, t) -> Check.excuse_node "are lists that go on the one before them" rest; mk ~loc V (List (x :: l, t))
           | _ -> mk ~loc V (List ([ x ], rest))))
   | _ -> bug loc "list"
 
@@ -983,9 +1087,12 @@ and lets ?scope st cx l (body : unit -> exp) : exp =
           let k = next () in
           mk ~loc:k.loc k.r (LetFun ([ f ], k))
       | Some id -> (
+          Check.see_pat p;
           match as_ref b.vb_expr with
           | Some x when (match scope with Some e -> deref_only id e | None -> false) ->
               (* A reference that never leaves the function is a variable. *)
+              Check.explain became_variable b.vb_expr;
+              (match b.vb_expr.exp_desc with Texp_apply (f, _) -> Check.explain became_variable f | _ -> ());
               let e = exp st cx x in
               let r = match repr_of x.exp_env x.exp_type with U -> V | r -> r in
               let v = var ~mut:true (Ident.name id) r in
@@ -993,19 +1100,21 @@ and lets ?scope st cx l (body : unit -> exp) : exp =
               let k = next () in
               mk ~loc:k.loc k.r (Let (v, coerce r e, k))
           | _ ->
-              let x = match b.vb_expr.exp_desc with Texp_object (s, _) -> object_ st cx b.vb_expr.exp_loc (Some (Ident.name id)) s | _ -> exp st cx b.vb_expr in
+              let x = match b.vb_expr.exp_desc with Texp_object (s, _) -> let x = object_ st cx b.vb_expr.exp_loc (Some (Ident.name id)) s in Check.becomes b.vb_expr x; x | _ -> exp st cx b.vb_expr in
               let r = repr_of p.pat_env p.pat_type in
               bind_var st id r x next)
       | None when p.pat_desc = Tpat_any || is_unit_pat p ->
+          Check.see_pat p;
           let x = exp st cx b.vb_expr in
           let k = next () in
-          mk ~loc:k.loc k.r (Seq ({ (coerce U x) with loc = b.vb_loc }, k))
+          mk ~loc:k.loc k.r (Seq (coerce U x, k))
       | None -> let_pattern st cx b next)
 
 (** [let x = e in ...] *)
 and bind_var st id r e next =
   match e.d with
   | FnVal f when not f.stub ->
+      Check.excuse_node with_name e;
       Hashtbl.replace st.ivals (key id) (Fun f);
       next ()
   | _ ->
@@ -1023,24 +1132,95 @@ and bind_var st id r e next =
 
 and let_pattern st cx b next =
   let p = b.vb_pat in
-  let row a = { todo = a; binds = []; guarded = false; rhs = (fun binds -> bind_all st binds (fun () -> [ Done (next ()) ])) } in
-  let refutable steps = match steps with _ -> steps in
-  let finish wrap todo =
-    let steps = refutable (steps_of st [] [ row todo ]) in
+  match p.pat_desc with
+  | Tpat_tuple _ when not (quiet p) -> let_parts st cx p b.vb_expr next
+  | _ -> let_whole st p.pat_loc cx b next
+
+(** A tuple in a [let] whose parts can fail or do something when they are looked at. The compiler matches each part as soon as
+    it is computed, from right to left, and does so inside of the branches of the expression, see [for_let] in matching.ml. *)
+and let_parts st cx p e next =
+  let loc = p.pat_loc in
+  let rec both p e k =
+    match p.pat_desc, e.exp_desc with
+    | Tpat_tuple ps, Texp_tuple es -> Check.see_pat p; Check.explain dissolved e; List.fold_left2 (fun k (_, p) (_, e) () -> both p e k) k ps es ()
+    | _ -> bind_pattern st loc p (exp st cx e) k
+  in
+  match e.exp_desc with
+  | Texp_tuple _ -> both p e next
+  | _ ->
+      let x = coerce V (exp st cx e) in
+      (* The parts of a value that was built already. *)
+      let rec leaf p x k =
+        match p.pat_desc, x.d with
+        | Tpat_tuple ps, Block (0, "", l) when List.length l = List.length ps -> Check.see_pat p; List.fold_left2 (fun k (_, p) x () -> leaf p x k) k ps l ()
+        | Tpat_tuple ps, Const (Cblock (0, l)) when List.length l = List.length ps -> List.fold_left2 (fun k (_, p) c () -> leaf p (mk V (Const c)) k) k ps l ()
+        | _ -> bind_pattern st loc p x k
+      in
+      let found = ref false in
+      let ids = pat_bound_idents_full p in
+      let rec leaves (x : exp) =
+        match x.d with
+        | Let (v, a, b) -> { x with d = Let (v, a, leaves b); ef = None }
+        | Seq (a, b) -> { x with d = Seq (a, leaves b); ef = None }
+        | LetFun (l, b) -> { x with d = LetFun (l, leaves b); ef = None }
+        | LetRec (l, b) -> { x with d = LetRec (l, leaves b); ef = None }
+        | If (c, a, b) -> { x with d = If (c, leaves a, leaves b); ef = None }
+        | Try (a, v, b) -> { x with d = Try (leaves a, v, leaves b); ef = None }
+        | Cases l -> { x with d = Cases (List.map step l); ef = None }
+        | Raise _ | Trap _ -> x
+        | _ ->
+            (match x.d with Block (0, "", _) | Const (Cblock (0, _)) -> found := true | _ -> ());
+            (* What the variables get comes out as a tuple. *)
+            leaf p x (fun () -> mk V (Block (0, "", List.map (fun (id, _, _, _) -> match Hashtbl.find st.ivals (key id) with Val a -> coerce V a | _ -> assert false) ids)))
+      and step = function
+        | When (c, l) -> When (c, List.map step l)
+        | Switch (e, arms, k) -> Switch (e, List.map (fun (ls, l) -> ls, List.map step l) arms, k)
+        | Attempt (v, e, x, l) -> Attempt (v, e, x, List.map step l)
+        | Bind _ as b -> b
+        | Done e -> Done (coerce V (leaves e))
+      in
+      let y = leaves x in
+      if not !found then bind_pattern st loc p x next
+      else
+        let v = var "t" V in
+        let binds = List.mapi (fun i (id, _, ty, _) -> { id; from = Prims.field i (v_of v); benv = p.pat_env; bty = ty }) ids in
+        let steps = bind_all st binds (fun () -> [ Done (next ()) ]) in
+        let k = tidy (result_repr steps) steps in
+        mk ~loc:k.loc k.r (Let (v, y, k))
+
+(** Matches a value that was not looked at yet. *)
+and bind_pattern st loc p x next =
+  match p.pat_desc with
+  | Tpat_any -> Check.see_pat p; let k = next () in seq (coerce U x) k
+  | _ ->
+      let name = match p.pat_desc with Tpat_var (id, _, _) | Tpat_alias (_, id, _, _, _) -> Ident.name id | _ -> "t" in
+      let r = match repr_of p.pat_env p.pat_type with U -> V | r -> r in
+      let v = var name r in
+      let row = { todo = [ mk r (Var v), p ]; binds = []; guarded = false; rhs = (fun binds -> bind_all st binds (fun () -> arrive st (fun () -> [ Done (next ()) ]))) } in
+      let total = irrefutable p in
+      let steps = compiled st loc ~total (`Whole (v_of v)) (of_pattern p) (fun () -> negate (close total (fun () -> raise_match_failure loc) (steps_of st [] [ row ]))) in
+      let k = tidy (result_repr steps) steps in
+      mk ~loc:k.loc k.r (Let (v, coerce r x, k))
+
+and let_whole st loc cx b next =
+  let p = b.vb_pat in
+  let row a = { todo = a; binds = []; guarded = false; rhs = (fun binds -> bind_all st binds (fun () -> arrive st (fun () -> [ Done (next ()) ]))) } in
+  let finish wrap value todo =
     let total = irrefutable p in
-    let steps = close total (fun () -> raise_match_failure p.pat_loc) steps in
-    wrap (negate steps)
+    wrap (compiled st loc ~total value (of_pattern p) (fun () -> negate (close total (fun () -> raise_match_failure loc) (steps_of st [] [ row todo ]))))
   in
   match p.pat_desc, b.vb_expr.exp_desc with
   | Tpat_tuple ps, Texp_tuple es ->
       (* No tuple is made. The parts are evaluated from right to left. *)
+      Check.see_pat p;
+      Check.explain dissolved b.vb_expr;
       let vs =
         List.map2
           (fun (_, p) (_, e) ->
             let x = exp st cx e in
             let name = match p.pat_desc with Tpat_var (id, _, _) | Tpat_alias (_, id, _, _, _) -> Ident.name id | _ -> "t" in
             match p.pat_desc with
-            | Tpat_any -> None, x, p
+            | Tpat_any -> Check.see_pat p; None, x, p
             | _ -> Some (var name (match repr_of p.pat_env p.pat_type with U -> V | r -> r)), x, p)
           ps es
       in
@@ -1049,6 +1229,7 @@ and let_pattern st cx b next =
         (fun steps ->
           let r = result_repr steps in
           List.fold_left (fun k (v, x, _) -> match v with Some v -> mk ~loc:k.loc k.r (Let (v, coerce v.vrepr x, k)) | None -> seq (coerce U x) k) (tidy r steps) vs)
+        (`Parts (List.map (fun (v, _, _) -> Option.map (fun v -> mk v.vrepr (Var v)) v) vs))
         todo
   | _ ->
       let x = exp st cx b.vb_expr in
@@ -1059,6 +1240,7 @@ and let_pattern st cx b next =
         (fun steps ->
           let k = tidy (result_repr steps) steps in
           mk ~loc:k.loc k.r (Let (v, coerce r x, k)))
+        (`Whole (mk r (Var v)))
         [ mk r (Var v), p ]
 
 and result_repr steps =
@@ -1113,7 +1295,7 @@ and letrec st cx l (body : unit -> exp) : exp =
   let fs = List.map (fun (id, b) -> let f = declare_function st cx id b in Hashtbl.replace st.ivals (key id) (Fun f); f, b) funs in
   let vs = List.map (fun (id, b) -> let v = var (Ident.name id) V in Hashtbl.replace st.ivals (key id) (Val (v_of v)); v, b) others in
   List.iter (fun (f, b) -> define_function st cx f b) fs;
-  let defs = List.map (fun (v, b) -> let x = coerce V (exp st cx b.vb_expr) in v, static_size x, x) vs in
+  let defs = List.map (fun (v, b) -> Check.see_pat b.vb_pat; let x = coerce V (exp st cx b.vb_expr) in v, static_size x, x) vs in
   let k = body () in
   let fl = List.map fst fs in
   let k = if defs = [] then k else mk ~loc:k.loc k.r (LetRec (defs, k)) in
@@ -1142,6 +1324,8 @@ and declare_function st cx id b =
   f
 
 and define_function st cx f b =
+  Check.see_pat b.vb_pat;
+  Check.explain with_name b.vb_expr;
   match b.vb_expr.exp_desc with
   | Texp_function (ps, body) ->
       let short = String.sub f.fname (String.length cx.prefix + 1) (String.length f.fname - String.length cx.prefix - 1) in
@@ -1220,22 +1404,23 @@ and prepare ?self st f _env _ty ps body =
 
 and fill ?(self = false) st cx f ps body =
   let result e = coerce f.ret e in
-  let cases_steps todo cases partial loc k =
-    ignore k;
-    let rows = List.filter_map (fun c -> case_row st cx f.ret c (fun p -> todo p)) cases in
-    close (partial = Total) (fun () -> raise_match_failure loc) (steps_of st [] rows)
+  let cases_steps ?original value todo cases partial loc =
+    let rows () = List.filter_map (fun c -> case_row st cx f.ret c todo) cases in
+    let total = partial = Total in
+    compiled st loc ~total value (of_cases (Option.value ~default:cases original)) (fun () -> close total (fun () -> raise_match_failure loc) (steps_of st [] (rows ())))
   in
   if f.tupled > 0 then begin
-    let parts p = match p.pat_desc with Tpat_tuple l -> List.map2 (fun v (_, p) -> mk v.vrepr (Var v), p) f.params l | _ -> [] in
-    let rec alts p = match p.pat_desc with Tpat_or (a, b, _) -> alts a @ alts b | _ -> [ p ] in
+    let whole = `Parts (List.map (fun v -> Some (mk v.vrepr (Var v))) f.params) in
+    let parts p = Check.see_pat p; match p.pat_desc with Tpat_tuple l -> List.map2 (fun v (_, p) -> mk v.vrepr (Var v), p) f.params l | _ -> [] in
+    let rec alts p = match p.pat_desc with Tpat_or (a, b, _) -> Check.see_pat p; alts a @ alts b | _ -> [ p ] in
     match ps, body with
     | [ { fp_kind = Tparam_pat p; fp_partial; fp_loc; _ } ], Tfunction_body e ->
-        let row = { todo = parts p; binds = []; guarded = false; rhs = (fun b -> bind_all st b (fun () -> [ Done (result (exp st cx e)) ])) } in
-        let steps = close (fp_partial = Total) (fun () -> raise_match_failure fp_loc) (steps_of st [] [ row ]) in
-        f.body <- tidy f.ret (negate steps)
-    | _, Tfunction_cases { cases; partial; loc; _ } ->
-        let cases = List.concat_map (fun c -> match alts c.c_lhs with [ _ ] -> [ c ] | l -> List.map (fun p -> { c with c_lhs = p }) l) cases in
-        f.body <- tidy f.ret (cases_steps parts cases partial loc ())
+        let row () = { todo = parts p; binds = []; guarded = false; rhs = (fun b -> bind_all st b (fun () -> arrive st (fun () -> [ Done (result (exp st cx e)) ]))) } in
+        let total = fp_partial = Total in
+        f.body <- tidy f.ret (compiled st fp_loc ~total whole (of_pattern p) (fun () -> negate (close total (fun () -> raise_match_failure fp_loc) (steps_of st [] [ row () ]))))
+    | _, Tfunction_cases { cases = original; partial; loc; _ } ->
+        let cases = List.concat_map (fun c -> match alts c.c_lhs with [ _ ] -> [ c ] | l -> List.map (fun p -> { c with c_lhs = p }) l) original in
+        f.body <- tidy f.ret (cases_steps ~original whole parts cases partial loc)
     | _ -> assert false
   end
   else begin
@@ -1246,7 +1431,7 @@ and fill ?(self = false) st cx f ps body =
           | Tfunction_body e, _ -> [ Done (result (exp st cx e)) ]
           | Tfunction_cases { cases; partial; loc; param; _ }, [ v ] ->
               if v.vrepr = U then Hashtbl.replace st.ivals (key param) (Val unit_) else Hashtbl.replace st.ivals (key param) (Val (v_of v));
-              cases_steps (fun p -> [ v_of v, p ]) cases partial loc ()
+              cases_steps (`Whole (v_of v)) (fun p -> [ v_of v, p ]) cases partial loc
           | _ -> assert false)
       | p :: ps, v :: vs -> (
           match p.fp_kind with
@@ -1254,12 +1439,14 @@ and fill ?(self = false) st cx f ps body =
               let simple q = match q.pat_desc with Tpat_var (id, _, _) -> Some id | _ -> None in
               match simple q with
               | Some id ->
+                  Check.see_pat q;
                   Hashtbl.replace st.ivals (key id) (Val (if v.vrepr = U then unit_ else v_of v));
                   go ps vs
-              | None when q.pat_desc = Tpat_any || is_unit_pat q -> go ps vs
+              | None when q.pat_desc = Tpat_any || is_unit_pat q -> Check.see_pat q; go ps vs
               | None ->
-                  let row = { todo = [ v_of v, q ]; binds = []; guarded = false; rhs = (fun b -> bind_all st b (fun () -> go ps vs)) } in
-                  negate (close (p.fp_partial = Total) (fun () -> raise_match_failure p.fp_loc) (steps_of st [] [ row ])))
+                  let row = { todo = [ v_of v, q ]; binds = []; guarded = false; rhs = (fun b -> bind_all st b (fun () -> arrive st (fun () -> go ps vs))) } in
+                  let total = p.fp_partial = Total in
+                  compiled st p.fp_loc ~total (`Whole (v_of v)) (of_pattern q) (fun () -> negate (close total (fun () -> raise_match_failure p.fp_loc) (steps_of st [] [ row ]))))
           | Tparam_optional_default (q, d) ->
               let dflt = exp st cx d in
               let r = match repr_of q.pat_env q.pat_type with U -> V | r -> r in
@@ -1267,8 +1454,9 @@ and fill ?(self = false) st cx f ps body =
               let value = mk ~loc:d.exp_loc r (If (test (v_of v) [ Lcon ("None", 1) ], coerce r dflt, some)) in
               let name = match q.pat_desc with Tpat_var (id, _, _) -> Ident.name id | _ -> "t" in
               let w = var name r in
-              let row = { todo = [ mk r (Var w), q ]; binds = []; guarded = false; rhs = (fun b -> bind_all st b (fun () -> go ps vs)) } in
-              Bind (w, value) :: negate (close (p.fp_partial = Total) (fun () -> raise_match_failure p.fp_loc) (steps_of st [] [ row ])))
+              let row = { todo = [ mk r (Var w), q ]; binds = []; guarded = false; rhs = (fun b -> bind_all st b (fun () -> arrive st (fun () -> go ps vs))) } in
+              let total = p.fp_partial = Total in
+              Bind (w, value) :: compiled st p.fp_loc ~total (`Whole (v_of w)) (of_pattern q) (fun () -> negate (close total (fun () -> raise_match_failure p.fp_loc) (steps_of st [] [ row ]))))
       | _ -> assert false
     in
     f.body <- tidy f.ret (go ps (if self then List.tl f.params else f.params))
@@ -1280,6 +1468,7 @@ and case_row st cx r (c : Typedtree.value Typedtree.case) (todo : pattern -> (ex
   else
     let rhs binds =
       bind_all st binds (fun () ->
+          arrive st ~after:c.c_rhs @@ fun () ->
           match c.c_guard with
           | None -> [ Done (coerce r (exp st cx c.c_rhs)) ]
           | Some g ->
@@ -1288,9 +1477,9 @@ and case_row st cx r (c : Typedtree.value Typedtree.case) (todo : pattern -> (ex
     in
     Some { todo = todo c.c_lhs; binds = []; guarded = c.c_guard <> None; rhs }
 
-and handler st cx r x cases =
-  let rows = List.filter_map (fun c -> case_row st cx r c (fun p -> [ v_of x, p ])) cases in
-  close false (fun () -> mk V (Raise (v_of x))) (steps_of st [] rows)
+and handler st cx loc r x cases =
+  let rows () = List.filter_map (fun c -> case_row st cx r c (fun p -> [ v_of x, p ])) cases in
+  compiled st loc ~total:false (`Whole (v_of x)) (of_cases cases) (fun () -> close false (fun () -> mk V (Raise (v_of x))) (steps_of st [] (rows ())))
 
 and match_ st cx loc r arg cases partial =
   let split c = split_pattern c.c_lhs in
@@ -1302,6 +1491,7 @@ and match_ st cx loc r arg cases partial =
   let fail () = raise_match_failure loc in
   match arg.exp_desc with
   | Texp_tuple es when exns = [] && List.for_all (fun c -> tuple_like (value_case c).c_lhs) vals ->
+      Check.explain dissolved arg;
       let xs = List.map (fun (_, e) -> exp st cx e, e) es in
       let vs =
         List.mapi
@@ -1314,9 +1504,9 @@ and match_ st cx loc r arg cases partial =
           xs
       in
       let parts = List.map (fun (v, x) -> match v with Some v -> v_of v | None -> x) vs in
-      let rec alts p = match p.pat_desc with Tpat_or (a, b, _) -> alts a @ alts b | _ -> [ p ] in
-      let todo p = match p.pat_desc with Tpat_tuple l -> List.map2 (fun a (_, p) -> a, p) parts l | _ -> [] in
-      let rows =
+      let rec alts p = match p.pat_desc with Tpat_or (a, b, _) -> Check.see_pat p; alts a @ alts b | _ -> [ p ] in
+      let todo p = Check.see_pat p; match p.pat_desc with Tpat_tuple l -> List.map2 (fun a (_, p) -> a, p) parts l | _ -> [] in
+      let rows () =
         List.concat_map
           (fun c ->
             let c = value_case c in
@@ -1349,33 +1539,42 @@ and match_ st cx loc r arg cases partial =
                 | Some row -> [ { row with todo = []; guarded = true; rhs = (fun _ -> [ When (c1, row.rhs binds) ]) } ]))
           vals
       in
-      let steps = close total fail (steps_of st [] rows) in
-      List.fold_left (fun k (v, x) -> match v with Some v -> mk ~loc:k.loc k.r (Let (v, x, k)) | None -> k) (tidy r steps) vs
+      List.iteri (fun i (x, _) -> if simple x && not (List.exists (fun c -> looks_at_part i (value_case c).c_lhs) vals) then Check.excuse_node unneeded x) xs;
+      let steps = compiled st loc ~total (`Parts (List.map Option.some parts)) (of_cases (List.map value_case vals)) (fun () -> close total fail (steps_of st [] (rows ()))) in
+      (* The parts of a tuple that is matched are computed from left to right, unlike everything else. *)
+      List.fold_right (fun (v, x) k -> match v with Some v -> mk ~loc:k.loc k.r (Let (v, x, k)) | None -> k) vs (tidy r steps)
   | _ ->
-      let x = exp st cx arg in
+      let x = match arg.exp_desc with Texp_tuple es when exns = [] -> let x = in_order st cx arg.exp_loc es in Check.becomes arg x; x | _ -> exp st cx arg in
       let name =
         match List.find_map (fun c -> match (value_case c).c_lhs.pat_desc with Tpat_var (id, _, _) | Tpat_alias (_, id, _, _, _) -> Some (Ident.name id) | _ -> None) vals with
         | Some n -> n
         | None -> short_label x
       in
+      if simple x && not (List.exists (fun c -> looks (value_case c).c_lhs) vals) then Check.excuse_node unneeded x;
+      let steps ?(total = total) x = compiled st loc ~total (`Whole x) (of_cases (List.map value_case vals)) (fun () -> close total fail (steps_of st [] (rows (fun p -> [ x, p ])))) in
       if exns = [] then
         match x.d with
-        | Var { vmut = false; _ } when x.r <> U -> tidy r (close total fail (steps_of st [] (rows (fun p -> [ x, p ]))))
-        | Unit -> tidy r (close total fail (steps_of st [] (rows (fun p -> [ x, p ]))))
-        | _ when x.r = U -> seq x (tidy r (close total fail (steps_of st [] (rows (fun p -> [ unit_, p ])))))
+        | Var { vmut = false; _ } when x.r <> U -> tidy r (steps x)
+        | Unit -> tidy r (steps x)
+        | _ when x.r = U -> seq x (tidy r (steps unit_))
         | _ ->
             let v = var name x.r in
-            let steps = close total fail (steps_of st [] (rows (fun p -> [ v_of v, p ]))) in
-            let k = tidy r steps in
+            let k = tidy r (steps (v_of v)) in
             mk ~loc:k.loc k.r (Let (v, x, k))
       else begin
         (* The cases for values run outside of the handler. *)
         let v = var name x.r in
         let ex = var "exn" V in
-        let hs = handler st cx r ex (List.map exn_case exns) in
-        let steps = close (total || vals = []) fail (steps_of st [] (rows (fun p -> [ v_of v, p ]))) in
-        mk ~loc r (Cases (coerce_steps r (Attempt (v, x, ex, hs) :: steps)))
+        let hs = handler st cx loc r ex (List.map exn_case exns) in
+        mk ~loc r (Cases (coerce_steps r (Attempt (v, mk ~loc:arg.exp_loc x.r (Seq (unit_, x)), ex, hs) :: steps ~total:(total || vals = []) (v_of v))))
       end
+
+(** A tuple whose parts are computed from left to right. *)
+and in_order st cx loc es =
+  let xs = List.map (fun (_, e) -> exp st cx e) es in
+  let vs = List.map (fun x -> if simple x then None, x else let v = var "t" (if x.r = U then V else x.r) in Some v, coerce v.vrepr x) xs in
+  let tuple = mk ~loc V (Block (0, "", List.map (fun (v, x) -> coerce V (match v with Some v -> v_of v | None -> x)) vs)) in
+  List.fold_right (fun (v, x) k -> match v with Some v -> mk ~loc k.r (Let (v, x, k)) | None -> k) vs tuple
 
 and tuple_like p =
   match p.pat_desc with Tpat_tuple _ | Tpat_any -> true | Tpat_or (a, b, _) -> tuple_like a && tuple_like b | _ -> false
@@ -1390,8 +1589,8 @@ and direct loc f args =
   let args =
     if f.tupled > 0 then
       match args with
-      | [ { d = Block (0, "", l); _ } ] when List.length l = f.tupled -> `Args (List.map2 (fun v a -> coerce v.vrepr a) f.params l)
-      | [ { d = Const (Cblock (0, l)); _ } ] when List.length l = f.tupled -> `Args (List.map2 (fun v c -> coerce v.vrepr (mk V (Const c))) f.params l)
+      | [ ({ d = Block (0, "", l); _ } as a) ] when List.length l = f.tupled -> Check.excuse_node dissolved a; `Args (List.map2 (fun v a -> coerce v.vrepr a) f.params l)
+      | [ ({ d = Const (Cblock (0, l)); _ } as a) ] when List.length l = f.tupled -> Check.excuse_node dissolved a; `Args (List.map2 (fun v c -> coerce v.vrepr (mk V (Const c))) f.params l)
       | [ a ] -> `Tuple a
       | _ -> assert false
     else `Args (List.map2 (fun v a -> coerce v.vrepr a) f.params args)
@@ -1408,6 +1607,7 @@ and call loc f args =
   | FnVal g ->
       let n = if g.tupled > 0 then 1 else List.length g.params in
       let k = List.length args in
+      if k >= n then Check.excuse_node called f;
       if k = n then direct loc g args
       else if k > n then begin
         (* All arguments come first, from right to left. *)
@@ -1421,11 +1621,28 @@ and call loc f args =
         let l = List.init (k + 1) (fun i -> "%" ^ string_of_int i) in
         mk ~loc V (Op (Prims.op ~eff:Prims.allocs "partial" (Printf.sprintf "vm.partial(%s, [%s], sp)" (List.hd l) (String.concat ", " (List.tl l))) (List.map (fun _ -> V) l) V, f :: List.map (coerce V) args))
       end
+  | Seq _ | Let _ | LetFun _ | LetRec _ when List.exists (fun a -> not (simple a)) args && known f <> None ->
+      (* What is done to find a known function is done after the arguments. *)
+      let vs = List.map (fun a -> if simple a then None, a else let v = var "t" (if a.r = U then V else a.r) in Some v, coerce v.vrepr a) args in
+      let xs = List.map (fun (v, a) -> match v with Some v -> v_of v | None -> a) vs in
+      let rec go f =
+        match f.d with
+        | Seq (a, b) -> let k = go b in { f with r = k.r; d = Seq (a, k) }
+        | Let (v, a, b) -> let k = go b in { f with r = k.r; d = Let (v, a, k) }
+        | LetFun (l, b) -> let k = go b in { f with r = k.r; d = LetFun (l, k) }
+        | LetRec (l, b) -> let k = go b in { f with r = k.r; d = LetRec (l, k) }
+        | _ -> call loc f xs
+      in
+      List.fold_left (fun k (v, a) -> match v with Some v -> mk ~loc k.r (Let (v, a, k)) | None -> k) (go f) vs
   | _ -> generic loc f args
+
+(** The function that an expression ends with, if it is a known one. *)
+and known f = match f.d with FnVal g -> Some g | Seq (_, f) | Let (_, _, f) | LetFun (_, f) | LetRec (_, f) -> known f | _ -> None
 
 and apply st cx loc e f args =
   match f.exp_desc with
   | Texp_ident (path, _, { val_kind = Val_prim p; _ }) when List.length args >= p.prim_arity && List.for_all (function _, Arg _ -> true | _ -> false) args ->
+      Check.explain called f;
       let args = List.map (function _, Arg a -> a | _ -> assert false) args in
       let first = List.filteri (fun i _ -> i < p.prim_arity) args and rest = List.filteri (fun i _ -> i >= p.prim_arity) args in
       if rest = [] then prim_app st cx loc e.exp_env path p f.exp_type first (Some e)
@@ -1436,12 +1653,13 @@ and apply st cx loc e f args =
         let k = generic loc (prim_app st cx loc e.exp_env path p f.exp_type first None) xs in
         List.fold_left (fun k (v, a) -> match v with Some v -> mk ~loc k.r (Let (v, a, k)) | None -> k) k vs
       end
-  | Texp_send (o, m) when List.for_all (function _, Arg _ -> true | _ -> false) args -> send st cx loc e.exp_env o m (List.map (function _, Arg a -> exp st cx a | _ -> assert false) args)
+  | Texp_send (o, m) when List.for_all (function _, Arg _ -> true | _ -> false) args -> Check.explain called f; send st cx loc e.exp_env o m (List.map (function _, Arg a -> exp st cx a | _ -> assert false) args)
   | _ ->
       let g = exp st cx f in
       match g.d, args with
       | FnVal { fname = "Stdlib.op_caret"; _ }, [ (_, Arg a); (_, Arg b) ] ->
           let b = exp st cx b in
+          Check.excuse_node called g;
           Prims.app ~loc (Prims.op ~eff:Prims.allocs "concat" "vm.concat(%0, %1, sp)" [ V; V ] V) [ exp st cx a; b ]
       | _ ->
       let args = List.map (fun (l, a) -> (match a with Arg a -> Some (exp st cx a) | Omitted () -> None), Btype.is_optional l) args in
@@ -1525,6 +1743,8 @@ and prim_exp st cx loc env _path (p : Primitive.description) types result xs ori
   in
   let app = Prims.app ~loc in
   let two f = match xs with [ a; b ] -> f a b | _ -> bug loc name in
+  (* For what needs no argument, except that it is evaluated. *)
+  let after e = List.fold_right (fun x k -> seq (coerce U x) k) xs e in
   let cmp_text = function "%equal" -> "==", 1 | "%notequal" -> "!=", 1 | "%lessthan" -> "<", 2 | "%lessequal" -> "<=", 2 | "%greaterthan" -> ">", 2 | _ -> ">=", 2 in
   match name with
   | "%identity" | "%bytes_to_string" | "%bytes_of_string" | "%opaque" -> List.hd xs
@@ -1532,7 +1752,7 @@ and prim_exp st cx loc env _path (p : Primitive.description) types result xs ori
   | "%field0" | "%field1" -> (
       let i = if name = "%field0" then 0 else 1 in
       match xs with
-      | [ { d = Var ({ vmut = true; _ } as v); _ } ] when i = 0 -> mk ~loc v.vrepr (Var v)
+      | [ ({ d = Var { vmut = true; _ }; _ } as x) ] when i = 0 -> { x with loc }
       | [ x ] ->
           (* Pairs do not change, references do. *)
           let mut = match typ 0 with Some t -> ( match get_desc (try Ctype.expand_head_opt (Load.env env) t with _ -> t) with Ttuple _ -> false | _ -> true) | None -> true in
@@ -1540,16 +1760,17 @@ and prim_exp st cx loc env _path (p : Primitive.description) types result xs ori
       | _ -> bug loc name)
   | "%setfield0" -> (
       match xs with
-      | [ { d = Var ({ vmut = true; _ } as v); _ }; b ] -> mk ~loc U (Assign (v, coerce v.vrepr b))
+      | [ ({ d = Var ({ vmut = true; _ } as v); _ } as x); b ] -> Check.excuse_node became_variable x; mk ~loc U (Assign (v, coerce v.vrepr b))
       | [ a; b ] ->
           let b = match typ 1 with Some t when b.r = V && is_immediate env t -> mk V (Conv (mk I (Conv b))) | _ -> b in
-          { (Prims.set_field 0 (coerce V a) b) with loc }
+          Prims.set_field ~loc 0 (coerce V a) b
       | _ -> bug loc name)
-  | "%setfield1" -> two (fun a b -> Prims.set_field 1 (coerce V a) b)
+  | "%setfield1" -> two (fun a b -> Prims.set_field ~loc 1 (coerce V a) b)
   | "%incr" | "%decr" -> (
       let d = if name = "%incr" then 1 else -1 in
       match xs with
-      | [ { d = Var ({ vmut = true; _ } as v); _ } ] ->
+      | [ ({ d = Var ({ vmut = true; _ } as v); _ } as x) ] ->
+          Check.excuse_node became_variable x;
           mk ~loc U (Assign (v, Prims.app (Hashtbl.find Prims.table (if d = 1 then "%succint" else "%predint")) [ mk I (Var v) ]))
       | _ -> app (Hashtbl.find Prims.table name) xs)
   | "%makemutable" -> { (block ~mut:true ~name:"ref" 0 xs) with loc }
@@ -1559,7 +1780,7 @@ and prim_exp st cx loc env _path (p : Primitive.description) types result xs ori
   | "%sequand" -> two (fun a b -> mk ~loc B (And (coerce B a, coerce B b)))
   | "%sequor" -> two (fun a b -> mk ~loc B (Or (coerce B a, coerce B b)))
   | "%apply" -> two (fun f x -> call loc f [ x ])
-  | "%revapply" -> two (fun x f -> call_rev loc f x)
+  | "%revapply" -> two (fun x f -> call loc f [ x ])
   | "%eq" | "%noteq" ->
       two (fun a b ->
           let t = if name = "%eq" then "==" else "!=" in
@@ -1573,14 +1794,16 @@ and prim_exp st cx loc env _path (p : Primitive.description) types result xs ori
               let eq = prec = 1 in
               let r = if a.r = B && b.r = B && eq then B else if eq && (a.r = V || b.r = V) && not (a.r = I || b.r = I) then V else I in
               match eq, a.d, b.d with
-              | true, _, Bool c when a.r = B -> if c = (t = "==") then a else app Prims.not_ [ a ]
+              | true, _, Bool c when a.r = B -> Check.excuse_node "are literals in the text of a test" b; if c = (t = "==") then a else app Prims.not_ [ a ]
               | _ -> app (Prims.op ~prec "cmpint" ("%0 " ^ t ^ " %1") [ r; r ] B) [ a; b ])
       | `Floats -> app (Prims.op ~prec "cmpfloat" ("%0 " ^ t ^ " %1") [ F; F ] B) xs
       | `Boxed -> app (Prims.op ~prec ~eff:Prims.looks "cmpboxed" ("%0.j(vm) " ^ t ^ " %1.j(vm)") [ V; V ] B) xs
       | `Strings -> (
           match name, orig with
           | ("%equal" | "%notequal"), ([ _; Some { exp_desc = Texp_constant (Const_string (s, _, _)); _ } ] | [ Some { exp_desc = Texp_constant (Const_string (s, _, _)); _ }; _ ]) ->
-              let a = two (fun a b -> match b.d with Const (Cstr _) -> a | _ -> b) in
+              let right = match orig with [ _; Some { exp_desc = Texp_constant (Const_string _); _ } ] -> true | _ -> false in
+              let a, literal = two (fun a b -> if right then a, b else b, a) in
+              Check.excuse_node "are literals in the text of a test" literal;
               let e = { (str_equal (coerce V a) s) with loc } in
               if name = "%equal" then e else app Prims.not_ [ e ]
           | "%equal", _ -> app (Prims.op ~eff:Prims.reads "streq" "vm.str_equal(%0, %1)" [ V; V ] B) xs
@@ -1625,15 +1848,15 @@ and prim_exp st cx loc env _path (p : Primitive.description) types result xs ori
         | _ -> Cstr (!local_ cx.prefix ^ "." ^ cx.owner)
       in
       if xs = [] then mk ~loc V (Const c) else block 0 (mk V (Const c) :: xs)
-  | "%big_endian" | "%ostype_win32" | "%ostype_cygwin" -> mk ~loc B (Bool false)
-  | "%ostype_unix" -> mk ~loc B (Bool true)
-  | "%backend_type" -> mk ~loc V (Const (Cint 0))
-  | "%word_size" -> mk ~loc I (Int 64)
-  | "%int_size" -> mk ~loc I (Int 63)
-  | "%max_wosize" -> mk ~loc I (Int ((1 lsl 54) - 1))
+  | "%big_endian" | "%ostype_win32" | "%ostype_cygwin" -> after (mk ~loc B (Bool false))
+  | "%ostype_unix" -> after (mk ~loc B (Bool true))
+  | "%backend_type" -> after (mk ~loc V (Const (Cint 0)))
+  | "%word_size" -> after (mk ~loc I (Int 64))
+  | "%int_size" -> after (mk ~loc I (Int 63))
+  | "%max_wosize" -> after (mk ~loc I (Int ((1 lsl 54) - 1)))
   | "%frame_pointers" -> mk ~loc B (Bool false)
-  | "%sys_argv" -> app (Prims.extern "caml_sys_argv" 1) [ unit_ ]
-  | "%poll" -> unit_
+  | "%sys_argv" -> after (app (Prims.extern "caml_sys_argv" 1) [ unit_ ])
+  | "%poll" -> after unit_
   | "%int_as_pointer" -> List.hd xs
   | "%lazy_force" -> force st loc (coerce V (List.hd xs))
   | "%atomic_load_loc" | "%atomic_exchange_loc" | "%atomic_cas_loc" | "%atomic_fetch_add_loc" ->
@@ -1641,7 +1864,7 @@ and prim_exp st cx loc env _path (p : Primitive.description) types result xs ori
       let field = Hashtbl.find Prims.table (String.sub name 0 (String.length name - 3) ^ "field") in
       let place, rest = List.hd xs, List.tl xs in
       ( match place.d with
-      | Block (0, "", [ a; k ]) -> app field (a :: k :: rest)
+      | Block (0, "", [ a; k ]) -> Check.excuse_node dissolved place; app field (a :: k :: rest)
       | _ -> bind ~name:"place" (coerce V place) (fun p -> app field (Prims.field 0 p :: Prims.field 1 p :: rest)))
   | _ when Hashtbl.mem Prims.table name -> app (Hashtbl.find Prims.table name) xs
   | _ when name.[0] = '%' -> Hashtbl.replace Prims.missing name (); app (Prims.op ~eff:any "absent" (Printf.sprintf "vm.absent(\"%s\", [%s])" name (String.concat ", " (List.mapi (fun i _ -> "%" ^ string_of_int i) xs))) (List.map (fun _ -> V) xs) V) xs
@@ -1650,9 +1873,13 @@ and prim_exp st cx loc env _path (p : Primitive.description) types result xs ori
       (* An argument of type unit is not passed. *)
       let keep = if List.length o.args = List.length xs then xs else List.filter (fun (x : exp) -> x.r <> U) xs in
       if List.length keep <> List.length o.args then bug loc ("the runtime has other parameters for " ^ name);
-      let drop = List.filter (fun (x : exp) -> x.r = U && x.d <> Unit && List.length o.args <> List.length xs) xs in
-      let e = app o keep in
-      List.fold_right seq drop e
+      if List.length o.args = List.length xs || List.for_all (fun (x : exp) -> x.r <> U || x.d = Unit) xs then app o keep
+      else begin
+        (* It does something. All arguments are evaluated from right to left. *)
+        let vs = List.map (fun (x : exp) -> if x.r = U || simple x then None, x else let v = var "t" x.r in Some v, x) xs in
+        let given = List.filter_map (fun (v, (x : exp)) -> match v with Some v -> Some (v_of v) | None -> if x.r = U then None else Some x) vs in
+        List.fold_left (fun k (v, (x : exp)) -> match v with Some v -> mk ~loc k.r (Let (v, x, k)) | None -> if x.r = U then seq x k else k) (app o given) vs
+      end
 
 (** Looks whether a lazy value has been computed, and calls [CamlinternalLazy] if not. *)
 and force st loc x =
@@ -1661,12 +1888,6 @@ and force st loc x =
       let ready = Prims.app (Prims.op ~eff:Prims.reads "forced" "vm.forced(%0)" [ V ] B) [ x ] in
       let value = Prims.app (Prims.op ~eff:Prims.reads "forced_value" "vm.forced_value(%0)" [ V ] V) [ x ] in
       mk ~loc V (If (ready, value, coerce V (direct loc f [ x ]))))
-
-and call_rev loc f x =
-  (* [x |> f]: the operand on the left is evaluated last. *)
-  match f.d with
-  | FnVal _ | Var _ | Const _ | Named _ -> call loc f [ x ]
-  | _ -> call loc f [ x ]
 
 (** A primitive used as a value: a function around it. *)
 and prim_value st cx loc env path (p : Primitive.description) ty =
@@ -1800,7 +2021,7 @@ and functor_call st cx m : exp * layout option =
   let arg wants = function
     | `Unit -> mk V (Const (Cint 0))
     | `Arg (a, cc, fty, fenv) ->
-        with_module st { cx with static = false } "A" a (fun mv ->
+        with_module st { cx with static = false; path = None } "A" a (fun mv ->
             let param = match (try Mtype.scrape (Load.env fenv) fty with _ -> fty) with Mty_functor (Named (_, t), _) -> Some t | _ -> None in
             match mv, wants with
             | Dyn (e, None), None -> coerce_block st cx a.mod_loc cc e
@@ -1813,7 +2034,7 @@ and functor_call st cx m : exp * layout option =
   in
   let result = ref None in
   let e =
-    with_module st cx "F" f (function
+    with_module st (nowhere cx) "F" f (function
       | Fct g ->
           if List.length g.takes = List.length l then result := g.gives;
           call m.mod_loc (mk V (FnVal g.code_)) (List.mapi (fun i a -> arg (Option.join (List.nth_opt g.takes i)) a) l)
@@ -1825,9 +2046,11 @@ and functor_call st cx m : exp * layout option =
 and functor_ st cx name m =
   let fname = fresh_name st cx.prefix (owner_name cx (Names.ident name)) in
   let f = new_fn st cx fname m.mod_loc in
+  let path = ref cx.path in
   let rec go m =
     match m.mod_desc with
     | Tmod_functor (p, body) ->
+        path := (match p with Unit -> None | Named (id, _, _) -> Option.map (fun f -> Path.Papply (f, Pident (match id with Some id -> id | None -> Ident.create_local "_"))) !path);
         let v =
           match p with
           | Unit -> var "u" V, None
@@ -1843,7 +2066,7 @@ and functor_ st cx name m =
   in
   let ps, body = go m in
   f.params <- List.map fst ps;
-  let cx' = { prefix = f.fname; owner = ""; static = false } in
+  let cx' = { prefix = f.fname; owner = ""; static = false; path = !path } in
   let rec plain m = match m.mod_desc with Tmod_constraint (m, _, _, _) -> plain m | d -> d in
   f.body <-
     (match plain body with
@@ -1926,10 +2149,16 @@ and own_signature env mv (m : module_expr) = match mv with Dyn (_, Some l) -> So
 and extension_name cx id = cx.prefix ^ "." ^ Names.ident (Ident.name id)
 
 (** What [Printexc] calls a constructor: with its module, but as the compiler names that. *)
-and shown_name st cx id =
-  let u = st.src.Load.uname in
-  let parts = String.split_on_char '.' (!local_ cx.prefix) in
-  String.concat "." ((u :: List.tl parts) @ [ Ident.name id ])
+and shown_name st cx env id =
+  match cx.path with
+  | None -> Ident.name id
+  | Some p ->
+      let env = Load.env env in
+      let p = Path.Pdot (p, Ident.name id) in
+      let better = Printtyp.wrap_printing_env env ~error:true (fun () -> Out_type.rewrite_double_underscore_paths env p) in
+      (* The main module of a library did not exist yet when the compiler was at the others, so it could not name them after it. *)
+      let known = Path.same p better || (not (Ident.persistent (Path.head better))) || List.mem (Ident.name (Path.head better)) st.src.Load.imports in
+      Path.name (if known then better else p)
 
 and items st cx l into (k : unit -> exp) : exp =
   match l with
@@ -1956,17 +2185,17 @@ and items st cx l into (k : unit -> exp) : exp =
           let rec go = function [] -> next () | c :: r -> extension st cx env into c (fun () -> go r) in
           go t.tyext_constructors
       | Tstr_module b ->
-          with_module st cx (match b.mb_id with Some id -> Ident.name id | None -> "M") b.mb_expr (fun mv ->
+          with_module st (inside cx b.mb_id) (match b.mb_id with Some id -> Ident.name id | None -> "M") b.mb_expr (fun mv ->
               Option.iter (fun id -> Hashtbl.replace st.imods (key id) mv; export into `Mod id (`Mod mv)) b.mb_id;
               next ())
       | Tstr_include i ->
-          with_module st cx "I" i.incl_mod (fun mv ->
+          with_module st (nowhere cx) "I" i.incl_mod (fun mv ->
               import st env into mv (own_signature env mv i.incl_mod) i.incl_type;
               next ())
       | Tstr_open o -> (
           match o.open_expr.mod_desc with
           | Tmod_ident _ -> next ()
-          | _ -> with_module st cx "O" o.open_expr (fun mv -> import st env None mv (own_signature env mv o.open_expr) o.open_bound_items; next ()))
+          | _ -> with_module st (nowhere cx) "O" o.open_expr (fun mv -> import st env None mv (own_signature env mv o.open_expr) o.open_bound_items; next ()))
       | Tstr_class l -> List.iter (fun (c, _) -> class_ st cx into (fun _ _ -> ()) c) l; next ()
       | Tstr_modtype _ | Tstr_class_type _ | Tstr_attribute _ -> next ()
       | Tstr_recmodule _ -> bug it.str_loc "recursive modules")
@@ -1984,7 +2213,7 @@ and extension st cx env into c next =
       Hashtbl.replace st.iexts (key c.ext_id) e;
       export into `Ext c.ext_id (`Ext e);
       let b = next () in
-      mk ~loc:b.loc b.r (Let (v, Prims.app (Prims.op ~eff:Prims.allocs "extension" "vm.extension(%0, sp)" [ V ] V) [ str_const (shown_name st cx c.ext_id) ], b))
+      mk ~loc:b.loc b.r (Let (v, Prims.app (Prims.op ~eff:Prims.allocs "extension" "vm.extension(%0, sp)" [ V ] V) [ str_const (shown_name st cx env c.ext_id) ], b))
 
 (* ---------------------------------------------------------------- types *)
 
@@ -2044,12 +2273,14 @@ and send st cx loc env o m args =
       mk ~loc V (Send (coerce V (exp st cx o), n, List.map (coerce V) args))
   | Tmeth_ancestor (id, self) ->
       (* It is known which function this is. *)
+      Check.explain called o;
       let f = try Hashtbl.find st.ameths (key id) with Not_found -> bug loc "method of an ancestor" in
       call loc f (self_of st env self :: args)
 
 (** Goes through the fields of a class: its methods, its instance variables, and what a new object [self] has to do.
     [made] is called with each method that is new. *)
 and class_fields st cx (s : class_structure) (self : exp) made =
+  Check.see_all s.cstr_self;
   Types.Meths.iter (fun n id -> Hashtbl.replace st.smeths (key id) n) s.cstr_meths;
   let meths = ref [] and ivars = ref [] and init = ref [] in
   (* A method keeps its place when it gets another meaning. *)
@@ -2093,6 +2324,9 @@ and parent st cl =
 and method_ st cx name loc e =
   match e.exp_desc with
   | Texp_function ([ { fp_kind = Tparam_pat p; _ } ], Tfunction_body b) ->
+      Check.explain with_name e;
+      Check.see_all p;
+      (match b.exp_desc with Texp_function _ -> Check.explain with_name b | _ -> ());
       let f = new_fn st cx (fresh_name st cx.prefix (Names.ident name)) loc in
       let self = var "self" V in
       List.iter (fun id -> Hashtbl.replace st.ivals (key id) (Val (v_of self))) (pat_bound_idents p);
@@ -2113,12 +2347,12 @@ and new_object loc self (meths, ivars, init) =
 
 and object_ st cx loc name (s : class_structure) =
   let owner = match name with Some n -> owner_name cx (Names.ident n) | None when cx.owner <> "" -> cx.owner | None -> "object" in
-  let cx' = { prefix = cx.prefix ^ "." ^ owner; owner = ""; static = false } in
+  let cx' = { prefix = cx.prefix ^ "." ^ owner; owner = ""; static = false; path = None } in
   let self = var "self" V in
   new_object loc self (class_fields st cx' s (v_of self) (fun _ _ -> ()))
 
 and class_ st cx into made (c : class_declaration) =
-  let cx' = { prefix = cx.prefix ^ "." ^ Names.ident c.ci_id_name.txt; owner = ""; static = false } in
+  let cx' = { prefix = cx.prefix ^ "." ^ Names.ident c.ci_id_name.txt; owner = ""; static = false; path = None } in
   let own name =
     let f = new_fn st cx' (fresh_name st cx'.prefix name) c.ci_loc in
     { f with ftype = "" }
@@ -2128,10 +2362,11 @@ and class_ st cx into made (c : class_declaration) =
     match cl.cl_desc with
     | Tcl_structure s -> [], s
     | Tcl_constraint (cl, _, _, _, _) | Tcl_open (_, cl) -> open_ cl
-    | Tcl_fun (_, { pat_desc = Tpat_var (id, _, _) | Tpat_alias ({ pat_desc = Tpat_any; _ }, id, _, _, _); pat_env; pat_type; _ }, vals, cl, _) ->
+    | Tcl_fun (_, ({ pat_desc = Tpat_var (id, _, _) | Tpat_alias ({ pat_desc = Tpat_any; _ }, id, _, _, _); pat_env; pat_type; _ } as p), vals, cl, _) ->
+        Check.see_all p;
         let v = var (Ident.name id) (repr_of pat_env pat_type) in
         let n = Ident.name id ^ "_of_" ^ c.ci_id_name.txt in
-        List.iter (fun (id, _) -> Hashtbl.replace st.svars (key id) n) vals;
+        List.iter (fun (id, e) -> Check.explain "are parameters of classes" e; Hashtbl.replace st.svars (key id) n) vals;
         Hashtbl.replace st.ivals (key id) (Val (if v.vrepr = U then unit_ else v_of v));
         let l, s = open_ cl in
         (n, v) :: l, s
@@ -2194,16 +2429,18 @@ let rec top_items st cx (into : modul) l =
       | Tstr_typext t -> List.iter (top_extension st cx env some at) t.tyext_constructors
       | Tstr_module b -> (
           let name = match b.mb_id with Some id -> Ident.name id | None -> "M" in
+          let cx = inside cx b.mb_id in
           let mv = if b.mb_presence = Mp_absent then Later (fun () -> top_module st cx name b.mb_expr) else top_module st cx name b.mb_expr in
           Option.iter (fun id -> Hashtbl.replace st.imods (key id) mv; export some `Mod id (`Mod mv)) b.mb_id)
       | Tstr_include i ->
-          let mv = top_module st cx "I" i.incl_mod in
+          let mv = top_module st (nowhere cx) "I" i.incl_mod in
           import st env some mv (own_signature env mv i.incl_mod) i.incl_type
       | Tstr_open o -> (
           match o.open_expr.mod_desc with
           | Tmod_ident _ -> ()
           | _ ->
-              let mv = top_module st cx "O" o.open_expr in
+              (* The native compiler treats what stands in it like the rest of the module. *)
+              let mv = top_module st (match o.open_expr.mod_desc with Tmod_structure _ -> cx | _ -> nowhere cx) "O" o.open_expr in
               import st env None mv (own_signature env mv o.open_expr) o.open_bound_items)
       | Tstr_class l ->
           List.iter
@@ -2261,7 +2498,7 @@ and top_recmodule st cx into at l =
   in
   let define id b k =
     let m = b.mb_expr in
-    let mv = top_module st cx (Ident.name id) m in
+    let mv = top_module st (inside cx (Some id)) (Ident.name id) m in
     k m mv;
     fun () -> Hashtbl.replace st.imods (key id) mv; export into `Mod id (`Mod mv)
   in
@@ -2288,7 +2525,7 @@ and top_module st cx name m : modval =
       let prefix = cx.prefix ^ "." ^ fresh_name st cx.prefix (Names.ident name) in
       let md = new_modul prefix in
       scan st prefix s.str_items;
-      top_items st { prefix; owner = ""; static = true } md s.str_items;
+      top_items st { cx with prefix; owner = ""; static = true } md s.str_items;
       Struct md
   | Tmod_constraint (a, _, _, cc) -> (
       match top_module st cx name a with
@@ -2315,7 +2552,7 @@ and top_extension st cx env into at c =
       export into `Ext c.ext_id (`Ext e)
   | Text_decl _ ->
       let n = cx.prefix ^ "." ^ toplevel_name st cx.prefix (Ident.name c.ext_id) in
-      let d = { xname = n; xtext = shown_name st cx c.ext_id; xunit = st.src.Load.uname } in
+      let d = { xname = n; xtext = shown_name st cx env c.ext_id; xunit = st.src.Load.uname } in
       let e = mk V (Named (n, mk V (Const (Cexn d)))) in
       Hashtbl.replace st.iexts (key c.ext_id) e;
       export into `Ext c.ext_id (`Ext e);
@@ -2332,10 +2569,12 @@ and top_binding st cx into b =
       export into `Val id (`Val (Fun f));
       add st at (Function f)
   | Tpat_var (id, _, _) ->
+      Check.see_pat p;
       let v = top_value st cx at (Ident.name id) (exp st { cx with owner = Names.ident (Ident.name id) } b.vb_expr) (repr_of p.pat_env p.pat_type) in
       Hashtbl.replace st.ivals (key id) v;
       export into `Val id (`Val v)
   | _ when p.pat_desc = Tpat_any || is_unit_pat p ->
+      Check.see_pat p;
       let n = fresh_name st cx.prefix "do" in
       add st at (Effect (cx.prefix ^ "." ^ n, coerce U (exp st { cx with owner = n } b.vb_expr)))
   | _ ->
@@ -2366,10 +2605,11 @@ and top_value st cx at name x r =
   match x.d with
   | FnVal f ->
       (* A primitive or a function that waits for some arguments: it gets the name. *)
+      Check.excuse_node with_name x;
       if f.stub then (f.fname <- cx.prefix ^ "." ^ toplevel_name st cx.prefix name; f.stub <- false);
       if List.memq f st.pending then (st.pending <- List.filter (fun g -> g != f) st.pending; add st at (Function f));
       Fun f
-  | Named (_, _) -> Val x
+  | Named (_, _) -> Check.excuse_node "are other names for constants" x; Val x
   | Unit -> Val unit_
   | Int _ | Bool _ | Char _ | Float _ | Const _ ->
       let n = cx.prefix ^ "." ^ toplevel_name st cx.prefix name in
@@ -2394,7 +2634,7 @@ and top_letrec st cx into at l =
     fs;
   if gs <> [] then begin
     let n = fresh_name st cx.prefix "do" in
-    let xs = List.map (fun (g, b) -> let x = coerce V (exp st { cx with owner = Names.ident (Ident.name (match b.vb_pat.pat_desc with Tpat_var (id, _, _) -> id | _ -> assert false)) } b.vb_expr) in g, static_size x, x) gs in
+    let xs = List.map (fun (g, b) -> Check.see_pat b.vb_pat; let x = coerce V (exp st { cx with owner = Names.ident (Ident.name (match b.vb_pat.pat_desc with Tpat_var (id, _, _) -> id | _ -> assert false)) } b.vb_expr) in g, static_size x, x) gs in
     (* A value that refers to itself exists before it is complete. *)
     let e =
       List.fold_right
@@ -2484,7 +2724,7 @@ let unit_ (src : Load.source) : entry list =
   let prefix = if src.space = "" then src.short else src.space ^ "." ^ src.short in
   let m = new_modul prefix in
   Hashtbl.replace units src.uname m;
-  let cx = { prefix; owner = ""; static = true } in
+  let cx = { prefix; owner = ""; static = true; path = Some (Pident (Ident.create_persistent src.uname)) } in
   find_types st src.tree;
   (match src.tree with
   | Cmt_format.Implementation s ->
@@ -2501,6 +2741,7 @@ let unit_ (src : Load.source) : entry list =
           | _ -> ())
         s.sig_items
   | _ -> failwith (src.uname ^ ": no typed tree of the whole unit"));
+  (match src.tree with Cmt_format.Implementation s -> Check.looked_at s | _ -> ());
   Hashtbl.iter (fun n () -> Hashtbl.replace names n ()) st.used;
   List.rev st.entries
 let () = force_ := fun st a -> force st a.loc (coerce V a)

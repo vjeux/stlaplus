@@ -2,10 +2,19 @@
 
 /// The block without fields.
 pub const V.ATOM: V = V { v: 202 }
-/// Words of the stack of roots.
-pub const ROOTS: u64 = 64000000
-/// How much native stack a program may use. OCaml's own limit is as large.
-pub const STACK: u64 = 1073741824
+/// Words of a stack of roots, if there is memory for so many.
+const ROOTS: u64 = 128000000
+/// How much native stack a program may use, and every fiber: a quarter of the memory, but at least 1 and at most 4 GiB. OCaml's
+/// limit is 1 GiB. It needs less for a call, sometimes only 8 bytes, so this allows about the same depth.
+pub fn stack_size() -> u64 needs { Os } { pages(std.num.min<u64>(std.num.max<u64>(memory() / 4, 1073741824), 4294967296)) }
+/// The same for a fiber. If `ulimit -v` limits the addresses that a program can have, the stacks of all fibers have to fit into a
+/// quarter of them: the first ones get the most.
+pub fn fiber_stack(i: u64) -> u64 needs { Os } { let l = rlimit(9); if l < physical() { pages(std.num.min<u64>(stack_size(), std.num.max<u64>(l / 32 / i, 1048576))) } else { stack_size() } }
+fn pages(n: u64) -> u64 { n / 65536 * 65536 }
+/// What the computer has, or what `ulimit -v` allows if that is less.
+fn memory() -> u64 needs { Os } { std.num.min<u64>(physical(), rlimit(9)) }
+fn physical() -> u64 needs { Os } { Os.sysconf(85).to_u64() * Os.sysconf(30).to_u64() }
+pub fn rlimit(kind: i32) -> u64 needs { Os } { let l = Limit { soft: 0, hard: 0 }; if Os.getrlimit(kind, mut l) != 0 { 0xffffffffffffffff } else { l.soft } }
 
 struct Reader { at: u64 }
 @overflow(wrap) fn Reader.decimal(mut r: Reader, b: [u8]) -> i64 {
@@ -86,16 +95,20 @@ fn digit(c: u8) -> u64 { if c <= '9' { (c - '0').to_u64() } else { (c - 'a').to_
     assert p == DATA_END
 }
 
-/// `words` is the size of the heap.
-fn boot(words: u64, fibers: u64, stress: u64, minimum: u64, least: u64, room: u64, stats: u64, move args: Vec<Vec<u8>>, move env: Vec<Vec<u8>>) -> VM {
+/// `memory` is what the computer has. The heap gets half of it. Everything together is less than all of it, or Linux would refuse
+/// to reserve it.
+@overflow(wrap) fn boot(memory: u64, fibers: u64, stress: u64, minimum: u64, least: u64, room: u64, stats: u64, move args: Vec<Vec<u8>>, move env: Vec<Vec<u8>>) -> VM {
     let start = (QUEUE_END + BLOCK - 1) / BLOCK * BLOCK
-    let blocks = words / BLOCK
+    let blocks = memory / 16 / BLOCK
     let end = start + blocks * BLOCK
+    let roots = std.num.min<u64>(ROOTS, memory / 64)
+    let first = end + (fibers + 1) * F_WORDS
+    let shared = first + roots
     let all = end / BLOCK
     let vm = VM {
-        mem: Vec.zeroed_atomic_u64(end + ROOTS + fibers * FIBER_ROOTS + SLACK)
+        mem: Vec.zeroed_atomic_u64(shared + (if fibers == 0 { 0 } else { roots }) + SLACK)
         turn: turns(if fibers == 0 { 0 } else { fibers + 2 })
-        gc: Gc { start: start, end: end, blocks: Vec.zeroed_atomic_u32(all), lines: Vec.zeroed_atomic_u64(all * 4), open: Vec.zeroed_atomic_u32(all), part: Vec.zeroed_atomic_u32(all), free: Vec.zeroed_atomic_u32(all), fresh: Vec.zeroed_atomic_u32(all), log: Vec.zeroed_atomic_u64(LOG), weak: Vec.zeroed_atomic_u64(LOG) }
+        gc: Gc { start: start, end: end, first: first, shared: shared, roots: roots, blocks: Vec.zeroed_atomic_u32(all), lines: Vec.zeroed_atomic_u64(all * 4), open: Vec.zeroed_atomic_u32(all), part: Vec.zeroed_atomic_u32(all), free: Vec.zeroed_atomic_u32(all), fresh: Vec.zeroed_atomic_u32(all), log: Vec.zeroed_atomic_u64(LOG), weak: Vec.zeroed_atomic_u64(LOG) }
         args: args
         env: env
     }
@@ -189,13 +202,12 @@ fn launch() -> u8 needs { Os, std.sys.Env, std.tasks.Tasks } {
         let _ = try { Os.write(2, USAGE)? } catch { std.os.Errno { .. } => 0 }
         return 2
     }
-    let memory = Os.sysconf(85).to_u64() * Os.sysconf(30).to_u64()
     let name = file_name(args[0])
     let vars: Vec<Vec<u8>> = Vec.new()
     for e in env { vars.push(plain(e.view_of())) }
     let fibers = uses_fibers(name)
-    let vm = boot(memory / 16, if fibers { FIBERS } else { 0 }, stress, minimum, least, room, stats, args, vars)
-    let sp = vm.gc.end + F_WORDS
+    let vm = boot(memory(), if fibers { FIBERS } else { 0 }, stress, minimum, least, room, stats, args, vars)
+    let sp = vm.gc.first
     if fibers { with_fibers(vm, name, sp) } else { run(vm, name, sp) }
 }
 /// Runs a program that uses effects.
@@ -216,8 +228,8 @@ const USAGE: str = "usage: stla_ocaml <program> [arguments]\n"
 /// Asks for a large stack. The system decides where it lies when a program starts, so this starts the program again.
 fn deep_stack(args: Vec<Vec<u8>>, env: Vec<Vec<u8>>) needs { Os } {
     let l = Limit { soft: 0, hard: 0 }
-    if Os.getrlimit(3, mut l) != 0 || l.soft >= STACK || l.soft >= l.hard { return }
-    let want = if l.hard < STACK { l.hard } else { STACK }
+    if Os.getrlimit(3, mut l) != 0 || l.soft >= stack_size() || l.soft >= l.hard { return }
+    let want = std.num.min<u64>(l.hard, stack_size())
     if Os.setrlimit(3, Limit { soft: want, hard: l.hard }) != 0 { return }
     let _ = Os.execve("/proc/self/exe\0", addresses(args), addresses(env))
 }
@@ -225,6 +237,7 @@ fn deep_stack(args: Vec<Vec<u8>>, env: Vec<Vec<u8>>) needs { Os } {
 fn addresses(l: Vec<Vec<u8>>) -> Vec<u64> needs { Os } { let r: Vec<u64> = Vec.new(); for t in l { r.push(Os.find(t, t[0].to_i32(), 1)) }; r.push(0); r }
 
 fn run(vm: VM, name: Vec<u8>, sp: u64) -> u8 needs { Os } {
+    vm.first_stack()
     let a = V.block(vm.alloc(vm.args.len(), 0, sp)).keep(vm, sp)
     let i: u64 = 0
     while i < vm.args.len() { vm.set(a, i, UNIT); i += 1 }

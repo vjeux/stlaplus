@@ -32,7 +32,7 @@ let rec value unit_ (c : const) : string =
 and entry unit_ c = match c with Cint n -> string_of_int n | _ -> "@" ^ string_of_int (place unit_ c)
 
 (** Index of the first field. *)
-and place unit_ c =
+and place unit_ c = if c = Cblock (0, []) then 101 (* V.ATOM *) else
   let key = match c with Cfn f -> "", Cint (-f.fid - 1) | Cexn d -> "", Cstr ("exception " ^ d.xname) | c -> unit_, c in
   match Hashtbl.find_opt places key with
   | Some p -> p
@@ -50,7 +50,7 @@ and place unit_ c =
       | Cstr s -> alloc (string_words s) ("s" ^ escape s)
       | Cblock (tag, l) ->
           let vs = List.map (entry unit_) l in
-          alloc (List.length l) (Printf.sprintf "b%d %s" tag (String.concat " " vs))
+          alloc (List.length l) (Printf.sprintf "b%d%s" tag (String.concat "" (List.map (( ^ ) " ") vs)))
       | Cfloat s -> alloc 1 (Printf.sprintf "f%Lx" (Int64.bits_of_float (float_of_string s)))
       | Cfloats l -> alloc (List.length l) ("d" ^ String.concat " " (List.map (fun s -> Printf.sprintf "%Lx" (Int64.bits_of_float (float_of_string s))) l))
       | Cint32 n -> alloc 2 (Printf.sprintf "i1 %ld" n)

@@ -70,7 +70,7 @@ let rec make_source ~library ~space ~dir ?source ?origin ?(about = "") file =
   let shown = if Filename.check_suffix shown ".pp.ml" then Filename.chop_suffix shown ".pp.ml" ^ ".ml" else shown in
   let comments = if text = "" then [||] else Load.comments_of shown text in
   {
-    Load.uname; space; short; library; tree = c.cmt_annots; text; comments; taken = Array.make (Array.length comments) false;
+    Load.uname; space; short; library; tree = Check.numbered c.cmt_annots; imports = List.map fst c.cmt_imports; text; comments; taken = Array.make (Array.length comments) false;
     out = Filename.concat dir (String.uncapitalize_ascii short ^ ".blood");
     origin = (match origin with Some o -> o | None -> shown) ^ (if about = "" then "" else " " ^ about);
   }
@@ -79,10 +79,10 @@ and own_source ~library ~space ~dir uname file =
   let short = Names.short_unit uname in
   Hashtbl.replace shorts (space ^ "." ^ short) uname;
   let text = Load.read_file file in
-  let tree = Load.typed file uname in
+  let tree = Check.numbered (Load.typed file uname) in
   let comments = Load.comments_of (Filename.basename file) text in
   { Load.uname; space; short; library; tree; text; comments; taken = Array.make (Array.length comments) false;
-    out = Filename.concat dir (String.uncapitalize_ascii short ^ ".blood"); origin = Filename.basename (Filename.dirname file) ^ "/" ^ Filename.basename file ^ ", which stands for a module of the original" }
+    imports = []; out = Filename.concat dir (String.uncapitalize_ascii short ^ ".blood"); origin = Filename.basename (Filename.dirname file) ^ "/" ^ Filename.basename file ^ ", which stands for a module of the original" }
 
 let rec add_unit (src : Load.source) : Program.unit_out =
   Hashtbl.replace loading src.uname ();
@@ -172,6 +172,7 @@ let main () =
         if a = "-v" then verbose := true
         else match String.index_opt a '=' with Some k -> Hashtbl.replace vars (String.sub a 0 k) (String.sub a (k + 1) (String.length a - k - 1)) | None -> file := a)
     Sys.argv;
+  Option.iter (fun f -> Check.cover := f) (Hashtbl.find_opt vars "cover");
   Clflags.native_code := true;
   let constants = Data.constants () in
   let time = Sys.time () in
@@ -193,6 +194,12 @@ let main () =
   let fns = List.concat_map (fun u -> Program.functions u) us in
   let starts = List.concat_map (fun u -> List.concat_map (fun (e : entry) -> e.fns) u.Program.entries) us in
   let every = List.sort_uniq (fun (a : Ir.fn) b -> compare a.fid b.fid) (fns @ starts) in
+  Ir.lowering := false;
+  Check.start every;
+  let fixed = List.concat_map (fun u -> List.filter_map (fun (e : entry) -> match e.item with Constant (_, x) -> Some x | _ -> None) u.Program.entries) us in
+  Check.made_nowhere fixed;
+  Check.compare_nodes fixed;
+  Check.compare_places every;
   Analyze.clean_all every;
   phase "cleaned";
   let started = Program.reach (List.map fst !programs) in
@@ -201,9 +208,21 @@ let main () =
   Analyze.lift live;
   phase "lifted";
   Program.classes live;
-  Analyze.effects live;
+  (* What stood in a handler that is gone now may be a literal, or never return, or need less variables of outer functions. *)
+  let rec effects () = Analyze.effects live; if Analyze.handlers_away live then (Analyze.clean_all live; Analyze.lift live; effects ()) in
+  effects ();
   phase "effects";
   circles live;
+  let l = Analyze.recursive live in
+  (* They look at the stack, for which they need the system. *)
+  List.iter (fun (f : Ir.fn) -> f.deep <- true; if f.feff.gc && f.feff.fail then f.feff <- { f.feff with os = true }) l;
+  Analyze.effects live;
+  if !verbose then begin
+    let n p = List.length (List.filter p l) in
+    Printf.eprintf "%d functions can call themselves; %d can collect and fail, %d can collect and not fail, %d only fail, %d neither\n" (List.length l)
+      (n (fun f -> f.feff.gc && f.feff.fail)) (n (fun f -> f.feff.gc && not f.feff.fail)) (n (fun f -> f.feff.fail && not f.feff.gc)) (n (fun f -> not (f.feff.fail || f.feff.gc)));
+    List.iter (fun (f : Ir.fn) -> if f.feff.gc && not f.feff.fail then Printf.eprintf "    cannot fail: %s\n" f.fname else if not f.feff.gc then Printf.eprintf "    cannot collect: %s%s\n" f.fname (if f.feff.fail then ", fails" else "")) l
+  end;
   List.iter Analyze.roots live;
   phase "roots";
   Program.number live;
@@ -221,6 +240,11 @@ let main () =
     us;
   phase "written";
   Program.write_file (Filename.concat !out "gen/apply.blood") (Program.apply_file ());
+  if !Check.cover <> "" then begin
+    let words, text = Check.cover_file !slot in
+    slot := !slot + words;
+    Program.write_file (Filename.concat !out "gen/cover.blood") text
+  end;
   Program.write_file (Filename.concat !out "gen/data.blood")
     (Printf.sprintf "// Data that exists before the program starts. Written by the translator; the runtime reads it in [start.blood].\n\n%spub const GLOBALS: u64 = %d\npub const DATA_END: u64 = %d\npub const DATA: str = %s\n" constants !slot !Data.next (Text.quote (Buffer.contents Data.text)));
   let b = Buffer.create 1000 in
@@ -252,6 +276,7 @@ let main () =
   places "M" "// Places of the methods in the tables of the classes.\n" Program.methods 0;
   places "I" "// Places of the instance variables in the objects.\n" Program.variables 2;
   Program.write_file (Filename.concat !out "gen/programs.blood") (Buffer.contents b);
+  Check.finish ~verbose:!verbose;
   let missing = List.sort compare (Hashtbl.fold (fun k () l -> k :: l) Emit.missing []) in
   if missing <> [] then prerr_endline ("not in the runtime: " ^ String.concat " " missing);
   Hashtbl.iter (fun n k -> if !k > 0 then Printf.eprintf "left out: %d calls of %s\n" !k n) left_out;

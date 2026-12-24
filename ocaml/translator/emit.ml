@@ -30,9 +30,12 @@ type c = {
 }
 
 let line c s =
-  Buffer.add_string c.buf (String.make (4 * c.ind) ' ');
-  Buffer.add_string c.buf s;
-  Buffer.add_char c.buf '\n'
+  let put s =
+    Buffer.add_string c.buf (String.make (4 * c.ind) ' ');
+    Buffer.add_string c.buf s;
+    Buffer.add_char c.buf '\n'
+  in
+  if !Check.cover <> "" && c.f.feff.vm then (List.iter put (Check.covers c.f ~nested:(c.ind > 1) s); put (Check.arrive s)) else put s
 
 (** Runs something that writes, and returns what it wrote. *)
 let capture c f =
@@ -42,6 +45,15 @@ let capture c f =
   c.deepest <- max c.deepest c'.deepest;
   c.wraps <- c.wraps || c'.wraps;
   r, Buffer.contents c'.buf
+
+(** Writes one level further in. What is found out there about the function counts for all of it. *)
+let within c f =
+  let b = { c with ind = c.ind + 1 } in
+  let r = f b in
+  c.temps <- b.temps;
+  c.deepest <- max c.deepest b.deepest;
+  c.wraps <- c.wraps || b.wraps;
+  r
 
 (* ---------------------------------------------------------------- names *)
 
@@ -155,6 +167,7 @@ let const_text k =
   | Cstr s -> Printf.sprintf "lit(%s, %s)" (Data.value !unit_ref k) (Text.quote (if Data.printable s then Data.short s else ""))
   | Cexn d -> d.xname
   | Cfn f -> Printf.sprintf "fun(%s, \"%s\")" (Data.value !unit_ref k) f.fname
+  | Cblock (0, []) -> "V.ATOM"
   | _ -> let d = Data.describe k in Printf.sprintf "lit(%s, %s)" (Data.value !unit_ref k) (Text.quote (if Data.printable d then Data.short d else ""))
 
 (** Converts the text of a value. *)
@@ -171,7 +184,7 @@ let convert c from to_ (s, p) =
     | V, F -> post ".fl(vm)"
     | B, I -> Printf.sprintf "V.bool(%s).i()" s, 10
     | I, B -> Printf.sprintf "V.int(%s).b()" s, 10
-    | U, V -> "UNIT", 10
+    | U, V when s = "" || s = "UNIT" -> "UNIT", 10
     | _ -> failwith (Printf.sprintf "%s: conversion of %s to %s" c.f.fname (type_name from) (type_name to_))
 
 let fill_template c (o : op) texts =
@@ -275,6 +288,10 @@ let flat ?(size = 40) e =
   go e
 
 let rec value c r e : string * int =
+  let s, p = value_ c r e in
+  Check.tag e s, p
+
+and value_ c r e =
   match e.d with
   | _ when diverges e && (match e.d with Trap _ -> false | _ -> true) ->
       stmt c e;
@@ -316,10 +333,10 @@ let rec value c r e : string * int =
   | Op _ when ring e ->
       let s, p = arith c e in
       if bits e <= 63 then s, p else (c.wraps <- true; Printf.sprintf "i63(%s)" s, 10)
-  | Op ({ name = "partial"; _ }, ({ d = FnVal g; _ } | { d = Conv { d = FnVal g; _ }; _ }) :: l) when g.free = [] ->
+  | Op ({ name = "partial"; _ }, (({ d = FnVal g; _ } as fn) | { d = Conv ({ d = FnVal g; _ } as fn); _ }) :: l) when g.free = [] ->
       (* It has a code of its own. *)
       let texts = List.map fst (operands c (List.map (fun a -> V, a) l)) in
-      Printf.sprintf "vm.closure(%d, \"%s\", [%s], %s)" (Hashtbl.find given_codes (g.fid, List.length l)) (last_part g.fname) (String.concat ", " texts) (sp c), 10
+      Printf.sprintf "vm.closure(%d, %s, [%s], %s)" (Hashtbl.find given_codes (g.fid, List.length l)) (Check.tag fn (Printf.sprintf "\"%s\"" (last_part g.fname))) (String.concat ", " texts) (sp c), 10
   | Op (o, l) ->
       let texts = operands c (List.map2 (fun r a -> r, a) o.args l) in
       if o.name = "absent" then Hashtbl.replace missing (List.nth (String.split_on_char '"' o.text) 1) ();
@@ -335,7 +352,7 @@ let rec value c r e : string * int =
   | List (l, t) -> (
       let k = List.length l in
       let texts = List.map fst (operands c (List.map (fun a -> V, a) (l @ [ t ]))) in
-      let items = List.filteri (fun i _ -> i < k) texts and tail = (match List.nth texts k with "V.int(0)" -> "NIL" | s -> s) in
+      let items = List.filteri (fun i _ -> i < k) texts and tail = (let s = List.nth texts k in if Check.plain s = "V.int(0)" then Check.instead s "NIL" else s) in
       match items with
       | [ x ] -> Printf.sprintf "vm.cons(%s, %s, %s)" x tail (sp c), 10
       | _ -> Printf.sprintf "vm.list([%s], %s, %s)" (String.concat ", " items) tail (sp c), 10)
@@ -364,7 +381,8 @@ and arith c e =
   match e.d with
   | Op (o, l) when ring e ->
       let texts = operands ~arith:true c (List.map (fun a -> I, a) l) in
-      fill_template c o texts
+      let s, p = fill_template c o texts in
+      Check.tag e s, p
   | _ -> value c I e
 
 and hoist c r e =
@@ -413,6 +431,8 @@ and operands ?(front = false) ?(func = false) ?(arith = false) c (args : (repr *
         go rest
   in
   go p.first;
+  (* A value of type unit has no text: what is done for it stands before. *)
+  let text i = if rs.(i) = U then (if not (Analyze.droppable ea.(i)) then stmt c ea.(i); "", 10) else text i in
   if p.main >= 0 then texts.(p.main) <- text p.main;
   Array.iteri (fun i _ -> if i <> p.main && not (List.mem_assoc i p.first) then texts.(i) <- text i) ea;
   Array.to_list texts
@@ -532,17 +552,19 @@ and block c m r e =
       c.flush c e.loc;
       let xs = List.map2 (fun (p : var) a -> p, coerce p.vrepr a) f.params l in
       let texts = operands c (List.map (fun ((p : var), a) -> p.vrepr, a) xs) in
+      List.iteri (fun i ((p : var), a) -> match a.d with Var v when v == p && not (List.nth c.varying i) -> Check.excuse "are parameters that stay the same when a function calls itself" a | _ -> ()) xs;
       let l = List.filteri (fun i _ -> List.nth c.varying i) (List.map2 (fun ((p : var), _) t -> p, t) xs texts) in
-      line c (Printf.sprintf "continue(%s)" (String.concat ", " (List.filter_map (fun ((p : var), t) -> if p.vrepr = U then None else Some (fst t)) l)))
+      line c (Check.tag e @@ Printf.sprintf "continue(%s)" (String.concat ", " (List.filter_map (fun ((p : var), t) -> if p.vrepr = U then None else Some (fst t)) l)))
   | Call (f, l) when m.tail && same_group c.f f ->
       c.flush c e.loc;
       let d = c.depth in
-      let given = List.filter_map (fun ((p : var), a) -> if p.vrepr = U then (stmt c a; None) else Some (V, coerce V (coerce p.vrepr a))) (List.combine f.params l) in
+      let given = List.map2 (fun (p : var) a -> if p.vrepr = U then U, coerce U a else V, coerce V (coerce p.vrepr a)) f.params l in
       if Analyze.boxes f then failwith (f.fname ^ ": a number with a fraction around a function of a circle");
-      let texts = operands c given @ List.map (fun (v : var) -> convert c v.vrepr V (name c v, 10)) f.free in
+      let texts = List.filter (fun (t, _) -> t <> "") (operands c given) @ List.map (fun (v : var) -> convert c v.vrepr V (name c v, 10)) f.free in
       c.depth <- d;
       let rec place i = function g :: _ when g == f -> i | _ :: l -> place (i + 1) l | [] -> assert false in
-      deliver c m r (Printf.sprintf "vm.next(%d, \"%s\", [%s])" (place 0 (Option.get f.group).members) (last_part f.fname) (String.concat ", " (List.map fst texts)), 10)  | _ when diverges e -> stmt c e
+      deliver c m r (Check.tag e @@ Printf.sprintf "vm.next(%d, \"%s\", [%s])" (place 0 (Option.get f.group).members) (last_part f.fname) (String.concat ", " (List.map fst texts)), 10)
+  | _ when diverges e -> stmt c e
   | If _ | Cases _ | Try _ -> complex c "" m r e
   | _ when r = U || e.r = U ->
       if m.tail then c.last <- Some (call_of e);
@@ -590,11 +612,17 @@ and closures c l b =
 and braces c m r e = braces_of c (fun c -> block c m r e)
 
 and braces_of c f =
-  let (), s = capture c (fun c' -> let c' = { c' with ind = c.ind + 1 } in let b = { c' with buf = c'.buf } in f b; c'.temps <- b.temps; c'.deepest <- max c'.deepest b.deepest; c'.wraps <- c'.wraps || b.wraps) in
+  let temps = c.temps in
+  let (), s = capture c (fun c' -> within c' f) in
+  c.temps <- temps;
   let t = String.trim s in
+  let seen = Check.plain t in
   if t = "" then "{}"
-  else if single_line t && String.length t < 100 && not (String.length t > 1 && t.[0] = '/' && t.[1] = '/') then "{ " ^ t ^ " }"
+  else if single_line t && String.length seen < 100 && not (String.length seen > 1 && seen.[0] = '/' && seen.[1] = '/') then "{ " ^ t ^ " }"
   else "{\n" ^ s ^ String.make (4 * c.ind) ' ' ^ "}"
+
+(** Blood wants to see a way out of a loop, also where there is none. *)
+and way_out how r = Printf.sprintf "if endless() { %s%s }" how (match r with U -> "" | V -> " UNIT" | I -> " 0" | B -> " false" | F -> " 0.0")
 
 (** Can control get from the end of these steps to what comes after them? *)
 and falls = function
@@ -657,7 +685,12 @@ and complex c prefix m r e =
       else if m.leave && prefix = "" then steps c m r l
       else begin
         (* A loop that runs once, so that a row can end it. *)
-        let t = scoped c (fun () -> braces_long c (fun c -> steps c { exit = Break; tail = false; leave = false } r l)) in
+        let t =
+          scoped c (fun () ->
+              braces_long c (fun c ->
+                  if Analyze.never e then line c (way_out "break" r);
+                  steps c { exit = Break; tail = false; leave = false } r l))
+        in
         line c (prefix ^ "loop " ^ t)
       end
   | Try (a, x, h) ->
@@ -665,7 +698,7 @@ and complex c prefix m r e =
       else begin
         let ta = scoped c (fun () -> braces_long c (fun c -> block c { m with tail = false } r a)) in
         let th = scoped c (fun () -> handler c m r x (fun w -> occurs w h) (fun c -> block c m r h)) in
-        line c (prefix ^ "try " ^ ta ^ " catch " ^ th)
+        line c (prefix ^ Check.(with_key (handler_key x)) "try " ^ ta ^ " catch " ^ th)
       end
   | _ -> assert false
 
@@ -684,7 +717,7 @@ and handler c m r x used body =
       line c ("caught => {\n" ^ s ^ String.make (4 * c.ind) ' ' ^ "}"))
 
 and braces_long c f =
-  let (), s = capture c (fun c' -> let b = { c' with ind = c.ind + 1 } in f b; c'.temps <- b.temps; c'.deepest <- max c'.deepest b.deepest; c'.wraps <- c'.wraps || b.wraps) in
+  let (), s = capture c (fun c' -> within c' f) in
   if String.trim s = "" then "{}" else "{\n" ^ s ^ String.make (4 * c.ind) ' ' ^ "}"
 
 (** A value from nested choices, after a prefix. *)
@@ -704,7 +737,7 @@ and steps c m r l =
       let_var c v a (fun w -> occurs_steps w rest);
       steps c m r rest;
       c.depth <- d
-  | [ Switch (_, [ (_, l) ], true) ] -> steps c m r l
+  | [ Switch (e, [ (_, l) ], true) ] -> if Analyze.droppable e then Check.excuse "are matched where only one case is left" e; steps c m r l
   | [ Switch (e, arms, true) ] -> switch c "" e arms true (fun c l -> steps c m r l)
   | [ When (cond, a); Done b ] when m.exit = Fall && straight a ->
       let d = c.depth in
@@ -735,7 +768,7 @@ and steps c m r l =
             let th = scoped c (fun () -> handler c m' r x (fun w -> occurs_steps w h) (fun c -> steps c m' r h)) in
             let n = declare c v used in
             let ty = match v.vrepr with I | F -> ": " ^ type_name v.vrepr | _ -> "" in
-            line c ((if v.vrepr = U then "" else Printf.sprintf "let %s%s = " n ty) ^ "try " ^ ta ^ " catch " ^ th);
+            line c ((if v.vrepr = U then "" else Printf.sprintf "let %s%s = " n ty) ^ Check.(with_key (handler_key x)) "try " ^ ta ^ " catch " ^ th);
             if rooted c v then begin
               line c (Printf.sprintf "vm.root(%s, %s)" (sp { c with depth = slot }) n);
               if slot > 0 then c.wraps <- true;
@@ -803,13 +836,13 @@ and switch c prefix e arms complete body =
 and stmt c e =
   let d = c.depth in
   (match e.d with
-  | Unit | Int _ | Const _ | Named _ | Var _ | Bool _ | Char _ | Float _ | FnVal _ -> ()
+  | Unit | Int _ | Const _ | Named _ | Var _ | Bool _ | Char _ | Float _ | FnVal _ -> Check.excuse Analyze.unused e
   | Seq (a, b) -> stmt c a; if not (diverges a) then stmt c b
   | Conv a -> stmt c a
   | Raise a ->
       c.flush c e.loc;
       let t = value c V a in
-      line c (Printf.sprintf "fail raise(%s)" (fst t))
+      line c (Check.tag e (Printf.sprintf "fail raise(%s)" (fst t)))
   | Let _ | LetFun _ | LetRec _ ->
       let t = scoped c (fun () -> braces_long c (fun c -> block c inner U (coerce U e))) in
       line c t
@@ -820,8 +853,8 @@ and stmt c e =
   | If _ | Cases _ | Try _ -> complex c "" inner U (coerce U e)
   | While (cond, b) ->
       c.flush c e.loc;
-      let t, before = capture c (fun c -> value { c with ind = c.ind + 1 } B cond) in
-      let body () = scoped c (fun () -> snd (capture c (fun c' -> let b' = { c' with ind = c.ind + 1 } in stmt b' b; c'.temps <- b'.temps; c'.deepest <- max c'.deepest b'.deepest; c'.wraps <- c'.wraps || b'.wraps))) in
+      let t, before = capture c (fun c -> within c (fun c -> value c B cond)) in
+      let body () = scoped c (fun () -> snd (capture c (fun c' -> within c' (fun c -> stmt c b)))) in
       if before = "" then begin
         line c (Printf.sprintf "while %s {" (head_text (fst t)));
         Buffer.add_string c.buf (body ());
@@ -868,11 +901,11 @@ and stmt c e =
       let t = value c v.vrepr a in
       let t = match Hashtbl.find_opt c.slots v.vid with Some k when rooted c v -> paren 10 t ^ Printf.sprintf ".keep(vm, %s)" (let s = { c with depth = k } in sp s) | _ -> fst t in
       if rooted c v then c.wraps <- true;
-      line c (Printf.sprintf "%s = %s" (name c v) t)
+      line c (Check.tag e (Printf.sprintf "%s = %s" (name c v) t))
   | SetGlob (g, a) ->
       c.flush c e.loc;
       let t = value c V a in
-      line c (Printf.sprintf "vm.set_global(%d, %s)" g.gslot (fst t))
+      line c (Check.tag e (Printf.sprintf "vm.set_global(%d, %s)" g.gslot (fst t)))
   | Trap s -> line c (Printf.sprintf "let _ = V.trap(%S)" s)
   | _ ->
       c.flush c e.loc;
@@ -912,9 +945,15 @@ let func ~space ~flush ?(public = true) f =
   let text = List.map (fun v -> let n = declare c v used in Printf.sprintf "%s: %s" n (type_name v.vrepr)) (ps @ f.free) in
   let text = text @ (if f.feff.vm then [ "vm: VM" ] else []) @ if f.feff.gc then [ "sp: u64" ] else [] in
   if f.loops then c.varying <- varying f;
+  if f.deep && f.feff.gc then line c (if f.feff.fail then "vm.deep(sp)?" else "vm.deeper(sp)");
   let varies v = f.loops && (let rec go l m = match l, m with p :: _, b :: _ when p == v -> b | _ :: l, _ :: m -> go l m | _ -> false in go f.params c.varying) in
   let root c v = if rooted c v then begin line c (Printf.sprintf "vm.root(%s, %s)" (sp c) (name c v)); c.depth <- c.depth + 1 end in
   List.iter (fun v -> if not (varies v) then root c v) (ps @ f.free);
+  (* The stack of roots shows how deep the program is, so everything that can go deeper has at least one. *)
+  if f.feff.gc && (f.deep || Analyze.waits f) && not (List.exists (rooted c) (ps @ f.free)) then begin
+    line c (Printf.sprintf "vm.root(%s, UNIT)" (sp c));
+    c.depth <- c.depth + 1
+  end;
   if f.loops then begin
     let l = List.filter varies ps in
     let (), s = capture c (fun c ->
@@ -926,7 +965,7 @@ let func ~space ~flush ?(public = true) f =
     (* Blood wants to see a way out of a loop. *)
     let endless = List.length (Text.split_word "return" s) = 1 in
     line c (Printf.sprintf "loop (%s) {" (String.concat ", " (List.map (fun v -> Printf.sprintf "%s: %s = %s" (name c v) (type_name v.vrepr) (name c v)) l)));
-    if endless then line c ("    if endless() { return" ^ (match f.ret with U -> "" | V -> " UNIT" | I -> " 0" | B -> " false" | F -> " 0.0") ^ " }");
+    if endless then line c ("    " ^ way_out "return" f.ret);
     Buffer.add_string c.buf s;
     line c "}"
   end
@@ -959,7 +998,7 @@ let finish_text ~space (g : group) =
 
 let no_fn =
   { fid = 0; funit = ""; fmod = ""; fname = ""; params = []; body = Ir.unit_; ret = U; free = []; feff = pure; tupled = 0; cvar = var "x" V; valued = false; code = -1;
-    floc = Location.none; ftype = ""; stub = false; live = true; named = false; loops = false; rooted = Hashtbl.create 1; group = None }
+    floc = Location.none; ftype = ""; stub = false; live = true; named = false; loops = false; deep = false; rooted = Hashtbl.create 1; group = None }
 
 (** For text outside of functions. *)
 let nowhere () =

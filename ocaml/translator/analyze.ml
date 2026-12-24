@@ -35,7 +35,7 @@ let count v = try Hashtbl.find uses v.vid with Not_found -> 0
 
 let count_uses e =
   iter_exp
-    (fun e -> match e.d with Var v -> Hashtbl.replace uses v.vid (1 + count v) | _ -> ())
+    (fun e -> match e.d with Var v | Assign (v, _) -> Hashtbl.replace uses v.vid (1 + count v) | _ -> ())
     e
 
 (** Whether an expression can be left out if its value is not needed. *)
@@ -50,17 +50,99 @@ let rec droppable e =
   | If (a, b, c) -> droppable a && droppable b && droppable c
   | _ -> false
 
+(** Whether one sees at once that an expression always raises an exception. *)
+let rec never e =
+  match e.d with
+  | Raise _ | Trap _ -> true
+  | Seq (a, b) | Let (_, a, b) -> never a || never b
+  | LetFun (_, b) -> never b
+  | If (c, a, b) -> never c || (never a && never b)
+  | Try (a, _, b) -> never a && never b
+  | Cases l -> not (gives l || ends l)
+  | _ -> false
+
+(** Whether some of the steps can give a value. *)
+and gives = function
+  | [] -> false
+  | Bind (_, a) :: l -> (not (never a)) && gives l
+  | Done a :: _ -> not (never a)
+  | When (c, l) :: rest -> (not (never c)) && (gives l || gives rest)
+  | Switch (e, arms, _) :: rest -> (not (never e)) && (List.exists (fun (_, l) -> gives l) arms || gives rest)
+  | Attempt (_, e, _, l) :: rest -> gives l || ((not (never e)) && gives rest)
+
+(** Whether one can come to the end of the steps. *)
+and ends = function
+  | [] -> true
+  | Done _ :: _ -> false
+  | Bind (_, a) :: l -> (not (never a)) && ends l
+  | [ Switch (_, arms, true) ] -> List.exists (fun (_, l) -> ends l) arms
+  | _ :: l -> ends l
+
+(** Blood refuses code that cannot be reached. Of the operands [l], in the order in which they are evaluated, nothing is left
+    behind the first one that always raises. *)
+let cut_at ?(behind = []) e l =
+  let rec go = function
+    | [] -> None
+    | a :: rest when never a ->
+        List.iter (Check.excuse "stand behind something that always raises") rest;
+        Some (coerce e.r a)
+    | a :: l -> Option.map (fun k -> { k with d = Seq (coerce U a, k); ef = None }) (go l)
+  in
+  match go l with
+  | Some k ->
+      let why = "stand behind something that always raises" in
+      List.iter (Check.excuse why) behind;
+      if Check.kind e <> None then Hashtbl.replace Check.excused (Check.key e) why;
+      k
+  | None -> e
+
+let cut e =
+  match e.d with
+  | Seq (a, b) | Let (_, a, b) | And (a, b) | Or (a, b) | While (a, b) -> cut_at e [ a ] ~behind:[ b ]
+  | If (a, b, c) -> cut_at e [ a ] ~behind:[ b; c ]
+  | Conv a | Test (a, _) | Assign (_, a) | SetGlob (_, a) | Raise a | Ivar (a, _) -> cut_at e [ a ]
+  | Call (_, l) | Op (_, l) | Block (_, _, l) -> cut_at e (List.rev l)
+  | List (l, a) -> cut_at e (a :: List.rev l)
+  | Apply (a, l) -> cut_at e (List.rev l @ [ a ])
+  | Send (a, _, l) -> cut_at e (a :: List.rev l)
+  | SetIvar (a, _, b) -> cut_at e [ b; a ]
+  | For (_, a, b, _, c) -> cut_at e [ a; b ] ~behind:[ c ]
+  | Cases (Attempt (_, a, x, l) :: rest) when never a ->
+      Check.excuse "stand behind something that always raises" (mk U (Cases rest));
+      { e with d = Try (coerce e.r a, x, { e with d = Cases l; ef = None }); ef = None }
+  | _ -> e
+
+(** Blood does not know the type of an operation on literals alone, so the first one names it. *)
+let rec literal e = match e.d with Int _ | Char _ | Float _ | Const (Cint _) -> true | Conv a -> literal a | _ -> false
+
+let rec with_type r e =
+  let named s = { e with r; d = Named ((if s.[0] = '-' then "(" ^ s ^ ")" else s), e) } in
+  match e.d with
+  | (Int n | Const (Cint n)) when r = I -> named (Printf.sprintf "%di64" n)
+  | Char c when r = I -> named (Printf.sprintf "%di64" (Char.code c))
+  | Float s when r = F && Float.is_integer (float_of_string s) && Float.abs (float_of_string s) < 1e15 -> named (Printf.sprintf "%.1ff64" (float_of_string s))
+  | Conv a when a.r = r -> with_type r a
+  | _ -> e
+
+(** Why something may be left out: it only makes a value. *)
+let unused = "make a value that nobody uses"
+
 let rec clean e =
+  match e.d with
+  | Let (v, a, ({ d = Var w; _ } as b)) when v == w && not v.vmut -> Check.excuse "only say the name of a value that is the result" b; { (coerce v.vrepr (clean a)) with loc = e.loc }
+  | Let (v, a, b) when count v = 0 && droppable a -> Check.excuse unused a; clean b
+  | Seq (a, b) when droppable a -> Check.excuse unused a; clean b
+  | _ -> cut (clean_ e)
+
+and clean_ e =
   let c = clean in
   let d =
     match e.d with
-    | Let (v, a, { d = Var w; _ }) when v == w && not v.vmut -> (coerce v.vrepr (c a)).d
-    | Let (v, a, b) when count v = 0 && droppable a -> (c b).d
     | Let (v, a, b) when count v = 0 && not v.vmut && v.vrepr <> U -> Seq (coerce U (c a), c b)
     | Let (v, a, b) -> Let (v, c a, c b)
-    | Seq (a, b) when droppable a -> (c b).d
     | Seq (a, b) -> Seq (c a, c b)
     | Call (f, l) -> Call (f, List.map c l)
+    | Op (o, a :: l) when List.for_all literal (a :: l) -> Op (o, with_type (List.hd o.args) a :: l)
     | Op (o, l) -> Op (o, List.map c l)
     | Block (t, n, l) -> Block (t, n, List.map c l)
     | Apply (a, l) -> Apply (c a, List.map c l)
@@ -79,11 +161,13 @@ let rec clean e =
     | Object (a, l) -> Object (c a, l)
     | Ivar (a, n) -> Ivar (c a, n)
     | SetIvar (a, n, b) -> SetIvar (c a, n, c b)
+    | Test ({ d = Int n; _ }, l) when List.for_all (function Lint _ -> true | _ -> false) l -> Bool (List.mem (Lint n) l)
+    | Test ({ d = Char ch; _ }, l) when List.for_all (function Lchar _ -> true | _ -> false) l -> Bool (List.mem (Lchar ch) l)
     | Test (a, l) -> Test (c a, l)
     | LetRec (l, b) -> LetRec (List.map (fun (v, n, a) -> v, n, c a) l, c b)
     | If (a, b, d) -> If (c a, c b, c d)
     | For (v, a, b, u, d) -> For (v, c a, c b, u, c d)
-    | Cases l -> Cases (clean_steps l)
+    | Cases l -> Cases (coerce_steps e.r (clean_steps l))
     | d -> d
   in
   match e.d, d with
@@ -94,21 +178,22 @@ let rec clean e =
       (* The representation is the one of what is left. *)
       match d with
       | Let (_, _, b) | Seq (_, b) -> { e with d; r = b.r; ef = None }
-      | _ when (match e.d with Let (v, _, { d = Var w; _ }) -> v == w | _ -> false) -> { e with d; ef = None }
-      | _ -> (
-          match e.d with
-          | Let (_, _, b) | Seq (_, b) -> let b = c b in { b with loc = b.loc }
-          | _ -> { e with d; ef = None }))
+      | _ -> { e with d; ef = None })
   | _ -> { e with d; ef = None }
 
 and clean_steps = function
   | [] -> []
-  | Bind (v, a) :: l when count v = 0 && droppable a -> clean_steps l
+  | Bind (v, a) :: l when count v = 0 && droppable a -> Check.excuse unused a; clean_steps l
+  | ((Bind (_, a) | When (a, _) | Switch (a, _, _)) as s) :: l when never a ->
+      Check.excuse "stand behind something that always raises" (mk U (Cases ((match s with When (_, l) -> l | Switch (_, arms, _) -> List.concat_map snd arms | _ -> []) @ l)));
+      [ Done (clean a) ]
   | Bind (v, a) :: l -> Bind (v, clean a) :: clean_steps l
   | When (c, s) :: l -> When (clean c, clean_steps s) :: clean_steps l
   | Switch (e, arms, k) :: l -> Switch (clean e, List.map (fun (ls, s) -> ls, clean_steps s) arms, k) :: clean_steps l
   | Attempt (v, e, x, s) :: l -> Attempt (v, clean e, x, clean_steps s) :: clean_steps l
-  | Done e :: _ -> [ Done (clean e) ]
+  | Done e :: l ->
+      if l <> [] then Check.excuse "stand behind the end of a match" (mk U (Cases l));
+      [ Done (clean e) ]
 
 let clean_all (fs : fn list) =
   (* Dropping one variable can make another one useless. Functions inside of others use their variables too. *)
@@ -153,6 +238,72 @@ let info_of (f : fn) =
       | _ -> ())
     f.body;
   i
+
+(** Whether a function waits for a function that is not known. *)
+let waits (f : fn) =
+  let last = Hashtbl.create 5 and r = ref false in
+  let rec go e =
+    match e.d with
+    | Apply _ | Send _ -> Hashtbl.replace last e.n ()
+    | Conv a | And (_, a) | Or (_, a) -> go a
+    | Let (_, _, b) | Seq (_, b) | LetFun (_, b) | LetRec (_, b) | Try (_, _, b) -> go b
+    | If (_, a, b) -> go a; go b
+    | Cases l -> List.iter step l
+    | _ -> ()
+  and step = function
+    | Done e -> go e
+    | When (_, l) | Attempt (_, _, _, l) -> List.iter step l
+    | Switch (_, arms, _) -> List.iter (fun (_, l) -> List.iter step l) arms
+    | Bind _ -> ()
+  in
+  go f.body;
+  iter_exp (fun e -> match e.d with (Apply _ | Send _) when not (Hashtbl.mem last e.n) -> r := true | _ -> ()) f.body;
+  !r
+
+(** The functions that can call themselves without a jump, directly or through others that are known. *)
+let recursive (fs : fn list) =
+  let edges f =
+    let jumps = Hashtbl.create 5 and out = ref [] in  (* the last calls of the function itself and of its circle *)
+    let rec go e =
+      match e.d with
+      | Call (g, _) -> if g == f || (match f.group with Some c -> List.memq g c.members | None -> false) then Hashtbl.replace jumps e.n ()
+      | Let (_, _, b) | Seq (_, b) | LetFun (_, b) | LetRec (_, b) | Try (_, _, b) | And (_, b) | Or (_, b) -> go b
+      | If (_, a, b) -> go a; go b
+      | Cases l -> List.iter step l
+      | _ -> ()
+    and step = function
+      | Done e -> go e
+      | When (_, l) | Attempt (_, _, _, l) -> List.iter step l
+      | Switch (_, arms, _) -> List.iter (fun (_, l) -> List.iter step l) arms
+      | Bind _ -> ()
+    in
+    go f.body;
+    iter_exp (fun e -> match e.d with Call (g, _) when not (Hashtbl.mem jumps e.n || List.memq g !out) -> out := g :: !out | _ -> ()) f.body;
+    !out
+  in
+  let index = Hashtbl.create 1000 and low = Hashtbl.create 1000 and on = Hashtbl.create 1000 in
+  let n = ref 0 and stack = ref [] and found = ref [] in
+  let get t f = Hashtbl.find t f.fid in
+  let rec go f =
+    Hashtbl.replace index f.fid !n;
+    Hashtbl.replace low f.fid !n;
+    incr n;
+    stack := f :: !stack;
+    Hashtbl.replace on f.fid ();
+    let l = edges f in
+    List.iter
+      (fun g ->
+        if not (Hashtbl.mem index g.fid) then (go g; Hashtbl.replace low f.fid (min (get low f) (get low g)))
+        else if Hashtbl.mem on g.fid then Hashtbl.replace low f.fid (min (get low f) (get index g)))
+      l;
+    if get low f = get index f then begin
+      let rec pop acc = match !stack with g :: r -> stack := r; Hashtbl.remove on g.fid; if g == f then g :: acc else pop (g :: acc) | [] -> acc in
+      let c = pop [] in
+      if List.length c > 1 || List.memq f l then found := c @ !found
+    end
+  in
+  List.iter (fun f -> if not (Hashtbl.mem index f.fid) then go f) fs;
+  !found
 
 (** Finds the variables of outer functions that each function needs. The functions are those of one unit. *)
 let lift (fs : fn list) =
@@ -214,7 +365,7 @@ and eff0 e =
   | Assign (_, a) -> join { pure with wr = true } (eff a)
   | If (a, b, c) | For (_, a, b, _, c) -> join (eff a) (join (eff b) (eff c))
   | Cases l -> eff_steps l
-  | Try (a, _, b) -> let x = eff a in join { x with fail = false } (eff b)
+  | Try (a, _, b) -> let x = eff a in if x.fail then join { x with fail = false } (eff b) else x
   | Raise a -> join { pure with fail = true } (eff a)
   | Conv a -> (
       match a.r, e.r with
@@ -230,7 +381,7 @@ and eff_steps l = List.fold_left (fun x s -> join x (eff_step s)) pure l
 and eff_step = function
   | When (c, l) -> join (eff c) (eff_steps l)
   | Switch (e, arms, _) -> List.fold_left (fun x (ls, l) -> join (join x (eff (mk B (Test (e, ls))))) (eff_steps l)) (eff e) arms
-  | Attempt (_, e, _, l) -> let x = eff e in join { x with fail = false } (eff_steps l)
+  | Attempt (_, e, _, l) -> let x = eff e in if x.fail then join { x with fail = false } (eff_steps l) else x
   | Bind (_, e) | Done e -> eff e
 
 let forget f = iter_exp (fun e -> e.ef <- None) f.body
@@ -250,6 +401,28 @@ let effects (fs : fn list) =
   done;
   List.iter (fun f -> forget f) fs
 
+(** Takes out handlers of what cannot fail. Says whether there were any. *)
+let handlers_away (fs : fn list) =
+  let found = ref false in
+  let away e =
+    match e.d with
+    | Try (a, x, h) when not (eff a).fail ->
+        found := true;
+        Check.excuse "are in handlers of something that cannot fail" h;
+        Check.excuse_handler "are in handlers of something that cannot fail" x;
+        coerce e.r a
+    | Cases (Attempt (v, a, x, h) :: l) when not (eff a).fail ->
+        found := true;
+        Check.excuse "are in handlers of something that cannot fail" { e with d = Cases h };
+        Check.excuse_handler "are in handlers of something that cannot fail" x;
+        let rest = { e with d = Cases l; ef = None } in
+        { e with d = (if v.vrepr = U then Seq (a, rest) else Let (v, a, rest)); ef = None }
+    | _ -> e
+  in
+  List.iter (fun f -> f.body <- map away f.body) fs;
+  if !found then List.iter (fun f -> f.feff <- pure) fs;
+  !found
+
 (* ---------------------------------------------------------------- the order of operands *)
 
 type plan = { first : (int * exp) list;  (** need variables of their own, in the order in which they are evaluated *) main : int  (** evaluated last, where it stands; -1 if there is none *) }
@@ -263,9 +436,9 @@ let loose a =
   a.r = V && (not (still a)) && match a.d with Conv { r = I | B; _ } -> false | _ -> true
 
 (** Decides how to evaluate operands from right to left, although Blood goes from left to right. With [func] the last one is
-    a function, which stands before the others in the text. *)
+    a function that is not known: it is evaluated after its arguments, and stands before them in the text. *)
 let rec plan ?(front = false) ?(func = false) (args : exp list) =
-  let p = plan0 ~front args in
+  let p = plan0 ~front ~func args in
   let n = List.length args in
   let place i = if func && i = n - 1 then -1 else i in
   if p.main < 0 then p
@@ -274,7 +447,7 @@ let rec plan ?(front = false) ?(func = false) (args : exp list) =
     let waits i a = i <> p.main && (not (List.mem_assoc i p.first)) && place i < place p.main && loose a in
     if (eff m).gc && List.exists Fun.id (List.mapi waits args) then { first = p.first @ [ p.main, m ]; main = -1 } else p
 
-and plan0 ~front (args : exp list) =
+and plan0 ~front ~func (args : exp list) =
   let l = List.mapi (fun i a -> i, a) args in
   let active = List.filter (fun (_, a) -> (not (still a)) && let e = eff a in e.gc || e.fail || e.wr || e.rd || e.os) l in
   match active with
@@ -289,6 +462,7 @@ and plan0 ~front (args : exp list) =
         match active with
         | ((0, _) as a) :: rest -> ( match List.rev rest with [] -> { first = []; main = 0 } | rest -> let r = List.rev rest in { first = a :: List.rev (List.tl r); main = fst (List.hd r) })
         | _ -> { first = List.rev (List.tl active); main = fst (List.hd active) }
+      else if func && fst (List.hd (List.rev active)) = List.length args - 1 then { first = List.tl (List.rev active); main = List.length args - 1 }
       else { first = List.rev (List.tl active); main = fst (List.hd active) }
 
 (* ---------------------------------------------------------------- what the collector must see *)

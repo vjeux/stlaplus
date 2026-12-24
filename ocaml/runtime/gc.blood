@@ -51,9 +51,13 @@ pub const LOG: u64 = 1048576
 pub const FIRST_FULL: u64 = 262144
 
 pub struct Gc {
-    /// First word of the heap, and the end of it, where the stack of roots starts.
+    /// First word of the heap, and the end of it, where the table of fibers starts.
     pub start: u64
     pub end: u64
+    /// The stack of roots of the program, the one that all fibers share, and how many words each of them has.
+    pub first: u64
+    pub shared: u64
+    pub roots: u64
     pub blocks: Vec<std.sync.Atomic<u32>>
     /// One bit for each line: it has something of an old object in it.
     pub lines: Vec<std.sync.Atomic<u64>>
@@ -115,7 +119,7 @@ pub struct Gc {
 /// The current gap ends where it ends, or where a collection is due.
 @inline(always) @overflow(wrap) fn VM.limit(vm: VM) { let used = vm.ld(G_CUR) - vm.ld(G_START); vm.st(G_END, std.num.min<u64>(vm.ld(G_GAP_END), vm.ld(G_CUR) + (vm.ld(G_LEFT) - used))) }
 /// Something longer than a line, from a free memory block: looking for a gap would skip many small ones.
-@overflow(wrap) fn VM.alloc_big(vm: VM, k: u64, sp: u64) -> u64 {
+@overflow(wrap) pub fn VM.alloc_big(vm: VM, k: u64, sp: u64) -> u64 {
     if k > vm.ld(G_BIG_END) - vm.ld(G_BIG) {
         let b = vm.free_block()
         if b == 0 { vm.collect_all(sp); b = vm.free_block() }
@@ -219,7 +223,7 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
     vm.st(G_TOP, b + n)
     b
 }
-@overflow(wrap) fn VM.alloc_large(vm: VM, n: u64, sp: u64) -> u64 {
+@overflow(wrap) pub fn VM.alloc_large(vm: VM, n: u64, sp: u64) -> u64 {
     let k = (n + BLOCK - 1) / BLOCK
     let b = vm.large_run(k)
     if b == 0 { vm.collect_all(sp); b = vm.large_run(k) }
@@ -296,7 +300,7 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
     vm.reset()
     vm.st(G_PROMOTED, vm.ld(G_PROMOTED) + vm.ld(G_OLD) - before)
     vm.st(G_ROUNDS, vm.ld(G_ROUNDS) + 1)
-    if vm.ld(G_SIGNAL_SET) != 0 { vm.st(G_ASK, 1) }
+    if vm.ld(G_SIGNAL_SET) != 0 { vm.st(G_ASK, 1); vm.ask_again() }
 }
 @cold @overflow(wrap) pub fn VM.collect_all(vm: VM, sp: u64) {
     // What is new moves first, unless it is not known any more what old blocks refer to.
@@ -334,7 +338,7 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
     vm.st(G_NEXT_ALL, std.num.max<u64>(2 * vm.ld(G_ALIVE), vm.ld(G_FIRST_ALL)))
     vm.st(G_ROUNDS, vm.ld(G_ROUNDS) + 1)
     vm.st(G_ROUNDS_ALL, vm.ld(G_ROUNDS_ALL) + 1)
-    if vm.ld(G_SIGNAL_SET) != 0 { vm.st(G_ASK, 1) }
+    if vm.ld(G_SIGNAL_SET) != 0 { vm.st(G_ASK, 1); vm.ask_again() }
 }
 
 /// Whether this is a block that was allocated since the last collection. The table of the memory blocks is in the cache,

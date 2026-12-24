@@ -63,13 +63,14 @@ pub const Rcfd.fd: u64 = 1
 pub fn Rcfd.fully_closed_ignore() {
 }
 pub fn Rcfd.fully_closed_init(vm: VM, sp: u64) {
-    vm.set_global(1254, vm.new1(Rcfd.Closing, fun(214962, "eio_unix.Rcfd.fully_closed_ignore"), sp))
+    vm.set_global(1255, vm.new1(Rcfd.Closing, fun(215416, "eio_unix.Rcfd.fully_closed_ignore"), sp))
 }
-@inline(always) pub fn Rcfd.fully_closed(vm: VM) -> V { vm.global(1254) }
+@inline(always) pub fn Rcfd.fully_closed(vm: VM) -> V { vm.global(1255) }
 
 // Used for [closing/closed]
 // put : t -> unit
-pub fn Rcfd.put(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Rcfd.put(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, UNIT)
     let old: i64 = Atomic.fetch_and_add(vm.f(t, Rcfd.ops), -1, vm)
     if old == 1 {
         // We decremented [ops] from one to zero. We may need to notify the closer.
@@ -86,15 +87,17 @@ pub fn Rcfd.put(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
             // - closing/closed: No need to do anything, but notifying is harmless.
             if Atomic.get(vm.f(t, Rcfd.ops), vm).i() > 0 {} else if Atomic.compare_and_set(vm.f(t, Rcfd.fd), prev, fully_closed(vm), vm) {
                 // Someone else will deal with it.
-                let _ = vm.apply1(no_users, V.int(0), sp)?
+                let _ = vm.apply1(no_users, V.int(0), sp + 1)?
             }
         }
-    } else if old > 1 {} else { fail raise(vm.tuple2(Assert_failure, lit(214974, "(\"lib_eio/unix/rcfd.ml\", 82, 4)"), sp)) }
-    // We observed [t.ops = 0] after closing, so we were then at either [closing/no-users]
-    // or [closing/closed], and we're now certainly at [closing/closed].
-    // If it was [closing/no-users] then we now own the FD, which we pass to the closer.
-    // If it was [closing/closed] then we don't, but [no_users] is [ignore] anyway.
-    // Someone else notified the closer first. We're now in [closing/closed].
+    } else if old > 1 {} else {
+        // We observed [t.ops = 0] after closing, so we were then at either [closing/no-users]
+        // or [closing/closed], and we're now certainly at [closing/closed].
+        // If it was [closing/no-users] then we now own the FD, which we pass to the closer.
+        // If it was [closing/closed] then we don't, but [no_users] is [ignore] anyway.
+        // Someone else notified the closer first. We're now in [closing/closed].
+        fail raise(vm.tuple2(Assert_failure, lit(215428, "(\"lib_eio/unix/rcfd.ml\", 82, 4)"), sp + 1))
+    }
 }
 
 // get : t -> Unix.file_descr option
@@ -137,7 +140,7 @@ pub fn Rcfd.close_fd_fun(fd: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
 }
 // close_fd : Unix.file_descr -> unit
 pub fn Rcfd.close_fd(fd: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
-    let _ = eio.Trace.with_span(lit(214982, "close"), vm.closure(857857, "close_fd_fun", [fd], sp), vm, sp)?
+    let _ = eio.Trace.with_span(lit(215436, "close"), vm.closure(857857, "close_fd_fun", [fd], sp), vm, sp)?
 }
 
 // Note: we could simplify this a bit by incrementing [t.ops], as [remove] does.
@@ -183,7 +186,7 @@ pub fn Rcfd.close_fun(fd: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
         // We transitioned from [open] to [closing/users]. We are the closer.
         // Another domain is handling the close instead.
         put(t, vm, sp + 3)?
-        let _ = vm.apply1(enqueue, lit(214986, "(0)"), sp + 3)?
+        let _ = vm.apply1(enqueue, lit(215440, "(0)"), sp + 3)?
     }
 }
 // remove : t -> Unix.file_descr option
@@ -197,7 +200,7 @@ pub fn Rcfd.close_fun(fd: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
         NONE
     } else {
         let fd = vm.f(prev, 0)
-        eio.Suspend.enter_unchecked(lit(214990, "Rcfd.remove"), vm.closure(370690, "remove_fun", [t, prev, fd], sp + 1), vm, sp)?
+        eio.Suspend.enter_unchecked(lit(215444, "Rcfd.remove"), vm.closure(371202, "remove_fun", [t, prev, fd], sp + 1), vm, sp)?
     }
 }
 
