@@ -243,6 +243,8 @@ const VarDecl *Body::constVar(const Expr *E, APValue &v) {
 
 LV Body::lv(const Expr *E) {
   LV l;
+  if (u.lose(E, "place")) { l.a = number(0); return l; }
+  u.see(E);
   switch (E->getStmtClass()) {
     case Stmt::ParenExprClass: return lv(cast<ParenExpr>(E)->getSubExpr());
     case Stmt::ConstantExprClass: return lv(cast<ConstantExpr>(E)->getSubExpr());

@@ -186,8 +186,19 @@ public:
   int markOf(const Stmt *S) { return marks.try_emplace(S, marks.size() + 1).first->second; }
   llvm::DenseMap<const Stmt *, int> written;       // how many lines came out of a statement
   llvm::DenseSet<const VarDecl *> declared;
+  llvm::DenseSet<const Stmt *> seen;               // expressions that the translation came to
+  void see(const Stmt *S) { if (audit) seen.insert(S); }
+  /// Notes that an expression without any effect is left out, because nobody looks at its value.
+  void drop(const Stmt *S);
+  /// TRANSLATOR_LOSE=call:3 forgets the third call that somebody looks at, and so on for the other kinds, as if the tree had
+  /// been read wrongly. This is there to show that the counts find such a loss.
+  std::string loses;
+  int loseAt = 0;
+  const Stmt *forgotten = nullptr;
+  bool lose(const Stmt *S, const char *kind);
   std::map<std::string, long> tally;
   void check(const FunctionDecl *F, const std::string &body);
+  void check(const VarDecl *V, const std::string &body);
 };
 
 /// The body of one function.

@@ -39,7 +39,8 @@ Val Body::valueCall(const FunctionDecl *D, const Expr *self, bool arrow, llvm::A
     } else if (arrow || self->isGLValue()) later(place, T);
     else vs.push_back(place.a);
     if (pend.size() == base) pend.push_back(&vs.back());
-  } else if (self && !arrow && self->HasSideEffects(C)) effect(self);
+  } else if (self && self->HasSideEffects(C)) effect(self);     // the method does not look at its object
+  else if (self) u.drop(self);
   size_t first = vs.size();
   for (unsigned i = 0; i < args.size(); i++) {
     const Expr *A = args[i];
@@ -337,9 +338,9 @@ Val Body::builtin(const CallExpr *E, unsigned id) {
     case Builtin::BI__builtin_bswap64: return fn("rt.bswap64", 1, false, false);
     case Builtin::BI__builtin_fabs: case Builtin::BIfabs: return fn("c.fabs", 1, false, false);
     case Builtin::BI__builtin_huge_val: case Builtin::BI__builtin_inf: return atom("std.f64.INFINITY", t);
-    case Builtin::BI__builtin_nan: return atom("std.f64.NAN", t);
+    case Builtin::BI__builtin_nan: u.drop(E->getArg(0)); return atom("std.f64.NAN", t);
     case Builtin::BI__builtin_huge_valf: case Builtin::BI__builtin_inff: return atom("std.f32.INFINITY", t);
-    case Builtin::BI__builtin_nanf: return atom("std.f32.NAN", t);
+    case Builtin::BI__builtin_nanf: u.drop(E->getArg(0)); return atom("std.f32.NAN", t);
     case Builtin::BI__builtin_isnan: case Builtin::BI__builtin_isinf: case Builtin::BI__builtin_isfinite: case Builtin::BI__builtin_signbit: {
       auto a = args(1);
       a[0] = conv(a[0], "f64", a[0].ty);
@@ -357,6 +358,7 @@ Val Body::builtin(const CallExpr *E, unsigned id) {
     case Builtin::BI__builtin_va_end: return atom("()", "");
     case Builtin::BI__builtin_va_copy: {
       LV l = lv(E->getArg(0)->IgnoreParenImpCasts());
+      u.see(E->getArg(1));
       Val v = loadAt(lv(E->getArg(1)->IgnoreParenImpCasts()).a, C.VoidPtrTy);
       store(l, v, C.VoidPtrTy);
       return atom("()", "");
@@ -392,6 +394,7 @@ Val Body::construct(const CXXConstructExpr *E) {
 }
 
 void Body::constructAt(const CXXConstructExpr *E, const std::string &dest) {
+  u.see(E);
   QualType T = E->getType();
   auto *D = E->getConstructor();
   if (auto *A = C.getAsConstantArrayType(T)) {
@@ -473,7 +476,7 @@ void Body::init(const Expr *E, QualType T, Val dest) {
   }
   if (u.isMem(T)) { Pend pd(*this, dest); settle(dest); agg(E, dest.s); return; }
   Pend pd(*this, dest);
-  if (auto *K = dyn_cast<CXXConstructExpr>(E->IgnoreImplicit())) if (!K->getConstructor()->isTrivial() && !u.pure(K->getConstructor()).pure) { settle(dest); constructAt(K, dest.s); return; }
+  if (auto *K = dyn_cast<CXXConstructExpr>(E->IgnoreImplicit())) if (!K->getConstructor()->isTrivial() && !u.pure(K->getConstructor()).pure) { u.see(E); settle(dest); constructAt(K, dest.s); return; }
   Val v = E->isGLValue() ? load(lv(E), T) : rv(E);
   if (clash(dest.fx, v.fx)) { Pend pv(*this, v); settle(dest); }
   pend.pop_back();
@@ -485,6 +488,8 @@ void Body::init(const Expr *E, QualType T, Val dest) {
 
 /// Builds an object that lives in memory only. `dest` can be used any number of times.
 void Body::agg(const Expr *E, const std::string &dest) {
+  if (u.lose(E, "object")) return;
+  u.see(E);
   QualType T = E->getType();
   switch (E->getStmtClass()) {
     case Stmt::ParenExprClass: agg(cast<ParenExpr>(E)->getSubExpr(), dest); return;
@@ -727,6 +732,7 @@ Val Body::newExpr(const CXXNewExpr *E) {
   if (!I) return p;
   if (auto *K = dyn_cast<CXXConstructExpr>(I->IgnoreImplicit())) {
     auto *D = K->getConstructor();
+    u.see(K);
     if (D->isTrivial()) {
       if (K->requiresZeroInitialization()) { Fx fx; fx.write(); writes(); hoist(memory("zero", {p.s, bin("*", P_MUL, count, sizeOf(T), "u64").s}), fx); }
       return p;

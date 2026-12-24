@@ -28,6 +28,8 @@ Val Body::truth(const Expr *E) {
 }
 
 Val Body::plainValue(const Expr *E) {
+  if (u.lose(E, "value")) return !E->getType()->isVoidType() && !u.isMem(E->getType()) ? atom(u.zero(E->getType()), u.bty(E->getType())) : atom("()", "");
+  u.see(E);
   QualType T = E->getType();
   if (T->isIntegralOrEnumerationType() && !E->isGLValue() && !isa<IntegerLiteral>(E) && !isa<CharacterLiteral>(E) && !names(E)) {
     Expr::EvalResult R;
@@ -251,6 +253,7 @@ Val Body::rvCast(const CastExpr *E) {
         return atom(mark('N', std::to_string(u.constant(V, x.s, t))), t);
       }
       if (auto *K = dyn_cast<ConditionalOperator>(S->IgnoreParens())) {
+        u.see(K);
         // Reads one of two places: a choice between two values.
         Val c = truth(K->getCond());
         Pend pc(*this, c);
@@ -286,7 +289,7 @@ Val Body::rvCast(const CastExpr *E) {
     case CK_LValueBitCast: return load(lvCast(E), T);
     case CK_ArrayToPointerDecay: case CK_FunctionToPointerDecay: case CK_BuiltinFnToFnPtr: return lv(S).a;
     case CK_NullToPointer: case CK_NullToMemberPointer:
-      if (S->HasSideEffects(C)) effect(S);
+      if (S->HasSideEffects(C)) effect(S); else u.see(S->IgnoreParens());
       return number(E->getCastKind() == CK_NullToMemberPointer && !T->isMemberFunctionPointerType() ? ~uint64_t(0) : 0);
     case CK_DerivedToBase: case CK_UncheckedDerivedToBase: { Val v = rv(S); return baseCast(v, E, true, false); }
     case CK_BaseToDerived: { Val v = rv(S); return baseCast(v, E, true, true); }
@@ -582,6 +585,8 @@ Val Body::conditional(const AbstractConditionalOperator *E) {
 /// and no exception comes out of them (see Unit::quiet, and tests/audit.cpp, which looks for lost calls).
 void Body::effect(const Expr *E) {
   E = E->IgnoreParens();
+  if (u.lose(E, "effect")) return;
+  u.see(E);
   switch (E->getStmtClass()) {
     case Stmt::ExprWithCleanupsClass: effect(cast<ExprWithCleanups>(E)->getSubExpr()); return;
     case Stmt::ConstantExprClass: case Stmt::IntegerLiteralClass: case Stmt::CXXBoolLiteralExprClass: case Stmt::CXXNullPtrLiteralExprClass: case Stmt::DeclRefExprClass: case Stmt::CXXThisExprClass: case Stmt::ImplicitValueInitExprClass: case Stmt::CXXScalarValueInitExprClass: return;

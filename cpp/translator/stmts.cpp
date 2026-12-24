@@ -23,7 +23,8 @@ void Body::declare(const VarDecl *V) {
   if (V->isStaticLocal()) {
     int s = u.symVar(V);
     ir::Var probe;
-    if (!u.constInit(V, probe)) {
+    if (u.constInit(V, probe)) { if (I) u.see(I); }
+    else {
       // Initialized when the program first comes here.
       std::string g = mark('G', std::to_string(u.guard(V)));
       reads();
@@ -66,7 +67,7 @@ void Body::declare(const VarDecl *V) {
   if (!u.isMem(T) && !taken.count(V)) {
     L.k = Local::Reg;
     std::string t = u.bty(T);
-    if (!I || (isa<CXXConstructExpr>(I->IgnoreImplicit()) && cast<CXXConstructExpr>(I->IgnoreImplicit())->getConstructor()->isTrivial() && cast<CXXConstructExpr>(I->IgnoreImplicit())->getNumArgs() == 0)) { let(t, u.zero(T)); return; }
+    if (!I || (isa<CXXConstructExpr>(I->IgnoreImplicit()) && cast<CXXConstructExpr>(I->IgnoreImplicit())->getConstructor()->isTrivial() && cast<CXXConstructExpr>(I->IgnoreImplicit())->getNumArgs() == 0)) { if (I) u.see(I); let(t, u.zero(T)); return; }
     uint64_t m = cur;
     Full x;
     begin(x);
@@ -417,6 +418,14 @@ void Body::compound(const CompoundStmt *S) {
 }
 
 void Body::stmt(const Stmt *S) {
+  if (u.lose(S, "statement")) return;
+  if (u.audit) {
+    // A condition whose value Clang knows does not come up in the text.
+    const Expr *K = nullptr;
+    if (auto *X = dyn_cast<IfStmt>(S)) K = X->getCond(); else if (auto *X = dyn_cast<WhileStmt>(S)) K = X->getCond(); else if (auto *X = dyn_cast<DoStmt>(S)) K = X->getCond(); else if (auto *X = dyn_cast<ForStmt>(S)) K = X->getCond();
+    Expr::EvalResult R;
+    if (K && K->EvaluateAsRValue(R, C) && !R.HasSideEffects) u.see(K);
+  }
   Counted counted(*this, S);
   if (isa<NullStmt>(S)) { comments(S->getBeginLoc()); return; }
   comments(S->getBeginLoc());
@@ -462,7 +471,12 @@ void Body::stmt(const Stmt *S) {
       break;
     case Stmt::AttributedStmtClass: stmt(cast<AttributedStmt>(S)->getSubStmt()); return;
     case Stmt::CXXTryStmtClass: tryStmt(cast<CXXTryStmt>(S)); break;
-    case Stmt::GCCAsmStmtClass: line("// inline assembly left out: it sets the precision of the x87 unit, which is not used"); break;
+    case Stmt::GCCAsmStmtClass: {
+      std::string t = cast<GCCAsmStmt>(S)->getAsmString();
+      if (t.compare(0, 6, "fnstcw") != 0 && t.compare(0, 5, "fldcw") != 0) u.fail(S->getBeginLoc(), "inline assembly");
+      line("// inline assembly left out: it sets the precision of the x87 unit, which is not used");
+      break;
+    }
     case Stmt::CaseStmtClass: case Stmt::DefaultStmtClass: u.fail(S->getBeginLoc(), "case label inside of another statement"); break;
     default: u.fail(S->getBeginLoc(), std::string("statement ") + S->getStmtClassName());
   }
@@ -983,6 +997,7 @@ void Body::switchStmt(const SwitchStmt *S) {
 void Body::returnStmt(const ReturnStmt *S) {
   const Expr *E = S->getRetValue();
   if (!E || pure.self) {
+    if (E) u.see(E);
     line(value && ctor ? "return this" : "return");
     return;
   }
@@ -995,7 +1010,7 @@ void Body::returnStmt(const ReturnStmt *S) {
   else if (T->isReferenceType()) r += " " + addr(E).s;
   else if (u.isMem(T)) {
     const VarDecl *V = S->getNRVOCandidate();
-    if (V && V->isNRVOVariable() && locals.count(V) && locals[V].k == Local::Addr && C.hasSameUnqualifiedType(V->getType(), T) && !hoisted.count(V)) { auto it = nrvoFlags.find(V); if (it != nrvoFlags.end()) hoist(it->second + " = true", Fx()); }
+    if (V && V->isNRVOVariable() && locals.count(V) && locals[V].k == Local::Addr && C.hasSameUnqualifiedType(V->getType(), T) && !hoisted.count(V)) { u.see(E); auto it = nrvoFlags.find(V); if (it != nrvoFlags.end()) hoist(it->second + " = true", Fx()); }
     else agg(E, "ret");
   } else { Val v = E->isGLValue() ? load(lv(E), T) : rv(E); r += " " + v.s; }
   end(x);
@@ -1016,6 +1031,8 @@ void Body::tryStmt(const CXXTryStmt *S) {
     writes();
     for (unsigned i = 0; i < S->getNumHandlers() && !all; i++) {
       auto *H = S->getHandler(i);
+      if (u.lose(H, "handler")) continue;
+      Counted counted(*this, H);
       uint64_t m = cur;
       auto *V = H->getExceptionDecl();
       std::string o;

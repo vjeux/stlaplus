@@ -25,6 +25,7 @@
 #include <functional>
 #include <iostream>
 #include <map>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -430,4 +431,10 @@ int main(int argc, char **argv) {
   std::cout << tables << " direct calls of virtual methods go through the table; " << without << " calls are left out because nobody uses the result and the function changes nothing\n";
   std::cout << missing << " places where Blood has fewer calls of a function, " << top.size() << " functions; " << lostTexts << " places without a text that Clang has\n";
   for (size_t i = 0; i < top.size() && i < 60; i++) std::cout << top[i].first << "\t" << top[i].second.substr(0, 230) << "\n";
+  // The functions that are not ported: each has to stop the program with its name, and to do nothing else.
+  std::ifstream stubs(string(argv[2]) + "/gen/absent.blood");
+  const std::regex stops(R"(pub fn .* \{ rt\.absent\("[^"]+", mem\)(; (-?[0-9.]+[a-z0-9]*|false))? \})");
+  int all = 0, wrong = 0;
+  for (string l; std::getline(stubs, l);) if (l.compare(0, 7, "pub fn ") == 0) { all++; if (!std::regex_match(l, stops)) { wrong++; std::cout << "does more than stop: " << l << "\n"; } }
+  std::cout << all << " functions that are not ported, " << all - wrong << " of them only stop the program with their name\n";
 }

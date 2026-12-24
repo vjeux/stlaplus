@@ -126,6 +126,14 @@ struct Mem {
   virtual int virt(int k) { show(9041, k); return y - k; }
 };
 struct Mem2 : Mem { Mem2(int x) : Mem(x + 1) {} int virt(int k) override { show(9042, k); return y + k; } };
+struct Rule { bool less(int a, int b) const { return a < b; } };
+struct Back { Back() = default; Back(const Back &) = default; bool less(int a, int b) const { return b < a; } };
+struct Noisy { Noisy(int id) { show(9060, id); } bool less(int a, int b) const { return (a ^ b) & 1; } };
+inline Rule rule(int id) { boom(id); show(9061, id); return Rule(); }
+inline const Back &backwards(int id, int &x) { static Back b; boom(id); x++; return b; }
+template <class R> struct Sorted : private R { int a, b; Sorted(const R &r, int a, int b) : R(r), a(a), b(b) {} int best() const { return R::less(a, b) ? a : b; } };
+struct Ruled : private Rule, private Back { int k; Ruled(int id, int &x) : Rule(rule(id)), Back(backwards(id, x)), k(x) {} int get(int y) const { return Rule::less(k, y) * 2 + Back::less(k, y); } };
+struct Loudly : private Noisy { int k; Loudly(int id, int k) : Noisy(id), k(k) {} int get(int y) const { return less(k, y) ? k : y; } };
 struct Deft { int a = 3; int b = a * 2; N n{b}; long c = n.v + a; Deft(int id, int a) : a(a) { boom(id); } Deft(int id) : b(id & 7) {} };
 struct Num { long v; Num(long v) : v(v) { show(9048, v); } operator long() const { show(9049, v); return v; } Num operator-() const { return Num(-v); } bool operator!() const { return v == 0; } bool operator==(const Num &o) const = default; };
 template <class... A> long sum(int id, A... a) { boom(id); (show(9054, (long long)a), ...); return (0l + ... + (long)a); }
@@ -148,6 +156,7 @@ template <class T, class U> auto plus2(const T &a, U b) -> decltype(a + b) { ret
 struct Loud { int id; ~Loud() noexcept(false) { show(9045, id); if (std::uncaught_exceptions() == 0) boom(id); } int get() const { return id; } };
 struct Quiet { int id; ~Quiet() { try { boom(id); show(9046, std::uncaught_exceptions()); } catch (...) { show(9047, id); } } };
 struct Counter { static int alive; int k; Counter(int id, int k) : k(k) { alive++; boom(id); } Counter(const Counter &o) : k(o.k) { alive++; } ~Counter() { alive--; } static int now() { return alive; } Counter &up() { ++k; return *this; } };
+struct Mixed : Rule, Counter { Mixed(int id, int k) : Rule((show(9062, k), rule(id))), Counter(id, k) {} };
 inline int Counter::alive = 0;
 inline Counter count_(int id, int k) { Counter c(id, k); return c; }
 inline int alias(int id, int &x, const int &y) { boom(id); x += y; x = x * 2 + y; return x; }
@@ -193,7 +202,7 @@ struct Gen {
         default: return place(0);
       }
     }
-    switch (R(58)) {
+    switch (R(62)) {
       case 50: return "sum(" + id() + ", " + I(d - 1) + ", " + I(d - 1) + ", " + I(d - 1) + ")";
       case 51: return "times<" + S(1 + R(5)) + ">(" + I(d - 1) + ")";
       case 52: return "list(" + id() + ", {(int)" + I(d - 1) + ", (int)" + I(d - 1) + ", (int)" + I(d - 1) + "})";
@@ -201,6 +210,10 @@ struct Gen {
       case 54: return "(Num((long)" + I(d - 1) + ") + " + I(d - 1) + ")";
       case 55: return "(long)-Num((long)" + I(d - 1) + ")";
       case 56: return "fact(" + id() + ", (int)" + I(d - 1) + " & 3)";
+      case 58: return "Sorted<Rule>(rule(" + id() + "), (int)" + I(d - 1) + ", (int)" + I(d - 1) + ").best()";
+      case 59: return "Ruled(" + id() + ", " + ints(0) + ").get((int)" + I(d - 1) + ")";
+      case 60: return "Loudly(" + id() + ", (int)" + I(d - 1) + ").get((int)" + I(d - 1) + ")";
+      case 61: return "Mixed(" + id() + ", (int)" + I(d - 1) + ").up().k";
       case 57: return "Deft(" + id() + (one(2) ? ", (int)" + I(d - 1) : "") + ")" + pick<string>({".b", ".n.v", ".c"});
       case 40: return "byval(" + O(d - 1) + ", " + T2(d - 1) + ", " + L(d - 1) + ", " + L(d - 1) + ")";
       case 41: return pick<string>({"pass(", "std::move("}) + O(d - 1) + ").v";

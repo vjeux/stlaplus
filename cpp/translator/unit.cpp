@@ -835,7 +835,8 @@ const Pure &Unit::pure(const FunctionDecl *F0) {
       if (repr(K->getParent()).kind == 0) return;
       for (auto *I : K->inits()) {
         if (I->isDelegatingInitializer()) return;
-        if (I->isBaseInitializer()) continue;
+        // An empty base class: there is nothing to build, but its initializer may do something.
+        if (I->isBaseInitializer()) { if (I->getInit()->HasSideEffects(C) && !w.ok(I->getInit())) return; continue; }
         if (!I->isMemberInitializer() || I->getMember()->getType()->isReferenceType() || !w.ok(I->getInit())) return;
       }
       w.thisUsed = true;
@@ -1001,6 +1002,7 @@ void Unit::global(const VarDecl *V) {
   v.type = isMem(T) ? T.getAsString(policy(C)) : bty(T);
   v.align = T->isReferenceType() ? 8 : alignOf(T);
   bool constant = constInit(V, v);
+  if (audit && constant) tally["initial values of global variables that Clang computes"]++;
   if (!constant && !V->isStaticLocal()) {
     // A function of its own runs the initializer when the program starts.
     ir::Sym s;
@@ -1017,7 +1019,9 @@ void Unit::global(const VarDecl *V) {
     f.offset = v.offset;
     f.order = 1;
     Body b(*this, f);
+    if (audit) { seen.clear(); written.clear(); declared.clear(); }
     b.globalInit(V);
+    if (audit) check(V, f.body);
     U.fns.push_back(std::move(f));
   }
   // As Clang's code does it: first the variables that several files may define, then the others in their order.
@@ -1086,6 +1090,7 @@ void Unit::function(GlobalDecl GD) {
   f.inline_ = Def->isInlined() || Def->isTemplateInstantiation() || Def->isImplicit();
   if (auto *P = Def->getType()->getAs<FunctionProtoType>()) f.noexcept_ = P->canThrow() == CT_Cannot;
   Body b(*this, f);
+  if (audit) { seen.clear(); written.clear(); declared.clear(); }      // each version of a function counts for itself
   b.run(GD);
   // The deleting destructor only calls the other one.
   if (audit && !(isa<CXXDestructorDecl>(Def) && GD.getDtorType() == Dtor_Deleting)) check(Def, f.body);

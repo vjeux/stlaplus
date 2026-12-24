@@ -51,7 +51,7 @@ struct Roots : RecursiveASTVisitor<Roots> {
       if (auto *T = dyn_cast<FunctionTemplateDecl>(D)) { for (auto *F : T->specializations()) if (F->getTemplateSpecializationKind() == TSK_ExplicitInstantiationDefinition) define(F); }
       else if (auto *F = dyn_cast<FunctionDecl>(D)) { if (all || F->getTemplateSpecializationKind() == TSK_ExplicitInstantiationDefinition) define(F); }
       else if (auto *K = dyn_cast<CXXRecordDecl>(D)) { if (!K->isInjectedClassName() && K->isThisDeclarationADefinition()) members(K, all || K->getTemplateSpecializationKind() == TSK_ExplicitInstantiationDefinition); }
-      else if (auto *V = dyn_cast<VarDecl>(D)) if (V->getDefinition() && (all || V->getTemplateSpecializationKind() == TSK_ExplicitInstantiationDefinition)) { V = V->getDefinition(); u.later.push_back([this, V] { u.global(V); }); }
+      else if (auto *V = dyn_cast<VarDecl>(D)) if (V->getDefinition() && (all || V->getTemplateSpecializationKind() == TSK_ExplicitInstantiationDefinition)) { V = V->getDefinition(); u.later.push_back([&u = u, V] { u.global(V); }); }
     }
   }
   void define(FunctionDecl *F) {
@@ -79,7 +79,7 @@ struct Roots : RecursiveASTVisitor<Roots> {
     // Variables of headers too when their initialization or destruction does something: nobody has to name them.
     if (!here(V->getLocation()) && !u.C.DeclMustBeEmitted(V)) return true;
     u.rank.emplace(V, u.rank.size());
-    u.later.push_back([this, V] { u.global(V); });
+    u.later.push_back([&u = u, V] { u.global(V); });
     return true;
   }
 };
@@ -101,6 +101,7 @@ struct Consumer : ASTConsumer {
     u.collectOuter(C.getTranslationUnitDecl());
     Roots(u).TraverseDecl(C.getTranslationUnitDecl());
     u.audit = opt.audit;
+    if (const char *l = getenv("TRANSLATOR_LOSE")) { std::string s = l; size_t c = s.find(':'); u.loses = s.substr(0, c); u.loseAt = c == std::string::npos ? 1 : atoi(s.c_str() + c + 1); }
     u.run();
     if (opt.audit) { std::ofstream t(opt.out + ".audit"); for (auto &p : u.tally) t << p.second << "\t" << p.first << "\n"; }
     ir::Out o;

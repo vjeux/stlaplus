@@ -85,7 +85,18 @@ void Body::constructorInits(const CXXConstructorDecl *D) {
     }
     if (I->isBaseInitializer()) {
       auto *B = QualType(I->getBaseClass(), 0)->getAsCXXRecordDecl()->getDefinition();
-      if (B->isEmpty() && (value || isa<CXXConstructExpr>(I->getInit()->IgnoreImplicit())) && (value || cast<CXXConstructExpr>(I->getInit()->IgnoreImplicit())->getConstructor()->isTrivial())) { end(x); continue; }
+      auto *K = dyn_cast<CXXConstructExpr>(I->getInit()->IgnoreImplicit());
+      bool trivial = K && K->getConstructor()->isTrivial();
+      if (B->isEmpty() && (value || trivial)) {
+        // There is nothing to build. What the initializer does besides that still happens.
+        if (trivial) { for (auto *A : K->arguments()) if (A->HasSideEffects(C)) effect(A); }
+        else if (I->getInit()->HasSideEffects(C) && !(K && u.pure(K->getConstructor()).pure)) u.fail(I->getSourceLocation(), "initializer of an empty base class");
+        u.drop(I->getInit());
+        end(x);
+        print(x);
+        cur = m;
+        continue;
+      }
       std::string a = "this";
       if (uint64_t o = L.getBaseClassOffset(B).getQuantity()) {
         unsigned i = 0;
