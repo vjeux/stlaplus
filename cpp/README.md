@@ -73,7 +73,7 @@ What is ported was found by a run of the original on all these files, with all l
 
 Z3's own regression tests use much of what the proof manager does not: 924 of 1,042 files are the same, 105 stop with the name of what is missing (84 of them optimization), 12 ask for one of the 24 tactics, and one is too long for both.
 
-With the original proof manager: 159 modules with 8,353 proof obligations, once with the original provers and once with these two. 8,350 obligations have the same status. The other three take the original 4.4 to 6.4 seconds and the port a little more, and a prover gets about 5: when they are repeated, now one is in time and now the other.
+With the original proof manager: 159 modules with 8,353 proof obligations, once with the original provers and once with these two. 8,350 obligations have the same status. The other three take the original 4.4 to 6.4 seconds and the port a little more, and a prover gets about 5: when they are repeated, now one is in time and now the other. That was with 413 files of Z3; 44 of the modules again with all 661: 2,266 obligations, all with the same status. With `--smt-logic` and one of QF_LIA, AUFLIA, ALL and QF_BV for eight modules each: 512 obligations, all the same.
 
 ## Whether something got lost
 
@@ -105,6 +105,6 @@ clang++ -std=gnu++20 -fwrapv -w /tmp/T/src/main.cpp /tmp/T/src/p{0..99}.cpp -o /
 /tmp/T/original 7; /tmp/T/port 7                         # the program p7
 ```
 
-480 programs with 842,000 lines of output are the same. They found eleven mistakes in the translator that no comparison of answers had shown: places and arguments that were evaluated twice, too early or not at all, and parts of half-built objects that were not destroyed when an exception came. Four of the eleven occur in Z3: 87 places in which an index was looked up twice, small objects that were read before the next argument was evaluated, five half-built objects, and one call whose result nobody uses (`get_value(v).is_rational()`, where `is_rational` is static). The second kind occurs in LS4 too. The answers are the same with and without these mistakes, in all files.
+840 programs with 1,415,000 lines of output are the same. They found eleven mistakes in the translator that no comparison of answers had shown, and one in the runtime (NaN as an unsigned 64-bit number): places and arguments that were evaluated twice, too early or not at all, and parts of half-built objects that were not destroyed when an exception came. Four of the twelve occur in Z3: 87 places in which an index was looked up twice, small objects that were read before the next argument was evaluated, five half-built objects, and one call whose result nobody uses (`get_value(v).is_rational()`, where `is_rational` is static). The second kind occurs in LS4 too. The answers are the same with and without these mistakes, in all files.
 
 `runtime/tests/` has programs that print what the C++ language and its library do. They print the same when they are compiled with GCC's library and when they are translated to Blood.

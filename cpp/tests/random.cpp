@@ -32,6 +32,7 @@ static string S(long n) { return std::to_string(n); }
 static const char *const prelude = R"(// Written by random.cpp.
 #include <exception>
 #include <functional>
+#include <initializer_list>
 #include <math.h>
 #include <new>
 #include <stdint.h>
@@ -125,6 +126,14 @@ struct Mem {
   virtual int virt(int k) { show(9041, k); return y - k; }
 };
 struct Mem2 : Mem { Mem2(int x) : Mem(x + 1) {} int virt(int k) override { show(9042, k); return y + k; } };
+struct Deft { int a = 3; int b = a * 2; N n{b}; long c = n.v + a; Deft(int id, int a) : a(a) { boom(id); } Deft(int id) : b(id & 7) {} };
+struct Num { long v; Num(long v) : v(v) { show(9048, v); } operator long() const { show(9049, v); return v; } Num operator-() const { return Num(-v); } bool operator!() const { return v == 0; } bool operator==(const Num &o) const = default; };
+template <class... A> long sum(int id, A... a) { boom(id); (show(9054, (long long)a), ...); return (0l + ... + (long)a); }
+template <int K, class T> T times(T v) { if constexpr (K > 2) return T(v * K + 1); else return T(v + K); }
+inline int list(int id, std::initializer_list<int> l) { int r = 0; boom(id); for (int x : l) r = r * 3 + x; return r; }
+inline int back(int (*f)(void *, int), void *p, int k) { return f(p, k) + f(p, k + 1); }
+inline int grid(int id, int (*m)[3], int k) { boom(id); return m[k & 1][k % 3 < 0 ? 0 : k % 3]++; }
+inline int fact(int id, int k) { if (k <= 0) { boom(id); return 1; } N n(k); return n.v * fact(id, k - 1) + 1; }
 inline int byval(N n, Two t, Lit l, const Lit &m) { show(9044, n.v); n.v += t.a; t.add(3); l.flip(); return n.v + t.sum() + l.x * 3 + m.x; }
 inline N pass(N n) { boom(n.v & 1023); n.v++; return n; }
 inline N made(int id, int k) { N n(id, k); if (k & 1) return n; N other(id, k + 2); boom(id); n = other; return n; }
@@ -148,6 +157,7 @@ template <class F> int apply(int id, F f) { boom(id); return f(id & 3) + f(2); }
 inline int hold(int id, const std::function<int(int)> &f) { boom(id); return f ? f(id & 7) * 3 + f(1) : -1; }
 // Numbers that do not fit: not in C++ either, but the processor does something.
 template <class T> __attribute__((noinline)) T cut(double d) { return T(d); }
+template <class T> __attribute__((noinline)) T cut(float d) { return T(d); }
 )";
 
 /// Everything about one program.
@@ -183,7 +193,15 @@ struct Gen {
         default: return place(0);
       }
     }
-    switch (R(50)) {
+    switch (R(58)) {
+      case 50: return "sum(" + id() + ", " + I(d - 1) + ", " + I(d - 1) + ", " + I(d - 1) + ")";
+      case 51: return "times<" + S(1 + R(5)) + ">(" + I(d - 1) + ")";
+      case 52: return "list(" + id() + ", {(int)" + I(d - 1) + ", (int)" + I(d - 1) + ", (int)" + I(d - 1) + "})";
+      case 53: return "back([](void *p, int k) { return ++*(int *)p * k; }, &" + ints(0) + ", (int)" + I(d - 1) + ")";
+      case 54: return "(Num((long)" + I(d - 1) + ") + " + I(d - 1) + ")";
+      case 55: return "(long)-Num((long)" + I(d - 1) + ")";
+      case 56: return "fact(" + id() + ", (int)" + I(d - 1) + " & 3)";
+      case 57: return "Deft(" + id() + (one(2) ? ", (int)" + I(d - 1) : "") + ")" + pick<string>({".b", ".n.v", ".c"});
       case 40: return "byval(" + O(d - 1) + ", " + T2(d - 1) + ", " + L(d - 1) + ", " + L(d - 1) + ")";
       case 41: return pick<string>({"pass(", "std::move("}) + O(d - 1) + ").v";
       case 42: return "made(" + id() + ", (int)" + I(d - 1) + ")(" + I(d - 1) + ", 2)";
@@ -195,7 +213,7 @@ struct Gen {
       case 49: return "(" + O(d - 1) + ", " + I(d - 1) + ")";
       case 45: return "(sizeof(int) * " + I(d - 1) + ")";
       case 34: return "alias(" + id() + ", " + ints(d - 1) + ", " + ints(d - 1) + ")";
-      case 35: return "cut<" + type("iulm"[R(4)]) + ">((double)" + D(d - 1) + ")";
+      case 35: return "cut<" + type("iulmchyw"[R(8)]) + ">((" + pick<string>({"double", "float"}) + ")" + D(d - 1) + ")";
       case 36: return "apply(" + id() + ", " + grab + "(int z) { show(" + id() + ", z); return z + (int)" + I(d - 1) + "; })";
       case 37: return "hold(" + id() + ", " + grab + "(int z) { return z * 2 + (int)" + I(d - 1) + "; })";
       case 38: return "dflt" + tag + "((int)" + I(d - 1) + (one(2) ? ", (int)" + I(d - 1) : "") + ")";
@@ -257,7 +275,10 @@ struct Gen {
   }
   string C(int d) {
     if (d <= 0) return one(3) ? "(" + place(0) + " != 0)" : one(2) ? "b(" + id() + ", " + pick<string>({"true", "false"}) + ")" : "(" + place(0) + pick<string>({" < ", " > ", " == "}) + place(0) + ")";
-    switch (R(11)) {
+    switch (R(14)) {
+      case 11: return "(" + T2(d - 1) + " != " + T2(d - 1) + ")";
+      case 12: return "(" + O(d - 1) + " != " + O(d - 1) + ")";
+      case 13: return "(Num((long)" + I(d - 1) + ") != Num((long)" + I(d - 1) + "))";
       case 0: case 1: return "(" + C(d - 1) + " && " + C(d - 1) + ")";
       case 2: return "(" + C(d - 1) + " || " + C(d - 1) + ")";
       case 3: return "!(" + C(d - 1) + ")";
@@ -344,7 +365,11 @@ struct Gen {
   int E() { return one(3) ? 2 + R(2) : 1; }
 
   void declare() {
-    switch (R(39)) {
+    switch (R(43)) {
+      case 39: { string n = name("sl"); line("Square " + n + "(" + id() + ", (int)" + I(1) + ", 3); Shape " + n + "b = " + n + "; " + n + "b = " + n + ".grow((int)" + I(1) + "); show(" + id() + ", " + n + "b.area(2) + " + n + "b.twice(1));"); break; }
+      case 40: { string n = name("gr"); line("int " + n + "[2][3] = {{1, (int)" + I(1) + "}, {(int)" + I(1) + ", 5, 6}}; " + n + "[(" + I(1) + ") & 1][1] += " + n + "[1][(" + I(1) + ") & 1]--; show(" + id() + ", grid(" + id() + ", " + n + ", (int)" + I(1) + ") + " + n + "[0][1] * 7 + " + n + "[1][2]);"); break; }
+      case 41: { string n = name("df"); line("Deft " + n + "[2] = {{" + id() + ", (int)" + I(1) + "}, {" + id() + "}}; Deft " + n + "c = " + n + "[" + S(R(2)) + "]; " + n + "[1] = " + n + "c; show(" + id() + ", " + n + "[0].b + " + n + "[1].c + " + n + "c.n.v);"); vars.push_back({n + "c.b", 'i'}); objects.push_back(n + "[1].n"); break; }
+      case 42: { string n = name("lc"); line("struct " + n + "t { int a; N n; int get() const { return a + n.v; } }; " + n + "t " + n + "{(int)" + I(1) + ", " + O(1) + "}; auto " + n + "f = [" + n + "](int z) { return " + n + ".get() + z; }; show(" + id() + ", " + n + "f((int)" + I(1) + "));"); break; }
       case 35: { string n = name("lo"); line("Loud " + n + "{(int)" + id() + "}; Quiet " + n + "q{(int)" + id() + "}; " + n + ".id += (int)" + I(1) + " & 1;"); break; }
       case 36: { string n = name("ca"); line("Counter " + n + "[2] = {count_(" + id() + ", (int)" + I(1) + "), {" + id() + ", (int)" + I(1) + "}}; show(" + id() + ", " + n + "[0].k + " + n + "[1].up().k + " + n + "->now());"); break; }
       case 37: { string n = name("sn"); line("static Counter " + n + "(" + id() + ", (int)" + I(1) + "); show(" + id() + ", " + n + ".k++);"); vars.push_back({n + ".k", 'i'}); break; }
@@ -607,5 +632,5 @@ void tick() { if (--budget < 0) { printf("enough\n"); quiet = true; exit(3); } }
   for (int i = 0; i < n; i++) o << "namespace p" << i << " { void run(); }\n";
   o << "int main(int argc, char **argv) {\n  started = true;\n  if (argc < 2) return 2;\n  if (!strcmp(argv[1], \"init\")) { for (int i = 0; i < earlies; i += 2) printf(\"%d %d\\n\", early[i], early[i + 1]); return 0; }\n  switch (atoi(argv[1])) {\n";
   for (int i = 0; i < n; i++) o << "    case " << i << ": p" << i << "::run(); break;\n";
-  o << "  }\n  quiet = true;\n  return 0;\n}\n";
+  o << "  }\n  // What is destroyed at the end of the program is printed as well.\n  return 0;\n}\n";
 }
