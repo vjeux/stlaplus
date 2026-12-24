@@ -237,15 +237,29 @@ void images() {
     for (Fld v : c.fields) if (v.constant instanceof String) lit((String) v.constant);
   }
 
-  /** Java's texts for null. The number of a text depends on nothing else, so a change in one file leaves the others alone. */
-  final Map<Integer, String> nulls = new java.util.concurrent.ConcurrentHashMap<>();
+  /** Java's texts for null. The number of a text depends on nothing else, so a change in one file leaves the others alone: only where two
+   *  texts would get the same number, the later one in the alphabet gets another. */
+  final Map<Integer, String> nulls = new HashMap<>();
+  private final Set<String> nullTexts = java.util.concurrent.ConcurrentHashMap.newKeySet();
+  private final Map<String, Integer> moved = new HashMap<>();
+  private static int number(String text) { return Math.max(text.hashCode() * 0x9e3779b1 >>> 4, 1); }
+  /** After each round: gives every text a number of its own. True if one has changed; then the methods have to be written again. */
+  boolean numbers() {
+    Map<String, Integer> old = new HashMap<>(moved);
+    nulls.clear(); moved.clear();
+    for (String t : new TreeSet<>(nullTexts)) {
+      int h = number(t);
+      while (nulls.containsKey(h)) h = h == 0xfffffff ? 1 : h + 1;
+      nulls.put(h, t);
+      if (h != number(t)) moved.put(t, h);
+    }
+    return !old.equals(moved);
+  }
   String site(Meth m, String text) {
     if (text == null) return "0";
     m.nulls.add(text);
-    int h = Math.max(text.hashCode() * 0x9e3779b1 >>> 4, 1);
-    String old = nulls.putIfAbsent(h, text);
-    if (old != null && !old.equals(text)) throw new IllegalStateException("the same number for these texts: " + old + ", " + text);
-    return String.format("0x%07x", h);
+    nullTexts.add(text);
+    return String.format("0x%07x", moved.getOrDefault(text, number(text)));
   }
 
   /** A call that writes to a log says who calls, see `java.util.logging.Logger` in `jdk`. */

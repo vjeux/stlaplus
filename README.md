@@ -58,6 +58,7 @@ java @translator/java.txt -cp /tmp/translator stla.Main @translator/tools.txt
 - Small specifications and command lines for as many error messages as possible, among them damaged checkpoints and wrong Java overrides: 532 and 309, all the same apart from what is random in Java too.
 - Inputs with mistakes, where the texts of errors have to be the same: about 4,800 copies of modules with one to three small mistakes in each, and the 384 modules in the tests of tlaplus, which have at least one for each error of the parser. All tools say the same about all of them.
 - Random specifications in the model checker: 5,499 of 5,499. Random expressions in its evaluator, with how each value is printed, compared and fingerprinted: more than 200,000, all the same.
+- Functions of numbers: `Math`, `StrictMath` and what `Double` and `Float` do with texts and bits give the same bits as Java for 230 methods with 20,000 random and special arguments each. `sin`, `exp`, `pow` and four others are Intel's code, as in Java on x86-64.
 - Random calls of the Java library in `jdk/`, and random Java programs through the translator, against the JVM. What still differs in the library are details that no tool uses, mostly texts of exceptions for arguments that are `null`.
 - The test modules of the CommunityModules, with their Java overrides: 21 of 21.
 - The JUnit tests of tlaplus, translated too: 855 test classes ran, and all of them pass and fail like in Java. In another 68 classes no test runs, in Java neither: most are switched off by their authors.
@@ -87,4 +88,4 @@ They have been compared with the originals one by one, and all together: with on
 
 ## License
 
-MIT, like the TLA+ tools. See [LICENSE](LICENSE). The words and patterns of other languages in `resources/tables` come from the Unicode CLDR project and have [its license](resources/tables/UNICODE-LICENSE.txt).
+MIT, like the TLA+ tools. See [LICENSE](LICENSE). The words and patterns of other languages in `resources/tables` come from the Unicode CLDR project and have [its license](resources/tables/UNICODE-LICENSE.txt). `StrictMath` follows fdlibm (Sun Microsystems), and `IntelMath` comes from Intel's math library as it is in Android; their licenses stand at the top of the two files in `jdk/java/lang`.

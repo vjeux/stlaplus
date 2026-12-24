@@ -38,6 +38,7 @@ function common(my, memory, processors) {
   const upTo = end => { if (end > memory.buffer.byteLength) memory.grow(0); return memory.buffer; };
   const view = p => new DataView(upTo((p >>> 0) + 64));
   const none = () => { view(0).setInt32(my.x.stla_errno(), ENOSYS, true); return -1; };
+  const real = new Float32Array(1), half = new Uint32Array(real.buffer);
   const env = {
     stla_getpid: () => 1,
     stla_isatty: () => 0,
@@ -50,6 +51,8 @@ function common(my, memory, processors) {
       return 0;
     },
     stla_affinity: () => -1,
+    // As a processor does it: 1 / x with 12 bits. Which ones differs from one kind of processor to the other.
+    stla_reciprocal: (x) => { half[0] = x; real[0] = Math.round(4096 / real[0]) / 4096; return half[0]; },
     stla_code: () => 0n, stla_code_free: () => {}, stla_heap: () => 0n, stla_enter: () => 0n,
     stla_sysconf: id => BigInt(id === 84 ? processors : 65536),
     stla_getrandom: (p, n) => {

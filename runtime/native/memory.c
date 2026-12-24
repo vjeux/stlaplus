@@ -6,6 +6,9 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#if defined(__x86_64__)
+#include <xmmintrin.h>
+#endif
 
 enum { PAGE = 65536 }; // at least a page, on all machines
 extern void *__libc_calloc(size_t n, size_t size);
@@ -73,6 +76,18 @@ size_t stla_code(const uint8_t *code, size_t n) {
 void stla_code_free(size_t at, size_t n) { munmap((void *) at, n); }
 size_t stla_heap(void) { return (size_t) heap; }
 uint64_t stla_enter(size_t at, uint64_t *regs, uint64_t *out) { return ((uint64_t (*)(uint64_t *, uint64_t *)) at)(regs, out); }
+
+/// The first 12 bits of 1 / x. Java's functions begin with this instruction, and some of their results depend on what the processor makes of it.
+uint32_t stla_reciprocal(uint32_t x) {
+  union { uint32_t i; float f; } u = {x};
+#if defined(__x86_64__)
+  __m128 v = _mm_rcp_ss(_mm_set_ss(u.f));
+  _mm_store_ss(&u.f, v);
+#else
+  u.f = __builtin_rintf(4096 / u.f) / 4096;
+#endif
+  return u.i;
+}
 
 /// Sets words to 0 that no other thread knows.
 void stla_clear(size_t at, size_t n) { memset((uint32_t *) heap + at, 0, n * 4); }

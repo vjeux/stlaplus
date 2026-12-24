@@ -79,6 +79,7 @@ public final class Main {
       reflection = new Reflect(b, reflect).write();
       changed |= b.recursion(all);
       changed |= b.dispatchEffects();
+      changed |= b.numbers();
       if (!changed) changed = b.frames(all);
       if (pass > 200) throw new IllegalStateException("effects do not settle");
     }

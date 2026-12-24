@@ -65,22 +65,109 @@ public final class Math {
   public static double random() { return Holder.R.nextDouble(); }
   private static final class Holder { static final java.util.Random R = new java.util.Random(); }
 
+  // These are exact in every Java.
   @Fx("") public static native double sqrt(double v);
-  @Fx("") public static native double cbrt(double v);
   @Fx("") public static native double floor(double v);
   @Fx("") public static native double ceil(double v);
   @Fx("") public static native double rint(double v);
-  @Fx("") public static native double exp(double v);
-  @Fx("") public static native double log(double v);
-  @Fx("") public static native double log10(double v);
-  @Fx("") public static native double log1p(double v);
-  @Fx("") public static native double pow(double a, double b);
-  @Fx("") public static native double sin(double v);
-  @Fx("") public static native double cos(double v);
-  @Fx("") public static native double tan(double v);
-  @Fx("") public static native double atan(double v);
-  @Fx("") public static native double atan2(double a, double b);
-  @Fx("") public static native double hypot(double a, double b);
-  @Fx("") public static native double sinh(double v);
-  @Fx("") public static native double cosh(double v);
+
+  // For these Java has code of its own for each processor. On x86-64 it is Intel's.
+  public static double exp(double v) { return IntelMath.exp(v); }
+  public static double log(double v) { return IntelMath.log(v); }
+  public static double log10(double v) { return IntelMath.log10(v); }
+  public static double sin(double v) { return IntelMath.sin(v); }
+  public static double cos(double v) { return IntelMath.cos(v); }
+  public static double tan(double v) { return IntelMath.tan(v); }
+  public static double pow(double a, double b) {
+    if (b == 2.0) return a * a;
+    if (b == 0.5 && a > 0) return sqrt(a);
+    if (b != b || abs(a) == 1 && abs(b) == Double.POSITIVE_INFINITY) return Double.NaN;
+    return IntelMath.pow(a, b);
+  }
+  /** The first bits of 1 / x for a float, as the instruction rcpps gives them. They depend on the processor. */
+  @Fx("io") static native int reciprocal(int bits);
+
+  // The others are the same as in StrictMath.
+  public static double cbrt(double v) { return StrictMath.cbrt(v); }
+  public static double log1p(double v) { return StrictMath.log1p(v); }
+  public static double expm1(double v) { return StrictMath.expm1(v); }
+  public static double asin(double v) { return StrictMath.asin(v); }
+  public static double acos(double v) { return StrictMath.acos(v); }
+  public static double atan(double v) { return StrictMath.atan(v); }
+  public static double atan2(double a, double b) { return StrictMath.atan2(a, b); }
+  public static double hypot(double a, double b) { return StrictMath.hypot(a, b); }
+  public static double sinh(double v) { return StrictMath.sinh(v); }
+  public static double cosh(double v) { return StrictMath.cosh(v); }
+  public static double tanh(double v) { return StrictMath.tanh(v); }
+
+  // ---------------------------------------------------------------- whole numbers
+
+  public static int absExact(int v) { if (v == Integer.MIN_VALUE) throw new ArithmeticException("Overflow to represent absolute value of Integer.MIN_VALUE"); return abs(v); }
+  public static long absExact(long v) { if (v == Long.MIN_VALUE) throw new ArithmeticException("Overflow to represent absolute value of Long.MIN_VALUE"); return abs(v); }
+  public static long multiplyExact(long a, int b) { return multiplyExact(a, (long) b); }
+  public static long multiplyFull(int a, int b) { return (long) a * b; }
+  public static long unsignedMultiplyHigh(long a, long b) { return multiplyHigh(a, b) + (a >> 63 & b) + (b >> 63 & a); }
+  public static long negateExact(long v) { if (v == Long.MIN_VALUE) throw new ArithmeticException("long overflow"); return -v; }
+  public static long incrementExact(long v) { return addExact(v, 1L); }
+  public static int decrementExact(int v) { return subtractExact(v, 1); }
+  public static long decrementExact(long v) { return subtractExact(v, 1L); }
+  public static int divideExact(int a, int b) { if (a == Integer.MIN_VALUE && b == -1) throw new ArithmeticException("integer overflow"); return a / b; }
+  public static long divideExact(long a, long b) { if (a == Long.MIN_VALUE && b == -1) throw new ArithmeticException("long overflow"); return a / b; }
+  public static int floorDivExact(int a, int b) { if (a == Integer.MIN_VALUE && b == -1) throw new ArithmeticException("integer overflow"); return floorDiv(a, b); }
+  public static long floorDivExact(long a, long b) { if (a == Long.MIN_VALUE && b == -1) throw new ArithmeticException("long overflow"); return floorDiv(a, b); }
+  public static int ceilDivExact(int a, int b) { if (a == Integer.MIN_VALUE && b == -1) throw new ArithmeticException("integer overflow"); return ceilDiv(a, b); }
+  public static long ceilDivExact(long a, long b) { if (a == Long.MIN_VALUE && b == -1) throw new ArithmeticException("long overflow"); return ceilDiv(a, b); }
+  public static long floorDiv(long a, int b) { return floorDiv(a, (long) b); }
+  public static int ceilDiv(int a, int b) { int q = a / b; return (a ^ b) >= 0 && q * b != a ? q + 1 : q; }
+  public static long ceilDiv(long a, int b) { return ceilDiv(a, (long) b); }
+  public static long ceilDiv(long a, long b) { long q = a / b; return (a ^ b) >= 0 && q * b != a ? q + 1 : q; }
+  public static int ceilMod(int a, int b) { int m = a % b; return (m ^ b) >= 0 && m != 0 ? m - b : m; }
+  public static int ceilMod(long a, int b) { return (int) ceilMod(a, (long) b); }
+  public static long ceilMod(long a, long b) { long m = a % b; return (m ^ b) >= 0 && m != 0 ? m - b : m; }
+  public static int clamp(long v, int min, int max) { if (min > max) throw new IllegalArgumentException(min + " > " + max); return (int) min(max, max(v, min)); }
+  public static long clamp(long v, long min, long max) { if (min > max) throw new IllegalArgumentException(min + " > " + max); return min(max, max(v, min)); }
+  public static double clamp(double v, double min, double max) {
+    if (min != min) throw new IllegalArgumentException("min is NaN");
+    if (max != max) throw new IllegalArgumentException("max is NaN");
+    if (Double.compare(min, max) > 0) throw new IllegalArgumentException(min + " > " + max);
+    return min(max, max(v, min));
+  }
+  public static float clamp(float v, float min, float max) {
+    if (min != min) throw new IllegalArgumentException("min is NaN");
+    if (max != max) throw new IllegalArgumentException("max is NaN");
+    if (Float.compare(min, max) > 0) throw new IllegalArgumentException(min + " > " + max);
+    return min(max, max(v, min));
+  }
+
+  // ---------------------------------------------------------------- the parts of a number
+
+  public static double copySign(double v, double sign) { return Double.longBitsToDouble(Double.doubleToRawLongBits(sign) & Long.MIN_VALUE | Double.doubleToRawLongBits(v) & Long.MAX_VALUE); }
+  public static float copySign(float v, float sign) { return Float.intBitsToFloat(Float.floatToRawIntBits(sign) & Integer.MIN_VALUE | Float.floatToRawIntBits(v) & Integer.MAX_VALUE); }
+  public static float signum(float v) { return v > 0 ? 1f : v < 0 ? -1f : v; }
+  public static int getExponent(double v) { return (int) (Double.doubleToRawLongBits(v) >> 52 & 0x7ff) - 1023; }
+  public static int getExponent(float v) { return (Float.floatToRawIntBits(v) >> 23 & 0xff) - 127; }
+  public static float ulp(float v) { float a = Float.intBitsToFloat(Float.floatToRawIntBits(v) & 0x7fffffff); return a != a || a == Float.POSITIVE_INFINITY ? a : a == Float.MAX_VALUE ? 0x1p104f : nextUp(a) - a; }
+  public static float nextUp(float v) { return v != v || v == Float.POSITIVE_INFINITY ? v : v == 0 ? Float.MIN_VALUE : Float.intBitsToFloat(Float.floatToRawIntBits(v) + (v > 0 ? 1 : -1)); }
+  public static float nextDown(float v) { return -nextUp(-v); }
+  public static double nextAfter(double v, double to) { return v != v || to != to ? v + to : v == to ? to : v < to ? nextUp(v) : nextDown(v); }
+  public static float nextAfter(float v, double to) { return v != v || to != to ? v + (float) to : v == to ? (float) to : v < to ? nextUp(v) : nextDown(v); }
+  /** v times 2 to the power of n, rounded once. */
+  public static double scalb(double v, int n) { return StrictMath.scalbn(v, n); }
+  public static float scalb(float v, int n) { return (float) scalb((double) v, max(min(n, 278), -278)); }
+  /** a times b plus c, rounded once: worked out with all digits. */
+  public static double fma(double a, double b, double c) {
+    if (a != a || b != b || c != c) return Double.NaN;
+    if (Double.isInfinite(a) || Double.isInfinite(b) || Double.isInfinite(c)) return Double.isInfinite(c) && !Double.isInfinite(a) && !Double.isInfinite(b) ? c : a * b + c;
+    if (a == 0 || b == 0) return a * b + c;
+    if (c == 0) return a * b;
+    java.math.BigDecimal p = new java.math.BigDecimal(a).multiply(new java.math.BigDecimal(b));
+    p = p.add(new java.math.BigDecimal(c));
+    return p.signum() == 0 ? 0.0 : p.doubleValue();
+  }
+  public static float fma(float a, float b, float c) {
+    if (!Float.isFinite(a) || !Float.isFinite(b) || !Float.isFinite(c)) return (float) fma((double) a, (double) b, (double) c);
+    if (a == 0 || b == 0) return a * b + c;
+    java.math.BigDecimal p = new java.math.BigDecimal((double) a * b).add(new java.math.BigDecimal(c));
+    return p.signum() == 0 ? (float) ((double) a * b + c) : p.floatValue();
+  }
 }

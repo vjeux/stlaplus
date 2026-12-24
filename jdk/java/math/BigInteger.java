@@ -257,7 +257,7 @@ private static void negate(int[] v) { long c = 1; for (int i = 0; i < v.length; 
   public int intValueExact() { if (bitLength() > 31) throw new ArithmeticException("BigInteger out of int range"); return intValue(); }
   public long longValueExact() { if (bitLength() > 63) throw new ArithmeticException("BigInteger out of long range"); return longValue(); }
   public double doubleValue() { return bitLength() <= 53 ? longValue() : Double.parseDouble(toString()); }
-  public float floatValue() { return (float) doubleValue(); }
+  public float floatValue() { return bitLength() <= 24 ? longValue() : Float.parseFloat(toString()); }
   /** Without leading zeros, highest byte first. */
   private byte[] magnitude() { byte[] b = abs().toByteArray(); int k = 0; while (k < b.length && b[k] == 0) k++; return Arrays.copyOfRange(b, k, b.length); }
   private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = o.putFields(); f.put("signum", signum); f.put("magnitude", magnitude()); f.put("bitCount", -1); f.put("bitLength", -1); f.put("lowestSetBit", -2); f.put("firstNonzeroByteNum", -2); o.writeFields(); }

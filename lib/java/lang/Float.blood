@@ -14,8 +14,12 @@ pub const Float.NEGATIVE_INFINITY: f32 = -F32_INF
 pub const Float.NaN: f32 = F32_NAN
 pub const Float.MAX_VALUE: f32 = 3.4028235e38f32
 pub const Float.MIN_VALUE: f32 = 1.4e-45f32
+pub const Float.MIN_NORMAL: f32 = 1.1754944e-38f32
 pub const Float.SIZE: i32 = 32
 pub const Float.BYTES: i32 = 4
+pub const Float.PRECISION: i32 = 24
+pub const Float.MAX_EXPONENT: i32 = 127
+pub const Float.MIN_EXPONENT: i32 = -126
 @inline(always) pub fn Float.value_(this: Float, vm: VM) -> f32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; std.f32.from_bits(m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed)) }
 @inline(always) pub fn Float.value_set(this: Float, v: f32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.to_bits(), std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Float.TYPE_(vm: VM) -> Class { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Class { r: m[47].load(std.sync.Ordering.Relaxed) } }
@@ -37,8 +41,9 @@ pub fn Float.new(a0: f32, vm: VM, mut th: Th) -> Float needs { Os } fails { Ex }
     return Float.new(v, vm, mut th)?
 }
 
-@inline(always) pub fn Float.parseFloat(s: Str, vm: VM, mut th: Th) -> f32 needs { Os } fails { Ex } {
-    return Double.parseDouble(s, Double.on(vm, mut th)?, mut th)?.to_f32()
+pub fn Float.parseFloat(s: Str, vm: VM, mut th: Th) -> f32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Decimal.parseFloat(Str.trim(s.nn(0x0fef173)?, vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn Float.intValue(this: Float, vm: VM) -> i32 {
@@ -62,7 +67,11 @@ pub fn Float.new(a0: f32, vm: VM, mut th: Th) -> Float needs { Os } fails { Ex }
 }
 
 @inline(always) pub fn Float.hashCode(this: Float, vm: VM) -> i32 {
-    return Float.floatToIntBits(this.value_(vm))
+    return Float.hashCode_float(this.value_(vm))
+}
+
+@inline(always) pub fn Float.hashCode_float(v: f32) -> i32 {
+    return Float.floatToIntBits(v)
 }
 
 @inline(always) pub fn Float.equals(this: Float, o: Object, vm: VM) -> bool fails { Ex } {
@@ -77,8 +86,36 @@ pub fn Float.new(a0: f32, vm: VM, mut th: Th) -> Float needs { Os } fails { Ex }
     return Double.compare(a.to_f64(), b.to_f64(), Double.on(vm, mut th)?, mut th)?
 }
 
-@inline(always) pub fn Float.isNaN(v: f32) -> bool {
+@inline(always) @overflow(wrap) pub fn Float.sum(a: f32, b: f32) -> f32 {
+    return a + b
+}
+
+@inline(always) pub fn Float.max(a: f32, b: f32, vm: VM, mut th: Th) -> f32 needs { Os } fails { Ex } {
+    return Math.max_float_float(a, b, vm, mut th)?
+}
+
+@inline(always) pub fn Float.min(a: f32, b: f32, vm: VM, mut th: Th) -> f32 needs { Os } fails { Ex } {
+    return Math.min_float_float(a, b, vm, mut th)?
+}
+
+@inline(always) pub fn Float.isNaN(this: Float, vm: VM) -> bool {
+    return this.value_(vm) != this.value_(vm)
+}
+
+@inline(always) pub fn Float.byteValue(this: Float, vm: VM) -> i8 {
+    return this.value_(vm).to_i32().to_i8()
+}
+
+@inline(always) pub fn Float.shortValue(this: Float, vm: VM) -> i16 {
+    return this.value_(vm).to_i32().to_i16()
+}
+
+@inline(always) pub fn Float.isNaN_float(v: f32) -> bool {
     return v != v
+}
+
+@inline(always) pub fn Float.isFinite(v: f32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return Math.abs_float(v, vm, mut th)? <= Float.MAX_VALUE
 }
 
 @inline(always) pub fn Float.isInfinite_float(v: f32) -> bool {
@@ -97,6 +134,65 @@ pub fn Float.new(a0: f32, vm: VM, mut th: Th) -> Float needs { Os } fails { Ex }
 
 @inline(always) pub fn Float.toString_float(v: f32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     return Decimal.toString_float(v, vm, mut th)?
+}
+
+@overflow(wrap)
+pub fn Float.toHexString(v: f32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    if ((v == 0.0f32) || (Math.abs_float(v, vm, mut th)? >= Float.MIN_NORMAL)) || (v != v) {
+        return leave(Double.toHexString(v.to_f64(), Double.on(vm, mut th)?, mut th)?, sf, mut th)
+    }
+    // The smallest ones begin with 0, as they lie in memory.
+    let s: Str = Str.substring_int(Integer.toHexString((Float.floatToRawIntBits(v) & 8388607) | 8388608, Integer.on(vm, mut th)?, mut th)?.keep(sf, vm).nn(0x8f1f571)?, 1, vm, mut th)?.keep(sf, vm)
+    let m: i32 = (Float.floatToRawIntBits(v) & 8388607) << 1
+    s = Str.substring_int(Integer.toHexString(m | 16777216, Integer.on(vm, mut th)?, mut th)?.keep(sf + 1, vm).nn(0x8f1f571)?, 1, vm, mut th)?.keep(sf, vm)
+    while (Str.length(s.nn(0xe85ccab)?, vm)? > 1) && Str.endsWith(s.nn(0xc7b036e)?, S_0, vm)? {
+        s = ({ let t1: Str = s; let t2: i32 = Str.length(s.nn(0xe85ccab)?, vm)? - 1; Str.substring_int_int(t1.nn(0xd329795)?, 0, t2, vm, mut th)? }).keep(sf, vm)
+    }
+    return leave(cat3(if v < 0.0f32 { S_0x0__03cd } else { S_0x0__9146 }, s, S_p_126, vm, mut th)?, sf, mut th)
+}
+
+/// The number with 16 bits that is nearest, the even one of two.
+@overflow(wrap)
+pub fn Float.floatToFloat16(v: f32, vm: VM, mut th: Th) -> i16 needs { Os } fails { Ex } {
+    let b: i32 = Float.floatToRawIntBits(v)
+    let sign: i32 = (b.to_u32() >> 16i32.to_u32()).to_i32() & 32768
+    if v != v {
+        return ((sign | 32256) | ((b & 8380416) >> 13)).to_i16()
+    }
+    // as the processor does it
+    let a: f32 = Math.abs_float(v, vm, mut th)?
+    if a >= 65520.0f32 {
+        return (sign | 31744).to_i16()
+    }
+    if a <= 2.9802322e-8f32 {
+        return sign.to_i16()
+    }
+    let e: i32 = ((b >> 23) & 255) - 127
+    let m: i32 = (b & 8388607) | 8388608
+    let cut: i32 = if e >= (-14) { 13 } else { (-1) - e }
+    let r: i32 = m >> cut
+    let rest: i32 = m & ((1 << cut) - 1)
+    let half: i32 = 1 << (cut - 1)
+    if (rest > half) || ((rest == half) && ((r & 1) != 0)) {
+        r = r + 1
+    }
+    return (sign | (if e >= (-14) { ((e + 14) << 10) + r } else { r })).to_i16()
+}
+
+@overflow(wrap)
+pub fn Float.float16ToFloat(x: i16) -> f32 {
+    let b: i32 = x.to_i32()
+    let sign: i32 = (b & 32768) << 16
+    let e: i32 = (b >> 10) & 31
+    let m: i32 = b & 1023
+    if e == 31 {
+        return Float.intBitsToFloat((sign | (if m == 0 { 2139095040i32 } else { 2143289344 })) | (m << 13))
+    }
+    if e == 0 {
+        return Float.intBitsToFloat(sign | Float.floatToRawIntBits(m.to_f32() * 5.9604645e-8f32))
+    }
+    return Float.intBitsToFloat((sign | (((e - 15) + 127) << 23)) | (m << 13))
 }
 
 @inline(always) pub fn Float.isInfinite(this: Float, vm: VM) -> bool {

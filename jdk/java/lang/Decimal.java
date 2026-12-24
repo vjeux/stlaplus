@@ -48,7 +48,10 @@ public final class Decimal {
     return g.substring(0, d.exp) + "." + g.substring(d.exp);
   }
 
-  static double parse(String s0) {
+  static double parse(String s) { return parse(s, false); }
+  /** The nearest float. By way of a double it could be the wrong one, where the double lies in the middle of two of them. */
+  static float parseFloat(String s) { return (float) parse(s, true); }
+  private static double parse(String s0, boolean single) {
     String s = s0.trim();
     if (s.isEmpty()) throw new NumberFormatException("empty String");
     int i = 0, n = s.length();
@@ -56,7 +59,7 @@ public final class Decimal {
     if (neg || s.charAt(0) == '+') i++;
     if (s.startsWith("NaN", i) && n == i + 3) return Double.NaN;
     if (s.startsWith("Infinity", i) && n == i + 8) return neg ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY;
-    if (s.startsWith("0x", i) || s.startsWith("0X", i)) { double v = hex(s, i + 2); return neg ? -v : v; }
+    if (s.startsWith("0x", i) || s.startsWith("0X", i)) { double v = hex(s, i + 2, single); return neg ? -v : v; }
     int start = i, digits = 0;
     while (i < n && s.charAt(i) >= '0' && s.charAt(i) <= '9') { i++; digits++; }
     if (i < n && s.charAt(i) == '.') { i++; while (i < n && s.charAt(i) >= '0' && s.charAt(i) <= '9') { i++; digits++; } }
@@ -73,10 +76,21 @@ public final class Decimal {
     if (ok && i < n && "fFdD".indexOf(s.charAt(i)) >= 0) i++;
     if (!ok || i != n) throw new NumberFormatException("For input string: \"" + s + "\"");
     double v = Double.read(s.substring(start, end).toCharArray());
+    if (single) v = middle(s.substring(start, end), v);
     return neg ? -v : v;
   }
+  /** v is the double next to the number in the text. If it lies in the middle of two floats, the text says on which side the number is. */
+  private static double middle(String s, double v) {
+    long b = Double.doubleToRawLongBits(v); int e = (int) (b >> 52) - 1023;
+    if (e < -150 || e > 127) return v;
+    int cut = e >= -126 ? 29 : 29 + -126 - e; // bits of the double that a float has no room for; with 53 its first bit is the middle
+    long rest = cut >= 53 ? b & (1L << 52) - 1 : b & (1L << cut) - 1;
+    if (cut >= 53 ? rest != 0 || cut > 53 : rest != 1L << cut - 1) return v;
+    int c = new java.math.BigDecimal(s).compareTo(new java.math.BigDecimal(v));
+    return c == 0 ? v : Double.longBitsToDouble(b + c);
+  }
   // Digits with base 16 and a power of two, such as 0x1.8p3. The nearest value, and the even one of two that are equally near.
-  private static double hex(String s, int i) {
+  private static double hex(String s, int i, boolean single) {
     int n = s.length(), digits = 0;
     long v = 0, places = 0, exp = 0;
     boolean point = false, more = false;
@@ -104,9 +118,9 @@ public final class Decimal {
     long e = places + (down ? -exp : exp);
     int bits = 64 - Long.numberOfLeadingZeros(v);
     long top = e + bits - 1; // the exponent of the first bit
-    if (top > 1023) return Double.POSITIVE_INFINITY;
-    if (top < -1075) return 0;
-    int cut = bits - (top >= -1022 ? 53 : (int) (top + 1075)); // the bits that there is no room for
+    if (top > (single ? 127 : 1023)) return Double.POSITIVE_INFINITY;
+    if (top < (single ? -150 : -1075)) return 0;
+    int cut = bits - (single ? top >= -126 ? 24 : (int) (top + 150) : top >= -1022 ? 53 : (int) (top + 1075)); // the bits that there is no room for
     if (cut > 0) {
       long half = 1L << cut - 1, rest = v & (half * 2 - 1);
       v >>>= cut;

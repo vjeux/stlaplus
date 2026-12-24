@@ -44,6 +44,7 @@ java tests/spec/Onoff.java /tmp/out 1 bin:./stla '-Dstla.compile.after=5 -Dstla.
 
 - `All.java` runs `Check` on every model below some directories: a search by TLC's evaluator, and for each state the next states by the compiler. Their order, texts and fingerprints and the invariants must be the same. It also counts how often the code asks, and why.
 - `Onoff.java` runs sTLA+ without and with the compiler and compares what it prints. With more than one worker, TLC itself prints other traces and depths from run to run, and with a limit on `TLCGet("level")` other numbers of states (tlaplus/tlaplus#1569). Compare such runs with several of Java.
+- `PrintT.java` compares the steps of eight and four bytes in `Print` with TLC's `FP64`, for all of its polynomials.
 - `MachT.java` writes random code and what the interpreter makes of it; `macht.c` runs the machine code and compares: `java -cp ... stla.spec.MachT /tmp/m 1 20000 && macht /tmp/m/cases`.
 
 ## Java itself
@@ -51,6 +52,7 @@ java tests/spec/Onoff.java /tmp/out 1 bin:./stla '-Dstla.compile.after=5 -Dstla.
 The port of the tools is only right if Java's own rules arrive.
 
 - `lang/fuzz/Programs.java` writes random Java programs full of side effects. Compile them for the JVM and translate them (`stla.Main --src DIR --reflect 'T!'`), and compare the lines that `T` prints.
+- `lang/Maths.java` calls every public method of `Math`, `StrictMath`, `Float` and `Double` with random and special numbers. Run it in Java with `-XX:-OmitStackTraceInFastThrow`.
 - `lang/fuzz/Calls.java` calls the methods of the Java library with random arguments. The library in `jdk/` is not a translation, so this is what shows whether it does the same.
 - The other programs in `lang/` look at one thing each, for example `Charsets.java` at damaged UTF-8, `FileOps.java` at files, `Order.java` at the order in which operands are evaluated. Compile one, run it with `java` and with `./stla -cp CLASSES NAME`, and compare what they print.
 - `memory.c` tests `runtime/native/memory.c`.

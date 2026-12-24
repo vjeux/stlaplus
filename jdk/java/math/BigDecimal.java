@@ -117,7 +117,7 @@ public class BigDecimal extends Number implements Comparable<BigDecimal> {
   public BigDecimal max(BigDecimal o) { return compareTo(o) >= 0 ? this : o; }
   public int intValue() { return toBigInteger().intValue(); }
   public long longValue() { return toBigInteger().longValue(); }
-  public float floatValue() { return (float) doubleValue(); }
+  public float floatValue() { return Float.parseFloat(toString()); }
   public double doubleValue() { return Double.parseDouble(toString()); }
   public String toString() {
     String s = v.abs().toString(), neg = v.signum() < 0 ? "-" : "";
