@@ -1,0 +1,289 @@
+/// The collector of `runtime/gc.blood` as a model, with marking in slices: a program that changes objects, and between any two of its
+/// steps a small collection, a slice, or a collection of everything.
+///
+/// An object has a color and two fields. The program has two local variables and one ephemeron with a key and data, which is old. The
+/// lists have so little room that they are full all the time. A slice marks one object, any of those that wait.
+/// Left out: that a small collection moves objects, lines and memory blocks, the log of weak pointers, functions that run when something
+/// is lost, and fibers.
+namespace ocaml_model
+
+// Colors.
+priv const FREE: u8 = 0
+priv const NEW: u8 = 1
+/// The two colors of old objects. The one in `Heap.color` says that an object is marked.
+priv const A: u8 = 2
+priv const B: u8 = 3
+/// Seen by the first of the two passes that start marking all over again.
+priv const SEEN: u8 = 4
+priv const N: u8 = 4
+
+@derive(Eq, Ord, Hash, Copy)
+priv struct Obj { priv c: u8, priv f: [u8; 2] }
+@derive(Eq, Ord, Hash, Copy)
+priv struct Heap {
+    /// Objects 1 to 4. 0 stands for no object.
+    priv o: [Obj; 5],
+    priv r: [u8; 2], priv key: u8, priv data: u8,
+    priv color: u8, priv marking: bool,
+    /// Sets of objects that wait to be looked at, and of places in old objects that got a new one.
+    priv work: u8, priv log: u16,
+    /// The log was full.
+    priv want: bool,
+}
+
+/// Mistakes put in on purpose. The checker has to find each of them.
+@derive(Eq, Ord, Hash, Copy)
+priv enum Bug {
+    None, NoOldValue, NoLog, LogFull, ListFull, KeyNotMarked, DataNotMarked, KeyKept, DataOfKeyLost, PromotedUnmarked, StartWithNew, EndWithWork,
+    EndWithNew, RootLost, FlipAgain, OnePass, WeakLeftOut, CopyNotMarked,
+}
+@derive(Copy)
+priv struct Model {
+    priv objects: u8, priv list: u32, priv places: u32, priv weak: bool,
+    /// States that differ only in the places of the objects count as one.
+    priv fold: bool,
+    priv bug: Bug,
+}
+
+@derive(Eq, Ord, Hash, Copy)
+priv enum Do { New, Drop, Copy, Load, Store, Clear, SetKey, GetKey, CopyKey, SetData, GetData, Small, Start, Slice, End, All }
+@derive(Eq, Ord, Hash, Copy)
+priv struct Act { priv what: Do, priv a: u8, priv f: u8 }
+
+priv fn one(i: u8) -> u8 { 1u8 << i }
+priv fn place(i: u8, f: u8) -> u16 { 1u16 << (i * 2 + f) }
+priv fn other(c: u8) -> u8 { if c == A { B } else { A } }
+priv fn old(c: u8) -> bool { c == A || c == B }
+priv fn any_new(s: Heap) -> bool { for i in 1u8..N + 1 { if s.o[i.to_u64()].c == NEW { return true } }; false }
+
+/// Everything that can be reached from the objects in `from`, through objects for which `through` has their color.
+priv fn reach(s: Heap, from: u8, through: u8) -> u8 {
+    let all = from
+    loop {
+        let next = all
+        for i in 1u8..N + 1 {
+            let o = s.o[i.to_u64()]
+            if (all & one(i)) != 0 && (through & one(o.c)) != 0 { for f in 0u64..2 { if o.f[f] != 0 { next |= one(o.f[f]) } } }
+        }
+        if next == all { return all & ~1u8 }
+        all = next
+    }
+}
+priv fn roots(s: Heap) -> u8 { (one(s.r[0]) | one(s.r[1])) & ~1u8 }
+
+/// Marks an object if it is old and not marked. A new one gets its mark when it becomes old.
+priv fn mark(m: Model, mut s: Heap, i: u8) {
+    if i == 0 || s.o[i.to_u64()].c != other(s.color) { return () }
+    s.o[i.to_u64()].c = s.color
+    if m.bug is .ListFull && std.u8.popcount(s.work) >= m.list { return () }
+    s.work |= one(i)
+}
+/// Looks at one object.
+priv fn slice(m: Model, mut s: Heap, i: u8) { s.work &= ~one(i); let o = s.o[i.to_u64()]; for f in 0u64..2 { mark(m, mut s, o.f[f]) } }
+/// If the list is full, the marking goes on until nothing waits. So the order does not matter.
+priv fn fit(m: Model, mut s: Heap, most: u32) { if std.u8.popcount(s.work) > most { while s.work != 0 { slice(m, mut s, std.u8.trailing_zeros(s.work)) } } }
+
+priv fn lose(mut s: Heap, i: u8) { s.o[i.to_u64()] = Obj { c: FREE, f: [0, 0] } }
+priv fn small(m: Model, mut s: Heap) {
+    let from = roots(s)
+    if s.data != 0 { from |= one(s.data) }
+    for i in 1u8..N + 1 { for f in 0u8..2 { if (s.log & place(i, f)) != 0 && s.o[i.to_u64()].f[f.to_u64()] != 0 { from |= one(s.o[i.to_u64()].f[f.to_u64()]) } } }
+    let kept = reach(s, from, one(NEW))
+    for i in 1u8..N + 1 {
+        if s.o[i.to_u64()].c == NEW {
+            if (kept & one(i)) != 0 { s.o[i.to_u64()].c = if m.bug is .PromotedUnmarked { other(s.color) } else { s.color } } else { lose(mut s, i); if s.key == i { s.key = 0 } }
+        }
+    }
+    s.log = 0
+}
+/// Marking is complete: ephemerons, then what was not marked is lost.
+priv fn end(m: Model, mut s: Heap) {
+    if s.key != 0 && s.o[s.key.to_u64()].c == s.color && !(m.bug is .DataOfKeyLost) { mark(m, mut s, s.data); fit(m, mut s, 0) }
+    if s.key != 0 && s.o[s.key.to_u64()].c != s.color && !(m.bug is .KeyKept) { s.key = 0; s.data = 0 }
+    if s.data != 0 && s.o[s.data.to_u64()].c != s.color && !(m.bug is .DataOfKeyLost) { s.data = 0 }
+    for i in 1u8..N + 1 { let c = s.o[i.to_u64()].c; if c != FREE && c != s.color && !(c == NEW && m.bug is .EndWithNew) { lose(mut s, i) } }
+    s.marking = false
+    s.work = 0
+}
+/// Gives everything that can be reached a color. It goes only through objects that do not have it yet.
+priv fn mark_by_color(m: Model, mut s: Heap, from: u8, to: u8) {
+    let todo = from
+    while todo != 0 {
+        let i = std.u8.trailing_zeros(todo)
+        todo &= ~one(i)
+        if i == 0 || s.o[i.to_u64()].c == to { continue }
+        s.o[i.to_u64()].c = to
+        for f in 0u64..2 { todo |= one(s.o[i.to_u64()].f[f]) }
+    }
+}
+priv fn everything(m: Model, mut s: Heap) {
+    if s.want {
+        if s.marking && !(m.bug is .FlipAgain | .OnePass) {
+            // Some objects have one color, some the other. First all of them get a third one, also those that only an ephemeron knows.
+            let from = roots(s) | (if m.bug is .WeakLeftOut { 0 } else { one(s.key) | one(s.data) })
+            mark_by_color(m, mut s, from, SEEN)
+        } else if !(m.bug is .OnePass && s.marking) { s.color = other(s.color) }
+        mark_by_color(m, mut s, roots(s), s.color)
+        if s.key != 0 && s.data != 0 && s.o[s.key.to_u64()].c == s.color { mark_by_color(m, mut s, one(s.data), s.color) }
+        s.log = 0
+        s.want = false
+        s.work = 0
+        end(m, mut s)
+        return ()
+    }
+    small(m, mut s)
+    if s.marking { fit(m, mut s, 0); end(m, mut s) }
+    s.color = other(s.color)
+    mark_by_color(m, mut s, roots(s), s.color)
+    if s.key != 0 && s.data != 0 && s.o[s.key.to_u64()].c == s.color { mark_by_color(m, mut s, one(s.data), s.color) }
+    end(m, mut s)
+}
+
+/// The program puts `x` into a field.
+priv fn set(m: Model, mut s: Heap, i: u8, f: u8, x: u8) {
+    let was = s.o[i.to_u64()].f[f.to_u64()]
+    s.o[i.to_u64()].f[f.to_u64()] = x
+    if !old(s.o[i.to_u64()].c) { return () }
+    if x != 0 && s.o[x.to_u64()].c == NEW && !(m.bug is .NoLog) {
+        if std.u16.popcount(s.log | place(i, f)) > m.places { if !(m.bug is .LogFull) { s.want = true } } else { s.log |= place(i, f) }
+    }
+    if s.marking && !(m.bug is .NoOldValue) { mark(m, mut s, was); fit(m, mut s, m.list) }
+}
+
+priv fn go(m: Model, s: Heap, a: Act) -> Option<Heap> {
+    let n = s
+    let i = a.a.to_u64()
+    let x = s.r[i & 1]
+    let y = s.r[(i & 1) ^ 1]
+    let plain = a.f == 0
+    match a.what {
+        .New => {
+            // It gets the other variable's object in one of its fields, or in none.
+            if a.f > 1 { return .None }
+            let k: u8 = 1
+            while k <= m.objects && s.o[k.to_u64()].c != FREE { k += 1 }
+            if k > m.objects { return .None }
+            n.o[k.to_u64()] = Obj { c: NEW, f: [if a.f == 1 { y } else { 0 }, 0] }
+            n.r[i & 1] = k
+        },
+        .Drop => { if !plain || x == 0 { return .None }; n.r[i & 1] = 0 },
+        .Copy => { if !plain || x == y { return .None }; n.r[i & 1] = y },
+        .Load => { if y == 0 || s.o[y.to_u64()].f[a.f.to_u64()] == 0 { return .None }; n.r[i & 1] = s.o[y.to_u64()].f[a.f.to_u64()] },
+        .Store => { if x == 0 || y == 0 { return .None }; set(m, mut n, x, a.f, y) },
+        .Clear => { if x == 0 || s.o[x.to_u64()].f[a.f.to_u64()] == 0 { return .None }; set(m, mut n, x, a.f, 0) },
+        .SetKey => { if !m.weak || !plain || x == 0 { return .None }; n.key = x },
+        .GetKey => { if !m.weak || !plain || s.key == 0 { return .None }; n.r[i & 1] = s.key; if s.marking && !(m.bug is .KeyNotMarked) { mark(m, mut n, s.key); fit(m, mut n, m.list) } },
+        .CopyKey => {
+            // A new object with the fields of the key. The key itself stays as it is, but the program has its fields now.
+            if !m.weak || !plain || s.key == 0 { return .None }
+            let k: u8 = 1
+            while k <= m.objects && s.o[k.to_u64()].c != FREE { k += 1 }
+            if k > m.objects { return .None }
+            let l = s.o[s.key.to_u64()].f
+            n.o[k.to_u64()] = Obj { c: NEW, f: l }
+            n.r[i & 1] = k
+            if s.marking && !(m.bug is .CopyNotMarked) { mark(m, mut n, l[0]); mark(m, mut n, l[1]); fit(m, mut n, m.list) }
+        },
+        .SetData => { if !m.weak || !plain || x == 0 || s.key == 0 { return .None }; n.data = x; if s.marking { mark(m, mut n, s.data); fit(m, mut n, m.list) } },
+        .GetData => { if !m.weak || !plain || s.data == 0 { return .None }; n.r[i & 1] = s.data; if s.marking && !(m.bug is .DataNotMarked) { mark(m, mut n, s.data); fit(m, mut n, m.list) } },
+        .Small => { if i != 0 || !plain || s.want || !any_new(s) { return .None }; small(m, mut n) },
+        .Start => {
+            if i != 0 || !plain || s.want || s.marking || (any_new(s) && !(m.bug is .StartWithNew)) { return .None }
+            n.color = other(s.color)
+            n.marking = true
+            mark(m, mut n, s.r[0])
+            if !(m.bug is .RootLost) { mark(m, mut n, s.r[1]) }
+            if m.bug is .StartWithNew { for k in 1u64..5 { if n.o[k].c == NEW { n.o[k].c = other(n.color) } } }
+            fit(m, mut n, m.list)
+        },
+        .Slice => { if a.a > m.objects || !plain || (s.work & one(a.a)) == 0 || a.a == 0 { return .None }; slice(m, mut n, a.a); fit(m, mut n, m.list) },
+        .End => {
+            if i != 0 || !plain || s.want || !s.marking || (s.work != 0 && !(m.bug is .EndWithWork)) || (any_new(s) && !(m.bug is .EndWithNew)) { return .None }
+            end(m, mut n)
+        },
+        .All => { if i != 0 || !plain { return .None }; everything(m, mut n) },
+    }
+    if i > 1 && !(a.what is .Slice) { return .None }
+    .Some(n)
+}
+
+impl verify.Model<Heap, Act> for Model {
+    fn init(m: Self, mut out: Vec<Heap>) {
+        let no = Obj { c: FREE, f: [0, 0] }
+        out.push(Heap { o: [no, no, no, no, no], r: [0, 0], key: 0, data: 0, color: A, marking: false, work: 0, log: 0, want: false })
+    }
+    fn actions(m: Self, s: Heap, mut out: Vec<Act>) {
+        for what in [Do.New, Do.Drop, Do.Copy, Do.Load, Do.Store, Do.Clear, Do.SetKey, Do.GetKey, Do.CopyKey, Do.SetData, Do.GetData, Do.Small, Do.Start, Do.End, Do.All, Do.Slice] {
+            for a in 0u8..(if what is .Slice { m.objects + 1 } else { 2 }) { for f in 0u8..2 { let x = Act { what, a, f }; if go(m, s, x) is .Some(_) { out.push(x) } } }
+        }
+    }
+    fn step(m: Self, s: Heap, a: Act) -> Option<Heap> { let n = go(m, s, a)?; .Some(if m.fold { least(m, n) } else { n }) }
+    /// Everything that the program can still get at is there.
+    fn check(m: Self, s: Heap, mut broken: Vec<verify.FailureId>) {
+        let from = roots(s) | one(s.key) | one(s.data)
+        let all = reach(s, from & ~1u8, 0xff)
+        for i in 1u8..N + 1 {
+            if (all & one(i)) != 0 && s.o[i.to_u64()].c == FREE { broken.push(verify.FailureId.invariant("memory", verify.FailureKind.Custom("something in use was given away"))) }
+            if s.o[i.to_u64()].c == SEEN { broken.push(verify.FailureId.invariant("color", verify.FailureKind.Custom("the third color stays"))) }
+        }
+    }
+}
+/// The same heap with its objects in other places.
+priv fn moved(s: Heap, to: [u8; 5]) -> Heap {
+    let r = s
+    r.r = [to[s.r[0].to_u64()], to[s.r[1].to_u64()]]
+    r.key = to[s.key.to_u64()]
+    r.data = to[s.data.to_u64()]
+    r.work = 0
+    r.log = 0
+    for x in 1u8..N + 1 {
+        let o = s.o[x.to_u64()]
+        let k = to[x.to_u64()]
+        r.o[k.to_u64()] = Obj { c: o.c, f: [to[o.f[0].to_u64()], to[o.f[1].to_u64()]] }
+        if (s.work & one(x)) != 0 { r.work |= one(k) }
+        for f in 0u8..2 { if (s.log & place(x, f)) != 0 { r.log |= place(k, f) } }
+    }
+    r
+}
+/// The least of all states that differ only in the places of the objects.
+priv fn least(m: Model, s: Heap) -> Heap {
+    let best = s
+    for a in 1u8..m.objects + 1 { for b in 1u8..m.objects + 1 { for c in 1u8..m.objects + 1 {
+        if a == b || a == c || b == c { continue }
+        let r = moved(s, [0, a, b, c, 10 - a - b - c])
+        if r < best { best = r }
+    } } }
+    best
+}
+
+priv fn look(name: str, m: Model) -> verify.Proof<Act> { verify.spec<Model, Heap, Act>(m).try_explore(.{ name: name.clone(), deadlock: true }).verdict }
+priv fn sound(name: str, m: Model) needs { std.test.Asserts } { let p = look(name, m); if p is .Proved { stats } { if stats is .Graph { states, .. } { dbg("$name: ${states} states") } }; p.assert_proved() }
+/// Something in use has to be lost: another complaint does not count.
+priv fn caught(name: str, m: Model) needs { std.test.Asserts } { let p = look(name, m); let right = if p is .Violated { id, .. } { id.op == "memory" } else { false }; if !right { p.assert_proved() }; assert right }
+
+priv const PLAIN: Model = Model { objects: 3, list: 1, places: 1, weak: false, fold: true, bug: .None }
+priv const WEAK: Model = Model { objects: 3, list: 1, places: 1, weak: true, fold: true, bug: .None }
+
+test "3 objects" { sound("3 objects", PLAIN) }
+test "3 objects, longer lists" { sound("3 objects, longer lists", Model { list: 3, places: 3, ..PLAIN }) }
+test "3 objects, each state on its own" { sound("3 objects, each state on its own", Model { fold: false, ..PLAIN }) }
+test "3 objects and an ephemeron" { sound("3 objects and an ephemeron", WEAK) }
+
+test "finds that the old value of a field is not marked" { caught("no old value", Model { bug: .NoOldValue, ..PLAIN }) }
+test "finds that new values in old objects are not noted" { caught("no log", Model { bug: .NoLog, ..PLAIN }) }
+test "finds that a full log is ignored" { caught("log full", Model { bug: .LogFull, ..PLAIN }) }
+test "finds that a full list is ignored" { caught("list full", Model { bug: .ListFull, ..PLAIN }) }
+test "finds that a key that is read is not marked" { caught("key", Model { bug: .KeyNotMarked, ..WEAK }) }
+test "finds that data that is read is not marked" { caught("data", Model { bug: .DataNotMarked, ..WEAK }) }
+test "finds that the fields of a copied key are not marked" { caught("copy", Model { bug: .CopyNotMarked, ..WEAK }) }
+test "finds that a lost key stays" { caught("key kept", Model { bug: .KeyKept, ..WEAK }) }
+test "finds that the data of a key is not marked" { caught("data of a key", Model { bug: .DataOfKeyLost, ..WEAK }) }
+test "finds that what becomes old is not marked" { caught("promoted", Model { bug: .PromotedUnmarked, ..PLAIN }) }
+test "finds an end with objects that wait" { caught("end with work", Model { bug: .EndWithWork, ..PLAIN }) }
+test "finds that a local variable is forgotten" { caught("root lost", Model { bug: .RootLost, ..PLAIN }) }
+test "finds that the colors change again in the middle" { caught("flip again", Model { bug: .FlipAgain, ..PLAIN }) }
+test "finds that marking goes on after a full log" { caught("one pass", Model { bug: .OnePass, ..PLAIN }) }
+test "finds that the first pass leaves out ephemerons" { caught("weak left out", Model { bug: .WeakLeftOut, ..WEAK }) }
+
+@tag("huge") test "4 objects" { sound("4 objects", Model { objects: 4, ..PLAIN }) }
+@tag("huge") test "4 objects and an ephemeron" { sound("4 objects and an ephemeron", Model { objects: 4, list: 2, places: 2, ..WEAK }) }
