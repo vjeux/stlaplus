@@ -23,6 +23,8 @@ fun three a b c = (a: int) - b * c;
 fun add2 a b = (a: int) + b;
 (*Poly/ML 5.9.1 stops with an internal error if the result of a bit operation is negative and needs one more digit than its arguments*)
 fun small n = n mod 1152921504606846976 - 576460752303423488;
+(*and Word.fromInt ~2147483648 has one bit too many there, until it is stored somewhere*)
+fun word n = Word.fromInt (n mod 2147483648);
 val sv = Synchronized.var "sv" 5;
 
 fun show_real x = Real.toString x;

@@ -16,6 +16,7 @@ datatype bx =
 | Try of bs list * bs list                        (*the exception is Ex { v }*)
 | Arr of bx list
 | Raise of bx
+| With of string * bx * bx                        (*a name for a value, inside of an expression*)
 and bs =
   Let of string * bx * int                        (*source line, 0 if it has none*)
 | Set of string * bx
@@ -47,7 +48,8 @@ fun flat e =
   | If (c, a, b) => "if " ^ flat c ^ " { " ^ flat_block a ^ " } else { " ^ flat_block b ^ " }"
   | Try _ => raise Tall
   | Arr es => "[" ^ commas (map flat es) ^ "]"
-  | Raise e => "fail " ^ flat e)
+  | Raise e => "fail " ^ flat e
+  | With (n, a, b) => "{ let " ^ n ^ " = " ^ flat a ^ "; " ^ flat b ^ " }")
 and flat_arg e = (case e of Op _ => "(" ^ flat e ^ ")" | Not _ => "(" ^ flat e ^ ")" | If _ => "(" ^ flat e ^ ")" | _ => flat e)
 and flat_op p e =
   (case e of
@@ -122,7 +124,8 @@ and tall ind pre e suf =
       spaces ind ^ pre ^ "[" ::
       maps (fn (i, a) => lines (ind + 4) "" a (if i = length es - 1 then "" else ",")) (map_index I es) @
       [spaces ind ^ "]" ^ suf]
-  | Raise e => lines ind (pre ^ "fail ") e suf)
+  | Raise e => lines ind (pre ^ "fail ") e suf
+  | With (n, a, b) => spaces ind ^ pre ^ "{" :: lines (ind + 4) ("let " ^ n ^ " = ") a "" @ lines (ind + 4) "" b "" @ [spaces ind ^ "}" ^ suf])
 
 and else_part ind b suf =
   (case b of

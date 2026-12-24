@@ -116,6 +116,11 @@ fun reach work =
             if Symtab.defined (! reached) key then ()
             else (Unsynchronized.change reached (Symtab.update (key, (c, i))); more := (code_body c, i) :: ! more)
           end;
+        fun closure c i k =
+         (Unsynchronized.change closures (Symtab.update (code_key c i ^ "/" ^ string_of_int k, {code = c, inst = i, given = k}));
+          code c i;
+          (*the tables of calls have this one, too*)
+          (case Direct.longer_of c of SOME c' => code c' i | NONE => ()));
         fun param_at cur p =
           (case cur of
             SOME (inst as IM _) =>
@@ -137,10 +142,7 @@ fun reach work =
                       XTop (t, i) =>
                         (case top_def t of
                           Function _ =>
-                            let val c = Lift.code_of_top t in
-                              Unsynchronized.change closures (Symtab.update (code_key c i ^ "/0", {code = c, inst = i, given = 0}));
-                              code c i
-                            end
+                            closure (Lift.code_of_top t) i 0
                         | _ => ())
                     | _ => ())
               end
@@ -149,15 +151,8 @@ fun reach work =
         fun go e () =
           (case e of
             XCall (c, i, es) => (code c (resolve cur i); fold go es ())
-          | XFun (c, i, k, es) =>
-              let
-                val i' = resolve cur i;
-                val key = code_key c i' ^ "/" ^ string_of_int k;
-              in
-                Unsynchronized.change closures (Symtab.update (key, {code = c, inst = i', given = k}));
-                code c i';
-                fold go es ()
-              end
+          | XFun (c, i, k, es) => (closure c (resolve cur i) k; fold go es ())
+          | XIs (e, c, i, k) => (go (XFun (c, i, k, [])) (); go e ())
           | XPrim (n, ty, es) =>
               (Unsynchronized.change prims (Symtab.map_default (prim_key n ty, (n, ty, 0)) (fn (n, ty, k) => (n, ty, k + 1)));
                 fold go es ())

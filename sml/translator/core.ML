@@ -77,6 +77,8 @@ and cx =
 | XCall of code * inst option * cx list    (*with the values of its free variables and all parameters*)
 | XFun of code * inst option * int * cx list    (*a closure that has some of the curried arguments*)
 | XArg of param * cx list                  (*a call of a functor's argument*)
+| XIs of cx * code * inst option * int     (*whether a function is this one with so many arguments*)
+| XWaits of cx * int                       (*whether a function with so many more arguments does nothing but answer a function*)
 
 (*A function without free variables: those that it had come first among the parameters.*)
 and code = Code of
@@ -372,6 +374,8 @@ fun map_cx f e =
   | XCall (c, i, es) => XCall (c, i, map f es)
   | XFun (c, i, k, es) => XFun (c, i, k, map f es)
   | XArg (p, es) => XArg (p, map f es)
+  | XIs (e, c, i, k) => XIs (f e, c, i, k)
+  | XWaits (e, m) => XWaits (f e, m)
   | _ => e)
 and map_lam f ({pars, body, ret, name, loc}: lam) : lam = {pars = pars, body = f body, ret = ret, name = name, loc = loc};
 
@@ -397,6 +401,8 @@ fun fold_cx f e =
   | XCall (_, _, es) => fold f es
   | XFun (_, _, _, es) => fold f es
   | XArg (_, es) => fold f es
+  | XIs (e, _, _, _) => f e
+  | XWaits (e, _) => f e
   | _ => I);
 
 
@@ -658,6 +664,7 @@ and view_cx IK e = e
   | XSet (t, i, e) => XSet (t, Option.map (view_inst (SOME inst)) i, view_cx inst e)
   | XCall (c, i, es) => XCall (c, Option.map (view_inst (SOME inst)) i, map (view_cx inst) es)
   | XFun (c, i, k, es) => XFun (c, Option.map (view_inst (SOME inst)) i, k, map (view_cx inst) es)
+  | XIs (e, c, i, k) => XIs (view_cx inst e, c, Option.map (view_inst (SOME inst)) i, k)
   | XParam p => ent_cx (param_ent inst p)
   | _ => map_cx (view_cx inst) e);
 

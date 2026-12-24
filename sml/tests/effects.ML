@@ -134,7 +134,7 @@ val own =
   ("word",
    ["(Word.+ (%word%, %word%))", "(Word.- (%word%, %word%))", "(Word.* (%word%, %word%))", "(Word.div (%word%, %word%))", "(Word.mod (%word%, %word%))",
     "(Word.<< (%word%, %word%))", "(Word.>> (%word%, %word%))", "(Word.~>> (%word%, %word%))", "(Word.andb (%word%, %word%))", "(Word.orb (%word%, %word%))",
-    "(Word.xorb (%word%, %word%))", "(Word.notb (%word%))", "(Word.fromInt (%int%))", "(Word.fromLargeWord (Word8.toLarge (Word8.fromInt (%int%))))", "(Word.~ (%word%))"]),
+    "(Word.xorb (%word%, %word%))", "(Word.notb (%word%))", "(word (%int%))", "(Word.fromLargeWord (Word8.toLarge (Word8.fromInt (%int%))))", "(Word.~ (%word%))"]),
   ("char", ["(Char.chr (%int%))", "(Char.succ (%char%))", "(Char.pred (%char%))", "(String.sub (%string%, %int%))", "(Char.toUpper (%char%))"]),
   ("il",
    ["(%int% :: %il%)", "(%il% @ %il%)", "[%int%, %int%, %int%]", "(tl (%il%))", "(rev (%il%))", "(map (%fn%) (%il%))", "(map ((%fn2%) (%int%)) (%il%))",

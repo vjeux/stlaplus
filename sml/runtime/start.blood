@@ -12,7 +12,7 @@ fn VM.show(vm: VM, v: V, depth: u32) -> str {
     let h = vm.ld(v.r)
     if (h & KIND) == K_BYTES { return if (h & F_MUTABLE) == 0 && words_of(h) > 0 && vm.length(v) <= 4 * words_of(h) { "\"${vm.text(v)}\"" } else { "bytes" } }
     if depth == 0 { return "..." }
-    let r = if (h & KIND) == K_CLOSURE { "fn(" } else if (h & KIND) == K_WORDS { "[" } else { "${v.tag(vm.w.memory())}(" }
+    let r = if (h & KIND) == K_CLOSURE { "fn(" } else if (h & KIND) == K_WORDS { "[" } else { "${v.tag(whole(vm.mem))}(" }
     let i: u32 = 0
     while i < words_of(h) && i < 8 { r = "${r}${if i == 0 { "" } else { ", " }}${vm.show(v.field(i, vm), depth - 1)}"; i += 1 }
     "${r})"
@@ -61,7 +61,7 @@ pub fn World.new(args: Vec<str>, env: Vec<str>) -> World needs { Os } {
         limits: Vec.from_fn(THREADS.to_u64()) { i => Limit { at: std.sync.Atomic.new(0), pad: [0; 15] } }
         gates: Vec.from_fn((THREADS + 2).to_u64()) { i => std.sync.Semaphore.new(0) }
         blocks: std.Vec.zeroed_atomic_u32(blocks), lines: std.Vec.zeroed_atomic_u32(blocks * 8), marks: std.Vec.zeroed_atomic_u32(blocks * 256)
-        part: std.Vec.zeroed_atomic_u32(blocks), free: std.Vec.zeroed_atomic_u32(blocks), log: std.Vec.zeroed_atomic_u32(LOG_WORDS)
+        part: std.Vec.zeroed_atomic_u32(blocks), free: std.Vec.zeroed_atomic_u32(blocks), log: std.Vec.zeroed_atomic_u32(LOG_WORDS), pool: std.Vec.zeroed_atomic_u32(POOL_WORDS.to_u64())
         ran: std.Vec.zeroed_atomic_u32(256), next: next, next_at: next_at, args: args.clone(), env: env.clone(), started: now(1)
         stress: setting(env, "SML_STRESS"), stop: setting(env, "SML_STOP"), trap: setting(env, "SML_TRAP")
     }
@@ -74,7 +74,9 @@ pub fn World.new(args: Vec<str>, env: Vec<str>) -> World needs { Os } {
     set_at(w.ctl, G_WIDE, 1)
     set_at(w.ctl, G_ACTIVE, 1)
     set_at(w.ctl, G_LOW, MEMORY / BLOCK)
-    set_at(w.ctl, G_END, std.num.min<u64>(memory / 8 / BLOCK.to_u64(), blocks).to_u32())
+    // For tests: fewer megabytes.
+    let store = setting(env, "SML_STORE").to_u64()
+    set_at(w.ctl, G_END, std.num.min<u64>(std.num.min<u64>(memory / 8 / BLOCK.to_u64(), if store == 0 { blocks } else { store * 262144 / BLOCK.to_u64() }), blocks).to_u32())
     let _ = w.add_stack(0)
     w.set_t(0, T_SEGMENT, w.t(0, T_STACK))
     w.set_t(0, T_SP, w.t(0, T_STACK) + S_WORDS)

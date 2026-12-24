@@ -33,6 +33,7 @@ fun note_closures codes =
     fun go e () =
       (case e of
         XFun (c, _, k, es) => (use c k; fold go es ())
+      | XIs (e, c, _, k) => (use c k; go e ())
       | XApp (f, es) => (Gen.note_ap (Gen.call_shape es); fold go (f :: es) ())
       | _ => fold_cx go e ());
   in
@@ -215,6 +216,8 @@ fun ty_text ty =
 
 val is_reached = Unsynchronized.ref (Inttab.empty: Inttab.set);
 fun reached_code c = Inttab.defined (! is_reached) (code_id c);
+(*Itself, or another version of it.*)
+fun is_written c = reached_code c orelse exists is_written (map_filter (fn v => v c) [Direct.longer_of, Waits.lazy_of] @ Special.copies_of c);
 
 fun flush line = Blood.comment_lines 0 line;
 
@@ -228,12 +231,14 @@ fun closure_consts c =
       end);
 
 fun function_lines c =
-  if not (reached_code c) then []
-  else
+  (if not (reached_code c) then []
+   else
     let
       val lines = Gen.function c;
       val doc = (case c of Code {ty = Dump.TBad, ...} => [] | Code {ty, ...} => ["/// " ^ ascii (ty_text ty)]);
-    in closure_consts c @ doc @ lines @ [""] end;
+    in closure_consts c @ doc @ lines @ [""] end) @
+  (*the other versions of it*)
+  maps function_lines (map_filter (fn v => v c) [Direct.longer_of, Waits.lazy_of] @ Special.copies_of c);
 
 fun con_line (c: con) =
   if #nullary c then "pub const " ^ #name c ^ ": V = V { r: " ^ hex (base_codes + #num c) ^ " }"
@@ -442,7 +447,7 @@ fun first_line cs dflt = fold (fn c => fn m => let val l = #l1 (code_loc c) in i
 fun item_lines source it =
   (case it of
     Fun (c, inner) =>
-      if not (exists reached_code (c :: inner)) then []
+      if not (exists is_written (c :: inner)) then []
       else flush (#l1 (code_loc c)) @ maps function_lines inner @ function_lines c
   | Eval (e, inner, line) =>
       let val consts = slot_consts e
@@ -487,7 +492,7 @@ fun read_source name =
   let val s = TextIO.openIn name in TextIO.inputAll s before TextIO.closeIn s end;
 
 fun make_directory dir =
-  if (OS.FileSys.isDir dir handle OS.SysErr _ => false) then ()
+  if dir = "" orelse (OS.FileSys.isDir dir handle OS.SysErr _ => false) then ()
   else (make_directory (OS.Path.dir dir); OS.FileSys.mkDir dir);
 
 fun write_file name lines =

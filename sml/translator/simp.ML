@@ -272,12 +272,12 @@ and bind_fields ps e b line =
 
 (* tuples that are only taken apart *)
 
-(*Whether every use of v, a tuple of n fields, takes a field or passes it to something that does so.*)
+(*Whether every use of v, a tuple of n fields, takes a field or passes it to something that does so. A clause can give it another name.*)
 fun only_fields v n e =
   let
     exception No;
     fun is_v e = (case e of XVar w => eq_var (v, w) | _ => false);
-    fun is_tuple p = (case p of PTuple ps => length ps = n | PWild => true | _ => false);
+    fun is_tuple p body = (case p of PTuple ps => length ps = n | PWild => true | PVar w => only_fields w n body | _ => false);
     fun go e () =
       (case e of
         XVar w => if eq_var (v, w) then raise No else ()
@@ -291,7 +291,7 @@ fun only_fields v n e =
           in List.app (fn (i, e) => arg i e) (map_index I args) end
       | XMatch (es, cs, k, _) =>
           (List.app (fn (i, e) =>
-              if is_v e andalso k <> Reraise andalso forall (fn {pats, ...} => is_tuple (nth pats i)) cs then () else go e ()) (map_index I es);
+              if is_v e andalso k <> Reraise andalso forall (fn {pats, body, ...} => is_tuple (nth pats i) body) cs then () else go e ()) (map_index I es);
             List.app (fn {pats, body, ...} => (List.app (fn p => fold_pat_cx go p ()) pats; go body ())) cs)
       | _ => fold_cx go e ());
   in (go e (); true) handle No => false end;
@@ -301,6 +301,23 @@ fun only_fields v n e =
 
 fun split_columns es (clauses: clause list) =
   let
+    (*a name for a whole tuple, which is not needed as such*)
+    fun is_tuple_or_name n (p, {body, ...}: clause) =
+      (case p of PTuple _ => true | PWild => true | PVar w => only_fields w n body | _ => false);
+    fun name_column (i, e) clauses =
+      (case e of
+        XTuple fs =>
+          if forall atom fs andalso exists (fn {pats, ...}: clause => (case nth pats i of PTuple _ => true | _ => false)) clauses andalso
+            exists (fn {pats, ...}: clause => (case nth pats i of PVar _ => true | _ => false)) clauses andalso
+            forall (fn c as {pats, ...}: clause => is_tuple_or_name (length fs) (nth pats i, c)) clauses
+          then
+            clauses |> map (fn c as {pats, body, line} =>
+              (case nth pats i of
+                PVar w => {pats = nth_map i (K PWild) pats, body = XLet (w, XTuple fs, body, 0), line = line}
+              | _ => c))
+          else clauses
+      | _ => clauses);
+    val clauses = fold name_column (map_index I es) clauses;
     val cols = map_index (fn (i, e) => (e, map (fn {pats, ...}: clause => nth pats i) clauses)) es;
     fun is_tuple pats = forall (fn PTuple _ => true | PWild => true | _ => false) pats;
     fun split (e, pats) =

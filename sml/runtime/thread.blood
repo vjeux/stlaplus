@@ -154,7 +154,7 @@ pub fn VM.next_limit(vm: VM) -> u32 needs { Os } {
     let vm = VM {
         limit: w.limits[id], stack: w.t(id, T_STACK), stack_end: w.t(id, T_STACK) + STACK
         sp: w.t(id, T_SP), hp: 0, hl: 0, line: 0, line_end: 0, spent: 0, big: 0, big_end: 0, start: at(w.ctl, G_FIRST) * BLOCK
-        id: id, self_: V { r: w.t(id, T_OBJ) }, round: 0, count: 0, w: w, program: 0, base: stack_address(), native: native, deep: false
+        id: id, self_: V { r: w.t(id, T_OBJ) }, round: 0, count: 0, w: w, mem: w.mem.view_of(), program: 0, base: stack_address(), native: native, deep: false
     }
     any_thread(image, mut vm)
 }
@@ -175,7 +175,7 @@ pub fn VM.inside(mut vm: VM) {
         if seq_at(vm.w.ctl, G_STOP) == 0 { break }
         vm.w.set_t(vm.id, T_STATE, OUTSIDE)
         let spins: u32 = 0
-        while seq_at(vm.w.ctl, G_STOP) != 0 { spins += 1; if spins > 2000 { vm.w.nap(20) } }
+        while seq_at(vm.w.ctl, G_STOP) != 0 { vm.w.help(vm.start); spins += 1; if spins > 2000 { vm.w.nap(20) } }
     }
     if vm.round != at(vm.w.ctl, G_ROUNDS) { vm.fresh_gaps() }
 }
@@ -255,7 +255,7 @@ fn World.wake_waiters(w: World, m: V) {
 
 /// A thread wants a mutex that another one has.
 pub fn Rts.PolyThreadMutexBlock(m: V, mut vm: VM) -> V needs { Os } {
-    let sf = enter_quiet1(m, vm.w.memory(), mut vm)
+    let sf = enter_quiet1(m, whole(vm.mem), mut vm)
     vm.w.lock(G_THREAD_LOCK)
     // Its owner may have given it back in the meantime.
     let taken = V { r: seq_at(vm.w.mem, m.r + 1) }.w() > 1
@@ -278,7 +278,7 @@ pub fn Rts.PolyThreadMutexUnlock(m: V, mut vm: VM) -> V {
 
 /// Gives the mutex back and waits, in one step: nobody can signal in between.
 fn VM.wait_with(mut vm: VM, m: V, nanos: i64) needs { Os } {
-    let sf = enter_quiet1(m, vm.w.memory(), mut vm)
+    let sf = enter_quiet1(m, whole(vm.mem), mut vm)
     let w: view World = vm.w
     w.lock(G_THREAD_LOCK)
     if !unlock_mutex(m, vm) { w.wake_waiters(m) }
@@ -353,7 +353,7 @@ pub fn VM.test_requests(mut vm: VM) needs { Os } fails { Ex } {
 
 /// Waits for files that can be read or written, or only for some time. The answer has the same bits: input, output, urgent input.
 @overflow(wrap) pub fn Rts.PolyPollIODescriptors(streams: V, bits: V, millis: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let sf = enter_quiet2(streams, bits, vm.w.memory(), mut vm)
+    let sf = enter_quiet2(streams, bits, whole(vm.mem), mut vm)
     vm.test_requests()?
     let n = if streams.ptr() { words_of(vm.ld(streams.r)) } else { 0 }
     let fds: Vec<u64> = Vec.new()

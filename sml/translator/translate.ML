@@ -1,8 +1,8 @@
 (*  Title:      translate.ML
 
-The whole translation. The files are loaded in this order: dump, core, elab, ledger, types, simp, lift, dead, unused, program, blood,
-static, prim, analysis, gen, whole, files, tables, translate; often.txt has to be in the current directory. The environment says where
-things are:
+The whole translation. The files are loaded in this order: dump, core, elab, ledger, types, simp, lift, dead, direct, unused, program,
+blood, static, prim, analysis, waits, special, usual, gen, whole, files, tables, translate; often.txt and usual.txt have to be in the
+current directory. The environment says where things are:
 
   SML_DUMPS   files with typed trees, in the order in which their programs are loaded
   SML_ROOTS   for the names of files in them: prefix=directory of the result=directory of the source, separated by ;
@@ -10,6 +10,7 @@ things are:
   SML_RUNTIME the directory of the runtime, whose names are taken
   SML_OUT     the directory for the result
   SML_CLOSURES  if it is there: a file for the names of the functions in the tables of tables/calls.blood
+  SML_USUAL     if it is there: another file for usual.txt
 *)
 
 structure Translate =
@@ -46,9 +47,11 @@ fun read_runtime dir =
     fun note w =
       (case try (unprefix "ap_") w of
         SOME s => if forall_string (fn c => c = "_" orelse Symbol.is_ascii_digit c) s then Gen.note_ap (numbers s) else ()
-      | NONE => ["tup", "con", "closure", "enter", "poll"] |> List.app (fn p =>
+      | NONE => ["tup", "con", "closure", "poll", "enter", "enter_quiet"] |> List.app (fn p =>
           (case try (unprefix p) w of
-            SOME s => if s <> "" andalso forall_string Symbol.is_ascii_digit s then ignore (Gen.arity p (hd (numbers s))) else ()
+            SOME s =>
+              if s <> "" andalso forall_string Symbol.is_ascii_digit s
+              then ignore (if String.isPrefix "enter" p then Gen.frame p (hd (numbers s)) 0 else Gen.arity p (hd (numbers s))) else ()
           | NONE => ())));
     fun note_words l = List.app note (String.tokens (fn c => not (Char.isAlphaNum c orelse c = #"_" orelse c = #".")) l);
     fun word s = Substring.string (Substring.takel (fn c => Char.isAlphaNum c orelse c = #"_" orelse c = #".") (Substring.full s));
@@ -139,6 +142,19 @@ fun main () =
       maps (fn (_, (c, cs)) => c :: cs) (Symtab.dest (! Whole.impl_codes)) @ map #2 (Inttab.dest (! Whole.fctor_inits)) @ inits @ maps #2 (Inttab.dest (! Whole.init_parts));
     val _ = Lift.short_cuts codes;
     val _ = Dead.run codes;
+    val _ = Direct.read_usual (the_default "usual.txt" (OS.Process.getEnv "SML_USUAL"));
+    val fixed = Inttab.make_set (map (code_id o #1 o #2) (Symtab.dest (! Whole.impl_codes)));
+    val codes = codes @ Direct.run fixed codes;
+    val codes = codes @ Waits.run codes;
+    (*each of these two can make work for the other one*)
+    fun again codes =
+      let
+        val new = Special.run fixed codes;
+        val codes = codes @ new;
+        val new' = Direct.run fixed codes;
+      in if null new andalso null new' then codes else again (codes @ new') end;
+    val codes = again codes;
+    val _ = Usual.run fixed codes;
     val _ = Unused.run codes;
     val main_code = (case find_first (fn c => code_name c = "Main.run") codes of SOME c => c | NONE => raise Fail "no function Main.run");
     val _ = by_id := Inttab.build (fold (fn c => Inttab.update (code_id c, c)) codes);

@@ -53,6 +53,8 @@ pub struct World {
     pub free: Vec<std.sync.Atomic<u32>>
     /// Old objects that were written since the last collection.
     pub log: Vec<std.sync.Atomic<u32>>
+    /// Objects that were reached, for threads that have no other work in a collection.
+    pub pool: Vec<std.sync.Atomic<u32>>
     /// Programs that ran because a theory asked for them, one bit each.
     pub ran: Vec<std.sync.Atomic<u32>>
     /// Code words of functions that got one more argument, and where each shape begins in there.
@@ -99,6 +101,8 @@ pub struct VM {
     pub round: u32
     pub count: u32
     pub w: view World
+    /// The memory in it, so that a function finds it in one step.
+    pub mem: view [std.sync.Atomic<u32>]
     /// The program that is loaded now, for messages.
     pub program: u32
 }
@@ -109,12 +113,12 @@ pub const MARGIN: u32 = 1024
 pub const THREADS: u32 = 64
 
 /// The memory. A function looks it up once, and all that it reads and writes there needs no other check.
-@inline(always) pub fn World.memory(w: World) -> [std.sync.Atomic<u32>] from { w } { let all: [std.sync.Atomic<u32>] = w.mem.view_of(); all[0..SPAN] }
+@inline(always) pub fn whole(mem: [std.sync.Atomic<u32>]) -> [std.sync.Atomic<u32>] from { mem } { mem[0..SPAN] }
 /// n words of it from p on.
 @inline(always) @overflow(wrap) pub fn words(p: u32, n: u64, mem: [std.sync.Atomic<u32>]) -> [std.sync.Atomic<u32>] from { mem } { let i = (p & BITS).to_u64(); mem[i..i + n] }
-@inline(always) pub fn VM.ld(vm: VM, a: u32) -> u32 { let m = vm.w.memory(); m[a & BITS].load(std.sync.Ordering.Relaxed) }
-@inline(always) pub fn VM.st(vm: VM, a: u32, x: u32) { let m = vm.w.memory(); m[a & BITS].store(x, std.sync.Ordering.Relaxed) }
-@inline(always) @overflow(wrap) pub fn VM.words(vm: VM, p: u32, n: u64) -> [std.sync.Atomic<u32>] { let m = vm.w.memory(); let i = (p & BITS).to_u64(); m[i..i + n] }
+@inline(always) pub fn VM.ld(vm: VM, a: u32) -> u32 { let m = whole(vm.mem); m[a & BITS].load(std.sync.Ordering.Relaxed) }
+@inline(always) pub fn VM.st(vm: VM, a: u32, x: u32) { let m = whole(vm.mem); m[a & BITS].store(x, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn VM.words(vm: VM, p: u32, n: u64) -> [std.sync.Atomic<u32>] { let m = whole(vm.mem); let i = (p & BITS).to_u64(); m[i..i + n] }
 @inline(always) pub fn put(m: [std.sync.Atomic<u32>], i: u64, x: u32) { m[i].store(x, std.sync.Ordering.Relaxed) }
 /// A value at the top level.
 @inline(always) pub fn global(a: u32, mem: [std.sync.Atomic<u32>]) -> V { V { r: mem[a & BITS].load(std.sync.Ordering.Relaxed) } }
@@ -130,9 +134,12 @@ pub const THREADS: u32 = 64
 /// The same for a value that may be a constructor without an argument, which has no tag.
 @inline(always) @overflow(wrap) pub fn V.kind(v: V, mem: [std.sync.Atomic<u32>]) -> u32 { if v.ptr() { v.tag(mem) } else { 0xffff } }
 @inline(always) pub fn V.is(v: V, tag: u32, mem: [std.sync.Atomic<u32>]) -> bool { v.ptr() && v.tag(mem) == tag }
+/// The code word of a function, and whether it is this one.
+@inline(always) pub fn code_of(f: V, mem: [std.sync.Atomic<u32>]) -> u32 { f.a(0, mem).r }
+@inline(always) pub fn is_code(f: V, c: u32, mem: [std.sync.Atomic<u32>]) -> bool { f.a(0, mem).r == c }
 // For functions that need only one of these.
-@inline(always) pub fn V.field(v: V, i: u32, vm: VM) -> V { v.a(i, vm.w.memory()) }
-@inline(always) pub fn V.has(v: V, tag: u32, vm: VM) -> bool { v.is(tag, vm.w.memory()) }
+@inline(always) pub fn V.field(v: V, i: u32, vm: VM) -> V { v.a(i, whole(vm.mem)) }
+@inline(always) pub fn V.has(v: V, tag: u32, vm: VM) -> bool { v.is(tag, whole(vm.mem)) }
 
 // ---------------------------------------------------------------- new objects
 
@@ -181,11 +188,11 @@ pub const THREADS: u32 = 64
     V { r: p }
 }
 // The same for the runtime.
-pub fn VM.cons(mut vm: VM, x: V, xs: V) -> V { isabelle.cons(x, xs, vm.w.memory(), mut vm) }
-pub fn VM.some(mut vm: VM, x: V) -> V { isabelle.some(x, vm.w.memory(), mut vm) }
-pub fn VM.new_ref(mut vm: VM, x: V) -> V { isabelle.ref_(x, vm.w.memory(), mut vm) }
-pub fn VM.list(mut vm: VM, xs: [V]) -> V { isabelle.list(xs, vm.w.memory(), mut vm) }
-@inline(always) pub fn VM.keep(mut vm: VM, v: V, sf: u32, i: u32) -> V { isabelle.keep(v, sf, i, vm.w.memory(), mut vm) }
+pub fn VM.cons(mut vm: VM, x: V, xs: V) -> V { isabelle.cons(x, xs, whole(vm.mem), mut vm) }
+pub fn VM.some(mut vm: VM, x: V) -> V { isabelle.some(x, whole(vm.mem), mut vm) }
+pub fn VM.new_ref(mut vm: VM, x: V) -> V { isabelle.ref_(x, whole(vm.mem), mut vm) }
+pub fn VM.list(mut vm: VM, xs: [V]) -> V { isabelle.list(xs, whole(vm.mem), mut vm) }
+@inline(always) pub fn VM.keep(mut vm: VM, v: V, sf: u32, i: u32) -> V { isabelle.keep(v, sf, i, whole(vm.mem), mut vm) }
 @overflow(wrap) pub fn VM.pair(mut vm: VM, a: V, b: V) -> V {
     let p = vm.alloc(3)
     vm.st(p, header(0, 2))
@@ -196,7 +203,7 @@ pub fn VM.list(mut vm: VM, xs: [V]) -> V { isabelle.list(xs, vm.w.memory(), mut 
 /// A copy of a closure of n words that got some of its arguments, with room for k more values.
 @inline(always) @overflow(wrap) pub fn VM.longer(mut vm: VM, f: V, args: u32, n: u32, k: u32) -> u32 {
     let p = vm.alloc(1 + n + k)
-    let mem = vm.w.memory()
+    let mem = whole(vm.mem)
     let i: u32 = 2
     while i <= n { mem[(p + i) & BITS].store(mem[(f.r + i) & BITS].load(std.sync.Ordering.Relaxed), std.sync.Ordering.Relaxed); i += 1 }
     let c = f.a(0, mem).r
@@ -302,7 +309,7 @@ pub fn exn_value(id: V, name: V, arg: V, mut vm: VM) -> V { packet(id, name, arg
 // Offsets are in words or bytes from the first word behind the header.
 
 @inline(always) pub fn load_word(x: V, i: V, vm: VM) -> V { x.field(i.w(), vm) }
-@inline(always) @overflow(wrap) pub fn store_word(x: V, i: V, v: V, mut vm: VM) { let m = vm.w.memory(); m[(x.r + 1 + i.w()) & BITS].store(v.r, std.sync.Ordering.Release); if v.ptr() { vm.wrote(x.r) } }
+@inline(always) @overflow(wrap) pub fn store_word(x: V, i: V, v: V, mut vm: VM) { let m = whole(vm.mem); m[(x.r + 1 + i.w()) & BITS].store(v.r, std.sync.Ordering.Release); if v.ptr() { vm.wrote(x.r) } }
 /// The length of a string: a plain number.
 @inline(always) pub fn load_untagged(x: V, i: V, vm: VM) -> V { word(x.field(i.w(), vm).r) }
 @inline(always) @overflow(wrap) pub fn store_untagged(x: V, i: V, v: V, vm: VM) { vm.st(x.r + 1 + i.w(), v.w()) }
@@ -353,7 +360,7 @@ pub fn exn_value(id: V, name: V, arg: V, mut vm: VM) -> V { packet(id, name, arg
     }
     // Each word of the target is put together from two words of the source, which has its bytes s bits higher. Of the first and
     // the last one only a part is taken.
-    let mem = vm.w.memory()
+    let mem = whole(vm.mem)
     let s = ((a - b) & 3) << 3
     let p = from_.r + 1 + (b >> 2) + ((a - b).to_i32() >> 2).to_u32()
     let q = to.r + 1 + (b >> 2)
@@ -381,7 +388,7 @@ pub fn bytes_compare(x: V, y: V, i: V, j: V, n: V, vm: VM) -> V { num(vm.compare
     let k: u32 = 0
     if ((i | j) & 3) == 0 {
         // Words first, then the first byte that is not the same.
-        let mem = vm.w.memory()
+        let mem = whole(vm.mem)
         let p = x + 1 + (i >> 2)
         let q = y + 1 + (j >> 2)
         while k < n {
@@ -442,7 +449,7 @@ pub fn VM.text(vm: VM, s: V) -> str { let b = vm.bytes(s); try { b.to_str()? } c
 
 @inline(always) pub fn str_eq(a: V, b: V, vm: VM) -> bool { a == b || same_string(a, b, vm) }
 @overflow(wrap) fn same_string(a: V, b: V, vm: VM) -> bool {
-    let mem = vm.w.memory()
+    let mem = whole(vm.mem)
     let n = a.a(0, mem).r
     if n != b.a(0, mem).r { return false }
     let k = n >> 2
@@ -455,7 +462,7 @@ pub fn VM.text(vm: VM, s: V) -> str { let b = vm.bytes(s); try { b.to_str()? } c
 // ---------------------------------------------------------------- equality
 
 /// Equality of any two values of an equality type. References and arrays are equal only to themselves.
-pub fn equal(x: V, y: V, vm: VM) -> bool { same_objects(x.r, y.r, vm.w.memory()) }
+pub fn equal(x: V, y: V, vm: VM) -> bool { same_objects(x.r, y.r, whole(vm.mem)) }
 @overflow(wrap) fn same_objects(x: u32, y: u32, mem: [std.sync.Atomic<u32>]) -> bool {
     let a = x
     let b = y
@@ -478,7 +485,12 @@ pub fn equal(x: V, y: V, vm: VM) -> bool { same_objects(x.r, y.r, vm.w.memory())
         let n = words_of(h)
         if n == 0 { return true }
         let i: u32 = 1
-        while i < n { if !same_objects(mem[(a + i) & BITS].load(std.sync.Ordering.Relaxed), mem[(b + i) & BITS].load(std.sync.Ordering.Relaxed), mem) { return false }; i += 1 }
+        while i < n {
+            let p = mem[(a + i) & BITS].load(std.sync.Ordering.Relaxed)
+            let q = mem[(b + i) & BITS].load(std.sync.Ordering.Relaxed)
+            if p != q && ((p | q) >= IMM || !same_objects(p, q, mem)) { return false }
+            i += 1
+        }
         a = mem[(a + n) & BITS].load(std.sync.Ordering.Relaxed)
         b = mem[(b + n) & BITS].load(std.sync.Ordering.Relaxed)
     }

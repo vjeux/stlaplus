@@ -68,17 +68,29 @@ pub const G_LOW: u32 = 24 * 16
 pub const G_END: u32 = 25 * 16
 /// The most that is ever handed out between two collections, in lines.
 pub const G_MOST: u32 = 26 * 16
-pub const CTL_WORDS: u64 = 27 * 16
+/// Set while other threads can help with marking; how many mark, how many of them have work, and what is in the pool.
+pub const G_MARKING: u32 = 27 * 16
+pub const G_MARKERS: u32 = 28 * 16
+pub const G_BUSY: u32 = 29 * 16
+pub const G_POOL: u32 = 30 * 16
+pub const G_POOL_LOCK: u32 = 31 * 16
+/// Set when all threads were interrupted because the memory is nearly full, until there is room again.
+pub const G_SHORT: u32 = 32 * 16
+pub const CTL_WORDS: u64 = 33 * 16
 
 /// With one thread a collection comes after 128 MiB, if that is not too much for the machine.
 pub const START_BUDGET: u32 = 1048576
 /// Room for old objects that were written between two collections.
 pub const LOG_WORDS: u64 = 16777216
+pub const POOL_WORDS: u32 = 262144
+/// So many objects go into the pool or out of it at once.
+const SHARE: u32 = 256
 
 @inline(always) pub fn at(v: Vec<std.sync.Atomic<u32>>, i: u32) -> u32 { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].load(std.sync.Ordering.Relaxed) }
 @inline(always) pub fn set_at(v: Vec<std.sync.Atomic<u32>>, i: u32, x: u32) { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].store(x, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn seq_at(v: Vec<std.sync.Atomic<u32>>, i: u32) -> u32 { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].load(std.sync.Ordering.SeqCst) }
 @inline(always) pub fn seq_set(v: Vec<std.sync.Atomic<u32>>, i: u32, x: u32) { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].store(x, std.sync.Ordering.SeqCst) }
+@inline(always) @overflow(wrap) pub fn take_from(v: Vec<std.sync.Atomic<u32>>, i: u32, d: u32) { let s: [std.sync.Atomic<u32>] = v.view_of(); let _ = s[i].fetch_sub(d, std.sync.Ordering.SeqCst) }
 /// Adds, and answers what was there before.
 @inline(always) pub fn add_at(v: Vec<std.sync.Atomic<u32>>, i: u32, d: u32) -> u32 { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].fetch_add(d, std.sync.Ordering.SeqCst) }
 @inline(always) pub fn cas_at(v: Vec<std.sync.Atomic<u32>>, i: u32, a: u32, b: u32) -> bool { let s: [std.sync.Atomic<u32>] = v.view_of(); let (_, ok) = s[i].compare_exchange(a, b, std.sync.Ordering.SeqCst, std.sync.Ordering.SeqCst); ok }
@@ -166,10 +178,12 @@ pub const LOG_WORDS: u64 = 16777216
     vm.w.new_blocks(1, B_SMALL)
 }
 
+/// The memory was used up between two looks at the limit: see check_store for what comes before that.
+@cold fn out_of_memory() -> bool { panic("out of memory") }
 /// Blocks that were never used.
 @overflow(wrap) fn World.new_blocks(w: World, n: u32, kind: u32) -> u32 {
     let b = add_at(w.ctl, G_TOP, n)
-    if n > MEMORY / BLOCK || b + n > seq_at(w.ctl, G_END) { let _ = panic("out of memory") }
+    if n > MEMORY / BLOCK || b + n > seq_at(w.ctl, G_END) { let _ = out_of_memory() }
     set_at(w.blocks, b, kind)
     b
 }
@@ -246,6 +260,24 @@ fn VM.log_object(vm: VM, o: u32) {
     // The other threads put their limits back at their next look.
     vm.set_limit(vm.next_limit())
     seq_set(vm.w.ctl, G_STOP, 0)
+    vm.check_store()
+}
+/// Hardly anything is free, even after a collection. Then the threads are interrupted, as Poly/ML does it: the proof that needs so
+/// much fails, and what it had is free again. If that does not help, the program ends.
+@overflow(wrap) fn VM.check_store(mut vm: VM) needs { Os } {
+    let room = (at(vm.w.ctl, G_END) - at(vm.w.ctl, G_FIRST)) * (BLOCK / LINE)
+    let alive = at(vm.w.ctl, G_ALIVE)
+    if alive <= room / 16 * 15 {
+        if alive <= room / 4 * 3 { set_at(vm.w.ctl, G_SHORT, 0) }
+        return ()
+    }
+    if at(vm.w.ctl, G_SHORT) != 0 {
+        say(2, "Failed to recover - exiting\n")
+        Os.exit(1)
+    }
+    set_at(vm.w.ctl, G_SHORT, 1)
+    say(2, "Run out of store - interrupting threads\n")
+    let _ = Rts.PolyThreadBroadcastInterrupt(mut vm)
 }
 /// After a collection others can use the lines that this thread had before.
 pub fn VM.fresh_gaps(mut vm: VM) {
@@ -287,7 +319,7 @@ pub fn VM.fresh_gaps(mut vm: VM) {
     let m: [std.sync.Atomic<u32>] = w.mem.view_of()
     let work: Vec<u32> = Vec.with_capacity(65536)
     let a: u32 = 0
-    while a < SLOTS_END { w.reach(m[a].load(std.sync.Ordering.Relaxed), start, mut work); a += 1 }
+    while a < SLOTS_END { w.reach(m[a].load(std.sync.Ordering.Relaxed), start, true, mut work); a += 1 }
     // Objects of the image are written into the list only once: they are never looked at otherwise.
     let kept: u32 = 0
     let k: u32 = 0
@@ -297,7 +329,7 @@ pub fn VM.fresh_gaps(mut vm: VM) {
         let h = m[o].load(std.sync.Ordering.Relaxed)
         let n = words_of(h)
         let j: u32 = 1
-        while j <= n { w.reach(m[o + j].load(std.sync.Ordering.Relaxed), start, mut work); j += 1 }
+        while j <= n { w.reach(m[o + j].load(std.sync.Ordering.Relaxed), start, true, mut work); j += 1 }
         if o < start { set_at(w.log, kept, o); kept += 1 } else { m[o].store(h & ~F_LOGGED, std.sync.Ordering.Relaxed) }
         k += 1
     }
@@ -306,31 +338,38 @@ pub fn VM.fresh_gaps(mut vm: VM) {
     let threads = seq_at(w.ctl, G_THREADS)
     while t < threads {
         if w.t(t, T_STATE) != FREE {
-            w.reach(w.t(t, T_OBJ), start, mut work)
+            w.reach(w.t(t, T_OBJ), start, true, mut work)
             let s = w.t(t, T_SEGMENT)
             let end = w.t(t, T_SP)
             while s != 0 {
                 let a = s + S_WORDS
-                while a < end { w.reach(m[a].load(std.sync.Ordering.Relaxed), start, mut work); a += 1 }
+                while a < end { w.reach(m[a].load(std.sync.Ordering.Relaxed), start, true, mut work); a += 1 }
                 end = m[s + S_TOP].load(std.sync.Ordering.Relaxed)
                 s = m[s].load(std.sync.Ordering.Relaxed)
             }
         }
         t += 1
     }
-    w.trace(start, mut work)
+    // The threads that wait for the end of this collection join in.
+    let alone = at(w.ctl, G_ACTIVE) <= 1
+    if !alone { seq_set(w.ctl, G_MARKING, 1) }
+    w.join_marking(start, alone, mut work)
+    seq_set(w.ctl, G_MARKING, 0)
 }
-@inline(always) @overflow(wrap) fn World.reach(w: World, o: u32, start: u32, mut work: Vec<u32>) {
+@inline(always) @overflow(wrap) fn World.reach(w: World, o: u32, start: u32, alone: bool, mut work: Vec<u32>) {
     if o < start || o >= IMM { return () }
     let i = o >> 5
     let bit = 1u32 << (o & 31)
     let m = at(w.marks, i)
     if (m & bit) != 0 { return () }
-    set_at(w.marks, i, m | bit)
+    // With other threads the first one that sets the bit has the object.
+    if alone { set_at(w.marks, i, m | bit) } else if (or_at(w.marks, i, bit) & bit) != 0 { return () }
     work.push(o)
 }
-@overflow(wrap) fn World.trace(w: World, start: u32, mut work: Vec<u32>) {
+/// Looks at objects that were reached, until there are none left here.
+@overflow(wrap) fn World.trace(w: World, start: u32, alone: bool, mut work: Vec<u32>) {
     let m: [std.sync.Atomic<u32>] = w.mem.view_of()
+    let count: u32 = 0
     while work.len() > 0 {
         let o = work[work.len() - 1]
         work.truncate(work.len() - 1)
@@ -338,13 +377,82 @@ pub fn VM.fresh_gaps(mut vm: VM) {
         let n = words_of(h)
         if (h & KIND) != K_BYTES {
             let i: u32 = 1
-            while i <= n { w.reach(m[o + i].load(std.sync.Ordering.Relaxed), start, mut work); i += 1 }
+            while i <= n { w.reach(m[o + i].load(std.sync.Ordering.Relaxed), start, alone, mut work); i += 1 }
         }
         if n + 1 >= LARGE && at(w.blocks, o / BLOCK) == B_LARGE { continue }
         let line = o / LINE
         let last = (o + n) / LINE
-        while line <= last { set_at(w.lines, line >> 5, at(w.lines, line >> 5) | (1u32 << (line & 31))); line += 1 }
+        while line <= last {
+            let used = at(w.lines, line >> 5)
+            let bit = 1u32 << (line & 31)
+            if (used & bit) == 0 { if alone { set_at(w.lines, line >> 5, used | bit) } else { let _ = or_at(w.lines, line >> 5, bit) } }
+            line += 1
+        }
+        count += 1
+        if (count & 31) == 0 && work.len() > 32 && at(w.ctl, G_MARKERS) > at(w.ctl, G_BUSY) { w.share(mut work) }
     }
+}
+@inline(always) fn or_at(v: Vec<std.sync.Atomic<u32>>, i: u32, bits: u32) -> u32 { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].fetch_or(bits, std.sync.Ordering.Relaxed) }
+
+// Marking with several threads. Each has its own list of objects that were reached and that it has to look at. When another one
+// has nothing to do, it puts a part of its list into the pool. All is done when no thread has work and the pool is empty.
+
+/// Gives away the oldest part of the list, which leads to more than the newest.
+@overflow(wrap) fn World.share(w: World, mut work: Vec<u32>) {
+    let len = work.len()
+    let n = std.num.min<u64>(len / 2, SHARE.to_u64())
+    w.lock(G_POOL_LOCK)
+    let have = at(w.ctl, G_POOL)
+    if have + n.to_u32() > POOL_WORDS { w.unlock(G_POOL_LOCK); return () }
+    let i: u64 = 0
+    while i < n { set_at(w.pool, have + i.to_u32(), work[i]); work[i] = work[len - n + i]; i += 1 }
+    seq_set(w.ctl, G_POOL, have + n.to_u32())
+    w.unlock(G_POOL_LOCK)
+    work.truncate(len - n)
+}
+/// Takes objects from the pool; answers whether there were any.
+@overflow(wrap) fn World.take(w: World, mut work: Vec<u32>) -> bool {
+    if seq_at(w.ctl, G_POOL) == 0 { return false }
+    w.lock(G_POOL_LOCK)
+    let have = at(w.ctl, G_POOL)
+    let n = std.num.min<u32>(have, SHARE)
+    let i: u32 = 0
+    while i < n { work.push(at(w.pool, have - 1 - i)); i += 1 }
+    seq_set(w.ctl, G_POOL, have - n)
+    w.unlock(G_POOL_LOCK)
+    n != 0
+}
+/// Marks until nobody has anything left. A thread that comes too late finds the pool empty.
+@overflow(wrap) fn World.join_marking(w: World, start: u32, alone: bool, mut work: Vec<u32>) {
+    let _ = add_at(w.ctl, G_BUSY, 1)
+    let _ = add_at(w.ctl, G_MARKERS, 1)
+    loop {
+        w.trace(start, alone, mut work)
+        if w.take(mut work) { continue }
+        take_from(w.ctl, G_BUSY, 1)
+        let more = false
+        let spins: u32 = 0
+        while !more {
+            if seq_at(w.ctl, G_POOL) != 0 {
+                let _ = add_at(w.ctl, G_BUSY, 1)
+                more = w.take(mut work)
+                if !more { take_from(w.ctl, G_BUSY, 1) }
+            } else if seq_at(w.ctl, G_BUSY) == 0 && seq_at(w.ctl, G_POOL) == 0 && seq_at(w.ctl, G_BUSY) == 0 { break } else {
+                spins += 1
+                let k: u32 = 0
+                while k < 64 { let _ = at(w.ctl, G_MARKERS); k += 1 }
+                if spins > 1000 { w.nap(10) }
+            }
+        }
+        if !more { break }
+    }
+    take_from(w.ctl, G_MARKERS, 1)
+}
+/// A thread that waits for the end of a collection helps to mark.
+pub fn World.help(w: World, start: u32) {
+    if seq_at(w.ctl, G_MARKING) == 0 { return () }
+    let work: Vec<u32> = Vec.with_capacity(4096)
+    w.join_marking(start, false, mut work)
 }
 
 /// Finds out which blocks are free, and which have room.
@@ -358,6 +466,8 @@ pub fn VM.fresh_gaps(mut vm: VM) {
     set_at(w.ctl, G_GAP, if wide { 8 } else { 1 })
     let least = if wide { BLOCK / LINE / 4 } else { 8 }
     let alive: u32 = 0
+    // Lines that new objects can have before the next collection.
+    let usable = (at(w.ctl, G_END) - top) * (BLOCK / LINE)
     let b = first
     while b < top {
         let s = at(w.blocks, b)
@@ -382,14 +492,16 @@ pub fn VM.fresh_gaps(mut vm: VM) {
                 k += 1
             }
             alive += used
-            if used == 0 { set_at(w.blocks, b, B_FREE); set_at(w.free, free_, b); free_ += 1 } else if room >= least { set_at(w.part, part, b); part += 1 }
-            if w.stress != 0 { w.poison(b) }
+            if used == 0 { set_at(w.blocks, b, B_FREE); set_at(w.free, free_, b); free_ += 1; usable += BLOCK / LINE } else if room >= least { set_at(w.part, part, b); part += 1; usable += room }
+            // What was free before is overwritten already.
+            if w.stress != 0 && (s == B_SMALL || used != 0) { w.poison(b) }
         } else if s == B_LARGE {
             let o = b * BLOCK
             let n: u32 = 1
             while b + n < top && at(w.blocks, b + n) == B_MORE { n += 1 }
             if ((at(w.marks, o >> 5) >> (o & 31)) & 1) != 0 { alive += n * (BLOCK / LINE) } else {
                 let i: u32 = 0
+                usable += n * (BLOCK / LINE)
                 while i < n { set_at(w.blocks, b + i, B_FREE); set_at(w.free, free_, b + i); free_ += 1; if w.stress != 0 { w.poison(b + i) }; i += 1 }
             }
             b += n - 1
@@ -413,9 +525,12 @@ pub fn VM.fresh_gaps(mut vm: VM) {
     // Several threads need more between two collections, which stop them all.
     let busy = std.num.max<u32>(1, std.num.min<u32>(at(w.ctl, G_ACTIVE), 8))
     let budget = std.num.min<u32>(START_BUDGET * busy, at(w.ctl, G_MOST))
-    set_at(w.ctl, G_BUDGET, std.num.min<u32>(budget, std.num.max<u32>((room - alive) / 2, 256)))
+    // Threads have some lines in hand that they have not counted yet, and allocate until they look the next time.
+    let hidden = at(w.ctl, G_THREADS) * 2048
+    let rest = if usable > 2 * hidden { (usable - hidden) / 2 } else { usable / 4 }
+    set_at(w.ctl, G_BUDGET, std.num.min<u32>(budget, std.num.max<u32>(rest, 256)))
     let have = top - first
-    set_at(w.ctl, G_WIDE, if have < at(w.ctl, G_END) / 8 * 7 && have < 3 * (alive / (BLOCK / LINE)) + 4 * budget / (BLOCK / LINE) { 1 } else { 0 })
+    set_at(w.ctl, G_WIDE, if usable / 2 > budget && have < at(w.ctl, G_END) / 8 * 7 && have < 3 * (alive / (BLOCK / LINE)) + 4 * budget / (BLOCK / LINE) { 1 } else { 0 })
 }
 /// Overwrites the free lines of a block, so that a use of a lost object shows, and with it the number of the collection.
 @overflow(wrap) fn World.poison(w: World, b: u32) {

@@ -48,7 +48,7 @@ val keywords = Unsynchronized.ref (Symtab.make_set
 fun is_numbered s =
   exists (fn p => String.isPrefix p s andalso
     let val rest = String.extract (s, size p, NONE) in rest <> "" andalso forall_string (fn c => c >= "0" andalso c <= "9" orelse c = "_") rest end)
-    ["tup", "con", "closure", "extend", "list", "enter", "enter_quiet", "enter_if", "enter_if_quiet", "poll", "ap_", "look_ap_", "call_", "h", "g", "sg", "a"];
+    ["tup", "con", "closure", "extend", "list", "enter", "enter_quiet", "enter_if", "enter_if_quiet", "poll", "waits", "ap_", "look_ap_", "call_", "h", "g", "sg", "a"];
 
 fun symbol c =
   (case c of

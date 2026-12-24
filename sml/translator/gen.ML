@@ -187,7 +187,8 @@ type st =
   polls: bool Unsynchronized.ref,         (*needs a look at the collector at the start*)
   looping: bool,                          (*calls itself in the end*)
   group: int,
-  handlers: int Unsynchronized.ref};
+  handlers: int Unsynchronized.ref,
+  code_words: (var * string) option Unsynchronized.ref};      (*a function whose code word has a name*)
 
 val reserved = Symtab.make_set ["h", "v", "vm", "sf", "mem"];
 
@@ -248,25 +249,59 @@ fun leave x =
   if ! conditional then Call ("leave_if", [T "K.collects()", x, T "sf", mvm], false) else Call ("leave", [x, T "sf", mvm], false);
 fun back () = if ! conditional then Do (Call ("back_if", [T "K.collects()", T "sf", mvm], false), 0) else Set ("vm.sp", T "sf");
 
-(*Opens a frame with everything that is needed from here on.*)
-fun open_frame (st: st) (live: vset) =
+(*A frame for k values, and m more for a look at the limit.*)
+fun frame_text k m = string_of_int k ^ (if m = 0 then "" else "_" ^ string_of_int m);
+fun frame name k m =
+  (Unsynchronized.change arities (Symtab.map_default (name, Inttab.empty) (Inttab.update (1000 * k + m, ()))); name ^ frame_text k m);
+
+(*Opens a frame with everything that is needed from here on. What is only passed to the call that comes next is not in it: the
+  function that is called saves its arguments itself. But the look at the limit comes before that.*)
+fun open_frame (st: st) (live: vset) (passing: vset) =
   if ! (#frame st) then []
   else
     let
-      val vs = map #2 (Inttab.dest live);
+      fun names_of vs = sort_strings (map (name_var st o #2) (Inttab.dest vs));
       (*at least one word, so that deep recursion is noticed*)
-      val names = (case sort_strings (map (name_var st) vs) of [] => ["unit"] | ns => ns);
-      val n = length names;
+      val (kept, passed) =
+        (case (names_of live, names_of (Inttab.fold (fn (i, _) => fn s => if Inttab.defined s i then Inttab.delete i s else s) live passing)) of
+          ([], []) => (["unit"], [])
+        | ([], x :: xs) => ([x], xs)
+        | r => r);
+      val (k, m) = (length kept, length passed);
     in
       #frame st := true;
-      #depth st := n;
+      #depth st := k;
       opened := true;
-      let val (kind, fails) = if #fails (Analysis.code_props (#code st)) then ("", true) else ("_quiet", false) in
+      let
+        val (kind, fails) = if #fails (Analysis.code_props (#code st)) then ("", true) else ("_quiet", false);
+        val xs = map T (kept @ passed) @ [memory, mvm];
+      in
         [Let ("sf",
-          if ! conditional then Call (arity ("enter_if" ^ kind) n, T "K.collects()" :: map T names @ [memory, mvm], fails)
-          else Call (arity ("enter" ^ kind) n, map T names @ [memory, mvm], fails), 0)]
+          if ! conditional then Call (frame ("enter_if" ^ kind) k m, T "K.collects()" :: xs, fails)
+          else Call (frame ("enter" ^ kind) k m, xs, fails), 0)]
       end
     end;
+
+(*The same for a call. If other calls come first, for its arguments, all of them are needed longer.*)
+fun open_for (st: st) (live: vset) e es = if exists gcs es then open_frame st (union live (fv e)) Inttab.empty else open_frame st live (fv e);
+
+(*A call whose arguments need no other calls.*)
+fun is_simple_call e =
+  (case e of
+    XCall (_, _, es) => not (exists gcs es)
+  | XArg (_, es) => not (exists gcs es)
+  | XApp (f, es) => not (exists gcs (f :: es))
+  | XPrim (_, _, es) => not (exists gcs es)
+  | XIf (XIs _, a, b, _) => is_simple_call a andalso is_simple_call b
+  | _ => false);
+
+(*The same for a list of arguments. If there is only one call among them, what it gets is not needed after it.*)
+fun open_for_args (st: st) (live: vset) es =
+  (case List.partition gcs es of
+    ([e], others) =>
+      if is_simple_call e then open_frame st (union live (union_all (map fv others))) (fv e)
+      else open_frame st (union live (union_all (map fv es))) Inttab.empty
+  | _ => open_frame st (union live (union_all (map fv es))) Inttab.empty);
 
 fun scoped (st: st) f =
   let
@@ -284,23 +319,46 @@ fun result s x from want =
   else if from = RU then ((if is_text x then s else s @ [Do (x, 0)]), T (if want = RB then "false" else "unit"))
   else (s, conv x from want);
 
-(*Tests and variables of a pattern for the value x.*)
-fun pattern (st: st) used gen_id p x =
+fun conjunction ts = (case ts of [] => T "true" | t :: ts => fold (fn d => fn c => Op ("&&", c, d)) ts t);
+
+(*How often the tests of a pattern look at the value.*)
+fun looks p =
+  let fun fields ps = length (filter (fn p => looks p > 0) ps) in
+    (case p of
+      PWild => 0
+    | PVar _ => 0
+    | PAs (_, p) => looks p
+    | PCon ({nullaries, blocks, ...}, ps, _) => (if nullaries + blocks = 1 then 0 else 1) + fields ps
+    | PTuple ps => fields ps
+    | PExn (_, _, p) => 1 + (case p of SOME p => fields [p] | NONE => 0)
+    | PRef p => fields [p]
+    | _ => 1)
+  end;
+
+(*Tests and variables of a pattern for a value: x for the tests, y for the variables.*)
+fun pattern (st: st) used gen_id p (x, y) =
   let
-    fun field i = Meth (x, "a", [T (string_of_int i), memory]);
-    fun fields ps =
-      let val rs = map_index (fn (i, p) => pattern st used gen_id p (field i)) ps
-      in (maps #1 rs, maps #2 rs) end;
+    (*a field that several tests look at is read once for them*)
+    fun part f p =
+      if looks p < 2 then pattern st used gen_id p (f x, f y)
+      else
+        let val n = fresh_name st "t"; val (ts, bs) = pattern st used gen_id p (T n, f y)
+        in ([With (n, f x, conjunction ts)], bs) end;
+    fun field i x = Meth (x, "a", [T (string_of_int i), memory]);
+    fun fields ps = let val rs = map_index (fn (i, p) => part (field i) p) ps in (maps #1 rs, maps #2 rs) end;
   in
     (case p of
       PWild => ([], [])
-    | PVar v => ([], if used v then [(v, x)] else [])
+    | PVar v => ([], if used v then [(v, y)] else [])
     | PAs (v, p) =>
-        let val (ts, bs) = pattern st used gen_id p x
-        in (ts, if used v then (v, x) :: bs else bs) end
+        let val (ts, bs) = pattern st used gen_id p (x, y)
+        in (ts, if used v then (v, y) :: bs else bs) end
     | PCon ({name = name0, nullary, nullaries, blocks, ...}, ps, whole) =>
         let val name = q name0 in
-        if nullary then ((if nullaries + blocks = 1 then [] else [Op ("==", x, T name)]), [])
+        if nullary then
+          ((if nullaries + blocks = 1 then []
+            else if nullaries = 1 then [Not (Meth (x, "ptr", []))]
+            else [Op ("==", x, T name)]), [])
         else
           let
             val test =
@@ -323,9 +381,9 @@ fun pattern (st: st) used gen_id p x =
     | PExn (id, _, arg) =>
         let
           val test = Op ("==", Meth (x, "a", [T "0", memory]), gen_id id);
-          val (ts, bs) = (case arg of SOME p => pattern st used gen_id p (field 2) | NONE => ([], []));
+          val (ts, bs) = (case arg of SOME p => part (field 2) p | NONE => ([], []));
         in (test :: ts, bs) end
-    | PRef p => pattern st used gen_id p (Call ("get", [x, memory], false)))
+    | PRef p => part (fn x => Call ("get", [x, memory], false)) p)
   end
 
 and char_text n =
@@ -335,7 +393,7 @@ and char_text n =
 
 (* expressions *)
 
-fun find_clause conds = (case conds of [] => NONE | c :: cs => SOME (fold (fn d => fn e => Op ("&&", e, d)) cs c));
+fun find_clause conds = (case conds of [] => NONE | cs => SOME (conjunction cs));
 
 (*A value: statements that come first, and the expression. live: what is needed later in this function.*)
 fun value (st: st) (live: vset) e want : bs list * bx =
@@ -357,6 +415,11 @@ fun value (st: st) (live: vset) e want : bs list * bx =
   | XCon0 c => ([], conv (T (q (#name c))) RV want)
   | XPrimRef (n, _) => raise Error ("primitive as a value: " ^ n, no_loc)
   | XExnId _ => ([], conv (Call ("new_exn", [mvm], false)) RV want)
+  | XIs (e, c, i, k) =>
+      (case (e, ! (#code_words st)) of
+        (XVar v, SOME (w, name)) => if eq_var (v, w) then ([], conv (Op ("==", T name, T (code_word c i k))) RB want) else test_code st live e c i k want
+      | _ => test_code st live e c i k want)
+  | XWaits (e, m) => test_waits st live e m want
   | XSel (i, e) =>
       let val (s, x) = value st live e RV
       in result s (Meth (x, "a", [T (string_of_int i), memory])) RV want end
@@ -397,7 +460,7 @@ fun value (st: st) (live: vset) e want : bs list * bx =
         val {fails, ...} = Analysis.code_props c;
         val deeper = Analysis.is_endless c andalso Analysis.is_endless (#code st) andalso
           (case Inttab.lookup (! Analysis.groups) (code_id c) of SOME (g, _) => g = #group st | NONE => false);
-        val s0 = if Analysis.call_gc c i andalso (deeper orelse not (is_empty live)) then open_frame st (union live (fv e)) else [];
+        val s0 = if Analysis.call_gc c i andalso (deeper orelse not (is_empty live)) then open_for st live e es else [];
         val _ = note_call st c;
         val reps = map (fn v: var => #rep v) (code_params c);
         val (s, xs) = args st live (es ~~ reps);
@@ -409,21 +472,21 @@ fun value (st: st) (live: vset) e want : bs list * bx =
           (case code_owner (#code st) of
             SOME g => q (fctor_name g) ^ ".arg_" ^ name ^ "<K>"
           | NONE => raise Error ("argument of a functor", no_loc));
-        val s0 = if Analysis.arg_gc p andalso not (is_empty live) then open_frame st (union live (fv e)) else [];
+        val s0 = if Analysis.arg_gc p andalso not (is_empty live) then open_for st live e es else [];
         val (s, xs) = args st live (map (rpair RV) es);
       in result (s0 @ s) (Call (f, xs @ [mvm], fails)) (param_ret p) want end
   | XApp (f, es) =>
       let
         val sizes = call_shape es;
         val flat = f :: maps (fn XTuple es => es | XUnit => [] | e => [e]) es;
-        val s0 = if not (is_empty live) then open_frame st (union live (fv e)) else [];
+        val s0 = if not (is_empty live) then open_for st live e flat else [];
         val (s, xs) = args st live (map (rpair RV) flat);
       in result (s0 @ s) (Call (ap_text (! (#frame st) andalso not (! conditional)) sizes, xs @ [mvm], true)) RV want end
   | XPrim (n, ty, es) =>
       let
         val {args = reps, ret, gen, ...} = Analysis.prim_info (n, ty);
         val reps = if length reps = length es then reps else raise Error ("primitive " ^ n ^ " with " ^ string_of_int (length es) ^ " arguments", no_loc);
-        val s0 = if Prim.may_collect n andalso not (is_empty live) then open_frame st (union live (fv e)) else [];
+        val s0 = if Prim.may_collect n andalso not (is_empty live) then open_for st live e es else [];
         val (s, xs) = args st live (es ~~ reps);
         val x = gen xs;
         (*one that this program does not have fails without looking at its arguments, which come first*)
@@ -442,10 +505,23 @@ fun value (st: st) (live: vset) e want : bs list * bx =
       in (s1 @ s2, y) end
   | XIf (a, b, c, _) =>
       let
+        (*one frame for all calls that can come after a test for the usual functions*)
+        val s0 = (case a of XIs _ => if is_simple_call e andalso not (is_empty live) then open_frame st live (fv e) else [] | _ => []);
+        (*several tests of the same function: its code word is read once*)
+        val before = ! (#code_words st);
+        val s0 = s0 @
+          (case (a, c) of
+            (XIs (XVar v, _, _, _), XIf (XIs (XVar w, _, _, _), _, _, _)) =>
+              if eq_var (v, w) andalso (case before of SOME (u, _) => not (eq_var (u, v)) | NONE => true) then
+                let val name = fresh_name st "c"
+                in (#code_words st := SOME (v, name); [Let (name, Call ("code_of", [T (name_var st v), memory], false), 0)]) end
+              else []
+          | _ => []);
         val (s, x) = value st (union live (union (fv b) (fv c))) a RB;
+        val s = s0 @ s;
         fun both b1 c1 = If (x, b1, c1);
-      in
-        (case (b, c) of
+        val r =
+         (case (b, c) of
           (XBool true, XBool false) => result s x RB want
         | (XBool false, XBool true) => result s (negate x) RB want
         | (_, XBool false) =>
@@ -456,8 +532,9 @@ fun value (st: st) (live: vset) e want : bs list * bx =
             (case scoped st (fn () => value st live c RB) of
               ([], y) => if is_block y then (s, both [Val (conv (T "true") RB want)] (block st live c want)) else result s (Op ("||", x, y)) RB want
             | _ => (s, both [Val (conv (T "true") RB want)] (block st live c want)))
-        | _ => (s, both (block st live b want) (block st live c want)))
-      end
+        | _ => (s, both (block st live b want) (block st live c want)));
+        val _ = #code_words st := before;
+      in r end
   | XMatch (es, cs, k, l) =>
       let
         val (s, e') = match st live es cs k l (fn b => block st live b want);
@@ -480,7 +557,7 @@ fun value (st: st) (live: vset) e want : bs list * bx =
       else
         let
           val live' = union live (remove v (fv b));
-          val s0 = if gcs a andalso not (is_empty live') then open_frame st (union live' (fv a)) else [];
+          val s0 = if gcs a andalso not (is_empty live') then open_frame st (union live' (fv a)) Inttab.empty else [];
           val h = fresh_name st "h1";
           val body = block st live' a want;
           val handler = scoped st (fn () =>
@@ -491,7 +568,7 @@ fun value (st: st) (live: vset) e want : bs list * bx =
   | XWhile (a, b) =>
       let
         val live' = union live (union (fv a) (fv b));
-        val s0 = if is_empty live' then [] else open_frame st live';
+        val s0 = if is_empty live' then [] else open_frame st live' Inttab.empty;
         val body = scoped st (fn () =>
           let
             val (s1, x) = value st live' a RB;
@@ -506,6 +583,14 @@ fun value (st: st) (live: vset) e want : bs list * bx =
       in (s @ [Do (Call ("set_g", [T (slot_text t i), x, vm], false), 0)], conv (T "()") RU want) end
   | XLam _ => raise Error ("function", no_loc)
   | XFix _ => raise Error ("functions", no_loc))
+
+and test_waits st live e m want =
+  let val (s, x) = value st live e RV
+  in result s (Call ("waits" ^ string_of_int m, [x, vm], false)) RB want end
+
+and test_code st live e c i k want =
+  let val (s, x) = value st live e RV
+  in result s (Call ("is_code", [x, T (code_word c i k), memory], false)) RB want end
 
 and param_ret (Param {ty, ...}) =
   let val (_, r) = strip_fun ty in rep_of r end
@@ -562,7 +647,7 @@ and effect st live e line =
 (*Arguments, from left to right.*)
 and args st live (es: (cx * rep) list) : bs list * bx list =
   let
-    val s0 = if args_cross (map #1 es) live then open_frame st (union live (union_all (map (fv o #1) es))) else [];
+    val s0 = if args_cross (map #1 es) live then open_for_args st live (map #1 es) else [];
     val depth = ! (#depth st);
     fun go i [] _ stmts xs = (stmts, rev xs)
       | go i ((e, want) :: rest) prior stmts xs =
@@ -616,7 +701,7 @@ and match st live es (cs: clause list) k l body =
     val complete = exhaustive (map #pats cs);
     val unused = (fn _: var => false);
     (*the tag of a value is read once if several clauses look at it*)
-    val all_tests = scoped st (fn () => maps (fn {pats, ...} => maps #1 (map2 (pattern st unused gen_id) pats xs)) (if complete then #1 (split_last cs) else cs));
+    val all_tests = scoped st (fn () => maps (fn {pats, ...} => maps #1 (map2 (pattern st unused gen_id) pats (map (fn x => (x, x)) xs))) (if complete then #1 (split_last cs) else cs));
     fun tag_test (Op ("==", Meth (T x, "tag", _), c)) = SOME (x, false, c)
       | tag_test (Meth (T x, "is", [c, _])) = SOME (x, true, c)
       | tag_test _ = NONE;
@@ -641,7 +726,7 @@ and match st live es (cs: clause list) k l body =
             let
               val occ = Simp.count_occs b;
               fun used (v: var) = Inttab.defined occ (#id v);
-              val rs = map2 (pattern st used gen_id) pats xs;
+              val rs = map2 (pattern st used gen_id) pats (map (fn x => (x, x)) xs);
               val tests = if complete andalso null rest then [] else map with_tag (maps #1 rs);
               fun binds () = maps (fn (v, x) => define st v x b line) (maps #2 rs);
             in
@@ -707,8 +792,18 @@ fun tail (st: st) e : bs list =
         if ret = RB andalso (case (b, c) of (XBool _, _) => true | (_, XBool _) => true | _ => false) andalso not (is_self st b) andalso not (is_self st c)
         then let val (s, x) = value st none e ret in finish s x end
         else
-          let val (s, x) = value st (union (fv b) (fv c)) a RB
-          in branches s (If (x, branch b, branch c)) end
+          (case (a, c) of
+            (XIs (XVar v, _, _, _), XIf (XIs (XVar w, _, _, _), _, _, _)) =>
+              if eq_var (v, w) andalso is_none (! (#code_words st)) then
+                let
+                  val name = fresh_name st "c";
+                  val _ = #code_words st := SOME (v, name);
+                  val (s, x) = value st (union (fv b) (fv c)) a RB;
+                  val r = branches (Let (name, Call ("code_of", [T (name_var st v), memory], false), 0) :: s) (If (x, branch b, branch c));
+                  val _ = #code_words st := NONE;
+                in r end
+              else let val (s, x) = value st (union (fv b) (fv c)) a RB in branches s (If (x, branch b, branch c)) end
+          | _ => let val (s, x) = value st (union (fv b) (fv c)) a RB in branches s (If (x, branch b, branch c)) end)
     | XMatch (es, cs, k, l) =>
         let
           val (s, x) = match st none es cs k l (fn b => tail st b);
@@ -773,7 +868,8 @@ fun generics c = (case code_owner c of NONE => "" | SOME f => "<K: " ^ fctor_nam
 fun new_state c looping : st =
  {code = c, names = Unsynchronized.ref Inttab.empty, used = Unsynchronized.ref Symtab.empty, frame = Unsynchronized.ref false,
   depth = Unsynchronized.ref 0, polls = Unsynchronized.ref false, looping = looping,
-  group = (case Inttab.lookup (! Analysis.groups) (code_id c) of SOME (g, _) => g | NONE => ~1), handlers = Unsynchronized.ref 0};
+  group = (case Inttab.lookup (! Analysis.groups) (code_id c) of SOME (g, _) => g | NONE => ~1), handlers = Unsynchronized.ref 0,
+  code_words = Unsynchronized.ref NONE};
 
 (*Small functions that only call others like them.*)
 fun is_tiny c =
@@ -846,6 +942,7 @@ fun in_bx e =
   | Try (a, b) => exists in_bs a orelse exists in_bs b
   | Arr es => exists in_bx es
   | Raise a => in_bx a
+  | With (_, a, b) => in_bx a orelse in_bx b
   | T _ => false)
 and in_bs b =
   (case b of
@@ -857,7 +954,7 @@ in
 
 fun with_memory b =
   let val (before, after) = chop_prefix (not o in_bs) b
-  in if null after then b else before @ [Let ("mem", Call ("vm.w.memory", [], false), 0)] @ after end;
+  in if null after then b else before @ [Let ("mem", Call ("whole", [T "vm.mem"], false), 0)] @ after end;
 
 end;
 
@@ -923,7 +1020,8 @@ fun in_value x =
   | If (a, b, c) => in_value a #> fold in_statement b #> fold in_statement c
   | Try (a, b) => count "handle" #> fold in_statement a #> fold in_statement b
   | Arr es => fold in_value es
-  | Raise a => count "raise" #> in_value a)
+  | Raise a => count "raise" #> in_value a
+  | With (_, a, b) => in_value a #> in_value b)
 and in_statement s =
   (case s of
     Let (_, x, _) => in_value x
@@ -964,7 +1062,8 @@ fun report () =
     (*what the output has more: parts that come twice, the runtime's own functions*)
     fun in_source_too p x = p x andalso Symtab.defined (! sources) x;
   in
-    [line "calls" (in_source_too (not o others)), line "raises, and matches that can fail" (fn x => x = "raise"),
+    [line "calls" (in_source_too (not o others)) ^ ", and " ^ string_of_int (sum outputs (fn x => x = "continue")) ^ " that go back to the start of their function",
+      line "raises, and matches that can fail" (fn x => x = "raise"),
       line "handlers" (fn x => x = "handle"), line "settings of values" (fn x => x = "set_g")]
   end;
 
