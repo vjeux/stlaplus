@@ -13,6 +13,13 @@ The TLA+ proof manager and the programs it comes with are written in OCaml. This
 | `library` | the modules that proofs can use, unchanged, with their licenses | `library` in tlapm, and three of the CommunityModules |
 | `own` | modules that stand for others: two that dune makes when it builds tlapm, and small replacements for `re2`, `eio_main`, tracing and threads | |
 
+**Known mistake, found on 24 December 2026, a fix is being tested:** the translator gets some recursive values wrong, namely functions behind a `let`
+(`let rec f = let x = ... in fun n -> ...`). In `tlapm` this can be seen in one place: with `--parser sany`, when the XML that
+SANY writes is not what `tlapm` expects, the error message shows `(Xml.Node ("Strange", []))` where the original shows what is inside, too. 17 more
+printing functions in `src/sany/xml.ml` are wrong in the same way, but nothing seems to use them. In the language server it concerns an operator that
+nothing calls, which overwrites the block that all empty arrays share, and perhaps the readers of two kinds of requests. No proof result is involved in what is
+known so far, and the comparisons below, which had none of these cases, did not show it.
+
 The proof manager starts the provers as separate programs with the same command lines as the original, and looks for its
 library and for them in `../lib/tlapm/stdlib` and `../lib/tlapm/backends` beside its own directory.
 
