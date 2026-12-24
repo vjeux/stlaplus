@@ -887,6 +887,15 @@ let rec fixed_int e =
   | Op ({ name = "addint"; _ }, [ a; b ]) -> two ( + ) a b
   | Op ({ name = "subint"; _ }, [ a; b ]) -> two ( - ) a b
   | Op ({ name = "mulint"; _ }, [ a; b ]) -> two ( * ) a b
+  | Op ({ name = "andint"; _ }, [ a; b ]) -> two ( land ) a b
+  | Op ({ name = "orint"; _ }, [ a; b ]) -> two ( lor ) a b
+  | Op ({ name = "xorint"; _ }, [ a; b ]) -> two ( lxor ) a b
+  | Op ({ name = "lslint"; _ }, [ a; b ]) -> two ( lsl ) a b
+  | Op ({ name = "lsrint"; _ }, [ a; b ]) -> two ( lsr ) a b
+  | Op ({ name = "asrint"; _ }, [ a; b ]) -> two ( asr ) a b
+  | Op ({ name = "negint"; _ }, [ a ]) -> Option.map ( ~- ) (fixed_int a)
+  | Op ({ name = "succint"; _ }, [ a ]) -> Option.map succ (fixed_int a)
+  | Op ({ name = "predint"; _ }, [ a ]) -> Option.map pred (fixed_int a)
   | _ -> None
 
 let is_opaque e = match e.exp_desc with Texp_apply ({ exp_desc = Texp_ident (_, _, { val_kind = Val_prim { prim_name = "%opaque"; _ }; _ }); _ }, _) -> true | _ -> false

@@ -318,7 +318,7 @@ and own env ty d =
   match ty with
   | Int -> (
       match rnd 32 with
-      | 24 -> spf "(%s %s %s)" (e Int) (pick [ "lsl"; "lsr"; "asr" ]) (if chance 50 then e Int else spf "(Sys.opaque_identity %s)" (pick [ "63"; "64"; "65"; "(-1)"; "127" ]))
+      | 24 -> spf "(%s %s %s)" (e Int) (pick [ "lsl"; "lsr"; "asr" ]) (spf "(Sys.opaque_identity %s)" (if chance 50 then e Int else pick [ "63"; "64"; "65"; "(-1)"; "127" ]))
       | 25 -> spf "(%s %s (-1))" (if chance 50 then "min_int" else e Int) (pick [ "/"; "mod" ])
       | 26 -> let t = some_type 1 in let x = fresh "v" and a = fresh "v" in spf "(List.fold_right (fun (%s : %s) (%s : int) -> %s) %s %s)" x (name t) a (exp (add x t (add a Int env)) Int (d - 1)) (e (List t)) (e Int)
       | 27 -> let t = some_type 1 in spf "(Option.fold ~none:%s ~some:%s %s)" (e Int) (fn t Int) (e (Opt t))
@@ -329,7 +329,7 @@ and own env ty d =
       | 0 | 1 | 2 -> spf "(%s + %s)" (e Int) (e Int) | 3 | 4 -> spf "(%s - %s)" (e Int) (e Int) | 5 -> spf "(%s * %s)" (e Int) (e Int)
       | 6 -> spf "(%s / %s)" (e Int) (e Int) | 7 -> spf "(%s mod %s)" (e Int) (e Int)
       | 8 -> spf "(%s %s %s)" (e Int) (pick [ "land"; "lor"; "lxor" ]) (e Int)
-      | 9 -> spf "(%s %s (%s land 63))" (e Int) (pick [ "lsl"; "lsr"; "asr" ]) (e Int)
+      | 9 -> spf "(%s %s (Sys.opaque_identity %s land 63))" (e Int) (pick [ "lsl"; "lsr"; "asr" ]) (e Int)
       | 10 -> spf "(%s %s)" (pick [ "succ"; "pred"; "abs"; "lnot"; "-"; "Fun.id" ]) (e Int)
       | 11 -> let t = plain_type 2 in spf "(compare %s %s)" (e t) (e t)
       | 12 -> spf "(%s %s %s)" (pick [ "min"; "max" ]) (e Int) (e Int)

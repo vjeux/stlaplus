@@ -119,7 +119,11 @@ let rec with_type r e =
   | Char c when r = I -> named (Printf.sprintf "%di64" (Char.code c))
   | Float s when r = F && Float.is_integer (float_of_string s) && Float.abs (float_of_string s) < 1e15 -> named (Printf.sprintf "%.1ff64" (float_of_string s))
   | Conv a when a.r = r -> with_type r a
+  | If (c, a, b) -> { e with r; d = If (c, with_type r a, b) }
   | _ -> e
+
+(* Literals between which a condition chooses. Blood knows their type if the result has the same. *)
+let chosen e = match e.d with If (_, a, b) -> literal a && literal b | _ -> false
 
 let rec clean e =
   match e.d with
@@ -137,6 +141,7 @@ and clean_ e =
     | Seq (a, b) -> Seq (c a, c b)
     | Call (f, l) -> Call (f, List.map c l)
     | Op (o, a :: l) when List.for_all literal (a :: l) -> Op (o, with_type (List.hd o.args) a :: l)
+    | Op (o, l) when o.res <> I && List.exists chosen l -> Op (o, List.map2 (fun r a -> if chosen a then with_type r (c a) else c a) o.args l)
     | Op (o, l) -> Op (o, List.map c l)
     | Block (t, n, l) -> Block (t, n, List.map c l)
     | Apply (a, l) -> Apply (c a, List.map c l)

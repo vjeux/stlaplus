@@ -90,9 +90,12 @@ let rec add_unit (src : Load.source) : Program.unit_out =
   (* Units that it refers to come first. *)
   let rec go n =
     if n > 200 then failwith (src.uname ^ ": cannot be resolved");
+    let first = Ir.fresh () in
     match Lower.unit_ src with
     | entries -> entries
     | exception Unknown_module m when not (Hashtbl.mem loading m) ->
+        (* What was made until here belongs to nothing. *)
+        for k = first to Ir.fresh () do Hashtbl.remove Ir.made k done;
         ignore (load m);
         go (n + 1)
   in

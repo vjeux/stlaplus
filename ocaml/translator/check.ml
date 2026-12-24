@@ -336,8 +336,7 @@ let note e = ignore (map (fun e -> Hashtbl.replace nodes e.n (); e) e)
 (** All functions as they come from [Lower]. *)
 let start fs = List.iter (fun f -> note f.body; iter (fun k what loc -> Hashtbl.replace all k (what, loc, f)) f.body) fs
 
-(** Nodes that [Lower] made: they must be in some function, or be the value of a constant of a module. It makes some of them more
-    than once, then one is enough. *)
+(** Nodes that [Lower] made: they must be in some function, or be the value of a constant of a module. *)
 let made_nowhere constants =
   let there = Hashtbl.create 100000 in
   List.iter (iter (fun k what loc -> Hashtbl.replace excused k "are constants of a module"; Hashtbl.replace there (what, place loc) ())) constants;
@@ -346,7 +345,10 @@ let made_nowhere constants =
     (fun n (e : exp) ->
       let k = string_of_int n in
       match kind e with
-      | Some what when not (Hashtbl.mem all k || Hashtbl.mem excused k || Hashtbl.mem there (what, place e.loc)) -> complain "%s: %s was made, but is nowhere" (place e.loc) what
+      (* What does something must be there itself. The rest only reads: [Lower] makes tests and parts of a value for a try as well,
+         so for those it is enough that there is one like it at the same place. *)
+      | Some what when not (Hashtbl.mem all k || Hashtbl.mem excused k || ((not (does e)) && (e.loc == Location.none || Hashtbl.mem there (what, place e.loc)))) ->
+          complain "%s: %s was made, but is nowhere" (place e.loc) what
       | _ -> ())
     made
 
