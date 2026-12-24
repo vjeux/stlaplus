@@ -297,6 +297,8 @@ let () =
             (fun l ->
               match String.split_on_char '\t' l with
               | [ i; v; ta; tb; f; d; n ] ->
+                  (* Two servers that do not start say the same. *)
+                  let v, d = if v = "same" && n = "0" then "differ", "neither of the servers said anything" else v, d in
                   add v 1.;
                   if v = "same" then (add "time ref" (float_of_string ta); add "time port" (float_of_string tb); add "messages" (float_of_string n))
                   else if !left > 0 then (decr left; Printf.printf "%s [%s]: %s %s\n" v i f d)
