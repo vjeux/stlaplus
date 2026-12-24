@@ -106,7 +106,7 @@ let module_part s = match String.rindex_opt s '.' with Some i -> String.sub s 0 
 (** The shortest name that Blood understands here. *)
 let global_name c full =
   let l = last_part full in
-  if module_part full = c.f.fmod && (not (List.mem_assoc l c.scope)) && not (Hashtbl.mem Names.reserved l) then l else full
+  if module_part full = c.f.fmod && (not (List.mem_assoc l c.scope)) && not (Hashtbl.mem Names.reserved l || Hashtbl.mem Prims.plain l) then l else full
 
 (* ---------------------------------------------------------------- numbers *)
 

@@ -154,6 +154,19 @@ let find_from s sub i =
   let rec go i = if i + m > n then -1 else if String.sub s i m = sub then i else go (i + 1) in
   go i
 
+(** Names of functions of the runtime that belong to no type. Blood prefers them to a function of the type that a call stands in, so
+    such a call needs the type. (Up to Blood 0.0.19 that was not so for functions in other files of the namespace without a name.) *)
+let plain : (string, unit) Hashtbl.t = Hashtbl.create 300
+
+let note_plain l =
+  let l = String.trim l in
+  let i = if starts l "//" then -1 else if starts l "fn " then 3 else match find_from l " fn " 0 with -1 -> -1 | i -> i + 4 in
+  if i >= 0 then begin
+    let j = ref i in
+    while !j < String.length l && Names.is_word l.[!j] do incr j done;
+    if !j < String.length l && (l.[!j] = '(' || l.[!j] = '<') then Hashtbl.replace plain (String.sub l i (!j - i)) ()
+  end
+
 (** Reads the signatures of the functions called [caml_...] or [unix_...] in one file of the runtime. *)
 let read_runtime file =
   let ic = open_in_bin file in
@@ -161,6 +174,7 @@ let read_runtime file =
   (try
      while true do
        let l = input_line ic in
+       note_plain l;
        let i = find_from l "pub fn " 0 in
        if i >= 0 && String.length l > 0 && l.[0] <> ' ' && l.[0] <> '/' then begin
          let j = String.index_from l (i + 7) '(' in
