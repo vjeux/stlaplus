@@ -529,6 +529,13 @@ let sequence ~matched (e : Typedtree.expression) : Typedtree.expression list lis
   | Texp_ifthenelse (c, a, b) -> [ c; a ] :: (match b with Some b -> [ [ c; b ] ] | None -> [])
   | Texp_sequence (a, b) | Texp_while (a, b) -> [ [ a; b ] ]
   | Texp_for (_, _, a, b, _, c) -> [ [ a; b; c ] ]
+  | Texp_function (_, Tfunction_cases { cases; _ }) -> List.map (fun (c : Typedtree.value Typedtree.case) -> Option.to_list c.c_guard @ [ c.c_rhs ]) cases
+  | Texp_struct_item (i, b) ->
+      (* What a module of its own has, then the rest. *)
+      let l = ref [] in
+      let it = { Tast_iterator.default_iterator with expr = (fun _ x -> l := x :: !l) } in
+      it.structure_item it i;
+      [ List.rev !l @ [ b ] ]
   | Texp_letop { let_; ands; _ } -> [ List.map (fun (b : Typedtree.binding_op) -> b.bop_exp) (let_ :: ands) ]
   | _ -> []
 
@@ -564,7 +571,7 @@ let order fs =
     | _ -> ());
     let own = List.concat_map (fun (x : exp) -> Hashtbl.find_all times x.n) (Hashtbl.find_all became (number_of e)) in
     let l = sequence ~matched:(Hashtbl.mem matched (number_of e)) e in
-    if l = [] && List.length (children e) > 1 then begin let k = kind_of e in Hashtbl.replace no_order k (1 + try Hashtbl.find no_order k with Not_found -> 0) end;
+    if l = [] && List.length (children e) > 1 then begin let k = kind_of e in if Sys.getenv_opt "SHOW_NO_ORDER" <> None then prerr_endline (place e.exp_loc ^ ": " ^ shape e); Hashtbl.replace no_order k (1 + try Hashtbl.find no_order k with Not_found -> 0) end;
     if List.exists (fun l -> List.length l > 1) l then begin
       let at =
         if own <> [] then List.map (fun (f, a, b, _, _) -> f, a, b) own
