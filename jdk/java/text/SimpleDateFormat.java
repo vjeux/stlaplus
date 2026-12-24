@@ -4,8 +4,8 @@ import java.util.*;
 
 public class SimpleDateFormat extends DateFormat {
   private final String p;
-  public SimpleDateFormat(String p) { this.p = p; new DateText(0, zone).format(p, zone); }
-  public SimpleDateFormat(String p, Locale l) { this(p); }
+  public SimpleDateFormat(String p) { this(p, Locale.getDefault(Locale.Category.FORMAT)); }
+  public SimpleDateFormat(String p, Locale l) { if (p == null || l == null) throw new NullPointerException(); this.p = p; new DateText(0, zone).format(p, zone); }
   public String toPattern() { return p; }
   String date(Date d) { return new DateText(d.getTime(), zone).format(p, zone); }
   public Date parse(String s) throws ParseException {
@@ -33,7 +33,7 @@ public class SimpleDateFormat extends DateFormat {
         default: ok = false;
       }
     }
-    if (!ok) throw new ParseException("Unparseable date: \"" + s + "\"", Math.min(at, s.length()));
+    if (!ok || at == 0) throw new ParseException("Unparseable date: \"" + s + "\"", Math.min(at, s.length()));
     long t = (DateText.days(y, mo, d) * 86400 + h * 3600 + mi * 60 + sec) * 1000 + ms;
     return new Date(t - zone.getOffset(t - zone.getOffset(t)));
   }

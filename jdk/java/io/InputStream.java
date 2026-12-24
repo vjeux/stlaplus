@@ -32,7 +32,7 @@ public abstract class InputStream implements Closeable {
     }
     return n == b.length ? b : Arrays.copyOf(b, n);
   }
-  public int readNBytes(byte[] b, int off, int n) throws IOException { int r = 0; while (r < n) { int k = read(b, off + r, n - r); if (k < 0) break; r += k; } return r; }
+  public int readNBytes(byte[] b, int off, int n) throws IOException { check(off, n, b.length); int r = 0; while (r < n) { int k = read(b, off + r, n - r); if (k < 0) break; r += k; } return r; }
   public long skip(long n) throws IOException {
     byte[] b = new byte[(int) Math.min(2048, Math.max(n, 0))];
     long left = n;
@@ -44,5 +44,5 @@ public abstract class InputStream implements Closeable {
   public void mark(int limit) {}
   public void reset() throws IOException { throw new IOException("mark/reset not supported"); }
   public boolean markSupported() { return false; }
-  public long transferTo(OutputStream out) throws IOException { byte[] b = new byte[8192]; long t = 0; for (int n; (n = read(b, 0, b.length)) >= 0; t += n) out.write(b, 0, n); return t; }
+  public long transferTo(OutputStream out) throws IOException { java.util.Objects.requireNonNull(out, "out"); byte[] b = new byte[8192]; long t = 0; for (int n; (n = read(b, 0, b.length)) >= 0; t += n) out.write(b, 0, n); return t; }
 }

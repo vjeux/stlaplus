@@ -41,6 +41,6 @@ public final class Double extends Number implements Comparable<Double> {
   @Fx("vm") static native double read(char[] s);
 
   public static String toString(double v) { return Decimal.toString(v); }
-  public static double parseDouble(String s) { return Decimal.parse(s); }
+  public static double parseDouble(String in) { return Decimal.parse(in.trim()); }
   @SuppressWarnings("unchecked") public static final Class<Double> TYPE = (Class<Double>) Class.primitive(6);
 }

@@ -12,7 +12,7 @@ import java.util.stream.*;
  * that they write.
  *
  * <pre>
- * java Compare.java --java JAVA --jar tla2tools.jar --port stla --out DIR [--jobs N] [--timeout S] [--only REGEX]
+ * java Compare.java --java JAVA --jar tla2tools.jar --port stla --out DIR [--jobs N] [--timeout S] [--only REGEX] [--heap 8g]
  *      [--lib DIRS] [--java-option O]... [--port-option O]... [--arg A]... SUITE DIR...
  * </pre>
  *
@@ -20,6 +20,7 @@ import java.util.stream.*;
  * with a module of the same name, and `examples` the models that the manifests of the TLA+ examples list.
  * `junit` runs the test classes in DIR/test, DIR being a copy of the tools' directory where they may write; `--jar` is then
  * the whole class path. Only the lines about tests are compared.
+ * `lines` takes files with command lines, one per line and without quotes; each runs in a copy of the directory that the file is in.
  * What Java printed is kept in DIR/java and used again. Differences are in DIR/diff.
  */
 public final class Compare {
@@ -34,6 +35,7 @@ public final class Compare {
 
   static String java, jar, port, lib = "";
   static Path out;
+  static String heap = "8g";
   static int jobs = 8, timeout = 120;
   static Pattern only = Pattern.compile("");
   static final List<String> javaOptions = new ArrayList<>(), portOptions = new ArrayList<>(), extra = new ArrayList<>();
@@ -47,7 +49,8 @@ public final class Compare {
         case "--jar": jar = a[++i]; break;
         case "--port": port = a[++i]; break;
         case "--out": out = Paths.get(a[++i]).toAbsolutePath(); break;
-        case "--jobs": jobs = Integer.parseInt(a[++i]); break;
+        case "--heap": heap = a[++i]; break;
+      case "--jobs": jobs = Integer.parseInt(a[++i]); break;
         case "--timeout": timeout = Integer.parseInt(a[++i]); break;
         case "--only": only = Pattern.compile(a[++i]); break;
         case "--lib": lib = a[++i]; break;
@@ -62,7 +65,7 @@ public final class Compare {
     List<Case> cases = new ArrayList<>();
     for (; i < a.length; i++) {
       Path d = Paths.get(a[i]).toAbsolutePath().normalize();
-      if (suite.equals("examples")) examples(d, cases); else if (suite.equals("junit")) tests(d, cases); else modules(suite, d, cases);
+      if (suite.equals("examples")) examples(d, cases); else if (suite.equals("lines")) lines(d, cases); else if (suite.equals("junit")) tests(d, cases); else modules(suite, d, cases);
     }
     cases.removeIf(c -> !only.matcher(c.name).find());
     for (String d : new String[] {"java", "port", "diff", "work"}) Files.createDirectories(out.resolve(d));
@@ -76,7 +79,7 @@ public final class Compare {
     for (Case c : cases) if (c.name.endsWith("_TTraceTest") == second) all.add(x.submit(() -> {
       try {
         Run j = reference(c);
-        if (j.late) { skipped.incrementAndGet(); return; }
+        if (j.late || j.text.contains("java.lang.OutOfMemoryError")) { skipped.incrementAndGet(); return; } // how much a JVM needs is its own business
         Run p = run(c, false);
         String diff = p.late ? "sTLA+ needed more than " + limit(j) + " s\n" : diff(normal(j.text), normal(p.text));
         Path f = out.resolve("diff").resolve(c.name + ".txt");
@@ -93,7 +96,7 @@ public final class Compare {
     if (idle.get() > 0) System.out.println(idle.get() + " of the classes that are the same have no test that ran");
     Collections.sort(bad);
     for (String b : bad) System.out.println("DIFFERENT " + b);
-    System.out.printf("%s: %d the same, %d different, %d skipped because Java took too long; Java %.0f s, sTLA+ %.0f s%n", suite, same.get(), other.get(), skipped.get(), sum[0], sum[1]);
+    System.out.printf("%s: %d the same, %d different, %d skipped because Java took too long or ran out of memory; Java %.0f s, sTLA+ %.0f s%n", suite, same.get(), other.get(), skipped.get(), sum[0], sum[1]);
   }
 
   // -------------------------------------------------------------- cases
@@ -133,6 +136,24 @@ public final class Compare {
         c.args.addAll(extra);
         c.args.add(n);
       }
+      out.add(c);
+    }
+  }
+
+  static void lines(Path file, List<Case> out) throws IOException {
+    int n = 0;
+    for (String l : Files.readAllLines(file)) {
+      if (l.isBlank() || l.startsWith("#")) continue;
+      List<String> w = new ArrayList<>(Arrays.asList(l.trim().split("\\s+")));
+      Case c = new Case();
+      c.root = c.dir = file.getParent();
+      while (w.get(0).startsWith("-")) c.options.add(w.remove(0));
+      c.main = w.remove(0);
+      // Without these TLC takes random numbers.
+      if (c.main.equals("tlc2.TLC") && !w.isEmpty() && !w.get(w.size() - 1).startsWith("-")) for (String o : new String[] {"-fp", "-seed"}) if (!w.contains(o)) c.args.addAll(List.of(o, "1"));
+      c.args.addAll(w);
+      c.name = String.format("line%03d_", n++) + l.trim().replaceAll("[^A-Za-z0-9.-]+", "_");
+      if (c.name.length() > 120) c.name = c.name.substring(0, 120);
       out.add(c);
     }
   }
@@ -218,7 +239,7 @@ public final class Compare {
       Path dir = root.resolve(c.root.relativize(c.dir)), text = work.resolve("text");
       Map<String, String> before = c.junit ? Map.of() : files(root);
       List<String> l = new ArrayList<>();
-      if (reference) { l.addAll(List.of(java, "-XX:+UseParallelGC", "-Xmx8g", "-Xss16m", "-XX:ParallelGCThreads=4", "-XX:CICompilerCount=3")); l.addAll(javaOptions); l.addAll(List.of("-cp", jar)); } else { l.addAll(List.of(port, "-Xmx8g", "-cp", jar)); l.addAll(portOptions); }
+      if (reference) { l.addAll(List.of(java, "-XX:+UseParallelGC", "-Xmx" + heap, "-Xss16m", "-XX:ParallelGCThreads=4", "-XX:CICompilerCount=3")); l.addAll(javaOptions); l.addAll(List.of("-cp", jar)); } else { l.addAll(List.of(port, "-Xmx" + heap, "-cp", jar)); l.addAll(portOptions); }
       if (!lib.isEmpty()) l.add("-DTLA-Library=" + lib);
       l.addAll(c.options);
       l.add(c.main);
@@ -277,7 +298,9 @@ public final class Compare {
       {"with \\d+MB heap and \\d+MB offheap memory", "with N heap and N offheap memory"},
       {"\\[pid: \\d+\\]", "[pid: N]"},
       {"\\((Linux [^,]*), .*? 64bit", "($1, JAVA 64bit"},
-      {"(?m)^\\tat .*\\n", ""}, // sTLA+ has no stack traces
+      // TLC makes these files on a thread that it does not wait for when it stops early. The JVM needs longer for that than the port.
+      {"---- file [^\\n]*_\\d+\\.fp\\n\\n", ""},
+      {"(?m)^\\t(?:at|\\.\\.\\. \\d+ more).*\\n", ""}, // sTLA+ has no stack traces
       // time
       {"Total execution time: [\\d.]+ seconds", "Total execution time: N seconds"},
       {"TeX output [\\d.:]+", "TeX output TIME"},

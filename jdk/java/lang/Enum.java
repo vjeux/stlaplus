@@ -18,8 +18,11 @@ public abstract class Enum<E extends Enum<E>> implements Comparable<E>, java.io.
     return up == Enum.class ? (Class<E>) c : (Class<E>) up;
   }
   @SuppressWarnings("unchecked") public static <T extends Enum<T>> T valueOf(Class<T> c, String name) {
+    if (c == null) throw new NullPointerException("Cannot invoke \"java.lang.Class.enumConstantDirectory()\" because \"enumClass\" is null");
+    Object[] l = c.getEnumConstants();
+    if (l == null) throw new IllegalArgumentException(c.getName() + " is not an enum class");
+    for (Object e : l) if (((Enum<?>) e).name.equals(name)) return (T) e;
     if (name == null) throw new NullPointerException("Name is null");
-    for (Object e : c.getEnumConstants()) if (((Enum<?>) e).name.equals(name)) return (T) e;
     throw new IllegalArgumentException("No enum constant " + c.getCanonicalName() + "." + name);
   }
 }

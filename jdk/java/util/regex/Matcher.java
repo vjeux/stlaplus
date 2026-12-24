@@ -19,6 +19,7 @@ public final class Matcher implements MatchResult {
   int at(int i) { char c = text.charAt(i); return Character.isHighSurrogate(c) && i + 1 < to && Character.isLowSurrogate(text.charAt(i + 1)) ? Character.toCodePoint(c, text.charAt(i + 1)) : c; }
 
   public Pattern pattern() { return pattern; }
+  public String toString() { return "java.util.regex.Matcher[pattern=" + pattern + " region=" + from + "," + to + " lastmatch=" + (first >= 0 && group() != null ? group() : "") + "]"; }
   public Matcher usePattern(Pattern p) { pattern = p; room(); first = -1; return this; }
   public Matcher reset() { first = -1; last = 0; oldEnd = -1; appended = 0; from = 0; to = text.length(); Arrays.fill(g, -1); return this; }
   public Matcher reset(CharSequence s) { text = s; return reset(); }
@@ -56,8 +57,8 @@ public final class Matcher implements MatchResult {
   private void check() { if (first < 0) throw new IllegalStateException("No match found"); }
   private void check(int i) { check(); if (i < 0 || i > groupCount()) throw new IndexOutOfBoundsException("No group " + i); }
   public int groupCount() { return pattern.groups; }
-  public int start() { if (first < 0) throw new IllegalStateException("No match available"); return first; }
-  public int end() { if (first < 0) throw new IllegalStateException("No match available"); return g[1]; }
+  public int start() { if (first < 0) throw new IllegalStateException("No match found"); return first; }
+  public int end() { if (first < 0) throw new IllegalStateException("No match found"); return g[1]; }
   public int start(int i) { check(i); return g[2 * i]; }
   public int end(int i) { check(i); return g[2 * i + 1]; }
   public String group() { return group(0); }

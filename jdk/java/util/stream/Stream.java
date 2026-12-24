@@ -28,7 +28,7 @@ public final class Stream<T> implements BaseStream<T> {
   public static <T> Stream<T> iterate(T a, UnaryOperator<T> f) { return over(new Pull<T>() { T at; boolean first = true; boolean advance() { at = first ? a : f.apply(at); first = false; next = at; return true; } }); }
   public static <T> Stream<T> iterate(T a, Predicate<? super T> p, UnaryOperator<T> f) { return over(new Pull<T>() { T at; boolean first = true; boolean advance() { at = first ? a : f.apply(at); first = false; next = at; return p.test(at); } }); }
   public static <T> Stream<T> generate(Supplier<? extends T> f) { return over(new Pull<T>() { boolean advance() { next = f.get(); return true; } }); }
-  public static <T> Stream<T> concat(Stream<? extends T> a, Stream<? extends T> b) { Iterator<? extends T> x = a.take(), y = b.take(); return over(new Iterator<T>() { public boolean hasNext() { return x.hasNext() || y.hasNext(); } public T next() { return x.hasNext() ? x.next() : y.next(); } }); }
+  public static <T> Stream<T> concat(Stream<? extends T> a, Stream<? extends T> b) { if (a == null || b == null) throw new NullPointerException(); Iterator<? extends T> x = a.take(), y = b.take(); return over(new Iterator<T>() { public boolean hasNext() { return x.hasNext() || y.hasNext(); } public T next() { return x.hasNext() ? x.next() : y.next(); } }); }
 
   public Iterator<T> iterator() { return take(); }
   public Spliterator<T> spliterator() { return new Spliterator<>(take()); }
@@ -78,8 +78,8 @@ public final class Stream<T> implements BaseStream<T> {
   public <U> U reduce(U z, BiFunction<U, ? super T, U> f, BinaryOperator<U> c) { U r = z; for (Iterator<T> i = take(); i.hasNext(); ) r = f.apply(r, i.next()); return r; }
   public <R> R collect(Supplier<R> s, BiConsumer<R, ? super T> a, BiConsumer<R, R> c) { R r = s.get(); forEach(t -> a.accept(r, t)); return r; }
   public <R, A> R collect(Collector<? super T, A, R> c) { A a = c.supplier().get(); BiConsumer<A, ? super T> f = c.accumulator(); forEach(t -> f.accept(a, t)); return c.finisher().apply(a); }
-  public Optional<T> min(Comparator<? super T> c) { return reduce(BinaryOperator.minBy(c)); }
-  public Optional<T> max(Comparator<? super T> c) { return reduce(BinaryOperator.maxBy(c)); }
+  public Optional<T> min(Comparator<? super T> c) { if (c == null) throw new NullPointerException(); return reduce(BinaryOperator.minBy(c)); }
+  public Optional<T> max(Comparator<? super T> c) { if (c == null) throw new NullPointerException(); return reduce(BinaryOperator.maxBy(c)); }
   public long count() { long n = 0; for (Iterator<T> i = take(); i.hasNext(); i.next()) n++; return n; }
   public boolean anyMatch(Predicate<? super T> f) { for (Iterator<T> i = take(); i.hasNext(); ) if (f.test(i.next())) return true; return false; }
   public boolean allMatch(Predicate<? super T> f) { for (Iterator<T> i = take(); i.hasNext(); ) if (!f.test(i.next())) return false; return true; }

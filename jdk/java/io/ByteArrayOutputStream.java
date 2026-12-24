@@ -18,6 +18,6 @@ public class ByteArrayOutputStream extends OutputStream {
   public synchronized int size() { return count; }
   public synchronized String toString() { return new String(buf, 0, count); }
   public synchronized String toString(String charset) throws UnsupportedEncodingException { return new String(buf, 0, count, Charset.named(charset)); }
-  public synchronized String toString(Charset c) { return new String(buf, 0, count, c); }
+  public synchronized String toString(Charset c) { if (c == null) throw new NullPointerException(); return new String(buf, 0, count, c); }
   public void close() throws IOException {}
 }

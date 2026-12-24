@@ -73,7 +73,15 @@ final class Body extends Emit {
 
   // ---------------------------------------------------------------- statements
 
-  void stmts(List<? extends JCStatement> l) { for (JCStatement s : l) stmt(s); }
+  void stmts(List<? extends JCStatement> l) {
+    boolean go = true;
+    for (JCStatement s : l) {
+      // javac takes `if (true) break;` for a `break`, and makes no code for what follows.
+      if (!go) { unreachable(s, "the statement before it never ends"); continue; }
+      stmt(s);
+      go = completes(s);
+    }
+  }
 
   void scoped(JCStatement s) {
     int keep = slots;
@@ -84,6 +92,7 @@ final class Body extends Emit {
   }
 
   void stmt(JCStatement s) {
+    visited.add(s);
     if (s instanceof JCSkip) return;
     comments(TreeInfo.getStartPos(s));
     if (s instanceof JCVariableDecl) {
@@ -144,11 +153,13 @@ final class Body extends Emit {
   void flatIf(JCStatement s) {
     if (s instanceof JCBlock) { List<JCStatement> l = ((JCBlock) s).stats; for (int i = 0; i < l.size() - 1; i++) stmt(l.get(i)); if (!l.isEmpty()) flatIf(l.get(l.size() - 1)); return; }
     if (!(s instanceof JCIf) || ((JCIf) s).elsepart != null) { stmt(s); return; }
+    visited.add(s);
     line("if !(" + ex(((JCIf) s).cond, "Z").s + ") { break }");
     flatIf(((JCIf) s).thenpart);
   }
 
   void ifStmt(JCIf s, String prefix) {
+    visited.add(s);
     if (prefix.isEmpty() && nested(s) > 24) { once(new Loop(), () -> { flatIf(s); return true; }); return; }
     line(prefix + "if " + cond(s.cond) + (assertion(s.cond) ? " && vm.asserts(C_" + c.name + ")" : "") + " {");
     scoped(s.thenpart);
@@ -214,6 +225,7 @@ final class Body extends Emit {
   }
 
   void whileLoop(JCWhileLoop s, JCStatement outer) {
+    visited.add(s);
     Loop l = loop(s, outer);
     looping(s, () -> {
       line(isTrue(s.cond) ? head(s) : "while " + cond(s.cond) + " {");
@@ -225,6 +237,7 @@ final class Body extends Emit {
   }
 
   void doLoop(JCDoWhileLoop s, JCStatement outer) {
+    visited.add(s);
     Loop l = loop(s, outer);
     boolean cont = jumpsTo(s.body, s, true);
     looping(s, () -> {
@@ -239,10 +252,10 @@ final class Body extends Emit {
         out.append(head);
         line("}");
       } else {
-        line(isTrue(s.cond) ? head(s) : "loop {");
+        line(isTrue(s.cond) || !completes(s.body) ? head(s) : "loop {");
         poll(s);
         body(l, s.body);
-        if (!isTrue(s.cond) && completes(s.body)) { ind++; line("if !(" + ex(s.cond, "Z").s + ") { break }"); ind--; }
+        if (!isTrue(s.cond)) { if (completes(s.body)) { ind++; line("if !(" + ex(s.cond, "Z").s + ") { break }"); ind--; } else unreachable(s.cond, "the body of the loop never ends"); }
         line("}");
       }
     });
@@ -250,6 +263,7 @@ final class Body extends Emit {
   }
 
   void forLoop(JCForLoop s, JCStatement outer) {
+    visited.add(s);
     boolean scope = !s.init.isEmpty();
     if (scope) { line("{"); ind++; }
     int keep = slots;
@@ -261,6 +275,7 @@ final class Body extends Emit {
       poll(s);
       body(l, s.body);
       if (completes(s.body)) { ind++; l.update.run(); ind--; }
+      else for (JCExpressionStatement u : s.step) if (!visited.contains(TreeInfo.skipParens(u.expr))) unreachable(u, "the body of the loop never ends");
       line("}");
     });
     after(l);
@@ -386,6 +401,7 @@ final class Body extends Emit {
   static final class Group { final List<JCExpression> labels = new ArrayList<>(); boolean dflt; List<JCStatement> stats = List.of(); }
 
   void switchStmt(JCSwitch s, JCStatement outer) {
+    visited.add(s);
     List<Group> gs = new ArrayList<>();
     Group g = new Group();
     for (JCCase k : s.cases) {
@@ -419,7 +435,7 @@ final class Body extends Emit {
       // A group that runs into the next one: every group from the entry on runs until a break.
       for (Group x : gs) for (JCStatement y : x.stats) undoTails(y);
       String at = fresh("go");
-      StringBuilder b = new StringBuilder("let " + at + ": i32 = match " + paren(sel.s) + " { ");
+      StringBuilder b = new StringBuilder("let " + at + ": i32 = match " + paren(typed(sel)) + " { ");
       int dflt = gs.size();
       for (int i = 0; i < gs.size(); i++) {
         if (gs.get(i).dflt) dflt = i;
@@ -445,7 +461,7 @@ final class Body extends Emit {
       return;
     }
     Runnable match = () -> {
-      line("match " + paren(sel.s) + " {");
+      line("match " + paren(typed(sel)) + " {");
       boolean dflt = false;
       ind++;
       for (Group x : gs) {
@@ -573,6 +589,7 @@ final class Body extends Emit {
       v.code = () -> { line("{"); scoped(t.finalizer); line("}"); };
       tryCatch(t, v);
       if (completes(t.body)) v.code.run();
+      else if (!visited.contains(t.finalizer.stats.head)) unreachable(t.finalizer, "the try block never ends");
       return;
     }
     boolean ok = completes(t.body);
@@ -636,7 +653,7 @@ final class Body extends Emit {
     int thr = thrSeq;
     String code = capture(() -> { levels.add(v); if (fin != null) levels.add(fin); scoped(t.body); if (fin != null) levels.remove(levels.size() - 1); levels.remove(levels.size() - 1); });
     if (fin != null && code.contains(fin.flag + " = true")) { v.flags.add(fin.flag); line("let " + fin.flag + ": bool = false"); }
-    if (thrSeq == thr) { line("{"); out.append(code); line("}"); return; } // nothing in it can throw
+    if (thrSeq == thr) { line("{"); out.append(code); line("}"); for (JCCatch k : t.catchers) unreachable(k, "nothing in the try block can throw"); return; }
     String e = fresh("e"), x = fresh("x");
     line("try {");
     out.append(code);
@@ -707,6 +724,7 @@ final class Body extends Emit {
     out = new StringBuilder();
     ind = 1;
     code.run();
+    arrived(out.toString());
     String o = out.toString(), code_ = o.lines().filter(l -> !l.trim().startsWith("//")).collect(java.util.stream.Collectors.joining("\n"));
     // Getters and the like: a call would cost more than the body, so it goes into the caller, and needs no frame there.
     boolean small = m.decl != null && code_.length() < 260 && code_.lines().count() <= 4 && !code_.contains("loop ") && !code_.contains("while ") && !code_.contains("try ");
@@ -724,6 +742,38 @@ final class Body extends Emit {
     o = pop ? o.replace(String.valueOf(LEAVE), "leave(").replace(String.valueOf(LEFT), ", sf, mut th)").replace(String.valueOf(POP), "th.sp = sf; ")
             : o.replace(String.valueOf(LEAVE), "").replace(String.valueOf(LEFT), "").replace(String.valueOf(POP), "");
     return s.append(o).append("}\n").toString();
+  }
+
+  /** Notes everything that did not get into the function: parts of the method that nobody looked at, and code that is not there as often as it was made. */
+  void arrived(String text) {
+    for (Map.Entry<String, List<JCTree>> e : made.entrySet()) {
+      String k = e.getKey();
+      int n = 0;
+      for (int i = text.indexOf(k); i >= 0 && n < e.getValue().size(); i = text.indexOf(k, i + 1)) n++;
+      if (n < e.getValue().size()) w.lost(m, k, e.getValue().get(n), e.getValue().size() - n);
+    }
+    if (c.lambda != null || m.decl == null && m != c.clinit) return;
+    TreeScanner all = new TreeScanner() {
+      @Override public void scan(JCTree t) {
+        if (t == null || t instanceof JCSkip || t instanceof JCModifiers) return;
+        w.parts.incrementAndGet();
+        boolean something = t instanceof JCMethodInvocation || t instanceof JCNewClass || t instanceof JCNewArray || t instanceof JCAssign || t instanceof JCAssignOp || t instanceof JCUnary || t instanceof JCBinary
+            || t instanceof JCConditional || t instanceof JCTypeCast || t instanceof JCInstanceOf || t instanceof LetExpr || t instanceof JCThrow || t instanceof JCReturn || t instanceof JCIf || t instanceof JCTry
+            || t instanceof JCSwitch || t instanceof JCBreak || t instanceof JCContinue || t instanceof JCSynchronized || t instanceof JCDoWhileLoop || t instanceof JCWhileLoop || t instanceof JCForLoop;
+        if (something && !visited.contains(t)) {
+          // javac's own constants, and code behind a condition that is a constant.
+          boolean constant = t instanceof JCExpression && ((JCExpression) t).type != null && ((JCExpression) t).type.constValue() != null;
+          if (!constant) w.lost(m, "NOT LOOKED AT", t, 1);
+        }
+        if (t instanceof JCExpression && ((JCExpression) t).type != null && ((JCExpression) t).type.constValue() != null) return;
+        super.scan(t);
+      }
+    };
+    if (m != c.clinit) all.scan(m.decl.body);
+    if (m == c.clinit || m.ctor && TreeInfo.isInitialConstructor(m.decl)) for (JCTree t : c.decl.defs) {
+      if (t instanceof JCVariableDecl && ((JCVariableDecl) t).sym.isStatic() == (m == c.clinit)) { Fld v = c.fieldByName.get(((JCVariableDecl) t).name.toString()); if (v.image == null && !Build.isAssertFlag(v)) all.scan(((JCVariableDecl) t).init); }
+      else if (t instanceof JCBlock && ((((JCBlock) t).flags & Flags.STATIC) != 0) == (m == c.clinit)) all.scan(t);
+    }
   }
 
   void params() {

@@ -79,10 +79,11 @@ public final class String implements java.io.Serializable, Comparable<String>, C
     return true;
   }
   public boolean equalsIgnoreCase(String o) { return o != null && o.value.length == value.length && regionMatches(true, 0, o, 0, value.length); }
-  public int compareTo(String o) {
-    int n = Math.min(value.length, o.value.length);
-    for (int i = 0; i < n; i++) if (value[i] != o.value[i]) return value[i] - o.value[i];
-    return value.length - o.value.length;
+  public int compareTo(String anotherString) {
+    char[] v = anotherString.value;
+    int n = Math.min(value.length, v.length);
+    for (int i = 0; i < n; i++) if (value[i] != v[i]) return value[i] - v[i];
+    return value.length - v.length;
   }
   /** A character without its case. */
   private static int fold(int c) { return Character.toLowerCase(Character.toUpperCase(c)); }
@@ -113,21 +114,22 @@ public final class String implements java.io.Serializable, Comparable<String>, C
   }
   public boolean startsWith(String p, int at) { return at >= 0 && at <= value.length - p.value.length && regionMatches(at, p, 0, p.value.length); }
   public boolean startsWith(String p) { return startsWith(p, 0); }
-  public boolean endsWith(String p) { return startsWith(p, value.length - p.value.length); }
+  public boolean endsWith(String suffix) { return startsWith(suffix, value.length - suffix.length()); }
 
   public int indexOf(int ch) { return indexOf(ch, 0); }
   public int indexOf(int ch, int from) {
-    if (ch >= 0x10000) return indexOf(Character.toString(ch), from);
+    if (ch >= 0x10000) return ch > Character.MAX_CODE_POINT ? -1 : indexOf(Character.toString(ch), from);
     for (int i = Math.max(from, 0); i < value.length; i++) if (value[i] == ch) return i;
     return -1;
   }
   public int lastIndexOf(int ch) { return lastIndexOf(ch, value.length - 1); }
   public int lastIndexOf(int ch, int from) {
+    if (ch >= 0x10000) return ch > Character.MAX_CODE_POINT ? -1 : lastIndexOf(Character.toString(ch), from);
     for (int i = Math.min(from, value.length - 1); i >= 0; i--) if (value[i] == ch) return i;
     return -1;
   }
   public int indexOf(String s) { return indexOf(s, 0); }
-  public int indexOf(String s, int from) { return index(value, value.length, s.value, s.value.length, from); }
+  public int indexOf(String tgtStr, int from) { int n = tgtStr.length(); return index(value, value.length, tgtStr.value, n, from); }
   static int index(char[] v, int n, char[] s, int m, int from) {
     if (from >= n) return m == 0 ? n : -1;
     if (from < 0) from = 0;
@@ -141,7 +143,7 @@ public final class String implements java.io.Serializable, Comparable<String>, C
     return -1;
   }
   public int lastIndexOf(String s) { return lastIndexOf(s, value.length); }
-  public int lastIndexOf(String s, int from) { return lastIndex(value, value.length, s.value, s.value.length, from); }
+  public int lastIndexOf(String tgtStr, int from) { return lastIndex(value, value.length, tgtStr.value, tgtStr.value.length, from); }
   static int lastIndex(char[] v, int n, char[] s, int m, int from) {
     for (int i = Math.min(from, n - m); i >= 0; i--) {
       int k = 0;

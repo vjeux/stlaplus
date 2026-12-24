@@ -21,7 +21,7 @@ public class Properties extends Hashtable<Object, Object> {
   public boolean containsKey(Object k) { return map.containsKey(k); }
   public Object get(Object k) { return map.get(k); }
   public synchronized Object put(Object k, Object v) { return map.put(k, v); }
-  public synchronized Object remove(Object k) { return map.remove(k); }
+  public synchronized Object remove(Object key) { return map.remove(key); }
   public synchronized void putAll(Map<?, ?> m) { map.putAll(m); }
   public synchronized void clear() { map.clear(); }
   public synchronized String toString() { return map.toString(); }

@@ -57,6 +57,9 @@ public final class Main {
     for (boolean changed = true; changed; pass++) {
       changed = false;
       bugs.clear();
+      w.lost.clear();
+      w.unreachable.clear();
+      w.parts.set(0);
       // javac completes symbols on first use, so only one thread may run the first round.
       Stream<Meth> s = pass == 0 ? all.stream() : all.parallelStream();
       List<Boolean> grew = s.map(m -> {
@@ -81,6 +84,9 @@ public final class Main {
     }
     t = lap(all.size() + " methods in " + pass + " rounds", t);
     for (String s : new TreeSet<>(bugs)) System.err.println("BUG " + s);
+    System.err.println(w.parts.get() + " parts of methods, " + w.lost.size() + " lost, " + w.unreachable.size() + " cannot be reached");
+    for (String e : w.unreachable) System.err.println("UNREACHABLE " + e);
+    for (Map.Entry<String, String> e : w.lost.entrySet()) System.err.println("LOST " + e.getValue() + "\t" + e.getKey());
     if (!bugs.isEmpty()) System.err.println(bugs.size() + " methods failed");
     if (!w.missing.isEmpty()) {
       StringBuilder s = new StringBuilder();
@@ -91,7 +97,7 @@ public final class Main {
     }
     new Out(b, out, reflection).write();
     lap("output", t);
-    if (!bugs.isEmpty()) System.exit(1);
+    if (!bugs.isEmpty() || !w.lost.isEmpty()) System.exit(1);
   }
 
   private static String jars(Path dir) throws java.io.IOException { try (Stream<Path> l = Files.walk(dir)) { return l.map(Path::toString).filter(p -> p.endsWith(".jar")).sorted().collect(Collectors.joining(":")); } }

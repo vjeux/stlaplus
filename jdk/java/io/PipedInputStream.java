@@ -23,7 +23,7 @@ public class PipedInputStream extends InputStream {
     if (n-- == b.length) notifyAll();
     return c;
   }
-  public synchronized int read(byte[] d, int off, int len) throws IOException { check(off, len, d.length); if (len == 0) return 0; int c = read(); if (c < 0) return -1; d[off] = (byte) c; int i = 1; while (i < len && n > 0) d[off + i++] = (byte) read(); return i; }
+  public synchronized int read(byte[] d, int off, int len) throws IOException { if (d == null) throw new NullPointerException(); check(off, len, d.length); if (len == 0) return 0; int c = read(); if (c < 0) return -1; d[off] = (byte) c; int i = 1; while (i < len && n > 0) d[off + i++] = (byte) read(); return i; }
   public synchronized int available() { return n; }
   public void close() { synchronized (this) { closed = true; n = 0; notifyAll(); } }
 }

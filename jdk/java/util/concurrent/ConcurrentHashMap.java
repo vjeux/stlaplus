@@ -31,7 +31,7 @@ public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements Concur
   public static <T> Set<T> newKeySet() { return Collections.newSetFromMap(new ConcurrentHashMap<T, Boolean>()); }
   private static int sizeFor(double want) { long w = (long) want; return w >= 1 << 30 ? 1 << 30 : tableSize((int) w); }
   private static int tableSize(int c) { int n = -1 >>> Integer.numberOfLeadingZeros(c - 1); return n < 0 ? 1 : n + 1; }
-  private static int spread(Object k) { int h = k.hashCode(); return (h ^ h >>> 16) & 0x7fffffff; }
+  private static int spread(Object key) { int h = key.hashCode(); return (h ^ h >>> 16) & 0x7fffffff; }
   @SuppressWarnings("unchecked") private static <K, V> Node<K, V>[] array(int n) { return (Node<K, V>[]) new Node<?, ?>[n]; }
 
   private Node<K, V> find(Object k) {
@@ -92,16 +92,16 @@ public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements Concur
   public boolean contains(Object v) { return containsValue(v); }
   public synchronized V put(K k, V v) { if (k == null || v == null) throw new NullPointerException(); Node<K, V> e = find(k); if (e != null) { V o = e.value; e.value = v; return o; } append(k, v); return null; }
   public synchronized V putIfAbsent(K k, V v) { if (k == null || v == null) throw new NullPointerException(); Node<K, V> e = find(k); if (e != null) return e.value; append(k, v); return null; }
-  public synchronized V remove(Object k) { return drop(Objects.requireNonNull(k), null); }
-  public synchronized boolean remove(Object k, Object v) { return v != null && drop(Objects.requireNonNull(k), v) != null; }
-  public synchronized boolean replace(K k, V a, V b) { Objects.requireNonNull(a); Objects.requireNonNull(b); Node<K, V> e = find(k); if (e == null || !a.equals(e.value)) return false; e.value = b; return true; }
-  public synchronized V replace(K k, V v) { Objects.requireNonNull(v); Node<K, V> e = find(k); if (e == null) return null; V o = e.value; e.value = v; return o; }
+  public synchronized V remove(Object k) { spread(k); return drop(k, null); }
+  public synchronized boolean remove(Object k, Object v) { if (k == null) throw new NullPointerException(); return v != null && drop(k, v) != null; }
+  public synchronized boolean replace(K k, V a, V b) { if (k == null || a == null || b == null) throw new NullPointerException(); Node<K, V> e = find(k); if (e == null || !a.equals(e.value)) return false; e.value = b; return true; }
+  public synchronized V replace(K k, V v) { if (k == null || v == null) throw new NullPointerException(); Node<K, V> e = find(k); if (e == null) return null; V o = e.value; e.value = v; return o; }
   public synchronized void clear() { if (table != null) for (int i = 0; i < table.length; i++) table[i] = null; size = 0; }
-  public synchronized V computeIfAbsent(K k, Function<? super K, ? extends V> f) { Node<K, V> e = find(k); if (e != null) return e.value; V v = f.apply(k); if (v != null) append(k, v); return v; }
-  public synchronized V computeIfPresent(K k, BiFunction<? super K, ? super V, ? extends V> f) { Node<K, V> e = find(k); if (e == null) return null; V v = f.apply(k, e.value); if (v == null) drop(k, null); else e.value = v; return v; }
-  public synchronized V compute(K k, BiFunction<? super K, ? super V, ? extends V> f) { Node<K, V> e = find(k); V v = f.apply(k, e == null ? null : e.value); if (v == null) { if (e != null) drop(k, null); } else if (e == null) append(k, v); else e.value = v; return v; }
-  public synchronized V merge(K k, V v, BiFunction<? super V, ? super V, ? extends V> f) { Objects.requireNonNull(v); Node<K, V> e = find(k); if (e == null) { append(k, v); return v; } V r = f.apply(e.value, v); if (r == null) drop(k, null); else e.value = r; return r; }
-  public void forEach(BiConsumer<? super K, ? super V> f) { for (Iterator<Map.Entry<K, V>> i = walk(); i.hasNext(); ) { Map.Entry<K, V> e = i.next(); f.accept(e.getKey(), e.getValue()); } }
+  public synchronized V computeIfAbsent(K k, Function<? super K, ? extends V> f) { if (k == null || f == null) throw new NullPointerException(); Node<K, V> e = find(k); if (e != null) return e.value; V v = f.apply(k); if (v != null) append(k, v); return v; }
+  public synchronized V computeIfPresent(K k, BiFunction<? super K, ? super V, ? extends V> f) { if (k == null || f == null) throw new NullPointerException(); Node<K, V> e = find(k); if (e == null) return null; V v = f.apply(k, e.value); if (v == null) drop(k, null); else e.value = v; return v; }
+  public synchronized V compute(K k, BiFunction<? super K, ? super V, ? extends V> f) { if (k == null || f == null) throw new NullPointerException(); Node<K, V> e = find(k); V v = f.apply(k, e == null ? null : e.value); if (v == null) { if (e != null) drop(k, null); } else if (e == null) append(k, v); else e.value = v; return v; }
+  public synchronized V merge(K k, V v, BiFunction<? super V, ? super V, ? extends V> f) { if (k == null || v == null || f == null) throw new NullPointerException(); Node<K, V> e = find(k); if (e == null) { append(k, v); return v; } V r = f.apply(e.value, v); if (r == null) drop(k, null); else e.value = r; return r; }
+  public void forEach(BiConsumer<? super K, ? super V> f) { if (f == null) throw new NullPointerException(); for (Iterator<Map.Entry<K, V>> i = walk(); i.hasNext(); ) { Map.Entry<K, V> e = i.next(); f.accept(e.getKey(), e.getValue()); } }
 
   private Iterator<Map.Entry<K, V>> walk() {
     Node<K, V>[] t = table;

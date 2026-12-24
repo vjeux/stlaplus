@@ -8,103 +8,210 @@ import java.util.stream.Stream;
 
 public final class Files {
   private static final Random RANDOM = new Random();
-  static byte[] zero(Path p) { return (p + "\0").getBytes(); }
-  private static IOException error(int e, Path p) {
+  /** The path of nothing is the current directory. */
+  static byte[] zero(Path p) { String s = p.toString(); return ((s.isEmpty() ? "." : s) + "\0").getBytes(); }
+  private static IOException error(int e, Path p) { return error(e, p, null); }
+  private static IOException error(int e, Path p, Path other) {
+    String a = p.toString(), b = other == null ? null : other.toString();
     switch (-e) {
-      case 2: return new NoSuchFileException(p.toString());
-      case 17: return new FileAlreadyExistsException(p.toString());
-      case 13: return new AccessDeniedException(p.toString());
-      case 39: return new DirectoryNotEmptyException(p.toString());
-      case 20: return new FileSystemException(p.toString(), null, "Not a directory");
-      default: return new FileSystemException(p.toString(), null, Sys.error(e));
+      case 2: return new NoSuchFileException(a, b, null);
+      case 17: return new FileAlreadyExistsException(a, b, null);
+      case 13: return new AccessDeniedException(a, b, null);
+      case 40: return new FileSystemException(a, b, Sys.error(e) + " or unable to access attributes of symbolic link");
+      default: return new FileSystemException(a, b, Sys.error(e));
     }
   }
+
+  // ---------------------------------------------------------------- opening
+
+  private static final int SYNC = 0x101000, DSYNC = 0x1000, NOFOLLOW = 0x20000;
   private static int open(Path p, int flags) throws IOException { int fd = Sys.open(zero(p), flags, 0666); if (fd < 0) throw error(fd, p); return fd; }
-  private static int flags(OpenOption[] o) {
-    if (o.length == 0) return Sys.O_WRONLY | Sys.O_CREAT | Sys.O_TRUNC;
-    int f = Sys.O_WRONLY;
+  public static InputStream newInputStream(Path p, OpenOption... o) throws IOException {
+    int f = 0;
     for (OpenOption x : o) {
+      if (x == null) throw new NullPointerException();
+      if (x == StandardOpenOption.APPEND || x == StandardOpenOption.WRITE) throw new UnsupportedOperationException("'" + x + "' not allowed");
+      if (x == LinkOption.NOFOLLOW_LINKS) f |= NOFOLLOW;
+      else if (!(x instanceof StandardOpenOption)) throw new UnsupportedOperationException(x + " not supported");
+    }
+    int fd = open(p, f);
+    for (OpenOption x : o) if (x == StandardOpenOption.DELETE_ON_CLOSE) Sys.unlink(zero(p));
+    return new FileInputStream(new FileDescriptor(fd));
+  }
+  public static OutputStream newOutputStream(Path p, OpenOption... o) throws IOException {
+    if (o.length == 0) o = new OpenOption[] {StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING};
+    int f = Sys.O_WRONLY;
+    boolean fresh = false, away = false;
+    for (OpenOption x : o) {
+      if (x == null) throw new NullPointerException();
+      if (x == StandardOpenOption.READ) throw new IllegalArgumentException("READ not allowed");
       if (x == StandardOpenOption.APPEND) f |= Sys.O_APPEND;
       else if (x == StandardOpenOption.CREATE) f |= Sys.O_CREAT;
-      else if (x == StandardOpenOption.CREATE_NEW) f |= Sys.O_CREAT | Sys.O_EXCL;
+      else if (x == StandardOpenOption.CREATE_NEW) fresh = true;
       else if (x == StandardOpenOption.TRUNCATE_EXISTING) f |= Sys.O_TRUNC;
-      else if (x == StandardOpenOption.READ) throw new IllegalArgumentException("READ not allowed");
+      else if (x == StandardOpenOption.SYNC) f |= SYNC;
+      else if (x == StandardOpenOption.DSYNC) f |= DSYNC;
+      else if (x == StandardOpenOption.DELETE_ON_CLOSE) away = true;
+      else if (x == LinkOption.NOFOLLOW_LINKS) f |= NOFOLLOW;
+      else if (!(x instanceof StandardOpenOption)) throw new UnsupportedOperationException(x + " not supported");
     }
-    return f;
+    if ((f & Sys.O_APPEND) != 0 && (f & Sys.O_TRUNC) != 0) throw new IllegalArgumentException("APPEND + TRUNCATE_EXISTING not allowed");
+    int fd = open(p, fresh ? f & ~Sys.O_TRUNC | Sys.O_CREAT | Sys.O_EXCL : f);
+    if (away) Sys.unlink(zero(p));
+    return new FileOutputStream(new FileDescriptor(fd));
   }
-  public static InputStream newInputStream(Path p, OpenOption... o) throws IOException { return new FileInputStream(new FileDescriptor(open(p, 0))); }
-  public static OutputStream newOutputStream(Path p, OpenOption... o) throws IOException { return new FileOutputStream(new FileDescriptor(open(p, flags(o)))); }
+
+  // ---------------------------------------------------------------- text. What is not valid in a character set is an error here, unlike with the readers and writers of java.io.
+
   public static BufferedReader newBufferedReader(Path p) throws IOException { return newBufferedReader(p, StandardCharsets.UTF_8); }
-  public static BufferedReader newBufferedReader(Path p, Charset c) throws IOException { return new BufferedReader(new InputStreamReader(newInputStream(p), c)); }
+  public static BufferedReader newBufferedReader(Path p, Charset c) throws IOException { CharsetDecoder d = c.newDecoder(); return new BufferedReader(new InputStreamReader(newInputStream(p), d)); }
   public static BufferedWriter newBufferedWriter(Path p, OpenOption... o) throws IOException { return newBufferedWriter(p, StandardCharsets.UTF_8, o); }
-  public static BufferedWriter newBufferedWriter(Path p, Charset c, OpenOption... o) throws IOException { return new BufferedWriter(new OutputStreamWriter(newOutputStream(p, o), c)); }
+  public static BufferedWriter newBufferedWriter(Path p, Charset c, OpenOption... o) throws IOException { CharsetEncoder e = c.newEncoder(); return new BufferedWriter(new OutputStreamWriter(newOutputStream(p, o), e)); }
   public static byte[] readAllBytes(Path p) throws IOException { try (InputStream in = newInputStream(p)) { return in.readAllBytes(); } }
-  public static String readString(Path p) throws IOException { return new String(readAllBytes(p)); }
-  public static String readString(Path p, Charset c) throws IOException { return new String(readAllBytes(p), c); }
+  public static String readString(Path p) throws IOException { return readString(p, StandardCharsets.UTF_8); }
+  public static String readString(Path p, Charset c) throws IOException { Objects.requireNonNull(p); Objects.requireNonNull(c); return c.strict(readAllBytes(p)); }
   public static List<String> readAllLines(Path p) throws IOException { return readAllLines(p, StandardCharsets.UTF_8); }
   public static List<String> readAllLines(Path p, Charset c) throws IOException { List<String> l = new ArrayList<>(); try (BufferedReader r = newBufferedReader(p, c)) { for (String s; (s = r.readLine()) != null; ) l.add(s); } return l; }
-  public static Stream<String> lines(Path p) throws IOException { return readAllLines(p).stream(); }
-  public static Path write(Path p, byte[] b, OpenOption... o) throws IOException { try (OutputStream s = newOutputStream(p, o)) { s.write(b); } return p; }
+  public static Stream<String> lines(Path p) throws IOException { return lines(p, StandardCharsets.UTF_8); }
+  public static Stream<String> lines(Path p, Charset c) throws IOException {
+    BufferedReader r = newBufferedReader(p, c);
+    return Stream.over(new Iterator<String>() {
+      String next;
+      boolean ended;
+      public boolean hasNext() {
+        if (next == null && !ended) try { next = r.readLine(); if (next == null) { ended = true; r.close(); } } catch (IOException e) { throw new UncheckedIOException(e); }
+        return next != null;
+      }
+      public String next() { if (!hasNext()) throw new NoSuchElementException(); String s = next; next = null; return s; }
+    });
+  }
+  public static Path write(Path p, byte[] b, OpenOption... o) throws IOException { Objects.requireNonNull(b); try (OutputStream s = newOutputStream(p, o)) { s.write(b); } return p; }
   public static Path write(Path p, Iterable<? extends CharSequence> l, OpenOption... o) throws IOException { return write(p, l, StandardCharsets.UTF_8, o); }
-  public static Path write(Path p, Iterable<? extends CharSequence> l, Charset c, OpenOption... o) throws IOException { try (BufferedWriter w = newBufferedWriter(p, c, o)) { for (CharSequence s : l) { w.write(s.toString()); w.newLine(); } } return p; }
-  public static Path writeString(Path p, CharSequence s, OpenOption... o) throws IOException { return write(p, s.toString().getBytes(), o); }
-  public static Path writeString(Path p, CharSequence s, Charset c, OpenOption... o) throws IOException { return write(p, s.toString().getBytes(c), o); }
+  public static Path write(Path p, Iterable<? extends CharSequence> l, Charset c, OpenOption... o) throws IOException { Objects.requireNonNull(l); try (BufferedWriter w = newBufferedWriter(p, c, o)) { for (CharSequence s : l) { w.append(s); w.newLine(); } } return p; }
+  public static Path writeString(Path p, CharSequence s, OpenOption... o) throws IOException { return writeString(p, s, StandardCharsets.UTF_8, o); }
+  public static Path writeString(Path p, CharSequence s, Charset c, OpenOption... o) throws IOException { Objects.requireNonNull(p); Objects.requireNonNull(s); Objects.requireNonNull(c); return write(p, c.strict(String.valueOf(s)), o); }
 
-  private static long[] stat(Path p, boolean follow) { long[] s = new long[8]; return Sys.stat(zero(p), s, follow) == 0 ? s : null; }
-  private static boolean follow(LinkOption[] o) { return o.length == 0; }
+  // ---------------------------------------------------------------- what a file is
+
+  /** What `Sys.stat` tells. s[8] is its error. */
+  private static long[] look(Path p, boolean follow) { long[] s = new long[9]; s[8] = Sys.stat(zero(p), s, follow); return s; }
+  private static long[] stat(Path p, boolean follow) { long[] s = look(p, follow); return s[8] == 0 ? s : null; }
+  private static boolean kind(long[] s, int k) { return s != null && (s[0] & 0170000) == k; }
+  private static boolean directory(long[] s) { return kind(s, 0040000); }
+  private static boolean follow(LinkOption[] o) { boolean f = true; for (LinkOption x : o) if (x == null) throw new NullPointerException(); else f = false; return f; }
   public static boolean exists(Path p, LinkOption... o) { return stat(p, follow(o)) != null; }
-  public static boolean notExists(Path p, LinkOption... o) { return !exists(p, o); }
-  public static boolean isDirectory(Path p, LinkOption... o) { long[] s = stat(p, follow(o)); return s != null && (s[0] & 0170000) == 0040000; }
-  public static boolean isRegularFile(Path p, LinkOption... o) { long[] s = stat(p, follow(o)); return s != null && (s[0] & 0170000) == 0100000; }
-  public static boolean isSymbolicLink(Path p) { long[] s = stat(p, false); return s != null && (s[0] & 0170000) == 0120000; }
+  public static boolean notExists(Path p, LinkOption... o) { return look(p, follow(o))[8] == -2; }
+  public static boolean isDirectory(Path p, LinkOption... o) { return directory(stat(p, follow(o))); }
+  public static boolean isRegularFile(Path p, LinkOption... o) { return kind(stat(p, follow(o)), 0100000); }
+  public static boolean isSymbolicLink(Path p) { return kind(stat(p, false), 0120000); }
   public static boolean isReadable(Path p) { return Sys.access(zero(p), 4) == 0; }
   public static boolean isWritable(Path p) { return Sys.access(zero(p), 2) == 0; }
-  public static long size(Path p) throws IOException { long[] s = stat(p, true); if (s == null) throw new NoSuchFileException(p.toString()); return s[1]; }
+  public static boolean isExecutable(Path p) { return Sys.access(zero(p), 1) == 0; }
+  public static long size(Path p) throws IOException { long[] s = look(p, true); if (s[8] != 0) throw error((int) s[8], p); return s[1]; }
+
+  // ---------------------------------------------------------------- directories
+
   public static Path createFile(Path p, FileAttribute<?>... a) throws IOException { Sys.close(open(p, Sys.O_WRONLY | Sys.O_CREAT | Sys.O_EXCL)); return p; }
   public static Path createDirectory(Path p, FileAttribute<?>... a) throws IOException { int e = Sys.mkdir(zero(p), 0777); if (e < 0) throw error(e, p); return p; }
+  /** 0, or the error; a directory that is there already is fine. */
+  private static int directory(Path p) throws IOException { int e = Sys.mkdir(zero(p), 0777); if (e == -17) { if (isDirectory(p)) return 0; throw error(e, p); } return e; }
   public static Path createDirectories(Path p, FileAttribute<?>... a) throws IOException {
-    if (isDirectory(p)) return p;
-    Path up = p.toAbsolutePath().getParent();
-    if (up != null && !exists(up)) createDirectories(up);
-    int e = Sys.mkdir(zero(p), 0777);
-    if (e < 0 && !isDirectory(p)) throw error(e, p);
+    int first = directory(p);
+    if (first == 0) return p;
+    // From the first parent that is there.
+    Path to = p.toAbsolutePath(), up = to.getParent();
+    for (int e; up != null && (e = Sys.access(zero(up), 0)) != 0; up = up.getParent()) if (e != -2) throw error(e, up);
+    if (up == null) throw new FileSystemException(p.toString(), null, "Unable to determine if root directory exists");
+    for (Path n : up.relativize(to)) { up = up.resolve(n); int e = directory(up); if (e < 0) throw error(e, up); }
     return p;
   }
   private static String unique() { synchronized (RANDOM) { return Long.toUnsignedString(RANDOM.nextLong()); } }
-  public static Path createTempDirectory(String prefix, FileAttribute<?>... a) throws IOException { return createTempDirectory(Path.of(System.temp()), prefix); }
-  public static Path createTempDirectory(Path dir, String prefix, FileAttribute<?>... a) throws IOException {
-    while (true) { Path p = dir.resolve((prefix == null ? "" : prefix) + unique()); int e = Sys.mkdir(zero(p), 0700); if (e == 0) return p; if (e != -17) throw error(e, p); }
+  private static Path unique(Path dir, String prefix, String suffix) {
+    Path name = Path.of((prefix == null ? "" : prefix) + unique() + suffix);
+    if (name.getParent() != null) throw new IllegalArgumentException("Invalid prefix or suffix");
+    return dir == null ? Path.of(System.temp()).resolve(name) : dir.resolve(name);
   }
-  public static Path createTempFile(String prefix, String suffix, FileAttribute<?>... a) throws IOException { return createTempFile(Path.of(System.temp()), prefix, suffix); }
-  public static Path createTempFile(Path dir, String prefix, String suffix, FileAttribute<?>... a) throws IOException {
-    while (true) { Path p = dir.resolve((prefix == null ? "" : prefix) + unique() + (suffix == null ? ".tmp" : suffix)); int fd = Sys.open(zero(p), Sys.O_RDWR | Sys.O_CREAT | Sys.O_EXCL, 0600); if (fd >= 0) { Sys.close(fd); return p; } if (fd != -17) throw error(fd, p); }
+  public static Path createTempDirectory(String prefix, FileAttribute<?>... a) throws IOException { return temp(null, prefix); }
+  public static Path createTempDirectory(Path dir, String prefix, FileAttribute<?>... a) throws IOException { return temp(Objects.requireNonNull(dir), prefix); }
+  private static Path temp(Path dir, String prefix) throws IOException { while (true) { Path p = unique(dir, prefix, ""); int e = Sys.mkdir(zero(p), 0700); if (e == 0) return p; if (e != -17) throw error(e, p); } }
+  public static Path createTempFile(String prefix, String suffix, FileAttribute<?>... a) throws IOException { return temp(null, prefix, suffix); }
+  public static Path createTempFile(Path dir, String prefix, String suffix, FileAttribute<?>... a) throws IOException { return temp(Objects.requireNonNull(dir), prefix, suffix); }
+  private static Path temp(Path dir, String prefix, String suffix) throws IOException {
+    while (true) { Path p = unique(dir, prefix, suffix == null ? ".tmp" : suffix); int fd = Sys.open(zero(p), Sys.O_RDWR | Sys.O_CREAT | Sys.O_EXCL, 0600); if (fd >= 0) { Sys.close(fd); return p; } if (fd != -17) throw error(fd, p); }
   }
-  public static void delete(Path p) throws IOException { int e = isDirectory(p, LinkOption.NOFOLLOW_LINKS) ? Sys.rmdir(zero(p)) : Sys.unlink(zero(p)); if (e < 0) throw error(e, p); }
+  /** Removes what `s` tells about. */
+  private static void delete(Path p, long[] s) throws IOException {
+    boolean dir = directory(s);
+    int e = dir ? Sys.rmdir(zero(p)) : Sys.unlink(zero(p));
+    if (dir && (e == -17 || e == -39)) throw new DirectoryNotEmptyException(p.toString());
+    if (e < 0) throw error(e, p);
+  }
+  public static void delete(Path p) throws IOException { long[] s = look(p, false); if (s[8] != 0) throw error((int) s[8], p); delete(p, s); }
   public static boolean deleteIfExists(Path p) throws IOException { try { delete(p); return true; } catch (NoSuchFileException e) { return false; } }
-  private static boolean has(CopyOption[] o, CopyOption x) { return Arrays.asList(o).contains(x); }
+
+  // ---------------------------------------------------------------- copy and move
+
+  private static boolean has(CopyOption[] o, CopyOption x, CopyOption not, String text) {
+    boolean r = false;
+    for (CopyOption y : o) { if (y == null) throw new NullPointerException(); if (y == not) throw new UnsupportedOperationException(text + y); r |= y == x; }
+    return r;
+  }
+  private static boolean same(long[] a, long[] b) { return a[3] == b[3] && a[4] == b[4]; }
   public static Path copy(Path a, Path b, CopyOption... o) throws IOException {
-    if (stat(a, true) == null) throw new NoSuchFileException(a.toString());
-    if (exists(b)) { if (!has(o, StandardCopyOption.REPLACE_EXISTING)) throw new FileAlreadyExistsException(b.toString()); delete(b); }
-    if (isDirectory(a)) return createDirectory(b);
-    try (InputStream in = newInputStream(a); OutputStream out = newOutputStream(b)) { in.transferTo(out); }
+    boolean replace = has(o, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE, "Unsupported copy option: ");
+    copy(a, b, look(a, true), replace, has(o, StandardCopyOption.COPY_ATTRIBUTES, null, ""));
     return b;
+  }
+  private static void copy(Path a, Path b, long[] s, boolean replace, boolean all) throws IOException {
+    if (s[8] != 0) throw error((int) s[8], a);
+    long[] t = stat(b, false);
+    if (t != null) {
+      if (same(s, t)) return;
+      if (!replace) throw new FileAlreadyExistsException(b.toString());
+      delete(b, t);
+    }
+    int mode = (int) s[0] & 07777, e = 0;
+    if (directory(s)) { e = Sys.mkdir(zero(b), mode); if (e < 0) throw error(e, b); }
+    else try (InputStream in = newInputStream(a)) {
+      int fd = Sys.open(zero(b), Sys.O_WRONLY | Sys.O_CREAT | Sys.O_EXCL, mode);
+      if (fd < 0) throw error(fd, b);
+      try (OutputStream out = new FileOutputStream(new FileDescriptor(fd))) { in.transferTo(out); }
+    }
+    if (all) Sys.chmod(zero(b), mode);
   }
   public static long copy(InputStream in, Path b, CopyOption... o) throws IOException {
-    if (has(o, StandardCopyOption.REPLACE_EXISTING)) deleteIfExists(b); else if (exists(b)) throw new FileAlreadyExistsException(b.toString());
-    try (OutputStream out = newOutputStream(b)) { return in.transferTo(out); }
+    Objects.requireNonNull(in);
+    boolean replace = false;
+    for (CopyOption y : o) if (y == StandardCopyOption.REPLACE_EXISTING) replace = true; else if (y == null) throw new NullPointerException("options contains 'null'"); else throw new UnsupportedOperationException(y + " not supported");
+    if (replace) deleteIfExists(b);
+    try (OutputStream out = newOutputStream(b, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) { return in.transferTo(out); }
   }
-  public static long copy(Path a, OutputStream out) throws IOException { try (InputStream in = newInputStream(a)) { return in.transferTo(out); } }
+  public static long copy(Path a, OutputStream out) throws IOException { Objects.requireNonNull(out); try (InputStream in = newInputStream(a)) { return in.transferTo(out); } }
   public static Path move(Path a, Path b, CopyOption... o) throws IOException {
-    if (stat(a, false) == null) throw new NoSuchFileException(a.toString());
-    if (!has(o, StandardCopyOption.ATOMIC_MOVE) && exists(b) && !has(o, StandardCopyOption.REPLACE_EXISTING)) throw new FileAlreadyExistsException(b.toString());
+    boolean replace = has(o, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES, "Unsupported option: ");
+    if (has(o, StandardCopyOption.ATOMIC_MOVE, null, "")) {
+      int e = Sys.rename(zero(a), zero(b));
+      if (e == -18) throw new AtomicMoveNotSupportedException(a.toString(), b.toString(), Sys.error(e));
+      if (e < 0) throw error(e, a, b);
+      return b;
+    }
+    long[] s = look(a, false), t = stat(b, false);
+    if (s[8] != 0) throw error((int) s[8], a);
+    if (t != null) {
+      if (same(s, t)) return b;
+      if (!replace) throw new FileAlreadyExistsException(b.toString());
+      delete(b, t);
+    }
     int e = Sys.rename(zero(a), zero(b));
-    if (e == -18) { copy(a, b, StandardCopyOption.REPLACE_EXISTING); delete(a); return b; }
-    if (e < 0) throw error(e, a);
+    if (e == -18 || e == -21) { copy(a, b, s, true, true); delete(a, s); return b; }
+    if (e < 0) throw error(e, a, b);
     return b;
   }
-  public static Stream<Path> list(Path p) throws IOException { String[] a = p.toFile().list(); if (a == null) throw exists(p) ? new NotDirectoryException(p.toString()) : new NoSuchFileException(p.toString()); return Arrays.stream(a).map(s -> p.resolve(s)); }
-  private static void walk(Path p, List<Path> l) { l.add(p); String[] a = isDirectory(p, LinkOption.NOFOLLOW_LINKS) ? p.toFile().list() : null; if (a != null) for (String s : a) walk(p.resolve(s), l); }
-  public static Stream<Path> walk(Path p, FileVisitOption... o) throws IOException { return walk(p); }
-  private static Stream<Path> walk(Path p) throws IOException { if (!exists(p)) throw new NoSuchFileException(p.toString()); List<Path> l = new ArrayList<>(); walk(p, l); return l.stream(); }
-  public static Stream<String> lines(Path p, Charset c) throws IOException { return readAllLines(p, c).stream(); }
+  public static boolean isSameFile(Path a, Path b) throws IOException { if (a.equals(b)) return true; long[] s = look(a, true), t = look(b, true); if (s[8] != 0) throw error((int) s[8], a); if (t[8] != 0) throw error((int) t[8], b); return same(s, t); }
+
+  public static Stream<Path> list(Path p) throws IOException { return Arrays.stream(names(p)).map(s -> p.resolve(s)); }
+  private static String[] all(Path p) { return new File(p.toString().isEmpty() ? "." : p.toString()).list(); }
+  private static String[] names(Path p) throws IOException { int fd = open(p, 0x10000); Sys.close(fd); String[] a = all(p); if (a == null) throw new NotDirectoryException(p.toString()); return a; }
+  private static void walk(Path p, List<Path> l) { l.add(p); String[] a = isDirectory(p, LinkOption.NOFOLLOW_LINKS) ? all(p) : null; if (a != null) for (String s : a) walk(p.resolve(s), l); }
+  public static Stream<Path> walk(Path p, FileVisitOption... o) throws IOException { long[] s = look(p, true); if (s[8] != 0) throw error((int) s[8], p); List<Path> l = new ArrayList<>(); walk(p, l); return l.stream(); }
 }

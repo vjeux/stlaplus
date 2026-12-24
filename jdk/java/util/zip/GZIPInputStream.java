@@ -22,7 +22,7 @@ public class GZIPInputStream extends FilterInputStream {
   private int[] lit, dst;
 
   public GZIPInputStream(InputStream in) throws IOException { this(in, 512); }
-  public GZIPInputStream(InputStream in, int size) throws IOException { super(in); bare = false; if (size <= 0) throw new IllegalArgumentException("buffer size <= 0"); inBuf = new byte[Math.max(size, 512)]; if (!header()) throw new EOFException(); }
+  public GZIPInputStream(InputStream in, int size) throws IOException { super(in); if (in == null) throw new NullPointerException(); bare = false; if (size <= 0) throw new IllegalArgumentException("buffer size <= 0"); inBuf = new byte[Math.max(size, 512)]; if (!header()) throw new EOFException(); }
 
   /** For the parts of a zip file: without a header, and the end is where the data ends. */
   private final boolean bare;
@@ -36,8 +36,8 @@ public class GZIPInputStream extends FilterInputStream {
   private boolean header() throws IOException {
     int a = raw();
     if (a < 0) return false;
-    if (a != 0x1f || one() != 0x8b) throw new IOException("Not in GZIP format");
-    if (one() != 8) throw new IOException("Unsupported compression method");
+    if (a != 0x1f || one() != 0x8b) throw new ZipException("Not in GZIP format");
+    if (one() != 8) throw new ZipException("Unsupported compression method");
     int f = one();
     for (int i = 0; i < 6; i++) one();
     if ((f & 4) != 0) for (int n = one() | one() << 8; n > 0; n--) one();
@@ -57,16 +57,17 @@ public class GZIPInputStream extends FilterInputStream {
     for (int i = 0; i < n; i++) if (len[off + i] != 0) t[16 + at[len[off + i]]++] = i;
     return t;
   }
-  private int symbol(int[] t) throws IOException {
+  /** `what` is for the message: a code for lengths and characters, or one for distances. */
+  private int symbol(int[] t, String what) throws IOException {
     int code = 0, first = 0, index = 0;
     for (int l = 1; l < 16; l++) { code |= need(1); int n = t[l]; if (code - n < first) return t[16 + index + code - first]; index += n; first = first + n << 1; code <<= 1; }
-    throw new IOException("invalid code");
+    throw new ZipException(what);
   }
   private void block() throws IOException {
     if (last) { finish(); return; }
     last = need(1) == 1;
     int type = need(2);
-    if (type == 0) { bits = bitCount = 0; stored = one() | one() << 8; int n = one() | one() << 8; if ((stored ^ 0xffff) != n) throw new IOException("invalid stored block lengths"); state = 1; return; }
+    if (type == 0) { bits = bitCount = 0; stored = one() | one() << 8; int n = one() | one() << 8; if ((stored ^ 0xffff) != n) throw new ZipException("invalid stored block lengths"); state = 1; return; }
     int[] len = new int[320];
     if (type == 1) {
       for (int i = 0; i < 288; i++) len[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8;
@@ -79,15 +80,15 @@ public class GZIPInputStream extends FilterInputStream {
       int[] c = table(len, 0, 19);
       java.util.Arrays.fill(len, 0);
       for (int i = 0; i < nl + nd; ) {
-        int s = symbol(c);
+        int s = symbol(c, "invalid code lengths set");
         if (s < 16) { len[i++] = s; continue; }
         int v = 0, n;
-        if (s == 16) { if (i == 0) throw new IOException("invalid bit length repeat"); v = len[i - 1]; n = 3 + need(2); } else n = s == 17 ? 3 + need(3) : 11 + need(7);
+        if (s == 16) { if (i == 0) throw new ZipException("invalid bit length repeat"); v = len[i - 1]; n = 3 + need(2); } else n = s == 17 ? 3 + need(3) : 11 + need(7);
         while (n-- > 0) len[i++] = v;
       }
       lit = table(len, 0, nl);
       dst = table(len, nl, nd);
-    } else throw new IOException("invalid block type");
+    } else throw new ZipException("invalid block type");
     state = 2;
   }
   private void finish() throws IOException {
@@ -96,7 +97,7 @@ public class GZIPInputStream extends FilterInputStream {
     long c = 0, n = 0;
     for (int i = 0; i < 4; i++) c |= (long) one() << 8 * i;
     for (int i = 0; i < 4; i++) n |= (long) one() << 8 * i;
-    if (c != crc.getValue() || n != (to & 0xffffffffL)) throw new IOException("Corrupt GZIP trailer");
+    if (c != crc.getValue() || n != (to & 0xffffffffL)) throw new ZipException("Corrupt GZIP trailer");
     if (!header()) state = 3;
   }
 
@@ -112,13 +113,13 @@ public class GZIPInputStream extends FilterInputStream {
       while (to - from < 32768) {
         if (copy > 0) { ring[(int) (to & 0xffff)] = ring[(int) (to - dist & 0xffff)]; to++; copy--; continue; }
         if (state == 1) { if (stored == 0) { state = 0; break; } ring[(int) (to++ & 0xffff)] = (byte) one(); stored--; continue; }
-        int s = symbol(lit);
+        int s = symbol(lit, "invalid literal/length code");
         if (s < 256) { ring[(int) (to++ & 0xffff)] = (byte) s; continue; }
         if (s == 256) { state = 0; break; }
         copy = LENGTH[s - 257] + need(LENGTH_BITS[s - 257]);
-        int d = symbol(dst);
+        int d = symbol(dst, "invalid distance code");
         dist = DIST[d] + need(DIST_BITS[d]);
-        if (dist > to) throw new IOException("invalid distance too far back");
+        if (dist > to) throw new ZipException("invalid distance too far back");
       }
     }
     return done == 0 ? -1 : done;

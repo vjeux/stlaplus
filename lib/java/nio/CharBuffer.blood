@@ -11,59 +11,70 @@ pub const CharBuffer.null: CharBuffer = CharBuffer { r: 0 }
 @inline(always) pub fn CharBuffer.cast(o: u32, vm: VM) -> CharBuffer fails { Ex } { if o != 0 && !CharBuffer.is(o, vm) { fail badCast(o, C_CharBuffer, vm) }; CharBuffer { r: o } }
 @inline(always) pub fn CharBuffer.b_(this: CharBuffer, vm: VM) -> CharArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; CharArr { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn CharBuffer.b_set(this: CharBuffer, v: CharArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn CharBuffer.fixed_(this: CharBuffer, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn CharBuffer.fixed_set(this: CharBuffer, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
 
-@inline(always) pub fn CharBuffer.init_chars_int_int(this: CharBuffer, b: CharArr, pos: i32, limit: i32, vm: VM) fails { Ex } {
+// made from a text
+@inline(always) pub fn CharBuffer.init(this: CharBuffer, b: CharArr, pos: i32, limit: i32, fixed: bool, vm: VM) fails { Ex } {
     Buffer.init(Buffer { r: this.r }, b.len(0x4cceb80, vm)?, pos, limit, vm)
     this.b_set(b, vm)
+    this.fixed_set(fixed, vm)
     return ()
 }
-pub fn CharBuffer.new_chars_int_int(a0: CharArr, a1: i32, a2: i32, vm: VM, mut th: Th) -> CharBuffer needs { Os } fails { Ex } {
-    let this = CharBuffer { r: alloc(C_CharBuffer, 5, vm, mut th)? }
-    this.init_chars_int_int(a0, a1, a2, vm)?
+pub fn CharBuffer.new(a0: CharArr, a1: i32, a2: i32, a3: bool, vm: VM, mut th: Th) -> CharBuffer needs { Os } fails { Ex } {
+    let this = CharBuffer { r: alloc(C_CharBuffer, 6, vm, mut th)? }
+    this.init(a0, a1, a2, a3, vm)?
     published()
     return this
 }
 
-@inline(always) pub fn CharBuffer.init_Str(this: CharBuffer, s: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    CharBuffer.init_chars_int_int(this, Str.toCharArray(s.nn(0xf468076)?, vm, mut th)?, 0, Str.length(s.nn(0xe85ccab)?, vm)?, vm)?
+@inline(always) pub fn CharBuffer.open(this: CharBuffer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if this.fixed_(vm) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ReadOnlyBufferException.new(vm, mut th)? }).r)
+    }
     return ()
-}
-pub fn CharBuffer.new_Str(a0: Str, vm: VM, mut th: Th) -> CharBuffer needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = CharBuffer { r: alloc(C_CharBuffer, 5, vm, mut th)? }.keep(sf, vm)
-    this.init_Str(a0, vm, mut th)?
-    published()
-    return leave(this, sf, mut th)
 }
 
 pub fn CharBuffer.allocate(n: i32, vm: VM, mut th: Th) -> CharBuffer needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(CharBuffer.new_chars_int_int(CharArr.new(n, vm, mut th)?.keep(sf, vm), 0, n, vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, vm)?
+    if n < 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat3(S_capacity_0, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S_0__7b24, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+    }
+    return leave(CharBuffer.new(CharArr.new(n, vm, mut th)?.keep(sf, vm), 0, n, false, vm, mut th)?, sf, mut th)
 }
 
 pub fn CharBuffer.wrap_CharSequence(s: CharSequence, vm: VM, mut th: Th) -> CharBuffer needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    return leave(CharBuffer.new_Str(CharSequence.toString_v(s.nn(0xd88f360)?, vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let c: CharArr = Str.toCharArray(CharSequence.toString_v(s.nn(0xd88f360)?, vm, mut th)?.keep(sf, vm).nn(0x4c986ca)?, vm, mut th)?
+    return leave(CharBuffer.new(c.keep(sf, vm), 0, c.len(0x59b6957, vm)?, true, vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn CharBuffer.wrap_chars(c: CharArr, vm: VM, mut th: Th) -> CharBuffer needs { Os } fails { Ex } {
-    return CharBuffer.new_chars_int_int(c, 0, c.len(0x59b6957, vm)?, vm, mut th)?
+    return CharBuffer.new(c, 0, c.len(0x59b6957, vm)?, false, vm, mut th)?
 }
 
 @inline(always) @overflow(wrap) pub fn CharBuffer.wrap_chars_int_int(c: CharArr, off: i32, n: i32, vm: VM, mut th: Th) -> CharBuffer needs { Os } fails { Ex } {
-    let _ = Objects.checkFromIndexSize(off, n, c.len(0x59b6957, vm)?, vm, mut th)?
-    return CharBuffer.new_chars_int_int(c, off, off + n, vm, mut th)?
+    if ((off < 0) || (n < 0)) || (n > (c.len(0x59b6957, vm)? - off)) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
+    }
+    return CharBuffer.new(c, off, off + n, false, vm, mut th)?
 }
 
-@inline(always) pub fn CharBuffer.hasArray(this: CharBuffer) -> bool {
-    return true
+@inline(always) pub fn CharBuffer.hasArray(this: CharBuffer, vm: VM) -> bool {
+    return !this.fixed_(vm)
 }
 
-@inline(always) pub fn CharBuffer.array(this: CharBuffer, vm: VM) -> CharArr {
+@inline(always) pub fn CharBuffer.array(this: CharBuffer, vm: VM, mut th: Th) -> CharArr needs { Os } fails { Ex } {
+    if this.fixed_(vm) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new(vm, mut th)? }).r)
+    }
     return this.b_(vm)
 }
 
-@inline(always) pub fn CharBuffer.arrayOffset(this: CharBuffer) -> i32 {
+@inline(always) pub fn CharBuffer.arrayOffset(this: CharBuffer, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    if this.fixed_(vm) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new(vm, mut th)? }).r)
+    }
     return 0
 }
 
@@ -107,6 +118,7 @@ pub fn CharBuffer.get_chars_int_int(this: CharBuffer, to: CharArr, off: i32, n: 
 
 @overflow(wrap)
 pub fn CharBuffer.put_char(this: CharBuffer, c: u16, vm: VM, mut th: Th) -> CharBuffer needs { Os } fails { Ex } {
+    CharBuffer.open(this, vm, mut th)?
     if (Buffer { r: this.r }.pos_(vm) >= Buffer { r: this.r }.limit_(vm)) {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; BufferOverflowException.new(vm, mut th)? }).r)
     }
@@ -116,6 +128,7 @@ pub fn CharBuffer.put_char(this: CharBuffer, c: u16, vm: VM, mut th: Th) -> Char
 
 @overflow(wrap)
 pub fn CharBuffer.put_chars_int_int(this: CharBuffer, from_: CharArr, off: i32, n: i32, vm: VM, mut th: Th) -> CharBuffer needs { Os } fails { Ex } {
+    CharBuffer.open(this, vm, mut th)?
     if (n > Buffer.remaining(Buffer { r: this.r }, vm)) {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; BufferOverflowException.new(vm, mut th)? }).r)
     }
@@ -148,16 +161,21 @@ pub fn CharBuffer.charAt(this: CharBuffer, i: i32, vm: VM, mut th: Th) -> u16 ne
     return leave(this.b_(vm).at(Buffer { r: this.r }.pos_(vm) + i, 0x7ce9658, vm)?, sf, mut th)
 }
 
-@inline(always) @overflow(wrap) pub fn CharBuffer.subSequence(this: CharBuffer, from_: i32, to: i32, vm: VM, mut th: Th) -> CharSequence needs { Os } fails { Ex } {
-    return CharSequence { r: CharBuffer.new_chars_int_int(this.b_(vm), Buffer { r: this.r }.pos_(vm) + from_, Buffer { r: this.r }.pos_(vm) + to, vm, mut th)?.r }
+@overflow(wrap)
+pub fn CharBuffer.subSequence(this: CharBuffer, from_: i32, to: i32, vm: VM, mut th: Th) -> CharSequence needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if (((from_ < 0) || (to < from_)) || (to > Buffer.remaining(Buffer { r: this.r }, vm))) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
+    }
+    return leave(CharSequence { r: CharBuffer.new(this.b_(vm), Buffer { r: this.r }.pos_(vm) + from_, Buffer { r: this.r }.pos_(vm) + to, this.fixed_(vm), vm, mut th)?.r }, sf, mut th)
 }
 
 @inline(always) pub fn CharBuffer.toString(this: CharBuffer, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     return { let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(this.b_(vm), Buffer { r: this.r }.pos_(vm), Buffer.remaining(Buffer { r: this.r }, vm), vm, mut th)? }
 }
 
-@inline(always) pub fn CharBuffer.array_(this: CharBuffer, vm: VM) -> Object {
-    return Object { r: CharBuffer.array(this, vm).r }
+@inline(always) pub fn CharBuffer.array_(this: CharBuffer, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    return Object { r: CharBuffer.array(this, vm, mut th)?.r }
 }
 
 @inline(always) pub fn CharBuffer.clear_(this: CharBuffer, vm: VM) -> Buffer {

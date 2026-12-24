@@ -4,20 +4,21 @@ import java.nio.*;
 
 public final class CharsetEncoder {
   private final Charset c;
-  private boolean malformed = true, unmappable = true; // whether these are reported
+  private int bad = Charset.REPORT, none = Charset.REPORT;
   CharsetEncoder(Charset c) { this.c = c; }
   public Charset charset() { return c; }
-  public CharsetEncoder onMalformedInput(CodingErrorAction a) { malformed = a == CodingErrorAction.REPORT; return this; }
-  public CharsetEncoder onUnmappableCharacter(CodingErrorAction a) { unmappable = a == CodingErrorAction.REPORT; return this; }
+  public int malformed() { return bad; }
+  public int unmappable() { return none; }
+  public CharsetEncoder onMalformedInput(CodingErrorAction a) { if (a == null) throw new IllegalArgumentException("Null action"); bad = a.kind; return this; }
+  public CharsetEncoder onUnmappableCharacter(CodingErrorAction a) { if (a == null) throw new IllegalArgumentException("Null action"); none = a.kind; return this; }
   public ByteBuffer encode(CharBuffer b) throws CharacterCodingException {
-    String s = b.toString();
-    for (int i = 0; i < s.length(); i++) {
-      char ch = s.charAt(i);
-      if (Character.isHighSurrogate(ch) && i + 1 < s.length() && Character.isLowSurrogate(s.charAt(i + 1))) { if (c.last() < 0xffff && unmappable) throw new UnmappableCharacterException(2); i++; }
-      else if (Character.isSurrogate(ch)) { if (malformed) throw new MalformedInputException(1); }
-      else if (ch > c.last() && unmappable) throw new UnmappableCharacterException(1);
-    }
-    return ByteBuffer.wrap(s.getBytes(c));
+    char[] v = new char[b.remaining()];
+    b.get(v, 0, v.length);
+    byte[] out = new byte[v.length * c.most() + 2];
+    int[] at = new int[3];
+    c.encode(v, 0, v.length, out, at, true, bad, none);
+    if (at[2] != 0) throw Charset.failure(at[2]);
+    return ByteBuffer.wrap(out, 0, at[0]);
   }
   public boolean canEncode(CharSequence s) { try { new CharsetEncoder(c).encode(CharBuffer.wrap(s)); return true; } catch (CharacterCodingException e) { return false; } }
   public boolean canEncode(char ch) { return !Character.isSurrogate(ch) && ch <= c.last(); }

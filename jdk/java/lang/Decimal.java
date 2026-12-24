@@ -11,8 +11,22 @@ public final class Decimal {
     exp = Integer.parseInt(s.substring(e + 1));
   }
   /** The shortest digits that identify a positive finite number. */
-  public static Decimal of(double v) { return new Decimal(v == 0 ? "0e1" : Double.digits(v)); }
-  public static Decimal of(float v) { return new Decimal(v == 0 ? "0e1" : Float.digits(v)); }
+  public static Decimal of(double v) { return v == 0 ? new Decimal("0e1") : new Decimal(Double.digits(v)).two(v < 0x1p-1022 ? Double.doubleToRawLongBits(v) : 0, 1074); }
+  public static Decimal of(float v) { return v == 0 ? new Decimal("0e1") : new Decimal(Float.digits(v)).two(v < 0x1p-126f ? Float.floatToRawIntBits(v) : 0, 149); }
+
+  /**
+   * Java wants the nearest number with two digits where one digit would be enough. That can be another one only for the smallest
+   * numbers, which have few bits: n / 2^k, which is n * 5^k / 10^k.
+   */
+  private Decimal two(long n, int k) {
+    if (digits.length() > 1 || n == 0) return this;
+    String s = java.math.BigInteger.valueOf(5).pow(k).multiply(java.math.BigInteger.valueOf(n)).toString();
+    int d = (s.charAt(0) - '0') * 10 + s.charAt(1) - '0', at = s.length() - k, up = s.charAt(2) - '5';
+    for (int i = 3; up == 0 && i < s.length(); i++) if (s.charAt(i) != '0') up = 1;
+    if (up > 0 || up == 0 && d % 2 != 0) d++;
+    if (d == 100) { d = 10; at++; }
+    return new Decimal((d % 10 == 0 ? d / 10 : d) + "e" + at);
+  }
 
   static String toString(double v) {
     if (v != v) return "NaN";

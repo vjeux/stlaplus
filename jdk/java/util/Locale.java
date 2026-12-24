@@ -16,7 +16,7 @@ public final class Locale implements Cloneable, java.io.Serializable {
   public String getCountry() { return country; }
   public String toString() { return country.isEmpty() ? language : language + "_" + country; }
   public boolean equals(Object o) { return o instanceof Locale && language.equals(((Locale) o).language) && country.equals(((Locale) o).country); }
-  public int hashCode() { return language.hashCode() * 31 + country.hashCode(); }
+  public int hashCode() { return ((language.hashCode() * 31) * 31 + country.hashCode()) * 31; }
   public String getVariant() { return ""; }
   public static Locale[] getAvailableLocales() { return new Locale[] {ROOT, ENGLISH, US, UK}; }
 }

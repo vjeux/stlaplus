@@ -12,12 +12,12 @@ public class BufferedWriter extends Writer {
   public BufferedWriter(Writer out, int size) { super(out); if (size <= 0) throw new IllegalArgumentException("Buffer size <= 0"); this.out = out; max = size; c = new char[Math.min(size, 512)]; }
   private void open() throws IOException { if (out == null) throw new IOException("Stream closed"); }
   private void room(int k) { if (k > c.length) c = Arrays.copyOf(c, Math.min(max, Math.max(k, 2 * c.length))); }
-  void flushBuffer() throws IOException { synchronized (lock) { open(); if (n > 0) { int k = n; n = 0; out.write(c, 0, k); } } }
+  void flushBuffer() throws IOException { synchronized (lock) { open(); if (n > 0) { out.write(c, 0, n); n = 0; } } }
   @Override public void write(int v) throws IOException { synchronized (lock) { open(); if (n >= max) flushBuffer(); room(n + 1); c[n++] = (char) v; } }
   @Override public void write(char[] d, int off, int k) throws IOException {
     synchronized (lock) {
       open();
-      InputStream.check(off, k, d.length);
+      if (off < 0 || k < 0 || k > d.length - off) throw new IndexOutOfBoundsException();
       if (k >= max) { flushBuffer(); out.write(d, off, k); return; }
       while (k > 0) {
         int m = Math.min(max - n, k);

@@ -72,7 +72,7 @@ public class BigDecimal extends Number implements Comparable<BigDecimal> {
     int d = s + o.scale - scale;
     return new BigDecimal(quotient(d >= 0 ? v.multiply(ten(d)) : v, d >= 0 ? o.v : o.v.multiply(ten(-d)), m), s);
   }
-  public BigDecimal divide(BigDecimal o, int s, int m) { return divide(o, s, RoundingMode.values()[m]); }
+  public BigDecimal divide(BigDecimal o, int s, int m) { return divide(o, s, RoundingMode.valueOf(m)); }
   public BigDecimal divide(BigDecimal o, RoundingMode m) { return divide(o, scale, m); }
   public BigDecimal divide(BigDecimal o, int m) { return divide(o, scale, m); }
   public BigDecimal divide(BigDecimal o, MathContext c) {
@@ -102,7 +102,7 @@ public class BigDecimal extends Number implements Comparable<BigDecimal> {
   public BigDecimal remainder(BigDecimal o) { return subtract(divideToIntegralValue(o).multiply(o)); }
   public BigDecimal round(MathContext c) { int p = precision(); if (c.precision == 0 || p <= c.precision) return this; BigDecimal r = setScale(scale - (p - c.precision), c.mode); return r.precision() > c.precision ? r.round(c) : r; }
   public BigDecimal setScale(int s) { return setScale(s, RoundingMode.UNNECESSARY); }
-  public BigDecimal setScale(int s, int m) { return setScale(s, RoundingMode.values()[m]); }
+  public BigDecimal setScale(int s, int m) { return setScale(s, RoundingMode.valueOf(m)); }
   public BigDecimal setScale(int s, RoundingMode m) { return s >= scale ? new BigDecimal(at(s), s) : new BigDecimal(quotient(v, ten(scale - s), m), s); }
   public BigDecimal stripTrailingZeros() { return signum() == 0 ? ZERO : strip(Integer.MIN_VALUE); }
   public int scale() { return scale; }

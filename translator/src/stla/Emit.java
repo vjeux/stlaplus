@@ -46,6 +46,7 @@ abstract class Emit {
     boolean root;         // the value stays reachable without our help
     boolean nn;           // never null
     boolean pure;         // no side effects, cannot fail
+    boolean mem;          // the value comes from a field, so it can be another one later
     Set<Symbol> reads = Set.of(), writes = Set.of();
     Object k;             // the value, if it is a literal
     boolean named;        // written as the name of a constant
@@ -54,7 +55,7 @@ abstract class Emit {
     X with(X... from) {
       pure = true;
       for (X x : from) {
-        gc |= x.gc; pure &= x.pure;
+        gc |= x.gc; pure &= x.pure; mem |= x.mem;
         reads = union(reads, x.reads); writes = union(writes, x.writes);
       }
       return this;
@@ -63,6 +64,8 @@ abstract class Emit {
     X with(Seq q) { return with(q.all.toArray(new X[0])); }
     X impure() { pure = false; return this; }
     X loose() { atom = false; return this; }
+    /** Whether it does not matter when it is evaluated. */
+    boolean always() { return pure && !mem && reads.isEmpty(); }
     X rooted(boolean r) { root = r; return this; }
     X nonNull(boolean n) { nn = n; return this; }
     X collects(boolean g) { gc |= g; return this; }
@@ -124,7 +127,7 @@ abstract class Emit {
     String from = bty(x.ty), t = bty(to);
     X r = new X(from.equals(t) && !x.ty.equals("N") ? x.s : x.s.endsWith(".null") && x.ty.equals("N") ? t + ".null" : t + " { r: " + x.p() + ".r }", to);
     r.atom = from.equals(t) ? x.atom : true;
-    r.gc = x.gc; r.root = x.root; r.nn = x.nn; r.pure = x.pure; r.reads = x.reads; r.writes = x.writes; r.isThis = x.isThis;
+    r.gc = x.gc; r.root = x.root; r.nn = x.nn; r.pure = x.pure; r.mem = x.mem; r.reads = x.reads; r.writes = x.writes; r.isThis = x.isThis;
     return r;
   }
 
@@ -197,7 +200,7 @@ abstract class Emit {
     StringBuilder p = new StringBuilder();
     for (int i = 0; i < q.xs.size(); i++) {
       X x = q.xs.get(i);
-      if (x.pure && x.reads.isEmpty()) continue;
+      if (x.always()) continue;
       String t = temp();
       p.append("let ").append(t).append(": ").append(bty(x.ty)).append(" = ").append(x.s).append("; ");
       X y = new X(t, x.ty); y.root = x.root; y.nn = x.nn; y.pure = true;
@@ -266,8 +269,31 @@ abstract class Emit {
     return Model.isRef(to) ? as(x, to) : conv(x, to);
   }
 
-  X ex(JCExpression e) {
-    if (e instanceof JCParens) return ex(((JCParens) e).expr);
+  /** The code of every expression here that does something. All of it has to be in the function at the end, see `Body.arrived`. */
+  final Map<String, List<JCTree>> made = new LinkedHashMap<>();
+  /** All parts of the method that were translated. */
+  final Set<JCTree> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+  X made(JCTree e, X x) {
+    visited.add(e);
+    // A cast that changes nothing, and a plus sign, have the code of what is behind them.
+    if (!x.pure && !x.s.equals("()")) { List<JCTree> l = made.computeIfAbsent(x.s, k -> new ArrayList<>()); if (l.isEmpty() || !within(e, l.get(l.size() - 1))) l.add(e); }
+    return x;
+  }
+  static boolean within(JCTree e, JCTree in) {
+    while (true) {
+      if (e instanceof JCTypeCast) e = ((JCTypeCast) e).expr; else if (e instanceof JCParens) e = ((JCParens) e).expr; else if (e.hasTag(JCTree.Tag.POS)) e = ((JCUnary) e).arg; else return false;
+      if (e == in) return true;
+    }
+  }
+  /** Code that Java never gets to: says so, and why. */
+  void unreachable(JCTree t, String why) {
+    w.unreachable.add(m + "\t" + why + "\t" + t.toString().replace('\n', ' '));
+    new TreeScanner() { @Override public void scan(JCTree x) { if (x != null) { visited.add(x); super.scan(x); } } }.scan(t);
+  }
+
+  X ex(JCExpression e) { return e instanceof JCParens ? ex(((JCParens) e).expr) : made(e, code(e)); }
+
+  private X code(JCExpression e) {
     Object k = e.type == null ? null : e.type.constValue();
     if (k != null && !(e instanceof JCIdent) && !(e instanceof JCFieldAccess) && !(e instanceof JCLiteral)) return constant(k, ty(e));
     if (e instanceof JCLiteral) {
@@ -419,6 +445,7 @@ abstract class Emit {
     r.pure = true;
     if (v.vol) spin();
     r.root = v.fin || v.neverReassigned;
+    r.mem = true;
     r.s = v.cls.name + "." + v.name + "(" + init(v.cls, r) + ")";
     return r;
   }
@@ -441,6 +468,7 @@ abstract class Emit {
     X r = new X(o.p() + "." + v.name + "(vm)", v.ty).with(o);
     r.pure = o.pure;
     r.root = o.root && (v.fin || v.neverReassigned) && !m.ctor;
+    r.mem = true;
     r.nn = v.jname.startsWith("this$");
     return r;
   }
@@ -462,7 +490,7 @@ abstract class Emit {
   X conditional(JCConditional e) {
     String t = ty(e);
     X c0 = ex(e.cond, "Z"), a = ex(e.truepart, t), z = ex(e.falsepart, t);
-    if (t.equals("I") && a.k != null && z.k != null && !a.named && a.s.matches("-?[0-9]+")) a.s += "i32";
+    if (a.k != null && z.k != null) a.s = typed(a);
     X r = new X("if " + (c0.s.indexOf('{') >= 0 ? "(" + c0.s + ")" : c0.s) + " { " + a.s + " } else { " + z.s + " }", t).with(c0, a, z).loose();
     r.root = a.root && z.root;
     r.nn = a.nn && z.nn;
@@ -522,6 +550,7 @@ abstract class Emit {
       Seq q = seq(List.of(a, z), false);
       a = q.xs.get(0); z = q.xs.get(1);
       boolean n = z.s.equals("Object.null"), l = a.s.equals("Object.null");
+      if (n && l) return block(q.pre, constant(op.equals("=="), "Z"));
       return block(q.pre, new X((l ? "0" : a.p() + ".r") + " " + op + " " + (n ? "0" : z.p() + ".r"), "Z").with(q).loose());
     }
     boolean shift = op.equals("<<") || op.equals(">>") || op.equals(">>>"), bool = a.ty.equals("Z");
@@ -531,6 +560,8 @@ abstract class Emit {
     if (!cmp && !bool) arith = true;
     a = conv(a, t);
     z = bool ? z : shift ? conv(conv(z, numeric(z.ty, "I")), t) : conv(z, t);
+    // Two numbers do not say which type is meant.
+    if (!bool && a.k != null && z.k != null) { X y = new X(typed(a), a.ty).with(a); y.pure = a.pure; y.atom = true; a = y; }
     Seq q = seq(List.of(a, z), false);
     a = q.xs.get(0); z = q.xs.get(1);
     String s;
@@ -568,7 +599,14 @@ abstract class Emit {
     return t;
   }
 
-  static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.s.startsWith("-") ? "(" + x.s + suffix + ")" : x.s + suffix : x.p(); }
+/** A number that says its type itself, for places where Blood does not know which one is meant. */
+String typed(X x) {
+  if (x.k == null || x.named || x.ty.length() != 1 || "IBSC".indexOf(x.ty.charAt(0)) < 0) return x.s;
+  String n = String.valueOf(((Number) Build.coerceConst(x.k, x.ty)).longValue());
+  return x.s.startsWith("I32") ? x.s : n + bty(x.ty);
+}
+
+static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.s.startsWith("-") ? "(" + x.s + suffix + ")" : x.s + suffix : x.p(); }
 
   /** String concatenation. Every operand becomes a string before the next one is evaluated. */
   X concat(JCBinary e) {
@@ -582,6 +620,7 @@ abstract class Emit {
   void flatten(JCExpression e, List<JCExpression> out) {
     e = TreeInfo.skipParens(e);
     if (e instanceof JCBinary && e.getTag() == JCTree.Tag.PLUS && e.type.constValue() == null && ty(e).equals("Ljava.lang.String;")) {
+      visited.add(e);
       flatten(((JCBinary) e).lhs, out);
       JCExpression r = ((JCBinary) e).rhs;
       if (ty(r).equals("Ljava.lang.String;")) flatten(r, out); else out.add(r);
@@ -632,9 +671,11 @@ abstract class Emit {
     X a = t == JCTree.Tag.NOT ? ex(e.arg, "Z") : ex(e.arg, ty(e));
     String op = t == JCTree.Tag.NOT ? "!" : t == JCTree.Tag.NEG ? "-" : t == JCTree.Tag.COMPL ? "~" : "";
     if (op.equals("-")) arith = true;
-    X r = new X(op + a.p(), a.ty).with(a);
+    // `-(true ? 0 : i)`: javac leaves a number whose type nothing tells.
+    String in = a.k == null || a.named ? a.p() : typed(a);
+    X r = new X(op + (in.startsWith("-") ? "(" + in + ")" : in), a.ty).with(a);
     r.pure = a.pure;
-    r.atom = !op.equals("-");
+    r.atom = op.equals("!") || op.isEmpty() && a.atom;
     return r;
   }
 
@@ -658,7 +699,11 @@ abstract class Emit {
     return t;
   }
 
-  Place place(JCExpression e, boolean twice, X value) {
+  /** Whether a part of a place has to be evaluated on its own because the value comes next, in a temporary. */
+  static boolean first(X part, X value) { return !part.pure || part.mem && !value.pure; }
+
+  /** `twice`: it is read and written. `held`: `value` goes into a temporary before it is stored. */
+  Place place(JCExpression e, boolean twice, X value, boolean held) {
     e = TreeInfo.skipParens(e);
     Place p = new Place();
     boolean valueGc = value != null && value.gc, valuePure = value == null || value.pure;
@@ -672,6 +717,7 @@ abstract class Emit {
       boolean clash = false;
       for (Symbol s : idx.writes) clash |= arr.reads.contains(s);
       if (value != null) for (Symbol s : value.writes) clash |= p.reads.contains(s);
+      if (held && !value.always() && (first(arr, value) || first(idx, value))) clash = true;
       if (clash || twice && !(arr.s.matches("\\w+"))) { X y = new X(holdIn(p, arr), arr.ty); y.root = arr.root; y.pure = true; arr = y; }
       if (clash || twice && !(idx.s.matches("\\w+"))) { X y = new X(holdIn(p, idx), "I"); y.pure = true; idx = y; }
       X fa = arr, fi = idx;
@@ -719,6 +765,7 @@ abstract class Emit {
     if (valueGc) o = keep(o);
     boolean clash = false;
     if (value != null) for (Symbol x : value.writes) clash |= o.reads.contains(x);
+    if (held && !value.always() && first(o, value)) clash = true;
     if (clash || !o.nn && !valuePure || twice && !o.s.matches("\\w+")) { X y = new X(holdIn(p, o), o.ty); y.root = o.root; y.nn = o.nn; y.pure = true; o = y; }
     X fo = o;
     JCExpression of = e instanceof JCFieldAccess ? ((JCFieldAccess) e).selected : null;
@@ -727,14 +774,15 @@ abstract class Emit {
     fx |= Model.VM;
     if (!fo.nn) p.storeFails = true;
     boolean making = v.vol && m.ctor && fo.isThis;
-    p.store = x -> checked(fo, text).p() + "." + v.name + (making ? "init" : "set") + "(" + x.s + ", vm)";
+    // `o.f += v` finds out that `o` is null when it reads `f`.
+    p.store = x -> (twice ? fo : checked(fo, text)).p() + "." + v.name + (making ? "init" : "set") + "(" + x.s + ", vm)";
     return p;
   }
 
   X assign(JCAssign e, boolean value) {
     String t = ty(e.lhs);
     X v = ex(e.rhs, t);
-    Place p = place(e.lhs, false, v);
+    Place p = place(e.lhs, false, v, value);
     if (p.starts) v = keep(v); else if (p.gc) behindGc(v);
     X r = new X("", t);
     r.gc = p.gc || v.gc;
@@ -751,9 +799,9 @@ abstract class Emit {
       r.s = "{ " + p.pre + p.store.apply(v) + "; " + p.load.s + " }";
       r.root = p.load.root;
     } else {
-      X kept = v.pure && v.reads.isEmpty() ? v : null;
-      String tmp = kept != null ? v.s : holdIn(p, v);
-      r.s = "{ " + p.pre + p.store.apply(new X(tmp, t)) + "; " + tmp + " }";
+      boolean again = v.always();
+      String tmp = again ? v.s : holdIn(p, v);
+      r.s = "{ " + p.pre + p.store.apply(new X(tmp, t)) + "; " + (again ? typed(v) : tmp) + " }";
       r.root = v.root;
     }
     r.nn = v.nn;
@@ -773,7 +821,7 @@ abstract class Emit {
     X rhs = ex(e.rhs);
     boolean str = t.equals("Ljava.lang.String;");
     if (str) rhs = toStr(rhs);
-    Place p = place(e.lhs, true, rhs);
+    Place p = place(e.lhs, true, rhs, false);
     if (p.gc) behindGc(rhs);
     X now;
     if (str) now = cat(new ArrayList<>(List.of(p.load, rhs)));
@@ -793,7 +841,7 @@ abstract class Emit {
   X incDec(JCUnary e, boolean value) {
     JCTree.Tag tag = e.getTag();
     String t = ty(e.arg);
-    Place p = place(e.arg, true, null);
+    Place p = place(e.arg, true, null, false);
     boolean post = tag == JCTree.Tag.POSTINC || tag == JCTree.Tag.POSTDEC;
     String op = tag == JCTree.Tag.POSTINC || tag == JCTree.Tag.PREINC ? "+" : "-";
     X l = p.load;
@@ -850,9 +898,9 @@ abstract class Emit {
   /** An expression whose value nobody wants, as a statement. */
   X discard(JCExpression e) {
     e = TreeInfo.skipParens(e);
-    if (e instanceof JCAssign) return assign((JCAssign) e, false);
-    if (e instanceof JCAssignOp) return assignOp((JCAssignOp) e, false);
-    if (e instanceof JCUnary && e.getTag().isIncOrDecUnaryOp()) return incDec((JCUnary) e, false);
+    if (e instanceof JCAssign) return made(e, assign((JCAssign) e, false));
+    if (e instanceof JCAssignOp) return made(e, assignOp((JCAssignOp) e, false));
+    if (e instanceof JCUnary && e.getTag().isIncOrDecUnaryOp()) return made(e, incDec((JCUnary) e, false));
     X x = ex(e);
     if (!x.ty.equals("V")) { X r = new X("let _ = " + x.s, "V").with(x); return r; }
     return x;
@@ -965,7 +1013,7 @@ abstract class Emit {
       on = init(k.cls, new X("", "V"));
       if ((kfx & Model.VM) == 0) {
         boolean pure = true;
-        for (X a : args) pure &= a.pure;
+        for (X a : args) pure &= a.pure && !a.mem;
         if (!pure && q.pre.isEmpty()) hoist(q);
         q.pre += "let _ = " + on + "; ";
       }

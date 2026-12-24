@@ -48,7 +48,7 @@ Each Java thread is a thread of the system, or a worker of the page in a browser
 
 ## Library
 
-`jdk/` has the parts of the Java library that the tools use. Iteration order, number formatting, random numbers, the serialization format and the texts of exceptions match Java's. Methods that call each other in Java and can be overridden call each other here too.
+`jdk/` has the parts of the Java library that the tools use. Iteration order, number formatting, random numbers, the serialization format and the texts of exceptions match Java's. Methods that call each other in Java and can be overridden call each other here too. `resources/zones.txt` has Java's names of the time zones (`tests/lang/tables/ZoneNames.java` prints it); when their clocks change comes from the system's files.
 
 ## What cannot be the same
 

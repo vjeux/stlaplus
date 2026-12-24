@@ -6,8 +6,8 @@ import java.util.stream.*;
 
 public final class Arrays {
   // ---- int[]
-  public static int[] copyOf(int[] a, int n) { int[] r = new int[n]; System.arraycopy(a, 0, r, 0, Math.min(a.length, n)); return r; }
-  public static int[] copyOfRange(int[] a, int from, int to) { if (from > to) throw new IllegalArgumentException(from + " > " + to); int[] r = new int[to - from]; System.arraycopy(a, from, r, 0, Math.min(a.length - from, to - from)); return r; }
+  public static int[] copyOf(int[] original, int n) { int[] r = new int[n]; System.arraycopy(original, 0, r, 0, Math.min(original.length, n)); return r; }
+  public static int[] copyOfRange(int[] original, int from, int to) { if (from > to) throw new IllegalArgumentException(from + " > " + to); int[] r = new int[to - from]; System.arraycopy(original, from, r, 0, Math.min(original.length - from, to - from)); return r; }
   public static void fill(int[] a, int v) { for (int i = 0; i < a.length; i++) a[i] = v; }
   public static void fill(int[] a, int from, int to, int v) { check(a.length, from, to); for (int i = from; i < to; i++) a[i] = v; }
   public static boolean equals(int[] x, int[] y) { if (x == y) return true; if (x == null || y == null || x.length != y.length) return false; for (int i = 0; i < x.length; i++) if (x[i] != y[i]) return false; return true; }
@@ -33,8 +33,8 @@ public final class Arrays {
   public static int binarySearch(int[] a, int k) { return binarySearch(a, 0, a.length, k); }
   public static int binarySearch(int[] a, int from, int to, int k) { check(a.length, from, to); int lo = from, hi = to - 1; while (lo <= hi) { int m = lo + hi >>> 1; int c = Integer.compare(a[m], k); if (c < 0) lo = m + 1; else if (c > 0) hi = m - 1; else return m; } return -(lo + 1); }
   // ---- long[]
-  public static long[] copyOf(long[] a, int n) { long[] r = new long[n]; System.arraycopy(a, 0, r, 0, Math.min(a.length, n)); return r; }
-  public static long[] copyOfRange(long[] a, int from, int to) { if (from > to) throw new IllegalArgumentException(from + " > " + to); long[] r = new long[to - from]; System.arraycopy(a, from, r, 0, Math.min(a.length - from, to - from)); return r; }
+  public static long[] copyOf(long[] original, int n) { long[] r = new long[n]; System.arraycopy(original, 0, r, 0, Math.min(original.length, n)); return r; }
+  public static long[] copyOfRange(long[] original, int from, int to) { if (from > to) throw new IllegalArgumentException(from + " > " + to); long[] r = new long[to - from]; System.arraycopy(original, from, r, 0, Math.min(original.length - from, to - from)); return r; }
   public static void fill(long[] a, long v) { for (int i = 0; i < a.length; i++) a[i] = v; }
   public static void fill(long[] a, int from, int to, long v) { check(a.length, from, to); for (int i = from; i < to; i++) a[i] = v; }
   public static boolean equals(long[] x, long[] y) { if (x == y) return true; if (x == null || y == null || x.length != y.length) return false; for (int i = 0; i < x.length; i++) if (x[i] != y[i]) return false; return true; }
@@ -60,8 +60,8 @@ public final class Arrays {
   public static int binarySearch(long[] a, long k) { return binarySearch(a, 0, a.length, k); }
   public static int binarySearch(long[] a, int from, int to, long k) { check(a.length, from, to); int lo = from, hi = to - 1; while (lo <= hi) { int m = lo + hi >>> 1; int c = Long.compare(a[m], k); if (c < 0) lo = m + 1; else if (c > 0) hi = m - 1; else return m; } return -(lo + 1); }
   // ---- byte[]
-  public static byte[] copyOf(byte[] a, int n) { byte[] r = new byte[n]; System.arraycopy(a, 0, r, 0, Math.min(a.length, n)); return r; }
-  public static byte[] copyOfRange(byte[] a, int from, int to) { if (from > to) throw new IllegalArgumentException(from + " > " + to); byte[] r = new byte[to - from]; System.arraycopy(a, from, r, 0, Math.min(a.length - from, to - from)); return r; }
+  public static byte[] copyOf(byte[] original, int n) { byte[] r = new byte[n]; System.arraycopy(original, 0, r, 0, Math.min(original.length, n)); return r; }
+  public static byte[] copyOfRange(byte[] original, int from, int to) { if (from > to) throw new IllegalArgumentException(from + " > " + to); byte[] r = new byte[to - from]; System.arraycopy(original, from, r, 0, Math.min(original.length - from, to - from)); return r; }
   public static void fill(byte[] a, byte v) { for (int i = 0; i < a.length; i++) a[i] = v; }
   public static void fill(byte[] a, int from, int to, byte v) { check(a.length, from, to); for (int i = from; i < to; i++) a[i] = v; }
   public static boolean equals(byte[] x, byte[] y) { if (x == y) return true; if (x == null || y == null || x.length != y.length) return false; for (int i = 0; i < x.length; i++) if (x[i] != y[i]) return false; return true; }
@@ -87,8 +87,8 @@ public final class Arrays {
   public static int binarySearch(byte[] a, byte k) { return binarySearch(a, 0, a.length, k); }
   public static int binarySearch(byte[] a, int from, int to, byte k) { check(a.length, from, to); int lo = from, hi = to - 1; while (lo <= hi) { int m = lo + hi >>> 1; int c = Byte.compare(a[m], k); if (c < 0) lo = m + 1; else if (c > 0) hi = m - 1; else return m; } return -(lo + 1); }
   // ---- char[]
-  public static char[] copyOf(char[] a, int n) { char[] r = new char[n]; System.arraycopy(a, 0, r, 0, Math.min(a.length, n)); return r; }
-  public static char[] copyOfRange(char[] a, int from, int to) { if (from > to) throw new IllegalArgumentException(from + " > " + to); char[] r = new char[to - from]; System.arraycopy(a, from, r, 0, Math.min(a.length - from, to - from)); return r; }
+  public static char[] copyOf(char[] original, int n) { char[] r = new char[n]; System.arraycopy(original, 0, r, 0, Math.min(original.length, n)); return r; }
+  public static char[] copyOfRange(char[] original, int from, int to) { if (from > to) throw new IllegalArgumentException(from + " > " + to); char[] r = new char[to - from]; System.arraycopy(original, from, r, 0, Math.min(original.length - from, to - from)); return r; }
   public static void fill(char[] a, char v) { for (int i = 0; i < a.length; i++) a[i] = v; }
   public static void fill(char[] a, int from, int to, char v) { check(a.length, from, to); for (int i = from; i < to; i++) a[i] = v; }
   public static boolean equals(char[] x, char[] y) { if (x == y) return true; if (x == null || y == null || x.length != y.length) return false; for (int i = 0; i < x.length; i++) if (x[i] != y[i]) return false; return true; }
@@ -114,8 +114,8 @@ public final class Arrays {
   public static int binarySearch(char[] a, char k) { return binarySearch(a, 0, a.length, k); }
   public static int binarySearch(char[] a, int from, int to, char k) { check(a.length, from, to); int lo = from, hi = to - 1; while (lo <= hi) { int m = lo + hi >>> 1; int c = Character.compare(a[m], k); if (c < 0) lo = m + 1; else if (c > 0) hi = m - 1; else return m; } return -(lo + 1); }
   // ---- short[]
-  public static short[] copyOf(short[] a, int n) { short[] r = new short[n]; System.arraycopy(a, 0, r, 0, Math.min(a.length, n)); return r; }
-  public static short[] copyOfRange(short[] a, int from, int to) { if (from > to) throw new IllegalArgumentException(from + " > " + to); short[] r = new short[to - from]; System.arraycopy(a, from, r, 0, Math.min(a.length - from, to - from)); return r; }
+  public static short[] copyOf(short[] original, int n) { short[] r = new short[n]; System.arraycopy(original, 0, r, 0, Math.min(original.length, n)); return r; }
+  public static short[] copyOfRange(short[] original, int from, int to) { if (from > to) throw new IllegalArgumentException(from + " > " + to); short[] r = new short[to - from]; System.arraycopy(original, from, r, 0, Math.min(original.length - from, to - from)); return r; }
   public static void fill(short[] a, short v) { for (int i = 0; i < a.length; i++) a[i] = v; }
   public static void fill(short[] a, int from, int to, short v) { check(a.length, from, to); for (int i = from; i < to; i++) a[i] = v; }
   public static boolean equals(short[] x, short[] y) { if (x == y) return true; if (x == null || y == null || x.length != y.length) return false; for (int i = 0; i < x.length; i++) if (x[i] != y[i]) return false; return true; }
@@ -141,16 +141,16 @@ public final class Arrays {
   public static int binarySearch(short[] a, short k) { return binarySearch(a, 0, a.length, k); }
   public static int binarySearch(short[] a, int from, int to, short k) { check(a.length, from, to); int lo = from, hi = to - 1; while (lo <= hi) { int m = lo + hi >>> 1; int c = Short.compare(a[m], k); if (c < 0) lo = m + 1; else if (c > 0) hi = m - 1; else return m; } return -(lo + 1); }
   // ---- boolean[]
-  public static boolean[] copyOf(boolean[] a, int n) { boolean[] r = new boolean[n]; System.arraycopy(a, 0, r, 0, Math.min(a.length, n)); return r; }
-  public static boolean[] copyOfRange(boolean[] a, int from, int to) { if (from > to) throw new IllegalArgumentException(from + " > " + to); boolean[] r = new boolean[to - from]; System.arraycopy(a, from, r, 0, Math.min(a.length - from, to - from)); return r; }
+  public static boolean[] copyOf(boolean[] original, int n) { boolean[] r = new boolean[n]; System.arraycopy(original, 0, r, 0, Math.min(original.length, n)); return r; }
+  public static boolean[] copyOfRange(boolean[] original, int from, int to) { if (from > to) throw new IllegalArgumentException(from + " > " + to); boolean[] r = new boolean[to - from]; System.arraycopy(original, from, r, 0, Math.min(original.length - from, to - from)); return r; }
   public static void fill(boolean[] a, boolean v) { for (int i = 0; i < a.length; i++) a[i] = v; }
   public static void fill(boolean[] a, int from, int to, boolean v) { check(a.length, from, to); for (int i = from; i < to; i++) a[i] = v; }
   public static boolean equals(boolean[] x, boolean[] y) { if (x == y) return true; if (x == null || y == null || x.length != y.length) return false; for (int i = 0; i < x.length; i++) if (x[i] != y[i]) return false; return true; }
   public static int hashCode(boolean[] a) { if (a == null) return 0; int h = 1; for (boolean e : a) h = 31 * h + Boolean.hashCode(e); return h; }
   public static String toString(boolean[] a) { if (a == null) return "null"; StringBuilder b = new StringBuilder("["); for (int i = 0; i < a.length; i++) { if (i > 0) b.append(", "); b.append(a[i]); } return b.append(']').toString(); }
   // ---- double[]
-  public static double[] copyOf(double[] a, int n) { double[] r = new double[n]; System.arraycopy(a, 0, r, 0, Math.min(a.length, n)); return r; }
-  public static double[] copyOfRange(double[] a, int from, int to) { if (from > to) throw new IllegalArgumentException(from + " > " + to); double[] r = new double[to - from]; System.arraycopy(a, from, r, 0, Math.min(a.length - from, to - from)); return r; }
+  public static double[] copyOf(double[] original, int n) { double[] r = new double[n]; System.arraycopy(original, 0, r, 0, Math.min(original.length, n)); return r; }
+  public static double[] copyOfRange(double[] original, int from, int to) { if (from > to) throw new IllegalArgumentException(from + " > " + to); double[] r = new double[to - from]; System.arraycopy(original, from, r, 0, Math.min(original.length - from, to - from)); return r; }
   public static void fill(double[] a, double v) { for (int i = 0; i < a.length; i++) a[i] = v; }
   public static void fill(double[] a, int from, int to, double v) { check(a.length, from, to); for (int i = from; i < to; i++) a[i] = v; }
   public static boolean equals(double[] x, double[] y) { if (x == y) return true; if (x == null || y == null || x.length != y.length) return false; for (int i = 0; i < x.length; i++) if (Double.compare(x[i], y[i]) != 0) return false; return true; }
@@ -176,8 +176,8 @@ public final class Arrays {
   public static int binarySearch(double[] a, double k) { return binarySearch(a, 0, a.length, k); }
   public static int binarySearch(double[] a, int from, int to, double k) { check(a.length, from, to); int lo = from, hi = to - 1; while (lo <= hi) { int m = lo + hi >>> 1; int c = Double.compare(a[m], k); if (c < 0) lo = m + 1; else if (c > 0) hi = m - 1; else return m; } return -(lo + 1); }
   // ---- float[]
-  public static float[] copyOf(float[] a, int n) { float[] r = new float[n]; System.arraycopy(a, 0, r, 0, Math.min(a.length, n)); return r; }
-  public static float[] copyOfRange(float[] a, int from, int to) { if (from > to) throw new IllegalArgumentException(from + " > " + to); float[] r = new float[to - from]; System.arraycopy(a, from, r, 0, Math.min(a.length - from, to - from)); return r; }
+  public static float[] copyOf(float[] original, int n) { float[] r = new float[n]; System.arraycopy(original, 0, r, 0, Math.min(original.length, n)); return r; }
+  public static float[] copyOfRange(float[] original, int from, int to) { if (from > to) throw new IllegalArgumentException(from + " > " + to); float[] r = new float[to - from]; System.arraycopy(original, from, r, 0, Math.min(original.length - from, to - from)); return r; }
   public static void fill(float[] a, float v) { for (int i = 0; i < a.length; i++) a[i] = v; }
   public static void fill(float[] a, int from, int to, float v) { check(a.length, from, to); for (int i = from; i < to; i++) a[i] = v; }
   public static boolean equals(float[] x, float[] y) { if (x == y) return true; if (x == null || y == null || x.length != y.length) return false; for (int i = 0; i < x.length; i++) if (Float.compare(x[i], y[i]) != 0) return false; return true; }
@@ -208,10 +208,10 @@ public final class Arrays {
     if (from < 0) throw new ArrayIndexOutOfBoundsException(from);
     if (to > n) throw new ArrayIndexOutOfBoundsException(to);
   }
-  @SuppressWarnings("unchecked") public static <T> T[] copyOf(T[] a, int n) { return (T[]) copyOf(a, n, a.getClass()); }
-  @SuppressWarnings("unchecked") public static <T, U> T[] copyOf(U[] a, int n, Class<? extends T[]> c) {
+  @SuppressWarnings("unchecked") public static <T> T[] copyOf(T[] original, int n) { return (T[]) copyOf(original, n, original.getClass()); }
+  @SuppressWarnings("unchecked") public static <T, U> T[] copyOf(U[] original, int n, Class<? extends T[]> c) {
     T[] r = (Object) c == (Object) Object[].class ? (T[]) new Object[n] : (T[]) Array.newInstance(c.getComponentType(), n);
-    System.arraycopy(a, 0, r, 0, Math.min(a.length, n));
+    System.arraycopy(original, 0, r, 0, Math.min(original.length, n));
     return r;
   }
   @SuppressWarnings("unchecked") public static <T> T[] copyOfRange(T[] a, int from, int to) {
@@ -276,30 +276,16 @@ public final class Arrays {
   public static void sort(Object[] a) { sort(a, 0, a.length, null); }
   public static void sort(Object[] a, int from, int to) { sort(a, from, to, null); }
   public static <T> void sort(T[] a, Comparator<? super T> c) { sort(a, 0, a.length, c); }
-  /** A stable merge sort. */
-  @SuppressWarnings("unchecked") public static <T> void sort(T[] a, int from, int to, Comparator<? super T> c0) {
+  @SuppressWarnings("unchecked") public static <T> void sort(T[] a, int from, int to, Comparator<? super T> c) {
     check(a.length, from, to);
-    Comparator<Object> c = c0 == null ? (x, y) -> ((Comparable<Object>) x).compareTo(y) : (Comparator<Object>) c0;
-    if (to - from < 2) return;
-    merge(a, new Object[to - from], from, to, c);
-  }
-  private static void merge(Object[] a, Object[] t, int lo, int hi, Comparator<Object> c) {
-    if (hi - lo <= 6) {
-      for (int i = lo + 1; i < hi; i++) { Object v = a[i]; int j = i - 1; while (j >= lo && c.compare(a[j], v) > 0) { a[j + 1] = a[j]; j--; } a[j + 1] = v; }
-      return;
-    }
-    int m = lo + hi >>> 1;
-    merge(a, t, lo, m, c);
-    merge(a, t, m, hi, c);
-    if (c.compare(a[m - 1], a[m]) <= 0) return;
-    System.arraycopy(a, lo, t, 0, m - lo);
-    int i = 0, n = m - lo, j = m, k = lo;
-    while (i < n && j < hi) a[k++] = c.compare(a[j], t[i]) < 0 ? a[j++] : t[i++];
-    while (i < n) a[k++] = t[i++];
+    Sort.sort(a, from, to, c == null ? (x, y) -> ((Comparable<Object>) x).compareTo(y) : (Comparator<Object>) c);
   }
   @SuppressWarnings("unchecked") public static int binarySearch(Object[] a, Object k) { return binarySearch(a, k, (x, y) -> ((Comparable<Object>) x).compareTo(y)); }
-  public static <T> int binarySearch(T[] a, T k, Comparator<? super T> c) {
-    int lo = 0, hi = a.length - 1;
+  public static <T> int binarySearch(T[] a, T k, Comparator<? super T> c) { return binarySearch(a, 0, a.length, k, c); }
+  @SuppressWarnings("unchecked") public static <T> int binarySearch(T[] a, int from, int to, T k, Comparator<? super T> c) {
+    check(a.length, from, to);
+    if (c == null) c = (x, y) -> ((Comparable<Object>) x).compareTo(y);
+    int lo = from, hi = to - 1;
     while (lo <= hi) { int m = lo + hi >>> 1, r = c.compare(a[m], k); if (r < 0) lo = m + 1; else if (r > 0) hi = m - 1; else return m; }
     return -(lo + 1);
   }
@@ -315,8 +301,11 @@ public final class Arrays {
     public void sort(Comparator<? super E> c) { Arrays.sort(a, c); }
   }
 
-  public static <T> Stream<T> stream(T[] a) { return stream(a, 0, a.length); }
+  public static <T> Stream<T> stream(T[] array) { return stream(array, 0, array.length); }
   public static <T> Stream<T> stream(T[] a, int from, int to) {
+    if (from > to) throw new ArrayIndexOutOfBoundsException("origin(" + from + ") > fence(" + to + ")");
+    if (from < 0) throw new ArrayIndexOutOfBoundsException(from);
+    if (to > a.length) throw new ArrayIndexOutOfBoundsException(to);
     return Stream.over(new Iterator<T>() { int i = from; public boolean hasNext() { return i < to; } public T next() { if (i >= to) throw new NoSuchElementException(); return a[i++]; } });
   }
   public static IntStream stream(int[] a) { return IntStream.of(a); }

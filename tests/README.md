@@ -1,0 +1,46 @@
+# Tests
+
+Everything here compares the port with the original: both run on the same input, and all that they print or write has to be the same. The JVM is the judge, there are no expected results in this directory.
+
+You need the port (`./stla`), JDK 21, `tla2tools.jar` of the reference commit, and for most suites a checkout of [tlaplus](https://github.com/tlaplus/tlaplus) and [tlaplus/Examples](https://github.com/tlaplus/Examples).
+
+## Whole tools
+
+`compare/Compare.java` runs one tool over all modules below some directories. Its comment lists the suites and options.
+
+```
+java tests/compare/Compare.java --java java --jar tla2tools.jar --port ./stla --out /tmp/out sany ../tlaplus/tlatools/org.lamport.tlatools/test-model
+```
+
+## Inputs with mistakes
+
+- `compare/Mutants.java` copies modules and configurations with one to three small mistakes in each: a token too many or too few, a value of another type, a line further left, a prime too much. Then run `Compare.java` over the copies.
+- The modules in `tlatools/org.lamport.tlatools/test` of tlaplus have at least one for each error of the parser. Give that directory to `Compare.java`.
+- `compare/lines/lines.txt` has command lines with wrong, missing and unusual options for each tool: suite `lines`.
+
+## Random specifications
+
+```
+javac -d /tmp/specs tests/compare/Exprs.java tests/compare/Specs.java
+java -cp /tmp/specs Specs /tmp/random 500 1        # 500 specifications, seed 1
+java tests/compare/Compare.java --java java --jar tla2tools.jar --port ./stla --out /tmp/out tlc /tmp/random
+```
+
+`compare/Eval.java` evaluates thousands of random expressions in one process and compares each value, how it is printed, its fingerprint, how it compares with others, and the texts of errors.
+
+## Java itself
+
+The port of the tools is only right if Java's own rules arrive.
+
+- `lang/fuzz/Programs.java` writes random Java programs full of side effects. Compile them for the JVM and translate them (`stla.Main --src DIR --reflect 'T!'`), and compare the lines that `T` prints.
+- `lang/fuzz/Calls.java` calls the methods of the Java library with random arguments. The library in `jdk/` is not a translation, so this is what shows whether it does the same.
+- The other programs in `lang/` look at one thing each, for example `Charsets.java` at damaged UTF-8, `FileOps.java` at files, `Order.java` at the order in which operands are evaluated. Compile one, run it with `java` and with `./stla -cp CLASSES NAME`, and compare what they print.
+- `memory.c` tests `runtime/native/memory.c`.
+
+## Others
+
+- `junit/`: a small replacement for JUnit, to run the tests of the tools: suite `junit`.
+- `user/`: classes that the port loads as bytecode.
+- `remote/`: distributed TLC.
+- `web/`: the version for browsers, see [`web/README.md`](../web/README.md).
+- The proof manager and its provers have tests of their own in `ocaml/`, `cpp/` and `sml/`.

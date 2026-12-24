@@ -11,11 +11,11 @@ pub const CharsetDecoder.null: CharsetDecoder = CharsetDecoder { r: 0 }
 @inline(always) pub fn CharsetDecoder.cast(o: u32, vm: VM) -> CharsetDecoder fails { Ex } { if o != 0 && !CharsetDecoder.is(o, vm) { fail badCast(o, C_CharsetDecoder, vm) }; CharsetDecoder { r: o } }
 @inline(always) pub fn CharsetDecoder.c_(this: CharsetDecoder, vm: VM) -> Charset { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Charset { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn CharsetDecoder.c_set(this: CharsetDecoder, v: Charset, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
-@inline(always) pub fn CharsetDecoder.report_(this: CharsetDecoder, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) != 0 }
-@inline(always) pub fn CharsetDecoder.report_set(this: CharsetDecoder, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn CharsetDecoder.bad_(this: CharsetDecoder, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn CharsetDecoder.bad_set(this: CharsetDecoder, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn CharsetDecoder.init(this: CharsetDecoder, c: Charset, vm: VM) {
-    this.report_set(true, vm)
+    this.bad_set(Charset.REPORT, vm)
     this.c_set(c, vm)
     return ()
 }
@@ -26,23 +26,40 @@ pub fn CharsetDecoder.new(a0: Charset, vm: VM, mut th: Th) -> CharsetDecoder nee
     return this
 }
 
-@inline(always) pub fn CharsetDecoder.onMalformedInput(this: CharsetDecoder, a: CodingErrorAction, vm: VM, mut th: Th) -> CharsetDecoder needs { Os } fails { Ex } {
-    this.report_set(a.r == CodingErrorAction.REPORT_(CodingErrorAction.on(vm, mut th)?).r, vm)
+@inline(always) pub fn CharsetDecoder.charset(this: CharsetDecoder, vm: VM) -> Charset {
+    return this.c_(vm)
+}
+
+/// What it does with a broken part, as `Charset.decode` wants it.
+@inline(always) pub fn CharsetDecoder.malformed(this: CharsetDecoder, vm: VM) -> i32 {
+    return this.bad_(vm)
+}
+
+pub fn CharsetDecoder.onMalformedInput(this: CharsetDecoder, a: CodingErrorAction, vm: VM, mut th: Th) -> CharsetDecoder needs { Os } fails { Ex } {
+    if a.r == 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Null_action, vm, mut th)? }).r)
+    }
+    this.bad_set(a.nn(0x6b94017)?.kind_(vm), vm)
     return this
 }
 
-@inline(always) pub fn CharsetDecoder.onUnmappableCharacter(this: CharsetDecoder, a: CodingErrorAction) -> CharsetDecoder {
+/// Each byte that a character set of ours can't read counts as broken.
+@inline(always) pub fn CharsetDecoder.onUnmappableCharacter(this: CharsetDecoder, a: CodingErrorAction, vm: VM, mut th: Th) -> CharsetDecoder needs { Os } fails { Ex } {
+    if a.r == 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Null_action, vm, mut th)? }).r)
+    }
     return this
 }
 
 pub fn CharsetDecoder.decode(this: CharsetDecoder, b: ByteBuffer, vm: VM, mut th: Th) -> CharBuffer needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let sf = th.enter(3, vm)?
     let in_: ByteArr = ByteArr.new(Buffer.remaining(Buffer { r: b.r }.nn(0xfff1f53)?, vm), vm, mut th)?.keep(sf, vm)
     let _ = ByteBuffer.get_bytes(b.nn(0x07a4722)?, in_, vm, mut th)?
-    let s: Str = ({ let _ = Str.on(vm, mut th)?; Str.new_bytes_Charset(in_, this.c_(vm), vm, mut th)? }).keep(sf + 1, vm)
-    // Text that does not encode back to the same bytes had a broken sequence in it.
-    if this.report_(vm) && !Arrays.equals_bytes_bytes(Str.getBytes_Charset(s.nn(0x98fc3fd)?, this.c_(vm), vm, mut th)?, in_, vm)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; MalformedInputException.new(1, vm, mut th)? }).r)
+    let v: CharArr = CharArr.new({ let t1: Charset = this.c_(vm); let t2: i32 = in_.len(0xefe6aeb, vm)?; Charset.chars(t1.nn(0x0b88833)?, t2, vm) }, vm, mut th)?.keep(sf + 1, vm)
+    let at: IntArr = IntArr.from([0, 0, 0], vm, mut th)?.keep(sf + 2, vm)
+    let n: i32 = { let t3: Charset = this.c_(vm); let t4: ByteArr = in_; let t5: i32 = in_.len(0xefe6aeb, vm)?; let t6: CharArr = v; let t7: i32 = v.len(0x4eec04b, vm)?; let t8: IntArr = at; let t9: i32 = this.bad_(vm); Charset.decode_bytes_int_chars_int_ints_boolean_int(t3.nn(0x63228ca)?, t4, t5, t6, t7, t8, true, t9, vm, mut th)? }
+    if n > 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; MalformedInputException.new(n, vm, mut th)? }).r)
     }
-    return leave(CharBuffer.new_Str(s, vm, mut th)?, sf, mut th)
+    return leave(CharBuffer.wrap_chars_int_int(v, 0, at.at(1, 0x9661276, vm)?, vm, mut th)?, sf, mut th)
 }

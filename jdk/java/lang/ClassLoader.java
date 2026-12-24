@@ -17,6 +17,7 @@ public class ClassLoader {
   public final ClassLoader getParent() { return up; }
 
   public Class<?> loadClass(String name) throws ClassNotFoundException {
+    if (name == null) throw new NullPointerException();
     Class<?> c = Class.program(name);
     if (c != null) return c;
     synchronized (loaded) {

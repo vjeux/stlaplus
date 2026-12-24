@@ -26,7 +26,10 @@ public final class ProcessBuilder {
     for (Map.Entry<String, String> x : environment().entrySet()) e.append(x.getKey()).append('=').append(x.getValue()).append('\0');
     int[] fds = {inherit ? 1 : 0, merge ? 1 : 0, 0};
     int pid = Sys.spawn(a.toString().getBytes(), e.toString().getBytes(), ((dir == null ? "" : dir.getPath()) + "\0").getBytes(), fds);
-    if (pid < 0) throw new IOException("Cannot run program \"" + command.get(0) + "\"" + (dir == null ? "" : " (in directory \"" + dir + "\")") + ": error=" + -pid + ", " + Sys.error(pid));
+    if (pid < 0) {
+      IOException x = new IOException("Exec failed, error: " + -pid + " (" + Sys.error(pid) + ") ");
+      throw new IOException("Cannot run program \"" + command.get(0) + "\"" + (dir == null ? "" : " (in directory \"" + dir + "\")") + ": " + x.getMessage(), x);
+    }
     if (inherit) return new Process(pid, OutputStream.nullOutputStream(), InputStream.nullInputStream(), InputStream.nullInputStream());
     return new Process(pid, new BufferedOutputStream(new FileOutputStream(new FileDescriptor(fds[0]))), new BufferedInputStream(new FileInputStream(new FileDescriptor(fds[1]))),
         merge ? InputStream.nullInputStream() : new FileInputStream(new FileDescriptor(fds[2])));

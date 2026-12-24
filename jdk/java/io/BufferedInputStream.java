@@ -8,6 +8,7 @@ public class BufferedInputStream extends FilterInputStream {
 
   public BufferedInputStream(InputStream in) { this(in, 8192); }
   public BufferedInputStream(InputStream in, int size) { super(in); if (size <= 0) throw new IllegalArgumentException("Buffer size <= 0"); buf = new byte[size]; }
+  /** In Java the buffer is made when it is first used, so a size that is too large only fails then. */
   private void open() throws IOException { if (buf == null) throw new IOException("Stream closed"); }
   private void fill() throws IOException {
     if (markpos < 0) pos = 0;
@@ -31,7 +32,7 @@ public class BufferedInputStream extends FilterInputStream {
   }
   public synchronized int read(byte[] b, int off, int n) throws IOException {
     open();
-    check(off, n, b.length);
+    if (off < 0 || n < 0 || n > b.length - off) throw new IndexOutOfBoundsException();
     if (n == 0) return 0;
     int r = 0;
     while (true) {
@@ -54,5 +55,5 @@ public class BufferedInputStream extends FilterInputStream {
   public synchronized void mark(int n) { marklimit = n; markpos = pos; }
   public synchronized void reset() throws IOException { open(); if (markpos < 0) throw new IOException("Resetting to invalid mark"); pos = markpos; }
   public boolean markSupported() { return true; }
-  public void close() throws IOException { if (buf == null) return; buf = null; in.close(); }
+  public void close() throws IOException { if (buf == null) return; buf = null; InputStream s = in; in = null; if (s != null) s.close(); }
 }

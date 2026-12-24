@@ -17,7 +17,7 @@ public final class Character implements java.io.Serializable, Comparable<Charact
   public char charValue() { return value; }
   public String toString() { return String.valueOf(value); }
   public static String toString(char v) { return String.valueOf(v); }
-  public static String toString(int c) { return new StringBuilder(2).appendCodePoint(c).toString(); }
+  public static String toString(int c) { if (c < 0 || c > MAX_CODE_POINT) throw new IllegalArgumentException("Not a valid Unicode code point: 0x" + Integer.toHexString(c).toUpperCase()); return new StringBuilder(2).appendCodePoint(c).toString(); }
   public int hashCode() { return value; }
   public static int hashCode(char v) { return v; }
   public boolean equals(Object o) { return o instanceof Character && ((Character) o).value == value; }

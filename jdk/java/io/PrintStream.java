@@ -31,7 +31,7 @@ public class PrintStream extends FilterOutputStream implements Appendable, Close
   protected void clearError() { trouble = false; }
   public void write(int b) { try { synchronized (this) { open(); out.write(b); if (b == '\n' && autoFlush) out.flush(); } } catch (IOException e) { failed(e); } }
   public void write(byte[] b, int off, int n) { try { synchronized (this) { open(); out.write(b, off, n); if (autoFlush) out.flush(); } } catch (IOException e) { failed(e); } }
-  public void write(byte[] b) throws IOException { write(b, 0, b.length); }
+  public void write(byte[] buf) throws IOException { write(buf, 0, buf.length); }
 
   private void text(String s) { try { synchronized (this) { open(); textOut.write(s); textOut.flushBuffer(); charOut.flushBuffer(); if (autoFlush && s.indexOf('\n') >= 0) out.flush(); } } catch (IOException e) { failed(e); } }
   private void text(char[] s) { try { synchronized (this) { open(); textOut.write(s); textOut.flushBuffer(); charOut.flushBuffer(); if (autoFlush) for (char c : s) if (c == '\n') { out.flush(); break; } } } catch (IOException e) { failed(e); } }

@@ -7,7 +7,7 @@ public class StringTokenizer implements Enumeration<Object> {
   private int at;
   public StringTokenizer(String s) { this(s, " \t\n\r\f", false); }
   public StringTokenizer(String s, String d) { this(s, d, false); }
-  public StringTokenizer(String s, String d, boolean give) { this.s = Objects.requireNonNull(s); delims = d; this.give = give; }
+  public StringTokenizer(String str, String d, boolean give) { str.length(); s = str; delims = d; this.give = give; }
   private boolean delim(int i) { return delims.indexOf(s.charAt(i)) >= 0; }
   private int skip(int i) { if (!give) while (i < s.length() && delim(i)) i++; return i; }
   private int scan(int i) { int k = i; while (k < s.length() && !delim(k)) k++; if (give && k == i && k < s.length()) k++; return k; }

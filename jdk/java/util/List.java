@@ -36,7 +36,7 @@ public interface List<E> extends Collection<E> {
   static <E> List<E> of(E a, E b, E c, E d, E e, E f, E g, E h) { return new Fixed<>(a, b, c, d, e, f, g, h); }
   static <E> List<E> of(E a, E b, E c, E d, E e, E f, E g, E h, E i) { return new Fixed<>(a, b, c, d, e, f, g, h, i); }
   static <E> List<E> of(E a, E b, E c, E d, E e, E f, E g, E h, E i, E j) { return new Fixed<>(a, b, c, d, e, f, g, h, i, j); }
-  @SafeVarargs static <E> List<E> of(E... a) { return new Fixed<>(a.clone()); }
+  @SafeVarargs static <E> List<E> of(E... elements) { return elements.length == 0 ? new Fixed<>() : new Fixed<>(elements.clone()); }
   @SuppressWarnings("unchecked") static <E> List<E> copyOf(Collection<? extends E> c) { return c instanceof Fixed ? (List<E>) c : new Fixed<>((E[]) c.toArray()); }
 
   /** The immutable lists of `List.of`. They hold no nulls. */

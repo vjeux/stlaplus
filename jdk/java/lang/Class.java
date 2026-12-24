@@ -103,10 +103,18 @@ public final class Class<T> implements java.io.Serializable {
   public boolean desiredAssertionStatus() { return Reflection.assertions(); }
 
   public static Class<?> forName(String name) throws ClassNotFoundException {
+    if (name == null) throw new NullPointerException();
     return forName(name, true, ClassLoader.getSystemClassLoader());
   }
-  public static Class<?> forName(String name, boolean start, ClassLoader l) throws ClassNotFoundException {
-    Class<?> c = name.startsWith("[") ? Reflection.type(name) : (l == null ? ClassLoader.getSystemClassLoader() : l).loadClass(name);
+/** The class of an array by its name, such as `[[I` or `[Ljava.lang.String;`. */
+private static Class<?> array(String name) throws ClassNotFoundException {
+  int k = 0, n = name.length();
+  while (k < n && name.charAt(k) == '[') k++;
+  if (k == n || !(k + 1 == n && "IJBCSZDF".indexOf(name.charAt(k)) >= 0 || name.charAt(k) == 'L' && name.charAt(n - 1) == ';' && k + 2 < n && name.indexOf('/') < 0)) throw new ClassNotFoundException(name.replace('/', '.'));
+  try { return Reflection.type(name); } catch (NoClassDefFoundError e) { throw new ClassNotFoundException(name); }
+}
+public static Class<?> forName(String name, boolean start, ClassLoader l) throws ClassNotFoundException {
+    Class<?> c = name.startsWith("[") ? array(name) : (l == null ? ClassLoader.getSystemClassLoader() : l).loadClass(name);
     if (start) UserClass.start(c);
     return c;
   }

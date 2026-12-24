@@ -9,9 +9,11 @@ public final class Scanner implements Iterator<String>, Closeable {
   private int at;
   private boolean ended, closed;
   private String delim;
-  public Scanner(InputStream s) { this(new InputStreamReader(s)); }
-  public Scanner(InputStream s, String cs) { this(s); }
-  public Scanner(File f) throws FileNotFoundException { this(new FileReader(f)); }
+  public Scanner(InputStream s) { this(new InputStreamReader(Objects.requireNonNull(s, "source"))); }
+  public Scanner(InputStream s, String cs) { this(new InputStreamReader(Objects.requireNonNull(s, "source"), charset(cs))); }
+  /** Unlike a stream, a file ends for a Scanner where it is not valid in its character set. */
+  public Scanner(File f) throws FileNotFoundException { this(new InputStreamReader(new FileInputStream(f), java.nio.charset.StandardCharsets.UTF_8.newDecoder())); }
+  private static java.nio.charset.Charset charset(String s) { Objects.requireNonNull(s, "charsetName"); try { return java.nio.charset.Charset.forName(s); } catch (java.nio.charset.IllegalCharsetNameException | java.nio.charset.UnsupportedCharsetException e) { throw new IllegalArgumentException(e); } }
   public Scanner(String s) { this(new StringReader(s)); }
   public Scanner(Reader r) { in = r; }
   private void open() { if (closed) throw new IllegalStateException("Scanner closed"); }

@@ -7,5 +7,5 @@ public class PatternSyntaxException extends IllegalArgumentException {
   public int getIndex() { return index; }
   public String getDescription() { return desc; }
   public String getPattern() { return pattern; }
-  public String getMessage() { return desc + (index >= 0 ? " near index " + index : "") + "\n" + pattern + (index >= 0 && index < pattern.length() ? "\n" + " ".repeat(index) + "^" : ""); }
+  public String getMessage() { return desc + (index >= 0 ? " near index " + index : "") + "\n" + pattern + (index >= 0 && index < pattern.length() ? "\n" + pattern.substring(0, index).replaceAll("[^\t]", " ") + "^" : ""); }
 }

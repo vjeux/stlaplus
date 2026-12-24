@@ -7,14 +7,14 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
   private static final long M = 0xffffffffL;
   public static final BigInteger ZERO = new BigInteger(0, new int[0]), ONE = valueOf(1), TWO = valueOf(2), TEN = valueOf(10);
 
-  private int sign;  // -1, 0, 1
+  private int signum;  // -1, 0, 1
   private int[] a;   // digits of 32 bits, lowest first, no zeros at the end
 
   private BigInteger(int s, int[] v) {
     int n = v.length;
     while (n > 0 && v[n - 1] == 0) n--;
     a = n == v.length ? v : Arrays.copyOf(v, n);
-    sign = n == 0 ? 0 : s;
+    signum = n == 0 ? 0 : s;
   }
   public BigInteger(byte[] b) { this(b, 0); }
   /** Two's complement, highest byte first. */
@@ -26,7 +26,7 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
     if (neg) negate(v);
     BigInteger t = new BigInteger(neg ? -1 : 1, v);
     a = t.a;
-    sign = t.sign;
+    signum = t.signum;
   }
   public BigInteger(int s, byte[] b) {
     int[] v = new int[b.length / 4 + 1];
@@ -34,7 +34,7 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
     BigInteger t = new BigInteger(s, v);
     if (s == 0 && t.a.length > 0) throw new NumberFormatException("signum-magnitude mismatch");
     a = t.a;
-    sign = t.sign;
+    signum = t.signum;
   }
   public BigInteger(int bits, Random r) { this(1, random(bits, r)); }
   private static byte[] random(int bits, Random r) {
@@ -43,9 +43,10 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
     if (b.length > 0) { r.nextBytes(b); b[0] &= (byte) ((1 << 8 - (8 * b.length - bits)) - 1); }
     return b;
   }
-  public BigInteger(String s) { this(s, 10); }
-  public BigInteger(String s, int radix) {
-    int i = 0, n = s.length();
+  public BigInteger(String val) { this(val, 10); }
+  public BigInteger(String val, int radix) {
+    int i = 0, n = val.length();
+    String s = val;
     if (radix < 2 || radix > 36) throw new NumberFormatException("Radix out of range");
     if (n == 0) throw new NumberFormatException("Zero length BigInteger");
     boolean neg = s.charAt(0) == '-';
@@ -54,15 +55,25 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
     int[] v = new int[(int) ((n - i) * 5.2 / 32) + 1];
     for (; i < n; i++) {
       int d = Character.digit(s.charAt(i), radix);
-      if (d < 0) throw new NumberFormatException(s.charAt(i) == '-' || s.charAt(i) == '+' ? "Illegal embedded sign character" : radix == 10 ? "For input string: \"" + s + "\"" : "Illegal digit");
+      if (d < 0) throw wrong(s, i, neg || s.charAt(0) == '+' ? 1 : 0, radix);
       long c = d;
       for (int k = 0; k < v.length; k++) { c += (v[k] & M) * radix; v[k] = (int) c; c >>>= 32; }
     }
     BigInteger t = new BigInteger(neg ? -1 : 1, v);
     a = t.a;
-    sign = t.sign;
+    signum = t.signum;
   }
-  private static void negate(int[] v) { long c = 1; for (int i = 0; i < v.length; i++) { c += ~v[i] & M; v[i] = (int) c; c >>>= 32; } }
+/** Java reads the digits in groups, the first one shorter, and tells about the first group that is wrong. */
+private static NumberFormatException wrong(String s, int at, int from, int radix) {
+  if (s.lastIndexOf('-') > 0 || s.lastIndexOf('+') > 0) return new NumberFormatException("Illegal embedded sign character");
+  while (Character.digit(s.charAt(from), radix) == 0) from++;
+  int per = 1;
+  for (long v = radix; v * radix <= Integer.MAX_VALUE; v *= radix) per++;
+  int n = s.length() - from, to = from + (n % per == 0 ? per : n % per);
+  for (; at >= to; to += per) from = to;
+  return NumberFormatException.forInputString(s.substring(from, to), radix);
+}
+private static void negate(int[] v) { long c = 1; for (int i = 0; i < v.length; i++) { c += ~v[i] & M; v[i] = (int) c; c >>>= 32; } }
   public static BigInteger valueOf(long v) { long m = v < 0 ? -v : v; return new BigInteger(v < 0 ? -1 : 1, new int[] {(int) m, (int) (m >>> 32)}); }
 
   private static int compare(int[] a, int[] b) {
@@ -85,17 +96,18 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
     for (int i = 0; i < a.length; i++) { c += (a[i] & M) - (i < b.length ? b[i] & M : 0); r[i] = (int) c; c >>= 32; }
     return r;
   }
-  public BigInteger add(BigInteger o) {
-    if (o.sign == 0) return this;
-    if (sign == 0) return o;
-    if (sign == o.sign) return new BigInteger(sign, plus(a, o.a));
+  public BigInteger add(BigInteger val) {
+    BigInteger o = val;
+    if (val.signum == 0) return this;
+    if (signum == 0) return o;
+    if (signum == o.signum) return new BigInteger(signum, plus(a, o.a));
     int c = compare(a, o.a);
-    return c == 0 ? ZERO : c > 0 ? new BigInteger(sign, minus(a, o.a)) : new BigInteger(o.sign, minus(o.a, a));
+    return c == 0 ? ZERO : c > 0 ? new BigInteger(signum, minus(a, o.a)) : new BigInteger(o.signum, minus(o.a, a));
   }
-  public BigInteger subtract(BigInteger o) { return add(o.negate()); }
-  public BigInteger negate() { return new BigInteger(-sign, a); }
-  public BigInteger abs() { return sign < 0 ? negate() : this; }
-  public int signum() { return sign; }
+  public BigInteger subtract(BigInteger val) { return val.signum == 0 ? this : add(val.negate()); }
+  public BigInteger negate() { return new BigInteger(-signum, a); }
+  public BigInteger abs() { return signum < 0 ? negate() : this; }
+  public int signum() { return signum; }
   public BigInteger multiply(BigInteger o) {
     int[] r = new int[a.length + o.a.length];
     for (int i = 0; i < a.length; i++) {
@@ -103,10 +115,10 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
       for (int k = 0; k < o.a.length; k++) { c += x * (o.a[k] & M) + (r[i + k] & M); r[i + k] = (int) c; c >>>= 32; }
       r[i + o.a.length] = (int) c;
     }
-    return new BigInteger(sign * o.sign, r);
+    return new BigInteger(signum * o.signum, r);
   }
   public BigInteger[] divideAndRemainder(BigInteger o) {
-    if (o.sign == 0) throw new ArithmeticException("BigInteger divide by zero");
+    if (o.signum == 0) throw new ArithmeticException("BigInteger divide by zero");
     if (compare(a, o.a) < 0) return new BigInteger[] {ZERO, this};
     int n = o.a.length, m = a.length;
     int[] q = new int[m - n + 1], r;
@@ -133,36 +145,36 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
       r = new int[n];
       for (int i = 0; i < n; i++) r[i] = s == 0 ? u[i] : u[i] >>> s | u[i + 1] << 32 - s;
     }
-    return new BigInteger[] {new BigInteger(sign * o.sign, q), new BigInteger(sign, r)};
+    return new BigInteger[] {new BigInteger(signum * o.signum, q), new BigInteger(signum, r)};
   }
   private static int[] shl(int[] v, int s, int n) { int[] r = new int[n]; for (int i = 0; i < n; i++) r[i] = (i < v.length ? v[i] << s : 0) | (s > 0 && i > 0 ? v[i - 1] >>> 32 - s : 0); return r; }
   public BigInteger divide(BigInteger o) { return divideAndRemainder(o)[0]; }
   public BigInteger remainder(BigInteger o) { return divideAndRemainder(o)[1]; }
-  public BigInteger mod(BigInteger o) { if (o.sign <= 0) throw new ArithmeticException("BigInteger: modulus not positive"); BigInteger r = remainder(o); return r.sign < 0 ? r.add(o) : r; }
+  public BigInteger mod(BigInteger m) { BigInteger o = m; if (m.signum <= 0) throw new ArithmeticException("BigInteger: modulus not positive"); BigInteger r = remainder(o); return r.signum < 0 ? r.add(o) : r; }
   public BigInteger pow(int e) { if (e < 0) throw new ArithmeticException("Negative exponent"); BigInteger r = ONE, b = this; for (; e > 0; e >>= 1) { if ((e & 1) == 1) r = r.multiply(b); if (e > 1) b = b.multiply(b); } return r; }
   public BigInteger modPow(BigInteger e, BigInteger m) {
-    if (m.sign <= 0) throw new ArithmeticException("BigInteger: modulus not positive");
-    if (e.sign < 0) return modInverse(m).modPow(e.negate(), m);
+    if (m.signum <= 0) throw new ArithmeticException("BigInteger: modulus not positive");
+    if (e.signum < 0) return modInverse(m).modPow(e.negate(), m);
     BigInteger r = ONE.mod(m), b = mod(m);
     for (int i = e.bitLength() - 1; i >= 0; i--) { r = r.multiply(r).mod(m); if (e.testBit(i)) r = r.multiply(b).mod(m); }
     return r;
   }
   public BigInteger modInverse(BigInteger m) {
-    if (m.sign <= 0) throw new ArithmeticException("BigInteger: modulus not positive");
+    if (m.signum <= 0) throw new ArithmeticException("BigInteger: modulus not positive");
     BigInteger r = m, s = mod(m), x = ZERO, y = ONE;
-    while (s.sign != 0) { BigInteger[] q = r.divideAndRemainder(s); BigInteger t = x.subtract(q[0].multiply(y)); x = y; y = t; r = s; s = q[1]; }
+    while (s.signum != 0) { BigInteger[] q = r.divideAndRemainder(s); BigInteger t = x.subtract(q[0].multiply(y)); x = y; y = t; r = s; s = q[1]; }
     if (!r.equals(ONE)) throw new ArithmeticException("BigInteger not invertible.");
     return x.mod(m);
   }
-  public BigInteger gcd(BigInteger o) { BigInteger x = abs(), y = o.abs(); while (y.sign != 0) { BigInteger t = x.remainder(y); x = y; y = t; } return x; }
-  public BigInteger sqrt() { if (sign < 0) throw new ArithmeticException("Negative BigInteger"); if (sign == 0) return ZERO; BigInteger x = ONE.shiftLeft((bitLength() + 1) / 2); while (true) { BigInteger y = x.add(divide(x)).shiftRight(1); if (y.compareTo(x) >= 0) return x; x = y; } }
+  public BigInteger gcd(BigInteger val) { BigInteger o = val; if (val.signum == 0) return abs(); BigInteger x = abs(), y = o.abs(); while (y.signum != 0) { BigInteger t = x.remainder(y); x = y; y = t; } return x; }
+  public BigInteger sqrt() { if (signum < 0) throw new ArithmeticException("Negative BigInteger"); if (signum == 0) return ZERO; BigInteger x = ONE.shiftLeft((bitLength() + 1) / 2); while (true) { BigInteger y = x.add(divide(x)).shiftRight(1); if (y.compareTo(x) >= 0) return x; x = y; } }
 
   public BigInteger shiftLeft(int n) {
     if (n < 0) return shiftRight(-n);
     int w = n / 32;
     int[] t = shl(a, n % 32, a.length + 1), r = new int[t.length + w];
     System.arraycopy(t, 0, r, w, t.length);
-    return new BigInteger(sign, r);
+    return new BigInteger(signum, r);
   }
   public BigInteger shiftRight(int n) {
     if (n < 0) return shiftLeft(-n);
@@ -172,12 +184,12 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
     int[] r = new int[Math.max(a.length - w, 0)];
     if (r.length > 0 && s > 0) lost |= a[w] << 32 - s != 0;
     for (int i = 0; i < r.length; i++) r[i] = s == 0 ? a[i + w] : a[i + w] >>> s | (i + w + 1 < a.length ? a[i + w + 1] << 32 - s : 0);
-    BigInteger q = new BigInteger(sign, r);
-    return sign < 0 && lost ? q.subtract(ONE) : q;
+    BigInteger q = new BigInteger(signum, r);
+    return signum < 0 && lost ? q.subtract(ONE) : q;
   }
   /** The i-th digit of the number in two's complement. */
   private int digit(int i) {
-    if (sign >= 0) return i < a.length ? a[i] : 0;
+    if (signum >= 0) return i < a.length ? a[i] : 0;
     if (i >= a.length) return -1;
     for (int k = 0; k < i; k++) if (a[k] != 0) return ~a[i];
     return -a[i];
@@ -192,15 +204,15 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
   public BigInteger clearBit(int n) { return and(ONE.shiftLeft(n).not()); }
   public int getLowestSetBit() { for (int i = 0; i < a.length; i++) if (a[i] != 0) return i * 32 + Integer.numberOfTrailingZeros(a[i]); return -1; }
   public int bitLength() {
-    if (sign == 0) return 0;
+    if (signum == 0) return 0;
     int n = a.length * 32 - Integer.numberOfLeadingZeros(a[a.length - 1]);
-    return sign < 0 && getLowestSetBit() == n - 1 ? n - 1 : n;
+    return signum < 0 && getLowestSetBit() == n - 1 ? n - 1 : n;
   }
-  public int bitCount() { int n = 0; for (int x : a) n += Integer.bitCount(x); return sign < 0 ? n + getLowestSetBit() - 1 : n; }
+  public int bitCount() { int n = 0; for (int x : a) n += Integer.bitCount(x); return signum < 0 ? n + getLowestSetBit() - 1 : n; }
   public boolean isProbablePrime(int certainty) {
     BigInteger n = abs();
     if (n.compareTo(TWO) < 0) return false;
-    for (int p : new int[] {2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37}) { BigInteger q = valueOf(p); if (n.equals(q)) return true; if (n.remainder(q).sign == 0) return false; }
+    for (int p : new int[] {2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37}) { BigInteger q = valueOf(p); if (n.equals(q)) return true; if (n.remainder(q).signum == 0) return false; }
     BigInteger d = n.subtract(ONE);
     int s = d.getLowestSetBit();
     d = d.shiftRight(s);
@@ -214,15 +226,15 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
     return true;
   }
 
-  public int compareTo(BigInteger o) { return sign != o.sign ? (sign < o.sign ? -1 : 1) : sign * compare(a, o.a); }
-  public boolean equals(Object o) { return o instanceof BigInteger && sign == ((BigInteger) o).sign && Arrays.equals(a, ((BigInteger) o).a); }
-  public int hashCode() { int h = 0; for (int i = a.length - 1; i >= 0; i--) h = 31 * h + a[i]; return h * sign; }
+  public int compareTo(BigInteger val) { BigInteger o = val; return signum != val.signum ? (signum < o.signum ? -1 : 1) : signum * compare(a, o.a); }
+  public boolean equals(Object o) { return o instanceof BigInteger && signum == ((BigInteger) o).signum && Arrays.equals(a, ((BigInteger) o).a); }
+  public int hashCode() { int h = 0; for (int i = a.length - 1; i >= 0; i--) h = 31 * h + a[i]; return h * signum; }
   public BigInteger min(BigInteger o) { return compareTo(o) < 0 ? this : o; }
   public BigInteger max(BigInteger o) { return compareTo(o) > 0 ? this : o; }
 
   public String toString() { return toString(10); }
   public String toString(int radix) {
-    if (sign == 0) return "0";
+    if (signum == 0) return "0";
     if (radix < 2 || radix > 36) radix = 10;
     int[] v = a.clone();
     int n = v.length;
@@ -236,7 +248,7 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
       while (n > 0 && v[n - 1] == 0) n--;
       for (int i = 0; i < per && (n > 0 || c > 0); i++) { b.append(Character.forDigit((int) (c % radix), radix)); c /= radix; }
     }
-    if (sign < 0) b.append('-');
+    if (signum < 0) b.append('-');
     return b.reverse().toString();
   }
   public byte[] toByteArray() { byte[] b = new byte[bitLength() / 8 + 1]; for (int i = 0; i < b.length; i++) b[b.length - 1 - i] = (byte) (digit(i / 4) >> i % 4 * 8); return b; }
@@ -248,7 +260,7 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
   public float floatValue() { return (float) doubleValue(); }
   /** Without leading zeros, highest byte first. */
   private byte[] magnitude() { byte[] b = abs().toByteArray(); int k = 0; while (k < b.length && b[k] == 0) k++; return Arrays.copyOfRange(b, k, b.length); }
-  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = o.putFields(); f.put("signum", sign); f.put("magnitude", magnitude()); f.put("bitCount", -1); f.put("bitLength", -1); f.put("lowestSetBit", -2); f.put("firstNonzeroByteNum", -2); o.writeFields(); }
+  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = o.putFields(); f.put("signum", signum); f.put("magnitude", magnitude()); f.put("bitCount", -1); f.put("bitLength", -1); f.put("lowestSetBit", -2); f.put("firstNonzeroByteNum", -2); o.writeFields(); }
   private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException {
     java.io.ObjectInputStream.GetField f = i.readFields();
     int s = f.get("signum", -2);
@@ -257,8 +269,8 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
     byte[] b = new byte[m.length + 1];
     System.arraycopy(m, 0, b, 1, m.length);
     BigInteger t = new BigInteger(b);
-    if (t.sign == 0 != (s == 0)) throw new java.io.StreamCorruptedException("BigInteger: signum-magnitude mismatch");
+    if (t.signum == 0 != (s == 0)) throw new java.io.StreamCorruptedException("BigInteger: signum-magnitude mismatch");
     a = t.a;
-    sign = s;
+    signum = s;
   }
 }

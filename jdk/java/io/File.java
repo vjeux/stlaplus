@@ -19,10 +19,21 @@ public class File implements Serializable, Comparable<File> {
     return b.toString();
   }
   private static String join(String a, String b) { return b.isEmpty() ? a : b.charAt(0) == '/' ? a.equals("/") ? b : a + b : a.equals("/") ? a + b : a + "/" + b; }
-  public File(String p) { path = clean(p); }
-  public File(String dir, String p) { path = dir == null ? clean(p) : dir.isEmpty() ? join("/", clean(p)) : join(clean(dir), clean(p)); }
-  public File(File dir, String p) { path = dir == null ? clean(p) : dir.path.isEmpty() ? join("/", clean(p)) : join(dir.path, clean(p)); }
-  public File(URI u) { this(u.getPath()); }
+private static String known(String p) { if (p == null) throw new NullPointerException(); return p; }
+public File(String p) { path = clean(known(p)); }
+public File(String dir, String p) { known(p); path = dir == null ? clean(p) : dir.isEmpty() ? join("/", clean(p)) : join(clean(dir), clean(p)); }
+  public File(File dir, String p) { known(p); path = dir == null ? clean(p) : dir.path.isEmpty() ? join("/", clean(p)) : join(dir.path, clean(p)); }
+  public File(URI u) {
+    String p = u.getPath(), k = u.getScheme();
+    if (k == null) throw new IllegalArgumentException("URI is not absolute");
+    if (p == null) throw new IllegalArgumentException("URI is not hierarchical");
+    if (!k.equalsIgnoreCase("file")) throw new IllegalArgumentException("URI scheme is not \"file\"");
+    if (u.getHost() != null) throw new IllegalArgumentException("URI has an authority component");
+    if (u.getFragment() != null) throw new IllegalArgumentException("URI has a fragment component");
+    if (u.getQuery() != null) throw new IllegalArgumentException("URI has a query component");
+    if (p.isEmpty()) throw new IllegalArgumentException("URI path component is empty");
+    path = clean(p);
+  }
 
   private synchronized void writeObject(ObjectOutputStream s) throws IOException { s.defaultWriteObject(); s.writeChar(separatorChar); }
   private synchronized void readObject(ObjectInputStream s) throws IOException, ClassNotFoundException { s.defaultReadObject(); s.readChar(); }
@@ -40,6 +51,7 @@ public class File implements Serializable, Comparable<File> {
   public File getAbsoluteFile() { return new File(getAbsolutePath()); }
   /** Resolves `.`, `..` and symbolic links, as far as the path exists. */
   public String getCanonicalPath() throws IOException {
+    if (broken()) throw new IOException("Invalid file path");
     Deque<String> todo = new ArrayDeque<>(Arrays.asList(getAbsolutePath().split("/")));
     String at = "";
     byte[] b = new byte[4096];
@@ -61,8 +73,9 @@ public class File implements Serializable, Comparable<File> {
   public java.net.URL toURL() throws java.net.MalformedURLException { return toURI().toURL(); }
   public Path toPath() { return Path.of(path); }
 
-  /** The bytes of a path with the zero that system calls want. */
-  static byte[] zero(String s) { return (s + "\0").getBytes(); }
+  /** The bytes of a path with the zero that system calls want. No file has a zero in its name: such a path becomes the empty one, which is no file either. */
+  static byte[] zero(String s) { return s.indexOf('\0') >= 0 ? new byte[1] : (s + "\0").getBytes(); }
+  boolean broken() { return path.indexOf('\0') >= 0; }
   private long[] stat() { long[] s = new long[8]; return path.indexOf('\0') < 0 && Sys.stat(zero(path), s, true) == 0 ? s : null; }
   private boolean kind(int k) { long[] s = stat(); return s != null && (s[0] & 0170000) == k; }
   public boolean exists() { return stat() != null; }
@@ -76,6 +89,7 @@ public class File implements Serializable, Comparable<File> {
   public long lastModified() { long[] s = stat(); return s == null ? 0 : s[2]; }
   public long getUsableSpace() { return Long.MAX_VALUE; }
   public boolean createNewFile() throws IOException {
+    if (broken()) throw new IOException("Invalid file path");
     int fd = Sys.open(zero(path), Sys.O_RDWR | Sys.O_CREAT | Sys.O_EXCL, 0666);
     if (fd == -17) return false;
     if (fd < 0) throw new IOException(Sys.error(fd));
@@ -93,13 +107,13 @@ public class File implements Serializable, Comparable<File> {
     File p = getAbsoluteFile().getParentFile();
     return p != null && (p.mkdirs() || p.exists()) && mkdir();
   }
-  public boolean renameTo(File o) { return Sys.rename(zero(path), zero(o.path)) == 0; }
+  public boolean renameTo(File o) { if (o == null) throw new NullPointerException(); return Sys.rename(zero(path), zero(o.path)) == 0; }
   public boolean setReadOnly() { long[] s = stat(); return s != null && Sys.chmod(zero(path), (int) s[0] & 07555) == 0; }
   public boolean setWritable(boolean w) { long[] s = stat(); return s != null && Sys.chmod(zero(path), (int) (w ? s[0] | 0200 : s[0] & ~0222) & 07777) == 0; }
   public boolean setExecutable(boolean w) { long[] s = stat(); return s != null && Sys.chmod(zero(path), (int) (w ? s[0] | 0100 : s[0] & ~0111) & 07777) == 0; }
 
   public String[] list() {
-    int fd = Sys.open(zero(path.isEmpty() ? "." : path), 0x10000, 0);
+    int fd = Sys.open(zero(path), 0x10000, 0);
     if (fd < 0) return null;
     List<String> l = new ArrayList<>();
     byte[] b = new byte[32768];

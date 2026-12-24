@@ -4,16 +4,21 @@ import java.nio.*;
 
 public final class CharsetDecoder {
   private final Charset c;
-  private boolean report = true;
+  private int bad = Charset.REPORT;
   CharsetDecoder(Charset c) { this.c = c; }
-  public CharsetDecoder onMalformedInput(CodingErrorAction a) { report = a == CodingErrorAction.REPORT; return this; }
-  public CharsetDecoder onUnmappableCharacter(CodingErrorAction a) { return this; }
+  public Charset charset() { return c; }
+  /** What it does with a broken part, as `Charset.decode` wants it. */
+  public int malformed() { return bad; }
+  public CharsetDecoder onMalformedInput(CodingErrorAction a) { if (a == null) throw new IllegalArgumentException("Null action"); bad = a.kind; return this; }
+  /** Each byte that a character set of ours can't read counts as broken. */
+  public CharsetDecoder onUnmappableCharacter(CodingErrorAction a) { if (a == null) throw new IllegalArgumentException("Null action"); return this; }
   public CharBuffer decode(ByteBuffer b) throws CharacterCodingException {
     byte[] in = new byte[b.remaining()];
     b.get(in);
-    String s = new String(in, c);
-    // Text that does not encode back to the same bytes had a broken sequence in it.
-    if (report && !java.util.Arrays.equals(s.getBytes(c), in)) throw new MalformedInputException(1);
-    return new CharBuffer(s);
+    char[] v = new char[c.chars(in.length)];
+    int[] at = {0, 0, 0};
+    int n = c.decode(in, in.length, v, v.length, at, true, bad);
+    if (n > 0) throw new MalformedInputException(n);
+    return CharBuffer.wrap(v, 0, at[1]);
   }
 }

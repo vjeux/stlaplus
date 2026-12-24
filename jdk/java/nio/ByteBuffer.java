@@ -3,9 +3,9 @@ package java.nio;
 public final class ByteBuffer extends Buffer {
   private final byte[] b;
   private ByteBuffer(byte[] b, int pos, int limit) { super(b.length, pos, limit); this.b = b; }
-  public static ByteBuffer allocate(int n) { return new ByteBuffer(new byte[n], 0, n); }
+  public static ByteBuffer allocate(int n) { if (n < 0) throw new IllegalArgumentException("capacity < 0: (" + n + " < 0)"); return new ByteBuffer(new byte[n], 0, n); }
   public static ByteBuffer wrap(byte[] b) { return new ByteBuffer(b, 0, b.length); }
-  public static ByteBuffer wrap(byte[] b, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, b.length); return new ByteBuffer(b, off, off + n); }
+  public static ByteBuffer wrap(byte[] b, int off, int n) { if (off < 0 || n < 0 || n > b.length - off) throw new IndexOutOfBoundsException(); return new ByteBuffer(b, off, off + n); }
   public boolean hasArray() { return true; }
   public byte[] array() { return b; }
   public int arrayOffset() { return 0; }

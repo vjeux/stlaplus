@@ -40,9 +40,10 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>, Clon
     return false;
   }
   public boolean containsValue(Object v) { return contains(v); }
-  private Node<K, V> find(Object k) {
-    int h = k.hashCode();
-    for (Node<K, V> e = table[(h & 0x7fffffff) % table.length]; e != null; e = e.next) if (e.hash == h && e.key.equals(k)) return e;
+  // `key`: the names of arguments are in the texts of exceptions.
+  private Node<K, V> find(Object key) {
+    int h = key.hashCode();
+    for (Node<K, V> e = table[(h & 0x7fffffff) % table.length]; e != null; e = e.next) if (e.hash == h && e.key.equals(key)) return e;
     return null;
   }
   public synchronized boolean containsKey(Object k) { return find(k) != null; }
@@ -73,8 +74,9 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>, Clon
     modCount++;
     return null;
   }
-  public synchronized V remove(Object k) {
-    int h = k.hashCode(), i = (h & 0x7fffffff) % table.length;
+  public synchronized V remove(Object key) {
+    Object k = key;
+    int h = key.hashCode(), i = (h & 0x7fffffff) % table.length;
     for (Node<K, V> e = table[i], last = null; e != null; last = e, e = e.next) {
       if (e.hash != h || !e.key.equals(k)) continue;
       if (last == null) table[i] = e.next; else last.next = e.next;

@@ -17,8 +17,8 @@ public class GZIPOutputStream extends FilterOutputStream {
   private final byte[] outBuf = new byte[4096];
   private int outAt;
 
-  public GZIPOutputStream(OutputStream o) throws IOException { super(o); o.write(new byte[] {0x1f, (byte) 0x8b, 8, 0, 0, 0, 0, 0, 0, (byte) 0xff}); java.util.Arrays.fill(head, -1); }
-  public GZIPOutputStream(OutputStream o, int size) throws IOException { this(o); if (size <= 0) throw new IllegalArgumentException("buffer size <= 0"); }
+  public GZIPOutputStream(OutputStream o) throws IOException { this(o, 512); }
+  public GZIPOutputStream(OutputStream o, int size) throws IOException { super(o); if (o == null) throw new NullPointerException(); if (size <= 0) throw new IllegalArgumentException("buffer size <= 0"); o.write(new byte[] {0x1f, (byte) 0x8b, 8, 0, 0, 0, 0, 0, 0, (byte) 0xff}); java.util.Arrays.fill(head, -1); }
 
   private void raw(int b) throws IOException { if (outAt == outBuf.length) { out.write(outBuf, 0, outAt); outAt = 0; } outBuf[outAt++] = (byte) b; }
   private void put(int v, int n) throws IOException { bits |= v << bitCount; bitCount += n; while (bitCount >= 8) { raw(bits); bits >>>= 8; bitCount -= 8; } }
@@ -29,6 +29,7 @@ public class GZIPOutputStream extends FilterOutputStream {
   public void write(int c) throws IOException { write(new byte[] {(byte) c}, 0, 1); }
   public void write(byte[] b, int off, int n) throws IOException {
     if (finished) throw new IOException("write beyond end of stream");
+    if (off < 0 || n < 0 || n > b.length - off) throw new IndexOutOfBoundsException();
     crc.update(b, off, n);
     total += n;
     while (n > 0) { int k = Math.min(n, w.length - at); System.arraycopy(b, off, w, at, k); at += k; off += k; n -= k; if (at == w.length) block(false); }

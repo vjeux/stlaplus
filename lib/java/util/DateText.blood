@@ -10,10 +10,10 @@ pub const DateText.null: DateText = DateText { r: 0 }
 @inline(always) pub fn DateText.keep(this: DateText, at: u32, vm: VM) -> DateText { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DateText.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_DateText }
 @inline(always) pub fn DateText.cast(o: u32, vm: VM) -> DateText fails { Ex } { if o != 0 && !DateText.is(o, vm) { fail badCast(o, C_DateText, vm) }; DateText { r: o } }
-@inline(always) pub fn DateText.MONTHS_(vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[232].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn DateText.MONTHS_set(v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[232].store(v.r, std.sync.Ordering.Relaxed) }
-@inline(always) pub fn DateText.DAYS_(vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[233].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn DateText.DAYS_set(v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[233].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn DateText.MONTHS_(vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[234].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn DateText.MONTHS_set(v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[234].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn DateText.DAYS_(vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[235].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn DateText.DAYS_set(v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[235].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) @overflow(wrap) pub fn DateText.year_(this: DateText, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
 @inline(always) @overflow(wrap) pub fn DateText.year_set(this: DateText, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 @inline(always) @overflow(wrap) pub fn DateText.month_(this: DateText, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -37,9 +37,9 @@ pub const DateText.null: DateText = DateText { r: 0 }
 
 // month from 1, weekday from 0 = Sunday, offset in seconds
 @overflow(wrap)
-pub fn DateText.init(this: DateText, ms: i64, z: TimeZone, vm: VM) fails { Ex } {
+pub fn DateText.init(this: DateText, ms: i64, z: TimeZone, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     this.time_set(ms, vm)
-    this.offset_set(TimeZone.getOffset(z.nn(0x42cd138)?, ms, vm)? / 1000, vm)
+    this.offset_set(TimeZone.getOffset(z.nn(0x42cd138)?, ms, vm, mut th)? / 1000, vm)
     let s: i64 = Math.floorDiv_long_long(ms, 1000i64)? + this.offset_(vm).to_i64()
     let d: i64 = Math.floorDiv_long_long(s, 86400i64)?
     this.milli_set(Math.floorMod_long_long(ms, 1000i64)?.to_i32(), vm)
@@ -61,10 +61,24 @@ pub fn DateText.init(this: DateText, ms: i64, z: TimeZone, vm: VM) fails { Ex } 
     return ()
 }
 pub fn DateText.new(a0: i64, a1: TimeZone, vm: VM, mut th: Th) -> DateText needs { Os } fails { Ex } {
-    let this = DateText { r: alloc(C_DateText, 12, vm, mut th)? }
-    this.init(a0, a1, vm)?
+    let sf = th.enter(1, vm)?
+    let this = DateText { r: alloc(C_DateText, 12, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, vm, mut th)?
     published()
-    return this
+    return leave(this, sf, mut th)
+}
+
+/// The year that has the d-th day after 1970-01-01.
+@overflow(wrap)
+pub fn DateText.year(d: i64) -> i32 fails { Ex } {
+    let y: i32 = Math.floorDiv_long_long(d * 400i64, 146097i64)?.to_i32() + 1970
+    while DateText.days(y, 1, 1)? > d {
+        y = y - 1
+    }
+    while DateText.days(y + 1, 1, 1)? <= d {
+        y = y + 1
+    }
+    return y
 }
 
 /// Days from 1970-01-01 to a date.
@@ -175,7 +189,7 @@ pub fn DateText.field(c: u16, a: Object, vm: VM, mut th: Th) -> Str needs { Os }
             return leave(cat5(DateText.field('Y', a, vm, mut th)?.keep(sf + 3, vm), S__cfc0, DateText.field('m', a, vm, mut th)?.keep(sf + 2, vm), S__cfc0, DateText.field('d', a, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
         }
         'Z' => {
-            return leave(TimeZone.name(TimeZone.getDefault(vm, mut th)?.nn(0x2f212ed)?, ms, vm)?, sf, mut th)
+            return leave(TimeZone.name(TimeZone.getDefault(vm, mut th)?.keep(sf + 1, vm).nn(0x2f212ed)?, ms, vm, mut th)?, sf, mut th)
         }
         'z' => {
             return leave(DateText.zone(d.nn(0xad79459)?.offset_(vm), S__00000, vm, mut th)?, sf, mut th)
@@ -277,7 +291,7 @@ pub fn DateText.format(this: DateText, p: Str, z: TimeZone, vm: VM, mut th: Th) 
                     let _ = StringBuilder.append_Str(b.nn(0xbd466e4)?, if this.hour_(vm) < 12 { S_AM } else { S_PM }, vm, mut th)?
                 }
                 'z' => {
-                    let _ = { let t29: StringBuilder = b; let t30: Str = TimeZone.name(z.nn(0xa1dd337)?, this.time_(vm), vm)?.keep(sf + 1, vm); StringBuilder.append_Str(t29.nn(0xbd466e4)?, t30, vm, mut th)? }
+                    let _ = { let t29: StringBuilder = b; let t30: Str = TimeZone.name(z.nn(0xa1dd337)?, this.time_(vm), vm, mut th)?.keep(sf + 1, vm); StringBuilder.append_Str(t29.nn(0xbd466e4)?, t30, vm, mut th)? }
                 }
                 'Z' => {
                     let _ = { let t31: StringBuilder = b; let t32: Str = DateText.zone(this.offset_(vm), S__00000, vm, mut th)?.keep(sf + 1, vm); StringBuilder.append_Str(t31.nn(0xbd466e4)?, t32, vm, mut th)? }
@@ -300,11 +314,11 @@ pub fn DateText.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     DateText.DAYS_set(Arr.from([S_Sunday.r, S_Monday.r, S_Tuesday.r, S_Wednesday.r, S_Thursday.r, S_Friday.r, S_Saturday.r], C_Str, vm, mut th)?, vm)
     return ()
 }
-@inline(always) pub fn DateText.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(231) { return vm }; DateText.start(vm, mut th)?; vm }
+@inline(always) pub fn DateText.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(233) { return vm }; DateText.start(vm, mut th)?; vm }
 @cold pub fn DateText.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if !initBegin(231, C_DateText, vm, mut th)? { return () }
+    if !initBegin(233, C_DateText, vm, mut th)? { return () }
     try {
         DateText.clinit(vm, mut th)?
-    } catch { e => { fail initFailed(231, C_DateText, e, vm, mut th) } }
-    initEnd(231, vm)
+    } catch { e => { fail initFailed(233, C_DateText, e, vm, mut th) } }
+    initEnd(233, vm)
 }

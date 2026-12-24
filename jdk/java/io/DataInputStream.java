@@ -14,8 +14,10 @@ public class DataInputStream extends FilterInputStream implements DataInput {
   public final short readShort() throws IOException { return (short) readUnsignedShort(); }
   public final int readUnsignedShort() throws IOException { int a = one(); return a << 8 | one(); }
   public final char readChar() throws IOException { return (char) readUnsignedShort(); }
-  public final int readInt() throws IOException { int a = readUnsignedShort(); return a << 16 | readUnsignedShort(); }
-  public final long readLong() throws IOException { long a = readInt(); return a << 32 | readInt() & 0xffffffffL; }
+  /** All bytes at once, as Java reads them: a stream below sees one call. */
+  private long number(int n) throws IOException { byte[] b = new byte[n]; readFully(b, 0, n); long v = 0; for (byte x : b) v = v << 8 | x & 255; return v; }
+  public final int readInt() throws IOException { return (int) number(4); }
+  public final long readLong() throws IOException { return number(8); }
   public final float readFloat() throws IOException { return Float.intBitsToFloat(readInt()); }
   public final double readDouble() throws IOException { return Double.longBitsToDouble(readLong()); }
   @Deprecated public final String readLine() throws IOException {

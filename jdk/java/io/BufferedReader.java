@@ -10,7 +10,7 @@ public class BufferedReader extends Reader {
   private boolean skipLF, markedSkipLF;
 
   public BufferedReader(Reader in) { this(in, 8192); }
-  public BufferedReader(Reader in, int size) { super(in); if (size <= 0) throw new IllegalArgumentException("Buffer size <= 0"); this.in = in; c = new char[size]; }
+  public BufferedReader(Reader in, int size) { super(in.getClass() == null ? null : in); if (size <= 0) throw new IllegalArgumentException("Buffer size <= 0"); this.in = in; c = new char[size]; }
   private void open() throws IOException { if (in == null) throw new IOException("Stream closed"); }
   private boolean fill() throws IOException {
     int to = 0;
@@ -35,17 +35,17 @@ public class BufferedReader extends Reader {
       }
     }
   }
-  public int read(char[] d, int off, int len) throws IOException {
+  public int read(char[] cbuf, int off, int len) throws IOException {
     synchronized (lock) {
       open();
-      InputStream.check(off, len, d.length);
+      InputStream.check(off, len, cbuf.length);
       if (len == 0) return 0;
       int t = 0;
       while (t < len) {
         if (at >= n) { if (t > 0 && !in.ready()) break; if (!fill()) return t == 0 ? -1 : t; }
         if (skipLF) { skipLF = false; if (c[at] == '\n') { at++; continue; } }
         int k = Math.min(len - t, n - at);
-        System.arraycopy(c, at, d, off + t, k);
+        System.arraycopy(c, at, cbuf, off + t, k);
         at += k;
         t += k;
       }

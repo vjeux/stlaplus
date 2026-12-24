@@ -51,7 +51,7 @@ final class Native {
     Thread t = Thread.currentThread();
     try {
       Class<?> c;
-      try { c = Class.forName(tool(cls)); } catch (ClassNotFoundException e) { System.err.println("Error: Could not find or load main class " + cls); System.exit(1); return; }
+      try { c = Class.forName(tool(cls)); } catch (ClassNotFoundException e) { System.err.println("Error: Could not find or load main class " + cls + "\nCaused by: " + e); System.exit(1); return; }
       if (c.user != null) Calls.call(UserClass.method(c, "main", "([Ljava.lang.String;)V"), true, new Object[] {args}); else Reflection.main(c.id(), args);
     } catch (Throwable e) { t.uncaught(e); Thread.awaitUsers(); System.exit(1); }
     Thread.awaitUsers();

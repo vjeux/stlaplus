@@ -14,8 +14,8 @@ public final class Collections {
   public static <T> Iterator<T> emptyIterator() { return Collections.<T>emptyList().iterator(); }
   public static <T> Enumeration<T> emptyEnumeration() { return enumeration(Collections.<T>emptyList()); }
 
-  public static <T extends Comparable<? super T>> void sort(List<T> l) { l.sort(null); }
-  public static <T> void sort(List<T> l, Comparator<? super T> c) { l.sort(c); }
+  public static <T extends Comparable<? super T>> void sort(List<T> list) { list.sort(null); }
+  public static <T> void sort(List<T> list, Comparator<? super T> c) { list.sort(c); }
   public static <T> int binarySearch(List<? extends Comparable<? super T>> l, T k) {
     int lo = 0, hi = l.size() - 1;
     while (lo <= hi) { int m = lo + hi >>> 1, r = l.get(m).compareTo(k); if (r < 0) lo = m + 1; else if (r > 0) hi = m - 1; else return m; }
@@ -89,7 +89,15 @@ public final class Collections {
     return new FixedSet<>(s);
   }
 
-  // ---------------------------------------------------------------- the classes behind these methods. Their names are part of the format of serialization.
+/** `Set.copyOf`. Several equal elements are one. */
+@SuppressWarnings("unchecked") static <E> Set<E> copy(Collection<? extends E> c) {
+  if (c instanceof FixedSet) return (Set<E>) c;
+  LinkedHashSet<E> s = new LinkedHashSet<>();
+  for (Object pe : c.toArray()) { pe.hashCode(); s.add((E) pe); }
+  return new FixedSet<>(s);
+}
+
+// ---------------------------------------------------------------- the classes behind these methods. Their names are part of the format of serialization.
 
   private static UnsupportedOperationException no() { return new UnsupportedOperationException(); }
 
@@ -215,6 +223,17 @@ public final class Collections {
     public V remove(Object k) { throw no(); }
     public void putAll(Map<? extends K, ? extends V> o) { throw no(); }
     public void clear() { throw no(); }
+    public V getOrDefault(Object k, V d) { return m.getOrDefault(k, d); }
+    public void forEach(java.util.function.BiConsumer<? super K, ? super V> f) { m.forEach(f); }
+    public void replaceAll(BiFunction<? super K, ? super V, ? extends V> f) { throw no(); }
+    public V putIfAbsent(K k, V v) { throw no(); }
+    public boolean remove(Object k, Object v) { throw no(); }
+    public boolean replace(K k, V a, V b) { throw no(); }
+    public V replace(K k, V v) { throw no(); }
+    public V computeIfAbsent(K k, Function<? super K, ? extends V> f) { throw no(); }
+    public V computeIfPresent(K k, BiFunction<? super K, ? super V, ? extends V> f) { throw no(); }
+    public V compute(K k, BiFunction<? super K, ? super V, ? extends V> f) { throw no(); }
+    public V merge(K k, V v, BiFunction<? super V, ? super V, ? extends V> f) { throw no(); }
     public Set<K> keySet() { return new UnmodifiableSet<>(m.keySet()); }
     public Collection<V> values() { return new UnmodifiableCollection<>(m.values()); }
     public Set<Entry<K, V>> entrySet() {

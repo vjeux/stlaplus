@@ -187,7 +187,7 @@ final class Parser {
     }
   }
   private Part escape() {
-    if (!more()) throw bad("Unexpected internal error");
+    if (!more()) throw new PatternSyntaxException("Unescaped trailing backslash", s, s.length());
     char c = peek();
     if (c >= '1' && c <= '9') {
       int g = c - '0';

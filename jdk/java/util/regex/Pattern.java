@@ -18,6 +18,7 @@ public final class Pattern implements java.io.Serializable {
   private Pattern(String p, int flags) {
     pattern = p;
     this.flags = flags;
+    if (pattern.isEmpty()) { root = new End(); groups = loops = 0; wide = false; names = new HashMap<>(); return; }
     Parser x = new Parser(p, flags);
     root = x.parse();
     groups = x.groups;
@@ -26,9 +27,9 @@ public final class Pattern implements java.io.Serializable {
     names = x.names;
   }
   public static Pattern compile(String p) { return new Pattern(p, 0); }
-  public static Pattern compile(String p, int flags) { return new Pattern(p, flags); }
+  public static Pattern compile(String p, int flags) { if ((flags & ~0x1ff) != 0) throw new IllegalArgumentException("Unknown flag 0x" + Integer.toHexString(flags)); return new Pattern(p, flags); }
   public static boolean matches(String p, CharSequence s) { return compile(p).matcher(s).matches(); }
-  public static String quote(String s) { return "\\Q" + s.replace("\\E", "\\E\\\\E\\Q") + "\\E"; }
+  public static String quote(String s) { if (s.indexOf("\\E") < 0) return "\\Q" + s + "\\E"; return "\\Q" + s.replace("\\E", "\\E\\\\E\\Q") + "\\E"; }
   public String pattern() { return pattern; }
   public String toString() { return pattern; }
   public int flags() { return flags; }

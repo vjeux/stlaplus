@@ -8,7 +8,7 @@ public final class StringJoiner {
   public StringJoiner(CharSequence sep, CharSequence before, CharSequence after) { this.sep = sep.toString(); this.before = before.toString(); this.after = after.toString(); }
   public StringJoiner setEmptyValue(CharSequence s) { empty = s.toString(); return this; }
   public StringJoiner add(CharSequence s) { if (b == null) b = new StringBuilder(); else b.append(sep); b.append(String.valueOf(s)); return this; }
-  public StringJoiner merge(StringJoiner o) { if (o.b != null) add(o.b.toString()); return this; }
+  public StringJoiner merge(StringJoiner o) { if (o == null) throw new NullPointerException(); if (o.b != null) add(o.b.toString()); return this; }
   public int length() { return toString().length(); }
   public String toString() { return b == null ? empty != null ? empty : before + after : before + b + after; }
 }

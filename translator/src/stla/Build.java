@@ -24,6 +24,7 @@ final class Build {
     for (Front f : fronts) for (Front.Unit u : f.units) for (JCClassDecl d : u.classes) hierarchy(u, w.classes.get(d.sym.flatname.toString()));
     for (Cls c : List.copyOf(w.classes.values())) if (c.decl != null) members(c);
     for (Cls c : List.copyOf(w.classes.values())) if (c.decl != null) scan(c);
+    images();
     // Classes that the user brings can write these.
     int seen = Flags.PUBLIC | Flags.PROTECTED;
     for (Cls c : w.classes.values()) for (Fld v : c.fields) if (v.decl != null && !v.fin && (v.decl.sym.flags() & seen) != 0 && (c.flags & seen) != 0) v.neverReassigned = false;
@@ -97,7 +98,7 @@ final class Build {
         if (v.isStatic && d.init != null && !isAssertFlag(v) && v.constant == null) {
           // A constant initializer goes to the static image; anything else has to run.
           Object k = d.init.type == null ? null : d.init.type.constValue();
-          if (d.init instanceof JCLiteral && ((JCLiteral) d.init).typetag == TypeTag.BOT) v.image = 0;
+          if (d.init instanceof JCLiteral && ((JCLiteral) d.init).typetag == TypeTag.BOT && !needsClinit) v.image = 0;
           else if (k != null && !Model.isRef(v.ty) && !needsClinit) v.image = coerceConst(k, v.ty);
           else needsClinit = true;
         }
@@ -108,7 +109,17 @@ final class Build {
     if (needsClinit) c.clinit = clinit(c);
   }
 
-  /** Java initializes the superclass first, and those superinterfaces that have default methods. */
+/** The initializer of a superclass runs before that of the class and can look at its fields: they have no values yet. */
+void images() {
+  for (Cls c : w.classes.values()) {
+    boolean before = !c.iface && !defaults(c).isEmpty();
+    for (Cls k = c.sup; k != null; k = k.sup) before |= k.clinit != null;
+    if (!before) continue;
+    for (Fld v : c.fields) if (v.image != null) { v.image = null; if (c.clinit == null) c.clinit = clinit(c); }
+  }
+}
+
+/** Java initializes the superclass first, and those superinterfaces that have default methods. */
   void starters() { for (Cls c : List.copyOf(w.classes.values())) starter(c, new HashSet<>()); }
 
   final Set<Cls> started = new HashSet<>();

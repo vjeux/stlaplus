@@ -13,6 +13,7 @@ public abstract class ResourceBundle {
   public boolean containsKey(String k) { return handleGetObject(k) != null || parent != null && parent.containsKey(k); }
   public static ResourceBundle getBundle(String name) { return getBundle(name, Locale.getDefault()); }
   public static ResourceBundle getBundle(String name, Locale l) {
+    if (l == null) throw new NullPointerException();
     InputStream in = Resources.open(name.replace('.', '/') + ".properties");
     if (in == null) throw new MissingResourceException("Can't find bundle for base name " + name + ", locale " + l, name + "_" + l, "");
     try { return new PropertyResourceBundle(in); } catch (IOException e) { throw new MissingResourceException(e.getMessage(), name, ""); }

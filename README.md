@@ -38,7 +38,7 @@ Try it: <https://vjeux.github.io/stlaplus/>
 - `jdk/` and `ext/` replace the parts of the Java library and of other libraries (Gson, LSP4J, JLine, JavaMail, prettier4j) that the tools use. They are written for this project, in Java, to behave like the originals. They are not ports of them. `lib/` has the Blood code made from them.
 - `gen/` has tables that the translator writes: classes, strings, calls that depend on the class, reflection.
 - `web/` has what the version for browsers needs instead of `runtime/native/`, and the page.
-- `translator/` is the translator, `tests/` the comparison with Java.
+- `translator/` is the translator, `tests/` the comparison with Java ([how to run it](tests/README.md)).
 - `ocaml/`, `cpp/` and `sml/` have the proof manager and its provers, see below.
 
 [DESIGN.md](DESIGN.md) says how it works. To write `src/`, `lib/` and `gen/` again, with a checkout of tlaplus beside this one and JDK 21:
@@ -50,11 +50,14 @@ java @translator/java.txt -cp /tmp/translator stla.Main @translator/tools.txt
 
 ## How it is checked
 
-`tests/compare` runs the Java tools and the port on the same input and compares everything they print, their exit codes, and every file they write, apart from times, process numbers and names of temporary directories. State of 2026-12-23:
+`tests/compare` runs the Java tools and the port on the same input and compares everything they print, their exit codes, and every file they write, apart from times, process numbers and names of temporary directories. State of 2026-12-24:
 
-- Parser: 1,242 of 1,242 files are the same. XML exporter, TLATeX with its `.dvi` files, and formatter: 1,242 of 1,242 each. PlusCal translator: 148 of 148.
+- Parser: 1,162 of 1,162 files are the same. XML exporter, TLATeX with its `.dvi` files, and formatter: 1,162 of 1,162 each. PlusCal translator: 148 of 148.
 - Model checker on [tlaplus/Examples](https://github.com/tlaplus/Examples): 166 of 166 models are the same. Another 28 were left out because Java needs more than a minute for them.
-- Model checker on the test models of tlaplus: 429 of 431. The others: one is a race in TLC itself, one prints a shorter text for a NullPointerException.
+- Model checker on the test models of tlaplus: 430 of 431. The other one is a race in TLC itself.
+- Inputs with mistakes, where the texts of errors have to be the same: about 4,800 copies of modules with one to three small mistakes in each, and the 384 modules in the tests of tlaplus, which have at least one for each error of the parser. All tools say the same about all of them.
+- Random specifications in the model checker: 5,499 of 5,499. Random expressions in its evaluator, with how each value is printed, compared and fingerprinted: more than 200,000, all the same.
+- Random calls of the Java library in `jdk/`, and random Java programs through the translator, against the JVM. What still differs in the library are details that no tool uses, mostly texts of exceptions for arguments that are `null`.
 - The test modules of the CommunityModules, with their Java overrides: 21 of 21.
 - The JUnit tests of tlaplus, translated too: 855 test classes ran, and all of them pass and fail like in Java. In another 68 classes no test runs, in Java neither: most are switched off by their authors.
 - Distributed TLC: server, workers and fingerprint servers speak the protocol of Java's remote method invocation. One model ran with all mixes of Java and port, for example a server in Java with a worker of the port, and each printed the same. TLC itself refuses this mode at the moment, because its fingerprint sets cannot be sent to workers any more since February 2026; the test uses a class that brings that back.

@@ -7,6 +7,7 @@ public final class URL implements Serializable {
   private String protocol, host, file, ref;
   private int port;
   public URL(String s) throws MalformedURLException {
+    if (s == null) throw new MalformedURLException("Cannot invoke \"String.length()\" because \"spec\" is null");
     int i = s.indexOf(':');
     if (i <= 0) throw new MalformedURLException("no protocol: " + s);
     protocol = s.substring(0, i).toLowerCase();

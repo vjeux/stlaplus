@@ -5,7 +5,7 @@ public class RandomAccessFile implements DataOutput, DataInput, Closeable {
   private final FileDescriptor fd;
   private final byte[] tmp = new byte[8];
 
-  public RandomAccessFile(String name, String mode) throws FileNotFoundException { this(new File(name), mode); }
+  public RandomAccessFile(String name, String mode) throws FileNotFoundException { this(name == null ? null : new File(name), mode); }
   public RandomAccessFile(File f, String mode) throws FileNotFoundException {
     int flags;
     if (mode.equals("r")) flags = Sys.O_RDONLY;
@@ -13,7 +13,7 @@ public class RandomAccessFile implements DataOutput, DataInput, Closeable {
     else if (mode.equals("rws")) flags = Sys.O_RDWR | Sys.O_CREAT | 0x101000;
     else if (mode.equals("rwd")) flags = Sys.O_RDWR | Sys.O_CREAT | 0x1000;
     else throw new IllegalArgumentException("Illegal mode \"" + mode + "\" must be one of \"r\", \"rw\", \"rws\", or \"rwd\"");
-    fd = FileDescriptor.open(f.getPath(), flags);
+    fd = FileDescriptor.open(f, flags);
   }
   public final FileDescriptor getFD() { return fd; }
   private void open() throws IOException { if (fd.fd < 0) throw new IOException("Stream Closed"); }

@@ -24,6 +24,8 @@ public final class DateText {
     month = mp < 10 ? mp + 3 : mp - 9;
     year = (int) (yoe + era * 400) + (month <= 2 ? 1 : 0);
   }
+  /** The year that has the d-th day after 1970-01-01. */
+  static int year(long d) { int y = (int) Math.floorDiv(d * 400, 146097L) + 1970; while (days(y, 1, 1) > d) y--; while (days(y + 1, 1, 1) <= d) y++; return y; }
   /** Days from 1970-01-01 to a date. */
   public static long days(int y, int m, int d) {
     y += Math.floorDiv(m - 1, 12);

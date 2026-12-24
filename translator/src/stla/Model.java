@@ -111,6 +111,13 @@ final class Model {
     synchronized (missing) { missing.merge(what, 1, Integer::sum); missingAt.putIfAbsent(what, at); }
   }
 
+  /** Parts of methods that have no code because Java never gets there. */
+  final Set<String> unreachable = Collections.synchronizedSet(new TreeSet<>());
+  /** Parts that have no code for any other reason: always a mistake. */
+  final Map<String, String> lost = Collections.synchronizedMap(new TreeMap<>());
+  final java.util.concurrent.atomic.AtomicLong parts = new java.util.concurrent.atomic.AtomicLong();
+  void lost(Meth m, String code, JCTree t, int n) { lost.put(m + "\t" + t.getClass().getSimpleName() + "\t" + t.toString().replace('\n', ' ') + "\t" + code, String.valueOf(n)); }
+
   // ---------------------------------------------------------------- descriptors
 
   static String desc(Front f, Type t0) {

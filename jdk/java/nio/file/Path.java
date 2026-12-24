@@ -6,14 +6,23 @@ import java.util.*;
 
 public final class Path implements Comparable<Path>, Iterable<Path> {
   private final String s;
-  private Path(String s) { this.s = s; }
+  Path(String s) { this.s = s; }
   public static Path of(String a, String... more) {
     StringBuilder b = new StringBuilder(a);
     for (String m : more) if (!m.isEmpty()) { if (b.length() > 0) b.append('/'); b.append(m); }
-    if (b.indexOf("\0") >= 0) throw new InvalidPathException(b.toString().replace("\0", ""), "Nul character not allowed");
+    if (b.indexOf("\0") >= 0) throw new InvalidPathException(b.toString(), "Nul character not allowed");
     return new Path(b.length() == 0 ? "" : new File(b.toString()).getPath());
   }
-  public static Path of(URI u) { return of(u.getPath()); }
+  public static Path of(URI uri) {
+    if (uri.getScheme() == null) throw new IllegalArgumentException("Missing scheme");
+    if (!uri.getScheme().equalsIgnoreCase("file")) throw new FileSystemNotFoundException("Provider \"" + uri.getScheme() + "\" not installed");
+    if (uri.isOpaque()) throw new IllegalArgumentException("URI is not hierarchical");
+    if (uri.getRawAuthority() != null) throw new IllegalArgumentException("URI has an authority component");
+    if (uri.getRawFragment() != null) throw new IllegalArgumentException("URI has a fragment component");
+    if (uri.getRawQuery() != null) throw new IllegalArgumentException("URI has a query component");
+    if (uri.getPath().isEmpty()) throw new IllegalArgumentException("URI path component is empty");
+    return of(uri.getPath());
+  }
   private List<String> parts() { List<String> l = new ArrayList<>(); if (s.isEmpty()) l.add(""); else for (String p : s.split("/")) if (!p.isEmpty()) l.add(p); return l; }
   public boolean isAbsolute() { return s.startsWith("/"); }
   public Path getRoot() { return isAbsolute() ? new Path("/") : null; }
@@ -45,10 +54,10 @@ public final class Path implements Comparable<Path>, Iterable<Path> {
   public boolean startsWith(String o) { return startsWith(of(o)); }
   public boolean endsWith(String o) { List<String> a = parts(), b = of(o).parts(); return a.size() >= b.size() && a.subList(a.size() - b.size(), a.size()).equals(b); }
   public Path toAbsolutePath() { return isAbsolute() ? this : new Path(new File(s).getAbsolutePath()); }
-  public Path toRealPath(LinkOption... o) throws java.io.IOException { if (!toFile().exists()) throw new NoSuchFileException(s); return new Path(toFile().getCanonicalPath()); }
+  public Path toRealPath(LinkOption... o) throws java.io.IOException { if (!Files.exists(this)) throw new NoSuchFileException(s); return new Path(toFile().getCanonicalPath()); }
   public FileSystem getFileSystem() { return FileSystems.getDefault(); }
   public File toFile() { return new File(s); }
-  public URI toUri() { return URI.create("file://" + toFile().toURI().getRawPath()); }
+  public URI toUri() { return URI.create("file://" + (s.isEmpty() ? new File(".").getAbsoluteFile().toPath().normalize().toFile() : toFile()).toURI().getRawPath()); }
   public int compareTo(Path o) { return s.compareTo(o.s); }
   public boolean equals(Object o) { return o instanceof Path && s.equals(((Path) o).s); }
   public int hashCode() { return s.hashCode(); }
