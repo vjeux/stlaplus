@@ -29,27 +29,32 @@ public final class Engine {
     regs = new long[most]; return true;
   }
   void free() { if (at != null) for (int i = 0; i < at.length; i++) if (at[i] != 0) Machine.free(at[i], machs[i].n); at = null; }
-  /** What {@link #run} does, by machine code. */
-  List<TLCState> fast(int action, TLCState s, long[] in, List<Value> held) {
+  /** Runs the machine code of an action. False if it asks; else the next states lie in `out`, from word 2 up to the one that out[0] says. */
+  boolean go(int action, long[] in) {
     Mach m = machs[action]; int k;
     while (true) {
       System.arraycopy(in, 0, regs, 0, in.length);
       if (out.length < m.most + 2) { out = new long[m.most * 2 + 2]; }
       out[0] = 2; out[1] = out.length - m.most;
       k = Machine.run(at[action], regs, out);
-      if (k != 2) break;
+      if (k != 2) { done = k != 0; break; }
       out = new long[out.length * 2];
     }
-    if (k == 0) return null;
-    List<TLCState> l = new ArrayList<>(); long[] w = out; UniqueString[] n = names(s);
-    for (int p = 2, end = (int) w[0]; p < end; ) {
-      V[] v = m.shown.get((int) w[p]); int[] q = {p + 1};
-      TLCState t = TLCState.Empty.createEmpty(); t.setPredecessor(s).setAction(actions[action]);
-      for (int j = 0; j < v.length; j++) t.bind(n[j], V2.read(v[j], w, q, held));
-      l.add(t); p = q[0];
-    }
-    return l;
+    return k != 0;
   }
+  /** The next state whose words begin at `p`. */
+  TLCState state(int action, TLCState s, int p, List<Value> held) {
+    V[] v = machs[action].shown.get((int) out[p]); int[] q = {p + 1}; UniqueString[] n = names(s);
+    TLCState t = TLCState.Empty.createEmpty(); t.setPredecessor(s).setAction(actions[action]);
+    for (int j = 0; j < v.length; j++) t.bind(n[j], V2.read(v[j], out, q, held));
+    return t;
+  }
+  /** Where the words of the next one begin. */
+  int after(int action, int p) { return p + 1 + machs[action].states.get((int) out[p]).length; }
+  /** Makes the fingerprint of a state from its words; null if that is not possible. */
+  Print print(int action, int p) { return machs[action].prints[(int) out[p]]; }
+  /** Whether the last run of machine code came to its end. */
+  boolean done;
   private UniqueString[] names;
   private UniqueString[] names(TLCState s) { if (names == null) { UniqueString[] l = new UniqueString[s.getVars().length]; for (int i = 0; i < l.length; i++) l[i] = s.getVars()[i].getName(); names = l; } return names; }
   /** The next states by the code of an action, in TLC's order; null if it asks. */
@@ -100,6 +105,19 @@ public final class Engine {
       if (t.equals(h)) right++; else { wrong++; if (first == null) first = "invariant " + tool.getInvNames()[i] + " in\n" + s + "\nTLC " + t + ", here " + h; }
     }
   }
+  public long printed, unprinted; private final Map<V[], Print> prints = new IdentityHashMap<>();
+  /** Compares the fingerprint made from the words of a next state with TLC's. */
+  private String prints(TLCState n, V[] state, long[] r, List<Value> held, int k) {
+    if (!prints.containsKey(state)) { Print p; try { p = new Print(state); } catch (Code.Ask x) { p = null; } prints.put(state, p); }
+    Print p = prints.get(state);
+    if (p == null) { unprinted++; return null; }
+    List<Integer> l = new ArrayList<>(); for (V v : state) V2.registers(v, l);
+    long[] w = new long[l.size() + 1]; for (int i = 0; i < l.size(); i++) w[i + 1] = r[l.get(i)];
+    String a, b; try { long f = tlc2.util.FP64.New(); for (int j = 0; j < shapes.length; j++) f = value(n, j).fingerPrint(f); a = String.valueOf(f); } catch (RuntimeException x) { a = "an error"; }
+    try { b = String.valueOf(p.of(w, 1, held)); } catch (RuntimeException x) { b = "an error"; }
+    printed++;
+    return a.equals(b) ? null : "fingerprint of next state " + (k + 1) + ": TLC " + a + ", here " + b;
+  }
   /** Compares the next states of all actions for one state. */
   public void check(TLCState s) {
     if (codes == null) compile();
@@ -117,6 +135,7 @@ public final class Engine {
         if (t.size() != out.size()) bad = t.size() + " next states in TLC, " + out.size() + " here";
         else for (int k = 0; k < out.size() && bad == null; k++) { TLCState n = t.elementAt(k); for (int j = 0; j < shapes.length; j++) { Value x = value(n, j), y = V2.build(out.get(k)[j], regs.get(k), held); boolean f = print(x).equals(print(y)); String p = f && states > 60 ? "" : x.toString(), q = f && states > 60 ? "" : y.toString(); if (!f || !p.equals(q)) { bad = "next state " + (k + 1) + ", " + s.getVars()[j].getName() + ": " + p + " in TLC, " + q + " here"; break; } } }
       }
+      if (bad == null && t != null) for (int k = 0; k < out.size() && bad == null; k++) bad = prints(t.elementAt(k), out.get(k), regs.get(k), held, k);
       if (bad == null) same++; else { other++; if (first == null) first = "action " + (i + 1) + " " + actions[i].getLocation() + " from\n" + s + "\n" + bad; }
     }
   }

@@ -26,7 +26,8 @@ Java explains them: `Cannot invoke "Object.hashCode()" because "<local4>" is nul
 
 ## Memory
 
-- The collector (`runtime/gc.blood`) stops all threads and marks. It never moves objects.
+- The collector (`runtime/gc.blood`) stops all threads and marks. It never moves objects. The free lines of 32 bytes between them are filled again, also with larger objects.
+- So a program can keep less than in Java before the memory ends, where small objects stay between short-lived ones: a third to a half of the heap in the worst cases of `tests/lang/Keep.java`, and Java more than nine tenths. `-Xheap` prints what each collection leaves.
 - Local references that must survive a call which may collect are also written to a stack that the collector reads.
 - The heap's array is as long as the largest index that the program can compute, 64 GB of addresses. So the compiler proves that accesses are inside and leaves the checks out. Only the part up to `-Xmx` gets memory. In browsers the array is as long as the heap, and the checks stay.
 - Blood cannot give out addresses without memory, clear or copy large pieces at once, or write a part of a word that other threads use. `runtime/native/memory.c` does these four things. It is the only C code.
@@ -34,6 +35,15 @@ Java explains them: `Cannot invoke "Object.hashCode()" because "<local4>" is nul
 - A thread that finds a new object without a lock sees it finished: a fence stands behind each constructor (`published`).
 - `StackOverflowError` comes when that stack or the native one is full.
 - `-Xstress=N` collects at every Nth allocation and overwrites what it frees. That finds references the collector does not know.
+
+## The compiler for specifications
+
+`spec/` is not a part of the original. With `-Dstla.compile=true` it turns the next-state relation into machine code for x86-64 while TLC runs (`Compiler`, `Code`, `Mach`). It is off unless you ask for it.
+
+- It learns from the first states which form the value of each variable has, and follows TLC's evaluator (`Tool`) method by method, in the same order.
+- The code of an action either ends or asks. If it asks, nothing that it did counts, and TLC's evaluator does this action for this state. That happens where TLC would report an error, and for everything that the compiler does not know. So errors, warnings and traces are always TLC's own.
+- Without constraints, properties, symmetry, a view, or a dump of the states, the fingerprint is made from the numbers of the code (`Print`), and the state itself only if it is new. `Worker` has one more method for that; all other counting, checking and queueing is TLC's.
+- `-Dstla.compile.machine=2` runs an interpreter for the same code beside it, makes every state and fingerprint in TLC's way too, and stops if anything differs. How it is tested: `tests/README.md`.
 
 ## Threads
 

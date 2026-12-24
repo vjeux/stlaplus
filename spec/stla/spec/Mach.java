@@ -21,11 +21,15 @@ final class Mach {
   final List<V[]> shown = new ArrayList<>();
   /** Words of the array for next states that one of them takes: the number of its EMIT, and its registers. */
   int most;
+  /** For each EMIT its fingerprint; null where that needs the state itself. */
+  Print[] prints;
   Mach(Code c) {
     consts = c.consts;
     widest(c.all);
     list(c.all);
     number(RAX, 1); end();
+    prints = new Print[shown.size()];
+    for (int i = 0; i < prints.length; i++) try { prints[i] = new Print(shown.get(i)); } catch (Code.Ask x) { prints[i] = null; }
   }
   private void widest(List<Code.Ins> l) { for (Code.Ins i : l) { if (i.op == Code.EMIT) { int k = 1; for (V v : i.state) k += V2.registers(v, new ArrayList<>()).size(); most = Math.max(most, k); } if (i.yes != null) widest(i.yes); if (i.no != null) widest(i.no); } }
 

@@ -78,7 +78,9 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		this.squeue = this.tlc.theStateQueue;
 		this.theFPSet = this.tlc.theFPSet;
 		this.allStateWriter = this.tlc.allStateWriter;
-		this.compiled = stla.spec.Run.of(this.tool, this.allStateWriter);
+		// Without constraints, properties, and a dump of the states, nobody but the invariants looks at a next state.
+		this.compiled = stla.spec.Run.of(this.tool, this.allStateWriter, this, !this.checkLiveness && this.allStateWriter.isNoop()
+				&& this.tool.getModelConstraints().length == 0 && this.tool.getActionConstraints().length == 0 && this.tool.getImpliedActions().length == 0);
 		this.outDegree = new FixedSizedBucketStatistics(this.getName(), 32); // maximum outdegree of 32 appears sufficient for now.
 		this.setName("TLCWorkerThread-" + String.format("%03d", id));
 
@@ -115,7 +117,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 				
 				final long preNext = this.statesGenerated;
 				try {
-					if (this.compiled != null) this.compiled.next(this.tool, this, curState); else // sTLA+: the only change in this file
+					if (this.compiled != null) this.compiled.next(this.tool, this, curState); else // sTLA+: with `-Dstla.compile=true` the next states come from compiled code
 					this.tool.getNextStates(this, curState);
 				} catch (final WrappingRuntimeException e) {
 					// The next-state relation couldn't be evaluated. If doNextFailed itself throws
@@ -503,6 +505,26 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	}	
 	
 	@SuppressWarnings("serial")
+	/**
+	 * sTLA+: what {@link #addElement(TLCState, Action, TLCState)} does with a next state of which only the fingerprint is known. The state
+	 * is made if it is new, or if something goes wrong.
+	 */
+	public final void addFingerprint(final TLCState curState, final long fp) {
+		this.statesGenerated++;
+		TLCState succState = null;
+		try {
+			if (this.theFPSet.put(fp)) { return; }
+			succState = this.compiled.state();
+			this.writeState(curState, fp, succState);
+			if (this.doNextCheckInvariants(curState, succState)) {
+				throw new InvariantViolatedException();
+			}
+			this.squeue.sEnqueue(succState);
+		} catch (Exception e) {
+			throw new WrappingRuntimeException(e, succState == null ? this.compiled.state() : succState);
+		}
+	}
+
 	private static class WrappingRuntimeException extends RuntimeException {
 
 		private final Exception e;

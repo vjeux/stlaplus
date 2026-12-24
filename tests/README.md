@@ -32,6 +32,19 @@ java tests/compare/Compare.java --java java --jar tla2tools.jar --port ./stla --
 
 `compare/Eval.java` evaluates thousands of random expressions in one process and compares each value, how it is printed, its fingerprint, how it compares with others, and the texts of errors.
 
+## The compiler for specifications
+
+```
+javac -d /tmp/spec -cp tla2tools.jar spec/stla/spec/*.java spec/tlc2/tool/impl/*.java overlay/tlc2/tool/Worker.java tests/spec/*.java tests/spec/stla/spec/*.java
+java tests/spec/Gen.java /tmp/random 1 600                                          # 600 specifications, seed 1
+java tests/spec/All.java tla2tools.jar:/tmp/spec /tmp/out 2000 /tmp/random DIR...    # each step beside TLC's evaluator
+java tests/spec/Onoff.java /tmp/out 1 bin:./stla '-Dstla.compile.after=5 -Dstla.compile.machine=2' /tmp/random DIR...
+```
+
+- `All.java` runs `Check` on every model below some directories: a search by TLC's evaluator, and for each state the next states by the compiler. Their order, texts and fingerprints and the invariants must be the same. It also counts how often the code asks, and why.
+- `Onoff.java` runs sTLA+ without and with the compiler and compares what it prints.
+- `MachT.java` writes random code and what the interpreter makes of it; `macht.c` runs the machine code and compares: `java -cp ... stla.spec.MachT /tmp/m 1 20000 && macht /tmp/m/cases`.
+
 ## Java itself
 
 The port of the tools is only right if Java's own rules arrive.
