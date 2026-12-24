@@ -650,8 +650,9 @@ final class Body extends Emit {
     line("if " + String.join(" || ", v.flags) + " { fail " + e + " }");
   }
 
-  /** Drops the frames of the functions the exception came through. */
-  void unwind() { if (frame) { needsBase = true; fx |= Model.TH; line("th.sp = sf + " + SIZE); } }
+  /** Drops the frames of the functions the exception came through, and what this one kept for the code that did not end. After an
+   *  OutOfMemoryError that may be what filled the memory. */
+  void unwind() { if (frame) { needsBase = true; fx |= Model.TH | Model.VM; line("th.sp = sf + " + SIZE); line("vm.drop(" + at(slots) + ", sf + " + SIZE + ")"); } }
 
   void tryCatch(JCTry t, Fin fin) {
     if (t.catchers.isEmpty()) { line("{"); scoped(t.body); line("}"); return; }

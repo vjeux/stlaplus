@@ -72,7 +72,9 @@ private static void main(Class<?> c, String[] args) throws Throwable {
   System.err.println("Error: Main method not found in class " + c.getName() + ", please define the main method as:\n   public static void main(String[] args)\nor a JavaFX application class must extend javafx.application.Application");
   System.exit(1);
 }
-static void uncaught(Throwable e) { Thread.currentThread().uncaught(e); }
+/** Memory for the text of an error that nobody catches, when all the rest is in use. */
+  private static byte[] reserve = new byte[65536];
+  static void uncaught(Throwable e) { if (e instanceof OutOfMemoryError) reserve = null; Thread.currentThread().uncaught(e); }
 
   /** Why System.arraycopy did not do it. */
   static RuntimeException badCopy(Object a, int from, Object b, int to, int n) {

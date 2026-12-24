@@ -50,6 +50,7 @@ function common(my, memory, processors) {
       return 0;
     },
     stla_affinity: () => -1,
+    stla_code: () => 0n, stla_code_free: () => {}, stla_heap: () => 0n, stla_enter: () => 0n,
     stla_sysconf: id => BigInt(id === 84 ? processors : 65536),
     stla_getrandom: (p, n) => {
       const b = new Uint8Array(n);

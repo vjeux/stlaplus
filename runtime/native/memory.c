@@ -5,10 +5,12 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 
 enum { PAGE = 65536 }; // at least a page, on all machines
 extern void *__libc_calloc(size_t n, size_t size);
 static char *heap;
+static int given; // whether the program has the heap already
 
 /// A block of addresses. The system gives memory for a part of it when that is used first, and does not compare its size with the
 /// memory that there is: without this, Linux refuses blocks as large as the machine's memory if there is no swap space.
@@ -28,9 +30,21 @@ void *calloc(size_t n, size_t size) {
   size_t bytes;
   if (__builtin_mul_overflow(n, size, &bytes) || bytes < (size_t) 1 << 28 || bytes >> 47) return __libc_calloc(n, size);
   bytes = (bytes + PAGE - 1) & -(size_t) PAGE;
-  if (heap || bytes < (size_t) 1 << 36) return block(bytes, PROT_READ | PROT_WRITE);
-  return heap = block(bytes, PROT_NONE);
+  if (given || !heap || bytes < (size_t) 1 << 36) return block(bytes, PROT_READ | PROT_WRITE);
+  given = 1;
+  return heap;
 }
+
+/// Takes the addresses for the heap, of which the program uses the first `bytes`. Where the system limits addresses (`ulimit -v`), it
+/// takes no more than these. Then a wrong index, which only a mistake in the runtime could make, is not sure to stop the program.
+int stla_reserve(size_t whole, size_t bytes) {
+  heap = block(whole, PROT_NONE);
+  if (!heap) heap = block((bytes + PAGE - 1) & -(size_t) PAGE, PROT_NONE);
+  return heap ? 0 : -1;
+}
+
+/// How many addresses the program may use; 0 if there is no limit.
+size_t stla_limit(void) { struct rlimit l; return getrlimit(RLIMIT_AS, &l) || l.rlim_cur == RLIM_INFINITY ? 0 : l.rlim_cur; }
 
 /// How much of a block the system gives: all of it, unless it was told to count addresses as memory.
 size_t stla_fits(size_t bytes) {
@@ -43,6 +57,22 @@ size_t stla_fits(size_t bytes) {
 
 /// Gives the first bytes of the heap memory.
 int stla_commit(size_t bytes) { return mprotect(heap, bytes, PROT_READ | PROT_WRITE); }
+
+/// Code that the program has made. A page can be written or run, never both at once.
+size_t stla_code(const uint8_t *code, size_t n) {
+#if defined(__x86_64__)
+  char *p = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (p == MAP_FAILED) return 0;
+  memcpy(p, code, n);
+  if (mprotect(p, n, PROT_READ | PROT_EXEC)) { munmap(p, n); return 0; }
+  return (size_t) p;
+#else
+  return 0;
+#endif
+}
+void stla_code_free(size_t at, size_t n) { munmap((void *) at, n); }
+size_t stla_heap(void) { return (size_t) heap; }
+uint64_t stla_enter(size_t at, uint64_t *regs, uint64_t *out) { return ((uint64_t (*)(uint64_t *, uint64_t *)) at)(regs, out); }
 
 /// Sets words to 0 that no other thread knows.
 void stla_clear(size_t at, size_t n) { memset((uint32_t *) heap + at, 0, n * 4); }
