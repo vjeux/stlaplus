@@ -4,6 +4,10 @@ The TLA+ proof manager `tlapm` checks proofs with [Isabelle](https://isabelle.in
 and runs on [Poly/ML](https://polyml.org). This directory has the part of Isabelle2025 that it needs in Blood: a program
 without an ML compiler that does what `tlapm` starts Poly/ML for.
 
+> **Known error, 24 December 2026.** The translator loses checks of the form `val _ = A orelse error "..."`. About 45 of them are
+> missing here, also seven in the kernel (`Thm.future_result`). So this version can accept something that Isabelle refuses, for
+> example a theory whose name does not fit its file. Do not rely on its answers until this note is gone.
+
 | Directory | What | From | License |
 |---|---|---|---|
 | `basis` | the library of Standard ML | `basis` in Poly/ML 5.9.1 | `basis/COPYING` |
