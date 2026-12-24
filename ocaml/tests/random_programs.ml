@@ -365,7 +365,7 @@ and own env ty d =
       | 0 | 1 -> spf "(%s +. %s)" (e Float) (e Float) | 2 -> spf "(%s -. %s)" (e Float) (e Float) | 3 | 4 -> spf "(%s *. %s)" (e Float) (e Float) | 5 -> spf "(%s /. %s)" (e Float) (e Float)
       | 6 -> spf "(%s %s)" (pick [ "sqrt"; "floor"; "ceil"; "abs_float"; "-." ]) (e Float)
       | 7 -> spf "(float_of_int %s)" (e Int) | 8 | 9 -> spf "(%s %s %s)" (pick [ "min"; "max" ]) (e Float) (e Float)
-      | 10 -> spf "(float_of_string (string_of_float %s))" (e Float)
+      | 10 -> spf "(float_of_string (string_of_float (Rlib.no_sign %s)))" (e Float)
       | _ -> spf "(%s)" (match rnd 3 with 0 -> "Int64.to_float " ^ e I64 | 1 -> "Int64.float_of_bits " ^ e I64 | _ -> "Nativeint.to_float " ^ e Nat))
   | Str -> (
       match rnd 16 with
@@ -376,8 +376,8 @@ and own env ty d =
       | 15 -> spf "(String.%s %s)" (pick [ "trim"; "escaped"; "uppercase_ascii"; "capitalize_ascii" ]) (e Str)
       | 0 | 1 | 2 -> spf "(%s ^ %s)" (e Str) (e Str) | 3 -> spf "(string_of_int %s)" (e Int) | 4 -> let t = some_type 1 in spf "(%s %s)" (show t) (e t)
       | 5 -> spf "(String.sub %s (%s land 3) (%s land 3))" (e Str) (e Int) (e Int) | 6 -> spf "(String.make (%s land 7) %s)" (e Int) (e Char)
-      | 7 -> spf "(String.concat %s %s)" (e Str) (e (List Str)) | 8 -> spf "(Printf.sprintf \"%%d %%s %%c|%%5.2f|%%B %%x\" %s %s %s %s %s %s)" (e Int) (e Str) (e Char) (e Float) (e Bool) (e Int)
-      | 9 -> spf "(%s)#text" (e Obj) | _ -> spf "(string_of_float %s)" (e Float))
+      | 7 -> spf "(String.concat %s %s)" (e Str) (e (List Str)) | 8 -> spf "(Printf.sprintf \"%%d %%s %%c|%%5.2f|%%B %%x\" %s %s %s %s %s %s)" (e Int) (e Str) (e Char) (spf "(Rlib.no_sign %s)" (e Float)) (e Bool) (e Int)
+      | 9 -> spf "(%s)#text" (e Obj) | _ -> spf "(string_of_float (Rlib.no_sign %s))" (e Float))
   | Char -> ( match rnd 3 with 0 -> spf "(Char.chr (%s land 127))" (e Int) | 1 -> spf "%s.[%s land 3]" (e Str) (e Int) | _ -> spf "(Char.uppercase_ascii %s)" (e Char))
   | Unit -> (
       match rnd 21 with
@@ -402,7 +402,7 @@ and own env ty d =
       | 2 -> spf "(%s.%s %s %s)" m (pick [ "div"; "rem" ]) (e ty) (e ty) | 3 -> spf "(%s.%s %s (%s land %d))" m (pick [ "shift_left"; "shift_right"; "shift_right_logical" ]) (e ty) (e Int) (pick [ 31; 31; 63 ])
       | 4 -> spf "(%s.%s %s)" m (pick [ "neg"; "succ"; "pred"; "abs"; "lognot" ]) (e ty) | 5 -> spf "(%s.of_string (%s.to_string %s))" m m (e ty)
       | 6 -> spf "%s.%s" m (pick [ "max_int"; "min_int"; "minus_one"; "zero" ])
-      | 7 when ty = I64 -> spf "(Int64.%s)" (match rnd 3 with 0 -> "of_int32 " ^ e I32 | 1 -> "bits_of_float " ^ e Float | _ -> "of_nativeint " ^ e Nat)
+      | 7 when ty = I64 -> spf "(Int64.%s)" (match rnd 3 with 0 -> "of_int32 " ^ e I32 | 1 -> spf "bits_of_float (Rlib.no_sign %s)" (e Float) | _ -> "of_nativeint " ^ e Nat)
       | _ -> spf "(%s.of_int %s)" m (e Int))
   | List t -> (
       match rnd 16 with
@@ -575,6 +575,8 @@ let get a i = a.(i)
 let choose b x y = if b then x else y
 let int = string_of_int
 let bool = string_of_bool
+(* What sign a NaN has after an operation depends on the instruction that a compiler takes for it. *)
+let no_sign x = if x <> x then nan else x
 let float x = if x <> x then "nan" else Printf.sprintf "%h" x
 let str s = Printf.sprintf "%S" s
 let char c = Printf.sprintf "%C" c
