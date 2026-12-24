@@ -68,6 +68,7 @@ and fn = {
   mutable live : bool;
   mutable named : bool;  (** defined by a [LetFun], so its closure has a variable *)
   mutable loops : bool;  (** calls itself as the last thing it does *)
+  mutable deep : bool;  (** can call itself in another way *)
   mutable rooted : (int, unit) Hashtbl.t;  (** variables that the collector must see: they are used after something that may collect *)
   mutable group : group option;
 }
@@ -88,7 +89,7 @@ and op = {
   oeff : eff;
 }
 
-and exp = { d : desc; r : repr; loc : Location.t; mutable ef : eff option  (** remembered by [Analyze.eff] *) }
+and exp = { d : desc; r : repr; loc : Location.t; mutable ef : eff option;  (** remembered by [Analyze.eff] *) n : int  (** a number, see [Check] *) }
 
 and desc =
   | Var of var
@@ -141,7 +142,15 @@ and label = Lcon of string * int  (** a constructor: name in Blood, number *) | 
 let counter = ref 0
 let fresh () = incr counter; !counter
 let var ?(mut = false) ?(bits = 63) vname vrepr = { vid = fresh (); vname; vrepr; vmut = mut; bits }
-let mk ?(loc = Location.none) r d = { d; r; loc; ef = None }
+
+(** What was made while the typed tree was lowered. *)
+let made : (int, exp) Hashtbl.t = Hashtbl.create 100000
+let lowering = ref true
+
+let mk ?(loc = Location.none) r d =
+  let e = { d; r; loc; ef = None; n = fresh () } in
+  (match d with Var _ | Glob _ | FnVal _ | Unit | Named _ -> () | _ when !lowering -> Hashtbl.replace made e.n e | _ -> ());
+  e
 let unit_ = mk U Unit
 let int n = mk I (Int n)
 let v_of x = mk ~loc:Location.none x.vrepr (if x.vrepr = U then Unit else Var x)
@@ -183,6 +192,7 @@ let rec coerce r e =
     | Cases l, _ -> { e with r; d = Cases (coerce_steps r l) }
     | Try (a, x, b), _ -> { e with r; d = Try (coerce r a, x, coerce r b) }
     | _, V when e.r = U -> { e with r; d = Seq (e, mk V (Const (Cint 0))) }
+    | _, I when e.r = U -> { e with r; d = Seq (e, mk I (Int 0)) }
     | _, U -> { e with r; d = Seq (e, mk U Unit) } (* a type that turned out to be unit *)
     | _ -> { e with r; d = Conv e }
 

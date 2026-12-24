@@ -1,0 +1,248 @@
+namespace sexplib0
+
+// Translated from src/sexp.ml of sexplib0 0.17.0, under the MIT license (LICENSE.md in this directory)
+
+// blit_string doesn't exist in [StdLabels.Bytes]...
+
+// bytes_blit_string : src:string -> src_pos:int -> dst:bytes -> dst_pos:int -> len:int -> unit
+pub fn Sexp.bytes_blit_string(src: V, src_pos: i64, dst: V, dst_pos: i64, len: i64, vm: VM, sp: u64) fails { Ex } {
+    Bytes.blit_string(src, src_pos, dst, dst_pos, len, vm, sp)?
+}
+
+// Type of S-expressions
+// type t =
+// | Atom of string
+// | List of t list
+pub const Sexp.Atom: u64 = 0
+pub const Sexp.List: u64 = 2
+
+// Default indentation level for human-readable conversions
+pub fn Sexp.Printing.default_indent_init(vm: VM, sp: u64) {
+    vm.set_global(1099, vm.new_ref(V.int(1), sp))
+}
+@inline(always) pub fn Sexp.Printing.default_indent(vm: VM) -> V { vm.global(1099) }
+
+// Escaping of strings used as atoms in S-expressions
+@overflow(wrap) pub fn Sexp.Printing.must_escape_loop_(str_: V, ix: i64, vm: VM) -> bool fails { Ex } {
+    loop (ix: i64 = ix) {
+        let x: i64 = vm.char_at(str_, ix)?
+        if x == '"' || x == '(' || x == ')' || x == ';' || x == '\\' { return true } else if x == '|' {
+            if ix > 0 {
+                let next: i64 = i63(ix - 1)
+                if Char.equal(vm.char_at(str_, next)?, '#') { return true } else { continue(next) }
+            } else { return false }
+        } else if x == '#' {
+            if ix > 0 {
+                let next: i64 = i63(ix - 1)
+                if Char.equal(vm.char_at(str_, next)?, '|') { return true } else { continue(next) }
+            } else { return false }
+        } else if x >= 0 && x <= ' ' || x >= 127 && x <= 255 { return true }
+        if ix > 0 { continue(i63(ix - 1)) } else { return false }
+    }
+}
+// must_escape : string -> bool
+pub fn sexplib0.Sexp.Printing.must_escape(str_: V, vm: VM) -> bool fails { Ex } {
+    let len: i64 = vm.len(str_)
+    let t1 = if len == 0 { true } else { must_escape_loop_(str_, len - 1, vm)? }
+    t1
+}
+
+pub fn sexplib0.Sexp.Printing.escaped_unsafe_to_string(a1: V) -> V {
+    a1
+}
+// escaped : string -> string
+@overflow(wrap) pub fn sexplib0.Sexp.Printing.escaped(s: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, s)
+    let n: i64 = 0
+    for i in 0..=vm.len(s) - 1 {
+        let t1: i64 = {
+            let x: i64 = vm.byte(s, i)
+            loop {
+                if x >= 8 && x <= '\n' || x == '\r' || x == '"' || x == '\\' { break 2 }
+                if x >= ' ' && x <= '~' { break 1 }
+                break 4
+            }
+        }
+        n = i63(n + t1)
+    }
+    if n == vm.len(s) { s } else {
+        let s_ = caml_create_bytes(n, vm, sp + 1)?.keep(vm, sp + 1)
+        n = 0
+        for i in 0..=vm.len(s) - 1 {
+            {
+                let c: i64 = vm.byte(s, i)
+                loop {
+                    match c {
+                        '"' | '\\' => {
+                            vm.set_byte(s_, n, '\\')
+                            n = i63(n + 1)
+                            vm.set_byte(s_, n, c)
+                            break
+                        }
+                        '\n' => {
+                            vm.set_byte(s_, n, '\\')
+                            n = i63(n + 1)
+                            vm.set_byte(s_, n, 'n')
+                            break
+                        }
+                        '\t' => {
+                            vm.set_byte(s_, n, '\\')
+                            n = i63(n + 1)
+                            vm.set_byte(s_, n, 't')
+                            break
+                        }
+                        '\r' => {
+                            vm.set_byte(s_, n, '\\')
+                            n = i63(n + 1)
+                            vm.set_byte(s_, n, 'r')
+                            break
+                        }
+                        8 => {
+                            vm.set_byte(s_, n, '\\')
+                            n = i63(n + 1)
+                            vm.set_byte(s_, n, 'b')
+                            break
+                        }
+                        _ => {}
+                    }
+                    if c >= ' ' && c <= '~' {
+                        vm.set_byte(s_, n, c)
+                        break
+                    }
+                    let a: i64 = c
+                    vm.set_byte(s_, n, '\\')
+                    n = i63(n + 1)
+                    let t2: i64 = Char.chr(48 + V.div(a, 100)?, vm, sp + 2)?
+                    vm.set_byte(s_, n, t2)
+                    n = i63(n + 1)
+                    let t3: i64 = Char.chr(48 + V.rem(V.div(a, 10)?, 10)?, vm, sp + 2)?
+                    vm.set_byte(s_, n, t3)
+                    n = i63(n + 1)
+                    let t4: i64 = Char.chr(48 + V.rem(a, 10)?, vm, sp + 2)?
+                    vm.set_byte(s_, n, t4)
+                    break
+                }
+            }
+            n = i63(n + 1)
+        }
+        escaped_unsafe_to_string(s_)
+    }
+}
+
+pub fn sexplib0.Sexp.Printing.esc_str_unsafe_to_string(a1: V) -> V {
+    a1
+}
+// esc_str : string -> string
+@overflow(wrap) pub fn sexplib0.Sexp.Printing.esc_str(str_: V, vm: VM, sp: u64) -> V fails { Ex } {
+    let estr = escaped(str_, vm, sp)?.keep(vm, sp)
+    let elen: i64 = vm.len(estr)
+    let res = caml_create_bytes(elen + 2, vm, sp + 1)?.keep(vm, sp + 1)
+    sexplib0.Sexp.bytes_blit_string(estr, 0, res, 1, elen, vm, sp + 2)?
+    vm.set_byte(res, 0, '"')
+    vm.set_byte(res, elen + 1, '"')
+    esc_str_unsafe_to_string(res)
+}
+
+// index_of_newline : string -> int -> int option
+pub fn sexplib0.Sexp.Printing.index_of_newline(str_: V, start: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    String.index_from_opt(str_, start, '\n', vm, sp)?
+}
+
+// get_substring : string -> int -> int option -> string
+@overflow(wrap) pub fn sexplib0.Sexp.Printing.get_substring(str_: V, index: i64, end_pos_opt: V, vm: VM, sp: u64) -> V fails { Ex } {
+    let end_pos: i64 = if end_pos_opt == NONE { vm.len(str_) } else {
+        let end_pos: i64 = vm.f(end_pos_opt, 0).i()
+        end_pos
+    }
+    String.sub(str_, index, i63(end_pos - index), vm, sp)?
+}
+
+// is_one_line : string -> bool
+@overflow(wrap) pub fn sexplib0.Sexp.Printing.is_one_line(str_: V, vm: VM, sp: u64) -> bool fails { Ex } {
+    vm.root(sp, str_)
+    let x = index_of_newline(str_, 0, vm, sp + 1)?
+    if x == NONE { true } else {
+        let index: i64 = vm.f(x, 0).i()
+        i63(index + 1) == vm.len(str_)
+    }
+}
+
+@overflow(wrap) pub fn sexplib0.Sexp.Printing.pp_hum_maybe_esc_str_loop_(index: i64, ppf: V, str_: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ppf)
+    vm.root(sp + 1, str_)
+    loop (index: i64 = index) {
+        let next_newline = index_of_newline(str_, index, vm, sp + 2)?.keep(vm, sp + 2)
+        let next_line = get_substring(str_, index, next_newline, vm, sp + 3)?
+        Format.pp_print_string(ppf, escaped(next_line, vm, sp + 3)?, vm, sp + 3)?
+        if next_newline == NONE { return } else {
+            let newline_index: i64 = vm.f(next_newline, 0).i()
+            Format.pp_print_string(ppf, lit(199096, "\\"), vm, sp + 3)?
+            Format.pp_force_newline(ppf, vm, sp + 3)?
+            Format.pp_print_string(ppf, lit(199100, "\\n"), vm, sp + 3)?
+            continue(i63(newline_index + 1))
+        }
+    }
+}
+// pp_hum_maybe_esc_str : Format.formatter -> string -> unit
+@overflow(wrap) pub fn sexplib0.Sexp.Printing.pp_hum_maybe_esc_str(ppf: V, str_: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ppf)
+    vm.root(sp + 1, str_)
+    if !must_escape(str_, vm)? { Format.pp_print_string(ppf, str_, vm, sp)? } else if is_one_line(str_, vm, sp + 2)? { Format.pp_print_string(ppf, esc_str(str_, vm, sp + 2)?, vm, sp)? } else {
+        Format.pp_open_box(ppf, 0, vm, sp + 2)?
+        // the leading space is to line up the lines
+        Format.pp_print_string(ppf, lit(199104, " \""), vm, sp + 2)?
+        pp_hum_maybe_esc_str_loop_(0, ppf, str_, vm, sp + 2)?
+        Format.pp_print_string(ppf, lit(199108, "\""), vm, sp + 2)?
+        Format.pp_close_box(ppf, vm, sp)
+    }
+}
+
+// Output of S-expressions to formatters
+// pp_hum_indent : int -> Format.formatter -> t -> unit
+@overflow(wrap) pub fn Sexp.Printing.pp_hum_indent(indent: i64, ppf: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.deep(sp)?
+    vm.root(sp, ppf)
+    if vm.con(p) == Sexp.Atom {
+        let str_ = vm.f(p, 0)
+        pp_hum_maybe_esc_str(ppf, str_, vm, sp)?
+    } else {
+        let x = vm.f(p, 0)
+        if x != NIL {
+            let h = vm.f(x, 0).keep(vm, sp + 1)
+            let t = vm.f(x, 1).keep(vm, sp + 2)
+            Format.pp_open_box(ppf, indent, vm, sp + 3)?
+            Format.pp_print_string(ppf, lit(199112, "("), vm, sp + 3)?
+            pp_hum_indent(indent, ppf, h, vm, sp + 3)?
+            pp_hum_rest(indent, ppf, t, vm, sp)?
+        } else { Format.pp_print_string(ppf, lit(199116, "()"), vm, sp)? }
+    }
+}
+
+// pp_hum_rest : int -> Format.formatter -> t list -> unit
+@overflow(wrap) pub fn Sexp.Printing.pp_hum_rest(indent: i64, ppf: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.deep(sp)?
+    vm.root(sp, ppf)
+    loop (p: V = p) {
+        if p != NIL {
+            let h = vm.f(p, 0).keep(vm, sp + 1)
+            let t = vm.f(p, 1).keep(vm, sp + 2)
+            Format.pp_print_space(ppf, vm, sp + 3)?
+            pp_hum_indent(indent, ppf, h, vm, sp + 3)?
+            continue(t)
+        } else {
+            Format.pp_print_string(ppf, lit(199120, ")"), vm, sp + 1)?
+            Format.pp_close_box(ppf, vm, sp)
+            return
+        }
+    }
+}
+
+// pp_hum : Format.formatter -> t -> unit
+pub fn Sexp.Printing.pp_hum(ppf: V, sexp: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    pp_hum_indent(vm.f(default_indent(vm), 0).i(), ppf, sexp, vm, sp)?
+}
+
+// What runs when the program starts, in order.
+pub fn Sexp.start(vm: VM, sp: u64) {
+    Sexp.Printing.default_indent_init(vm, sp)
+}

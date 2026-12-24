@@ -36,6 +36,7 @@ const POLLHUP: i16 = 16
 const POLLNVAL: i16 = 32
 const EINTR: i32 = 4
 const EINVAL: i32 = 22
+const EOVERFLOW: i32 = 75
 
 // ---------------------------------------------------------------- errors
 
@@ -132,7 +133,7 @@ fn VM.signal_fd(vm: VM) -> i32 { vm.ld(G_SIGNAL_FD).to_i32() - 1 }
         let n = try { Os.read_signal(vm.signal_fd(), mut info, 128)? } catch { std.os.Errno { .. } => 0 }
         if n < 128 { break }
         let b = bit(info.signo.to_i32())
-        if (vm.ld(G_SIGNAL_SET) & b) != 0 { vm.st(G_SIGNALS, vm.ld(G_SIGNALS) | b); vm.st(G_ASK, 1) }
+        if (vm.ld(G_SIGNAL_SET) & b) != 0 { vm.st(G_SIGNALS, vm.ld(G_SIGNALS) | b); vm.st(G_ASK, 1); vm.ask_again() }
     }
     vm.ld(G_SIGNALS) != 0
 }
@@ -331,8 +332,11 @@ pub fn caml_unix_pipe(cloexec: V, u: V, vm: VM, sp: u64) -> V needs { Os } fails
         all += 1
         fds.push(PollFd { fd: vm.signal_fd(), events: POLLIN, back: 0 })
     }
-    // Time rounded up to a microsecond, as the original has it.
-    let end = clock_us() + (if timeout < 0.0 { 0 } else { (timeout * 1e6).ceil().to_i64() })
+    // The time in whole microseconds, as the original has it. The system refuses what is no number or does not fit.
+    let whole = timeout.trunc()
+    let time = if timeout < 0.0 { TimeVal { s: 0, us: 0 } } else { TimeVal { s: truncated(whole), us: truncated((timeout - whole) * 1e6) } }
+    if time.s < 0 || time.us < 0 { fail vm.unix_error(EINVAL, "select", UNIT, sp + 3) }
+    let end = clock_us() + std.num.min<i64>(time.s, 4000000000000) * 1000000 + time.us
     loop {
         let wait = TimeSpec { s: 0, n: 0 }
         if timeout >= 0.0 { let left = end - clock_us(); if left < 0 { left = 0 }; wait = TimeSpec { s: left / 1000000, n: (left % 1000000) * 1000 } }
@@ -430,8 +434,8 @@ pub fn caml_unix_gettimeofday(u: V) -> f64 needs { Os } { let t = TimeSpec { s: 
 pub fn caml_unix_time(u: V) -> f64 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let _ = Os.clock(0, mut t); t.s.to_f64() }
 fn empty_tm() -> Tm { Tm { sec: 0, min: 0, hour: 0, mday: 0, mon: 0, year: 0, wday: 0, yday: 0, isdst: 0, pad: 0, gmtoff: 0, zone: 0 } }
 fn VM.tm(vm: VM, t: Tm, sp: u64) -> V { vm.new(0, [V.int(t.sec.to_i64()), V.int(t.min.to_i64()), V.int(t.hour.to_i64()), V.int(t.mday.to_i64()), V.int(t.mon.to_i64()), V.int(t.year.to_i64()), V.int(t.wday.to_i64()), V.int(t.yday.to_i64()), V.bool(t.isdst != 0)], sp) }
-pub fn caml_unix_localtime(t: f64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } { let r = empty_tm(); let c: [i64; 1] = [t.to_i64()]; if Os.localtime(c, mut r) == 0 { fail vm.unix_error(EINVAL, "localtime", UNIT, sp) }; vm.tm(r, sp) }
-pub fn caml_unix_gmtime(t: f64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } { let r = empty_tm(); let c: [i64; 1] = [t.to_i64()]; if Os.gmtime(c, mut r) == 0 { fail vm.unix_error(EINVAL, "gmtime", UNIT, sp) }; vm.tm(r, sp) }
+pub fn caml_unix_localtime(t: f64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } { let r = empty_tm(); let c: [i64; 1] = [truncated(t)]; if Os.localtime(c, mut r) == 0 { fail vm.unix_error(EOVERFLOW, "localtime", UNIT, sp) }; vm.tm(r, sp) }
+pub fn caml_unix_gmtime(t: f64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } { let r = empty_tm(); let c: [i64; 1] = [truncated(t)]; if Os.gmtime(c, mut r) == 0 { fail vm.unix_error(EOVERFLOW, "gmtime", UNIT, sp) }; vm.tm(r, sp) }
 pub fn caml_unix_mktime(t: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     let r = empty_tm()
     r.sec = vm.f(t, 0).i().to_i32()
@@ -443,13 +447,15 @@ pub fn caml_unix_mktime(t: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     r.isdst = -1
     r.wday = -1
     let c = Os.mktime(mut r)
-    if c == -1 && r.wday == -1 { fail vm.unix_error(EINVAL, "mktime", UNIT, sp) }
+    if c == -1 && r.wday == -1 { fail vm.unix_error(EOVERFLOW, "mktime", UNIT, sp) }
     let tm = vm.tm(r, sp).keep(vm, sp)
     let f = vm.flt(c.to_f64(), sp + 1).keep(vm, sp + 1)
     vm.tuple2(f, tm, sp + 2)
 }
+/// What a C program gets when it makes an integer of this number: the least one if it does not fit, or is no number.
+fn truncated(f: f64) -> i64 { if f >= -9223372036854775808.0 && f < 9223372036854775808.0 { f.to_i64() } else { -9223372036854775807 - 1 } }
 /// Round time up so that if [sec] is small but not 0, we end up with a non-0 timeval.
-@overflow(wrap) fn timeval(sec: f64) -> TimeVal { let s = sec.trunc(); let us = ((sec - s) * 1e6).ceil(); if us >= 1e6 { TimeVal { s: s.to_i64() + 1, us: 0 } } else { TimeVal { s: s.to_i64(), us: us.to_i64() } } }
+@overflow(wrap) fn timeval(sec: f64) -> TimeVal { let s = sec.trunc(); let us = ((sec - s) * 1e6).ceil(); if us >= 1e6 { TimeVal { s: truncated(s) + 1, us: 0 } } else { TimeVal { s: truncated(s), us: truncated(us) } } }
 fn seconds(t: TimeVal) -> f64 { t.s.to_f64() + t.us.to_f64() / 1e6 }
 pub fn caml_unix_setitimer(which: i64, new: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     let z = TimeVal { s: 0, us: 0 }

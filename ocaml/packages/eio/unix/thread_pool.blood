@@ -4,55 +4,71 @@ namespace eio_unix
 
 // The threads for system calls that can take long, in place of lib_eio/unix/thread_pool.ml in eio 1.7 (Copyright (C) 2021
 // Anil Madhavapeddy and others, ISC license, see packages/eio/LICENSE.md): the calls run at once, in the thread of the
-// program. What it uses them for, opening files and directories, does not take long.
+// program. What it uses them for, opening files and directories, does not take long. But the fiber that wants the result
+// gets it some rounds of the scheduler later, as if there was a thread that takes its time: what the other fibers can do
+// goes first, for example send a message.
 
-// type t = unit
+// type t = Zzz.t
 
 pub fn Thread_pool.Run_in_systhread_init(vm: VM) {
     vm.define(Thread_pool.Run_in_systhread)
 }
-pub const Thread_pool.Run_in_systhread: V = V { v: 215142 }
+pub const Thread_pool.Run_in_systhread: V = V { v: 215872 }
 
-// create : sleep_q:Eio_utils.Zzz.t -> unit
-pub fn Thread_pool.create(p: V) {
+pub const Thread_pool.rounds: i64 = 30
+
+// create : sleep_q:'a -> 'a
+pub fn Thread_pool.create(sleep_q: V) -> V {
+    sleep_q
 }
 
-// run : unit -> (unit -> 'a) -> 'a
-pub fn Thread_pool.run(fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+// run : t -> (unit -> 'a) -> 'a
+pub fn Thread_pool.run(p: V, fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.apply1(fn_, V.int(0), sp)?
 }
 
 pub fn Thread_pool.submit_get_raw_backtrace(vm: VM) -> V {
     caml_get_exception_raw_backtrace(V.int(0), vm)
 }
-// submit : unit -> ctx:Eio.Private.Fiber_context.t -> enqueue:(('a, exn * Printexc.raw_backtrace) result -> 'b) -> (unit -> 'a) -> 'b
-@overflow(wrap) pub fn Thread_pool.submit(ctx: V, enqueue: V, fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
-    vm.root(sp, enqueue)
-    vm.root(sp + 1, fn_)
-    let x = eio.Cancel.Fiber_context.get_error(ctx, vm, sp + 2)
+@overflow(wrap) pub fn Thread_pool.submit_later_fun(t: V, enqueue: V, result: V, n: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, UNIT)
+    if n == 0 { let _ = vm.apply1(enqueue, result, sp + 1)? } else { submit_later(i63(n - 1), t, enqueue, result, vm, sp)? }
+}
+@overflow(wrap) pub fn Thread_pool.submit_later(n: i64, t: V, enqueue: V, result: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    let t1 = vm.new1(eio_utils.Zzz.Fn, vm.closure(868097, "submit_later_fun", [t, enqueue, result, V.int(n)], sp + 1), sp + 1).keep(vm, sp + 1)
+    let _ = eio_utils.Zzz.add(t, Mtime_clock.now(vm, sp + 2), t1, vm, sp + 2)?
+}
+// submit : Zzz.t -> ctx:Eio.Private.Fiber_context.t -> enqueue:(('a, exn * Printexc.raw_backtrace) result -> unit) -> (unit -> 'a) -> unit
+@overflow(wrap) pub fn Thread_pool.submit(t: V, ctx: V, enqueue: V, fn_: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, enqueue)
+    vm.root(sp + 2, fn_)
+    let x = eio.Cancel.Fiber_context.get_error(ctx, vm, sp + 3)
     if x != NONE {
         let e = vm.f(x, 0)
-        vm.apply1(enqueue, vm.new1(Stdlib.Error, vm.tuple2(e, eio.Exn.empty_backtrace(vm), sp + 2), sp + 2), sp)?
+        let _ = vm.apply1(enqueue, vm.new1(Stdlib.Error, vm.tuple2(e, eio.Exn.empty_backtrace(vm), sp + 3), sp + 3), sp + 3)?
     } else {
-        let t1 = try {
-            vm.new1(Stdlib.Ok, vm.apply1(fn_, V.int(0), sp + 2)?, sp + 2)
+        let result = try {
+            vm.new1(Stdlib.Ok, vm.apply1(fn_, V.int(0), sp + 3)?, sp + 3)
         } catch {
             caught => {
                 let exn = V.of(caught)
                 let bt = submit_get_raw_backtrace(vm)
-                vm.new1(Stdlib.Error, vm.tuple2(exn, bt, sp + 2), sp + 2)
+                vm.new1(Stdlib.Error, vm.tuple2(exn, bt, sp + 3), sp + 3)
             }
         }
-        vm.apply1(enqueue, t1, sp)?
+        // The scheduler looks at the timers once in each round.
+        submit_later(rounds, t, enqueue, result, vm, sp)?
     }
 }
 
 // run_in_systhread : ?label:string -> (unit -> 'a) -> 'a
 pub fn Thread_pool.run_in_systhread(label_opt: V, fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
-    let label = if label_opt == NONE { lit(215148, "systhread") } else { vm.f(label_opt, 0) }
+    let label = if label_opt == NONE { lit(215878, "systhread") } else { vm.f(label_opt, 0) }
     eio.Trace.suspend_fiber(label, vm)
-    let x = caml_perform(vm.tuple2(Run_in_systhread, fn_, sp), vm, sp)?
-    let r = vm.f(x, 0)
+    let t = caml_perform(vm.tuple2(Run_in_systhread, fn_, sp), vm, sp)?
+    let r = vm.f(t, 0)
     if vm.con(r) == Stdlib.Ok {
         let x = vm.f(r, 0)
         x

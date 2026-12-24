@@ -14,15 +14,19 @@ let app ?loc o args =
 
 (* Precedences, as in Blood: 9 unary, 8 [* / %], 7 [+ -], 6 [<< >>], 5 [&], 4 [^], 3 [|], 2 [< <= > >=], 1 [== !=], 0 [&&], -1 [||]. *)
 
+(** The places that the names of fields stand for. *)
+let positions : (string, int) Hashtbl.t = Hashtbl.create 1000
+
 let field ?(mut = false) ?name i x =
+  Option.iter (fun n -> if Option.value ~default:i (Hashtbl.find_opt positions n) <> i then failwith ("two places are called " ^ n) else Hashtbl.replace positions n i) name;
   let n = match name with Some n -> n | None -> string_of_int i in
   app (op ~eff:(if mut then reads else looks) "field" (Printf.sprintf "vm.f(%%0, %s)" n) [ V ] V) [ x ]
 
-let set_field ?name i x v =
+let set_field ?loc ?name i x v =
   let n = match name with Some n -> n | None -> string_of_int i in
   match v.r with
-  | I | B | U -> app (op ~eff:writes "setfield" (Printf.sprintf "vm.seti(%%0, %s, %%1)" n) [ V; V ] U) [ x; v ]
-  | _ -> app (op ~eff:writes "setfield" (Printf.sprintf "vm.set(%%0, %s, %%1)" n) [ V; V ] U) [ x; v ]
+  | I | B | U -> app ?loc (op ~eff:writes "setfield" (Printf.sprintf "vm.seti(%%0, %s, %%1)" n) [ V; V ] U) [ x; v ]
+  | _ -> app ?loc (op ~eff:writes "setfield" (Printf.sprintf "vm.set(%%0, %s, %%1)" n) [ V; V ] U) [ x; v ]
 
 let not_ = op ~prec:9 "not" "!%0" [ B ] B
 let same = op ~prec:1 "same" "%0 == %1" [ V; V ] B
@@ -125,7 +129,7 @@ let table : (string, op) Hashtbl.t =
   add "%caml_ba_ref_1" (op ~eff:(fails { reads with gc = true }) "baget" "vm.big_at(%0, %1, sp)" [ V; I ] V);
   add "%caml_ba_set_1" (op ~eff:(fails writes) "baset" "vm.big_put(%0, %1, %2)" [ V; I; V ] U);
   add "%caml_ba_dim_1" (op ~eff:looks "badim" "vm.big_size(%0)" [ V ] I);
-  add "%dls_get" (op ~eff:reads "dls" "V { v: vm.ld(G_DLS) }" [ V ] V);
+  add "%dls_get" (op ~eff:reads "dls" "V { v: vm.ld(G_DLS) }" [ U ] V);
   add "%poll" (op "poll" "UNIT" [] V);
   add "%perform" (op ~eff:any "perform" "caml_perform(%0, vm, sp)" [ V ] V);
   add "%runstack" (op ~eff:any "runstack" "caml_runstack(%0, %1, %2, vm, sp)" [ V; V; V ] V);

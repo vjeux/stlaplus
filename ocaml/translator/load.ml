@@ -10,6 +10,7 @@ type source = {
   origin : string;  (** the source file, as the header names it *)
   library : bool;  (** only what the programs use is written *)
   tree : binary_annots;
+  imports : string list;  (** the units that the compiler had read when it was done with this one *)
   text : string;  (** the source *)
   comments : (string * Location.t) array;
   taken : bool array;  (** comments that were written *)

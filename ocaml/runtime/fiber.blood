@@ -6,13 +6,12 @@
 // another one waits until it comes back. Fiber 0 is the program itself. The others are started by `spawner`, which runs
 // beside a program that uses effects.
 
-/// How many fibers there can be, and the words of the stack that each has for the collector. The first words tell about it.
+/// How many fibers there can be.
 pub const FIBERS: u64 = 1024
-pub const FIBER_ROOTS: u64 = 1000000
 pub const SPAWN: u64 = FIBERS
 pub const ALLOWED: u64 = FIBERS + 1
 
-// The words of a fiber. All of them are values, so the collector can look at them.
+// The words of a fiber in the table. All of them are values, so the collector can look at them.
 /// What the fiber got from the one that gave it the control: one of the numbers below and up to three values.
 const F_KIND: u64 = 0
 const F_A: u64 = 1
@@ -27,8 +26,11 @@ const F_PARENT: u64 = 7
 /// 0 free, 1 in use; its thread was started.
 const F_STATE: u64 = 8
 const F_THREAD: u64 = 9
-/// Its stack for the collector while it waits.
+/// Its stack for the collector while it waits. If another fiber has its roots there, this one has them in the block.
 const F_SP: u64 = 10
+const F_SAVED: u64 = 12
+/// Where its native stack starts.
+const F_TOP: u64 = 11
 pub const F_WORDS: u64 = 16
 
 const K_START: i64 = 1
@@ -37,20 +39,92 @@ const K_RAISE: i64 = 3
 const K_EFFECT: i64 = 4
 const K_RESUME: i64 = 5
 
-@overflow(wrap) pub fn VM.fiber(vm: VM, i: u64) -> u64 { if i == 0 { vm.gc.end } else { vm.gc.end + ROOTS + (i - 1) * FIBER_ROOTS } }
+@overflow(wrap) pub fn VM.fiber(vm: VM, i: u64) -> u64 { vm.gc.end + i * F_WORDS }
+fn VM.base(vm: VM, i: u64) -> u64 { if i == 0 { vm.gc.first } else { vm.gc.shared } }
 fn VM.fiber_int(vm: VM, i: u64, k: u64) -> i64 { V { v: vm.ld(vm.fiber(i) + k) }.i() }
 fn VM.fiber_value(vm: VM, i: u64, k: u64) -> V { V { v: vm.ld(vm.fiber(i) + k) } }
 fn VM.set_fiber(vm: VM, i: u64, k: u64, x: V) { vm.st(vm.fiber(i) + k, x.v) }
 
+// ---------------------------------------------------------------- the end of the stack
+
+/// This much of the native stack is kept for functions that do not ask, in bytes.
+const KEPT: u64 = 67108864
+/// How far one goes at most without a new look.
+const SPAN: u64 = 30000
+
+/// An address on the native stack.
+@inline(never) fn here() -> u64 needs { Os } { let b: [u8; 8] = [0u8; 8]; Os.find(b, 0, 1) }
+
+/// OCaml looks at its stack when a function starts, and raises Stack_overflow at the end. Here the functions that can call
+/// themselves do this, and all calls of functions that are not known.
+@inline(always) pub fn VM.deep(vm: VM, sp: u64) needs { Os } fails { Ex } { if vm.must_ask(sp) { vm.look_down(sp)? } }
+@inline(always) @overflow(wrap) pub fn VM.must_ask(vm: VM, sp: u64) -> bool { sp - vm.ld(G_LOW) > vm.ld(G_SPAN) }
+pub fn VM.ask_again(vm: VM) { vm.st(G_LOW, 0); vm.st(G_SPAN, 0) }
+/// The same in functions that cannot raise an exception: they only go through lists and trees.
+@inline(always) pub fn VM.deeper(vm: VM, sp: u64) { if sp > vm.ld(G_ROOTS_LEFT) { let _ = V.trap("the stack of roots is full") } }
+/// Says when to look again: before the rest of the native stack can be used up, if at most 16 KB of it belong to one root. That
+/// is also when the program came back from far below: what goes down then may need more for each root.
+@cold @overflow(wrap) pub fn VM.look_down(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let me = vm.ld(G_FIBER)
+    let size = if me == 0 { vm.ld(G_STACK) } else { fiber_stack(me) }
+    let kept = if size / 4 < KEPT { size / 4 } else { KEPT }
+    let used = vm.fiber_int(me, F_TOP).to_u64() - here()
+    let end = vm.ld(G_ROOTS_LEFT) - vm.gc.roots / 64
+    if sp >= end || used + kept >= size { fail raise(Stack_overflow) }
+    let far = std.num.min<u64>(std.num.min<u64>((size - kept - used) / 16384 + 100, end - sp), SPAN)
+    if vm.ld(G_ASK) != 0 { vm.ask_again() } else { vm.st(G_LOW, sp - SPAN); vm.st(G_SPAN, SPAN + far) }
+}
+/// To be called when another fiber runs.
+@overflow(wrap) fn VM.other_stack(vm: VM, i: u64) {
+    vm.st(G_ROOTS_LEFT, vm.base(i) + vm.gc.roots - vm.gc.roots / 64)
+    vm.ask_again()
+}
+/// Notes where the stack of the program starts, and how large it can become.
+@overflow(wrap) pub fn VM.first_stack(vm: VM) needs { Os } {
+    vm.st(G_STACK, std.num.min<u64>(rlimit(3), stack_size()))
+    vm.set_fiber(0, F_TOP, V.int(here().to_i64()))
+    vm.other_stack(0)
+}
+
 /// The stacks of all fibers, for the collector.
 @overflow(wrap) pub fn VM.scan_stacks(vm: VM, sp: u64, color: u64, mut work: Vec<u64>) {
     let me = vm.ld(G_FIBER)
-    vm.scan(vm.fiber(me), sp, color, mut work)
     let i: u64 = 0
     while i < vm.ld(G_FIBERS) {
-        if i != me && (i == 0 || vm.fiber_int(i, F_STATE) != 0) { vm.scan(vm.fiber(i), vm.fiber_int(i, F_SP).to_u64(), color, mut work) }
+        if i == me || i == 0 || vm.fiber_int(i, F_STATE) != 0 {
+            vm.scan(vm.fiber(i), vm.fiber(i) + F_WORDS, color, mut work)
+            let base = vm.base(i)
+            let end = if i == me { sp } else { vm.fiber_int(i, F_SP).to_u64() }
+            if i == 0 || i == vm.ld(G_SHARED) { vm.scan(base, end, color, mut work) }
+            else if end > base { let b = vm.fiber_value(i, F_SAVED).at(); vm.scan(b, b + (end - base), color, mut work) }
+        }
         i += 1
     }
+}
+/// The roots of `to` come to the stack that the fibers share, and those that are there are put away.
+@overflow(wrap) fn VM.swap_roots(vm: VM, to: u64, sp: u64) {
+    let last = vm.ld(G_SHARED)
+    if to == 0 || to == last { return }
+    let base = vm.gc.shared
+    if last != 0 && vm.fiber_int(last, F_STATE) != 0 {
+        let n = vm.fiber_int(last, F_SP).to_u64() - base
+        let b = vm.fiber_value(last, F_SAVED)
+        if n > 0 && (b.is_int() || vm.size(b).to_u64() < n || vm.size(b).to_u64() / 8 > n + LINE) {
+            // OCaml has no such block, so its words do not count. It is longer than a line.
+            let k = n + n / 4 + LINE
+            let p = if k + 1 >= LARGE { vm.alloc_large(k + 1, sp) } else { vm.alloc_big(k + 1, sp) }
+            vm.st(p, (k << 10) | TAG_ABSTRACT)
+            b = V.block(p + 1)
+            vm.set_fiber(last, F_SAVED, b)
+        }
+        let i: u64 = 0
+        while i < n { vm.st(b.at() + i, vm.ld(base + i)); i += 1 }
+    }
+    let n = vm.fiber_int(to, F_SP).to_u64() - base
+    let b = vm.fiber_value(to, F_SAVED)
+    let i: u64 = 0
+    while i < n { vm.st(base + i, vm.ld(b.at() + i)); i += 1 }
+    vm.st(G_SHARED, to)
 }
 
 /// Gives the control to another fiber and waits until it comes back.
@@ -61,7 +135,9 @@ fn VM.set_fiber(vm: VM, i: u64, k: u64, x: V) { vm.st(vm.fiber(i) + k, x.v) }
     vm.set_fiber(to, F_A, a)
     vm.set_fiber(to, F_B, b)
     vm.set_fiber(to, F_C, c)
+    vm.swap_roots(to, sp)
     vm.st(G_FIBER, to)
+    vm.other_stack(to)
     vm.turn[to].release(1)
     vm.turn[me].acquire(1)
 }
@@ -96,7 +172,8 @@ pub fn caml_alloc_stack(retc: V, exnc: V, effc: V, vm: VM) -> V {
     assert i < FIBERS
     if i >= vm.ld(G_FIBERS) { let k: u64 = 0; while k < F_WORDS { vm.set_fiber(i, k, UNIT); k += 1 }; vm.st(G_FIBERS, i + 1) }
     vm.set_fiber(i, F_STATE, V.int(1))
-    vm.set_fiber(i, F_SP, V.int((vm.fiber(i) + F_WORDS).to_i64()))
+    vm.set_fiber(i, F_SP, V.int(vm.gc.shared.to_i64()))
+    vm.set_fiber(i, F_SAVED, UNIT)
     vm.set_fiber(i, F_PARENT, V.int(-1))
     vm.set_fiber(i, F_RETC, retc)
     vm.set_fiber(i, F_EXNC, exnc)
@@ -168,7 +245,8 @@ fn VM.unhandled(vm: VM, eff: V, sp: u64) -> Ex needs { Os } {
 
 /// The thread of a fiber. When the fiber ends, the next one with the same number uses it.
 fn VM.run_fiber(vm: VM, i: u64) needs { Os } {
-    let sp = vm.fiber(i) + F_WORDS
+    let sp = vm.gc.shared
+    vm.set_fiber(i, F_TOP, V.int(here().to_i64()))
     let _ = block_signals()
     loop {
         if endless() { break }
@@ -179,7 +257,9 @@ fn VM.run_fiber(vm: VM, i: u64) needs { Os } {
         vm.set_fiber(i, F_SP, V.int(sp.to_i64()))
         vm.set_fiber(to, F_KIND, V.int(kind))
         vm.set_fiber(to, F_A, v)
+        vm.swap_roots(to, sp)
         vm.st(G_FIBER, to)
+        vm.other_stack(to)
         vm.turn[to].release(1)
     }
 }
@@ -188,9 +268,10 @@ fn VM.run_fiber(vm: VM, i: u64) needs { Os } {
 /// until it returns: CLONE_VM, FS, FILES, SIGHAND, VFORK, THREAD, SYSVSEM.
 fn VM.run_deep(vm: VM, i: u64) needs { Os } {
     // Private, anonymous, without a reservation, for a stack. The lowest pages stop what goes too far.
-    let at = Os.map(0, STACK, 3, 0x24022, -1, 0)
+    let size = fiber_stack(i)
+    let at = Os.map(0, size, 3, 0x24022, -1, 0)
     if at > 0xfffffffffffff000 || Os.protect(at, 65536, 0) != 0 { let _ = vm.fatal("no memory for the stack of a fiber") }
-    let r = Os.clone({ c => vm.run_fiber(i); 0 }, at + STACK, 0x54f00, std.ffi.Ctx.null())
+    let r = Os.clone({ c => vm.run_fiber(i); 0 }, at + size, 0x54f00, std.ffi.Ctx.null())
     if r <= 0 { let _ = vm.fatal("no thread for a fiber") }
 }
 /// Starts threads for fibers. It is also the thread that gets the signals without a handler.
