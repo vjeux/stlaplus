@@ -134,20 +134,29 @@ and con l c =
   if c.inline <> [] then spf "(%s { %s })" c.c (String.concat "; " (List.map (fun f -> spf "%s = %s" f.f (l f.t)) c.inline))
   else match c.args with [] -> c.c | [ t ] -> spf "(%s %s)" c.c (l t) | ts -> spf "(%s (%s))" c.c (String.concat ", " (List.map l ts))
 
+(** While it is true, patterns have no variables. *)
+let closed = ref false
+
 (** A pattern, and the variables that it binds. With [~all] it fits every value. *)
 let rec pattern ~all env ty d : string * (string * ty) list =
   let p t = pattern ~all env t (d - 1) in
-  let wild () = if chance 30 then "_", [] else let x = new_var env in x, [ x, ty ] in
+  let wild () = if !closed || chance 30 then "_", [] else let x = new_var env in x, [ x, ty ] in
   let several ts = let l = List.map p ts in let vs = List.concat_map snd l in if List.length (List.sort_uniq compare (List.map fst vs)) < List.length vs then List.map (fun _ -> "_") l, [] else List.map fst l, vs in
   if d <= 0 || chance 25 then wild ()
-  else if chance 8 then (
+  else if (not all) && (not !closed) && chance 10 then (
+    (* Alternatives. More than one of them can fit. *)
+    closed := true;
+    let l = List.init (2 + rnd 2) (fun _ -> fst (pattern ~all env ty d)) in
+    closed := false;
+    spf "(%s)" (String.concat " | " l), [])
+  else if (not !closed) && chance 8 then (
     let q, vs = p ty in
     let x = fresh "v" in
     spf "(%s as %s)" q x, (x, ty) :: vs)
   else
     match ty with
-    | Pair (Int, Int) when (not all) && chance 30 -> let x = fresh "v" in spf "(%s, %d | %d, %s)" x (rnd 9) (rnd 9) x, [ x, Int ]
-    | List t when (not all) && chance 20 -> let x = fresh "v" in spf "([%s] | _ :: %s :: _)" x x, [ x, t ]
+    | Pair (Int, Int) when (not all) && (not !closed) && chance 30 -> let x = fresh "v" in spf "(%s, %d | %d, %s)" x (rnd 9) (rnd 9) x, [ x, Int ]
+    | List t when (not all) && (not !closed) && chance 20 -> let x = fresh "v" in spf "([%s] | _ :: %s :: _)" x x, [ x, t ]
     | Pair (a, b) -> let l, vs = several [ a; b ] in spf "(%s)" (String.concat ", " l), vs
     | Three (a, b, c) -> let l, vs = several [ a; b; c ] in spf "(%s)" (String.concat ", " l), vs
     | Unit -> "()", []

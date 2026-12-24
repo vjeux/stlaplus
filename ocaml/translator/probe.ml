@@ -116,11 +116,16 @@ let rec fits ext p v : (Ident.t * value) list option =
       | Cstr_extension (path, false), Blk (_, a) when Array.length a > 0 -> if a.(0) = Ext (ext p.pat_env path) then args 1 else None
       | Cstr_extension _, _ -> None)
 
+(** The guards that were asked, the last one first. A guard can do something, so each must be asked as often as the source does it,
+    and in the same order. *)
+let asked : int list ref = ref []
+let ask guards i = asked := i :: !asked; guards.(i)
+
 (** The first case that fits. *)
 let read ext cases guards v =
   let rec go i = function
     | [] -> None
-    | c :: l -> ( match fits ext c.pattern v with Some binds when (not c.guarded) || guards.(i) -> Some (i, binds) | _ -> go (i + 1) l)
+    | c :: l -> ( match fits ext c.pattern v with Some binds when (not c.guarded) || ask guards i -> Some (i, binds) | _ -> go (i + 1) l)
   in
   go 0 cases
 
@@ -252,7 +257,7 @@ let run same roots guards positions steps =
         | Const (Cint32 n) -> Box (Int32.to_string n)
         | Const (Cint64 n) -> Box (Int64.to_string n)
         | Const (Cnative n) -> Box (Nativeint.to_string n)
-        | Named ("probe", { d = Int i; _ }) -> Num (Bool.to_int guards.(i))
+        | Named ("probe", { d = Int i; _ }) -> Num (Bool.to_int (ask guards i))
         | Named ("nothing", _) -> nothing
         | Conv x -> eval x
         | Let (v, a, b) -> Hashtbl.replace env v.vid (eval a); eval b
@@ -356,13 +361,21 @@ let check ~complain ~ext ~same ~positions ~total ~(roots : value -> value * (exp
       let v = if t < 12 * n then make ext ~want:(List.nth ps (t mod n)) ps else make ext ps in
       let v, roots = roots v in
       let guards = Array.init n (fun _ -> Random.State.int state 3 > 0) in
-      match read ext cases guards v with
+      asked := [];
+      let result = read ext cases guards v in
+      let mine_asked = !asked in
+      asked := [];
+      match result with
       | None when total -> () (* No such value exists. *)
       | r -> (
           incr trials;
           let show_result = function None -> "no case" | Some (i, l) -> Printf.sprintf "case %d with %s" (i + 1) (String.concat ", " (List.map show l)) in
           let mine = Option.map (fun (i, binds) -> i, List.map (fun id -> List.assoc id (List.map (fun (a, b) -> Ident.unique_name a, b) binds)) (List.map Ident.unique_name (pat_bound_idents (List.nth ps i)))) r in
           match run same roots guards positions steps with
+          | _ when !asked <> mine_asked ->
+              let show_asked l = String.concat ", " (List.rev_map (fun i -> string_of_int (i + 1)) l) in
+              bad := true;
+              complain (Printf.sprintf "with %s the guards of the cases %s are asked, and not %s" (show v) (show_asked !asked) (show_asked mine_asked))
           | theirs -> if not (match mine, theirs with Some (i, l), Some (j, m) -> i = j && List.for_all2 (fun a b -> b = nothing || a = b) l m | None, None -> true | _ -> false) then (bad := true; complain (Printf.sprintf "%s goes to %s, but its steps to %s" (show v) (show_result mine) (show_result theirs)))
           | exception Stuck s -> bad := true; complain (Printf.sprintf "the steps cannot be tried out with %s: %s" (show v) s))
       | exception Stuck s -> bad := true; complain (Printf.sprintf "the patterns cannot be read with %s: %s" (show v) s)

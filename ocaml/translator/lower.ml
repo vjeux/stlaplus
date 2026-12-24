@@ -1393,7 +1393,7 @@ and tuple_params ps body =
   let arity p = match p.pat_desc with Tpat_tuple l -> Some (List.length l) | _ -> None in
   let rec flat p = match p.pat_desc with Tpat_tuple _ | Tpat_any -> true | Tpat_or (a, b, _) -> flat a && flat b && pat_bound_idents p = [] | _ -> false in
   match ps, body with
-  | [], Tfunction_cases { cases = { c_lhs; _ } :: _ as cases; _ } when arity c_lhs <> None && List.for_all (fun c -> flat c.c_lhs) cases -> arity c_lhs
+  | [], Tfunction_cases { cases = { c_lhs; _ } :: _ as cases; _ } when arity c_lhs <> None && List.for_all (fun c -> flat c.c_lhs && (c.c_guard = None || match c.c_lhs.pat_desc with Tpat_or _ -> false | _ -> true)) cases -> arity c_lhs
   | [ { fp_kind = Tparam_pat p; _ } ], Tfunction_body _ -> arity p
   | _ -> None
 
@@ -1558,7 +1558,8 @@ and match_ st cx loc r arg cases partial =
             let c = value_case c in
             match alts c.c_lhs with
             | [ _ ] -> Option.to_list (case_row st cx r c todo)
-            | l when pat_bound_idents c.c_lhs = [] && small c.c_rhs -> List.filter_map (fun p -> case_row st cx r { c with c_lhs = p } todo) l
+            (* Not with a guard: if it says no, the other alternatives do not count any more, and it must not run again. *)
+            | l when pat_bound_idents c.c_lhs = [] && small c.c_rhs && c.c_guard = None -> List.filter_map (fun p -> case_row st cx r { c with c_lhs = p } todo) l
             | l ->
                 (* One condition for all alternatives. *)
                 let conds = List.map (fun p -> conj (List.concat_map (fun (a, p) -> cond st p.pat_env a p) (todo p))) l in
