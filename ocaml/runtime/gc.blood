@@ -7,7 +7,14 @@
 // become old there. So that such a collection finds values that only an old block refers to, `VM.set` writes down where it
 // put them.
 //
-// A collection of everything marks what is alive and finds out which lines are free again. It does not move anything.
+// A collection of everything marks what is alive and finds out which lines are free again. It does not move anything. It works in
+// slices: right after a small collection, when there are no new objects, it marks what the roots refer to, and then after each
+// small collection it looks at some more objects. Until all is marked, no memory is given away. What was alive at the start is
+// marked in the end, whatever the program does meanwhile, because of these rules:
+// - Before a field of an old object changes, its old value is marked (`VM.overwrite`).
+// - What becomes old gets the color of marked objects. It can only refer to what was alive at the start, or is new itself.
+// - What the program reads from a weak pointer is marked (`VM.darken`).
+// `tests/model` has these rules as a model, where Blood's model checker tries all orders of steps on a few objects.
 //
 // The program is interrupted after as many words as OCaml's own collector would let it allocate, because the end of weak
 // pointers can be seen in what a program prints.
@@ -45,8 +52,12 @@ pub const BATCH: u64 = 64
 
 /// A memory block is almost empty if at most so many of its lines are used.
 pub const OPEN: u64 = 32
-/// How many places a log can have.
+/// How many places a log can have, and how many objects can wait between two slices.
 pub const LOG: u64 = 1048576
+pub const WORK: u64 = 4194304
+/// Words that a slice looks at, at least.
+pub const SLICE: u64 = 131072
+const NO_LIMIT: u64 = 0xffffffffffffffff
 /// A collection of everything comes when this many lines are old, at the earliest.
 pub const FIRST_FULL: u64 = 262144
 
@@ -61,6 +72,9 @@ pub struct Gc {
     pub blocks: Vec<std.sync.Atomic<u32>>
     /// One bit for each line: it has something of an old object in it.
     pub lines: Vec<std.sync.Atomic<u64>>
+    /// The same for what is marked, while a collection of everything goes on, and the objects that wait to be looked at.
+    pub marks: Vec<std.sync.Atomic<u64>>
+    pub work: Vec<std.sync.Atomic<u64>>
     /// Memory blocks with room: free ones, almost empty ones, and others. The last ones are used first. The program allocates in
     /// the first two kinds, since gaps cost time, and the copies fill the others.
     pub open: Vec<std.sync.Atomic<u32>>
@@ -88,7 +102,7 @@ pub struct Gc {
     if stress != 0 {
         let c = vm.ld(G_COUNT) + 1
         vm.st(G_COUNT, if c >= stress { 0 } else { c })
-        if c >= stress { if vm.ld(G_ROUNDS) % 7 == 5 { vm.collect_all(sp) } else { vm.collect_young(sp) } }
+        if c >= stress { if vm.ld(G_ROUNDS) % (if vm.ld(G_ALWAYS) == 0 { 7 } else { 9973 }) == 5 { vm.collect_all(sp) } else { vm.collect_young(sp) } }
     }
     vm.settle()
     let p: u64 = 0
@@ -258,7 +272,7 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
     if q < vm.gc.start || (vm.ld(q - 1) & COLOR) != 0 { return }
     let n = vm.ld(G_LOG)
     // If there are too many, the next collection looks at everything.
-    if n >= LOG { vm.st(G_WANT_ALL, 1); return }
+    if n >= vm.ld(G_LOG_ROOM) { vm.st(G_WANT_ALL, 1); return }
     set_at64(vm.gc.log, n, place)
     vm.st(G_LOG, n + 1)
 }
@@ -266,34 +280,52 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
 @overflow(wrap) pub fn VM.remember_weak(vm: VM, place: u64, x: u64) {
     if (x & 1) != 0 || (x >> 1) < vm.gc.start || (vm.ld((x >> 1) - 1) & COLOR) != 0 { return }
     let n = vm.ld(G_WEAK_LOG)
-    if n >= LOG { vm.st(G_WANT_ALL, 1); return }
+    if n >= vm.ld(G_LOG_ROOM) { vm.st(G_WANT_ALL, 1); return }
     set_at64(vm.gc.weak, n, place)
     vm.st(G_WEAK_LOG, n + 1)
 }
 
 // ---------------------------------------------------------------- collection
 
-/// Collects what is new, or everything if it is time for that.
+/// Collects what is new, and does a part of the collection of everything if it is time for that.
 @cold @overflow(wrap) pub fn VM.collect_young(vm: VM, sp: u64) {
-    if vm.ld(G_WANT_ALL) != 0 || vm.ld(G_ALIVE) >= vm.ld(G_NEXT_ALL) { vm.collect_all(sp) } else { vm.collect_new(sp) }
+    if vm.ld(G_WANT_ALL) != 0 { vm.collect_all(sp); return }
+    let t0 = vm.ld(G_CLOCK)
+    let c0 = vm.ld(G_CPU)
+    let before = vm.ld(G_PROMOTED)
+    vm.collect_new(sp)
+    let t1 = vm.ld(G_CLOCK)
+    let c1 = vm.ld(G_CPU)
+    if vm.ld(G_MARKING) == 0 {
+        if vm.ld(G_ALIVE) >= vm.ld(G_NEXT_ALL) || vm.ld(G_ALWAYS) != 0 {
+            let work: Vec<u64> = Vec.with_capacity(4096)
+            vm.start_marking(sp, mut work)
+            vm.put_away(mut work)
+            vm.stopped(S_START, t1, c1)
+        }
+    } else if vm.ld(G_WORK) == 0 { vm.end_marking(sp); vm.stopped(S_END, t1, c1) } else {
+        // The more becomes old meanwhile, the more this looks at, within limits.
+        let least = vm.ld(G_SLICE)
+        vm.slice(std.num.min<u64>(std.num.max<u64>(least, 8 * (vm.ld(G_PROMOTED) - before)), least + least / 2))
+        vm.stopped(S_SLICE, t1, c1)
+    }
+    vm.stopped(S_STOP, t0, c0)
 }
 @overflow(wrap) fn VM.collect_new(vm: VM, sp: u64) {
     let t0 = vm.ld(G_CLOCK)
+    let c0 = vm.ld(G_CPU)
     let before = vm.ld(G_OLD)
     let color = vm.ld(G_COLOR)
     vm.settle()
     let work: Vec<u64> = Vec.with_capacity(4096)
     // First what has to stay.
     vm.scan_stacks(sp, color | YOUNG, mut work)
-    vm.stopped(S_NEW_ROOTS, t0)
-    let t1 = vm.ld(G_CLOCK)
     let i = G_ROOTS
     while i < G_ROOTS_END { vm.renew(i, color, mut work); i += 1 }
     i = GLOBALS_START
     while i < GLOBALS_END { vm.renew(i, color, mut work); i += 1 }
     i = 0
     while i < vm.ld(G_LOG) { vm.renew(at64(vm.gc.log, i), color, mut work); i += 1 }
-    vm.stopped(S_NEW_LOG, t1)
     vm.renew_final(color, mut work)
     vm.follow(color, mut work)
     vm.clean_young_ephemerons(color, mut work)
@@ -305,36 +337,113 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
     vm.st(G_PROMOTED, vm.ld(G_PROMOTED) + vm.ld(G_OLD) - before)
     vm.st(G_ROUNDS, vm.ld(G_ROUNDS) + 1)
     if vm.ld(G_SIGNAL_SET) != 0 { vm.st(G_ASK, 1); vm.ask_again() }
-    vm.stopped(S_NEW, t0)
+    vm.stopped(S_NEW, t0, c0)
 }
+/// Collects everything at once.
 @cold @overflow(wrap) pub fn VM.collect_all(vm: VM, sp: u64) {
-    // What is new moves first, unless it is not known any more what old blocks refer to.
     let t0 = vm.ld(G_CLOCK)
-    if vm.ld(G_WANT_ALL) == 0 { vm.collect_new(sp) }
-    let t1 = vm.ld(G_CLOCK)
-    let color = vm.ld(G_COLOR) ^ COLOR
-    vm.st(G_COLOR, color)
-    let before = vm.ld(G_OLD)
-    vm.st(G_OLD, 0)
+    let c0 = vm.ld(G_CPU)
+    let work: Vec<u64> = Vec.with_capacity(4096)
+    if vm.ld(G_WANT_ALL) == 0 {
+        // What is new moves first.
+        vm.collect_new(sp)
+        // This ends what was started before. It may have marked what is not alive any more, so everything is marked again.
+        if vm.ld(G_MARKING) != 0 { vm.slice(NO_LIMIT); vm.end_marking(sp) }
+        vm.start_marking(sp, mut work)
+    } else {
+        // It is not known any more what old blocks refer to, so new objects stay where they are.
+        vm.settle()
+        if vm.ld(G_MARKING) == 0 { vm.start_marking(sp, mut work) } else {
+            // Some objects have one color, some the other. So first all of them get a third one, also those that only weak pointers
+            // and the functions for lost values know.
+            vm.st(G_WORK, 0)
+            vm.mark_roots(sp, MOVED, mut work)
+            vm.mark_weak(MOVED, mut work)
+            let _ = vm.trace(MOVED, mut work, NO_LIMIT)
+            vm.clear_marks()
+            vm.mark_roots(sp, vm.ld(G_COLOR), mut work)
+        }
+    }
+    let _ = vm.trace(vm.ld(G_COLOR), mut work, NO_LIMIT)
+    vm.end_marking(sp)
+    vm.stopped(S_ALL, t0, c0)
+}
+/// From here on the other color says that an object is marked. There must be no new objects, or it must end before the program
+/// goes on.
+@overflow(wrap) fn VM.start_marking(vm: VM, sp: u64, mut work: Vec<u64>) {
+    vm.st(G_COLOR, vm.ld(G_COLOR) ^ COLOR)
+    vm.st(G_MARKING, 1)
+    vm.clear_marks()
+    vm.mark_roots(sp, vm.ld(G_COLOR), mut work)
+}
+@overflow(wrap) fn VM.clear_marks(vm: VM) {
+    vm.st(G_FOUND, 0)
     let i = vm.gc.start / BLOCK * 4
     let top = vm.ld(G_TOP) * 4
-    while i < top { set_at64(vm.gc.lines, i, 0); i += 1 }
-    vm.settle()
-    let work: Vec<u64> = Vec.with_capacity(4096)
+    while i < top { set_at64(vm.gc.marks, i, 0); i += 1 }
+}
+@overflow(wrap) fn VM.mark_roots(vm: VM, sp: u64, color: u64, mut work: Vec<u64>) {
     vm.scan(G_ROOTS, G_ROOTS_END, color, mut work)
     vm.scan(GLOBALS_START, GLOBALS_END, color, mut work)
     vm.scan_stacks(sp, color, mut work)
     vm.mark_pending(color, mut work)
-    vm.stopped(S_ALL_ROOTS, t1)
-    let t2 = vm.ld(G_CLOCK)
-    vm.trace(color, mut work)
-    vm.stopped(S_ALL_MARK, t2)
-    let t3 = vm.ld(G_CLOCK)
+}
+/// Looks at about so many words of objects that wait.
+@overflow(wrap) fn VM.slice(vm: VM, limit: u64) {
+    let work: Vec<u64> = Vec.with_capacity(4096)
+    let left = limit
+    while vm.ld(G_WORK) > 0 && left > 0 {
+        while vm.ld(G_WORK) > 0 && work.len() < 1024 { let n = vm.ld(G_WORK) - 1; vm.st(G_WORK, n); work.push(at64(vm.gc.work, n)) }
+        let done = vm.trace(vm.ld(G_COLOR), mut work, left)
+        left -= std.num.min<u64>(done, left)
+        vm.put_away(mut work)
+    }
+}
+/// These objects wait for the next slice. If there is no room for them, everything is marked now.
+@overflow(wrap) fn VM.put_away(vm: VM, mut work: Vec<u64>) {
+    let n = vm.ld(G_WORK)
+    if n + work.len() > vm.ld(G_WORK_ROOM) {
+        while vm.ld(G_WORK) > 0 { let k = vm.ld(G_WORK) - 1; vm.st(G_WORK, k); work.push(at64(vm.gc.work, k)) }
+        let _ = vm.trace(vm.ld(G_COLOR), mut work, NO_LIMIT)
+        return
+    }
+    let i: u64 = 0
+    while i < work.len() { set_at64(vm.gc.work, n + i, work[i]); i += 1 }
+    vm.st(G_WORK, n + i)
+    work.truncate(0)
+}
+/// While a collection of everything goes on: this value has to stay, if it is a block that is old and not marked.
+@overflow(wrap) pub fn VM.darken(vm: VM, x: u64) {
+    if vm.ld(G_MARKING) == 0 || (x & 1) != 0 || (x >> 1) < vm.gc.start { return }
+    let p = x >> 1
+    let h = vm.ld(p - 1)
+    if (h & COLOR) == 0 || (h & COLOR) == vm.ld(G_COLOR) { return }
+    vm.st(p - 1, (h & ~COLOR) | vm.ld(G_COLOR))
+    if (h & 255) >= NO_SCAN { vm.keep_lines(p, h >> 10); return }
+    let n = vm.ld(G_WORK)
+    if n < vm.ld(G_WORK_ROOM) { set_at64(vm.gc.work, n, p); vm.st(G_WORK, n + 1) } else { let work: Vec<u64> = [p]; vm.put_away(mut work) }
+}
+/// The same for the value of a field that gets another one. What a new block has there may be anything, and so may what the
+/// collector does not look at.
+@cold @overflow(wrap) pub fn VM.overwrite(vm: VM, p: u64, i: u64) { let h = vm.ld(p - 1); if (h & COLOR) != 0 && (h & 255) < NO_SCAN { vm.darken(vm.ld(p + i)) } }
+/// Everything that is alive is marked, so the rest is free.
+@overflow(wrap) fn VM.end_marking(vm: VM, sp: u64) {
+    let color = vm.ld(G_COLOR)
+    let before = vm.ld(G_OLD)
+    let work: Vec<u64> = Vec.new()
+    // From here on a weak pointer that is taken away is not one that the program had.
+    vm.st(G_MARKING, 0)
     vm.mark_ephemerons(color, mut work)
     if vm.ld(G_FINAL) != 0 { vm.mark_final(color, mut work); vm.mark_ephemerons(color, mut work) }
     vm.clean_ephemerons(color)
+    vm.st(G_WORK, 0)
     vm.st(G_LOG, 0)
     vm.st(G_WEAK_LOG, 0)
+    if vm.ld(G_CHECK) != 0 { vm.check_marks(sp) }
+    let i = vm.gc.start / BLOCK * 4
+    let top = vm.ld(G_TOP) * 4
+    while i < top { set_at64(vm.gc.lines, i, at64(vm.gc.marks, i)); i += 1 }
+    vm.st(G_OLD, vm.ld(G_FOUND))
     vm.sweep_all(color)
     vm.reset()
     // The next copies go to a memory block from the new lists.
@@ -350,8 +459,35 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
     vm.st(G_ROUNDS, vm.ld(G_ROUNDS) + 1)
     vm.st(G_ROUNDS_ALL, vm.ld(G_ROUNDS_ALL) + 1)
     if vm.ld(G_SIGNAL_SET) != 0 { vm.st(G_ASK, 1); vm.ask_again() }
-    vm.stopped(S_ALL_END, t3)
-    vm.stopped(S_ALL, t0)
+}
+/// Searches everything again that the program can get at, with a table of its own, and stops the program if something is not marked.
+@cold @overflow(wrap) fn VM.check_marks(vm: VM, sp: u64) {
+    let seen: Vec<std.sync.Atomic<u64>> = Vec.zeroed_atomic_u64((vm.ld(G_TOP) * BLOCK - vm.gc.start) / 64 + 1)
+    let work: Vec<u64> = Vec.with_capacity(4096)
+    vm.check_range(G_ROOTS, G_ROOTS_END, seen, mut work)
+    vm.check_range(GLOBALS_START, GLOBALS_END, seen, mut work)
+    vm.check_stacks(sp, seen, mut work)
+    vm.check_weak(seen, mut work)
+    while work.len() > 0 { let p = work[work.len() - 1]; work.truncate(work.len() - 1); vm.check_range(p, p + (vm.ld(p - 1) >> 10), seen, mut work) }
+}
+@overflow(wrap) pub fn VM.check_range(vm: VM, from: u64, end: u64, seen: Vec<std.sync.Atomic<u64>>, mut work: Vec<u64>) {
+    let a = from
+    while a < end {
+        let x = vm.ld(a)
+        a += 1
+        if (x & 1) != 0 || (x >> 1) < vm.gc.start { continue }
+        let p = x >> 1
+        let k = p - vm.gc.start
+        if ((at64(seen, k >> 6) >> (k & 63)) & 1) != 0 { continue }
+        set_at64(seen, k >> 6, at64(seen, k >> 6) | (1u64 << (k & 63)))
+        let h = vm.ld(p - 1)
+        if (h & COLOR) != vm.ld(G_COLOR) { let _ = V.trap("the collector lost an object") }
+        if (at(vm.gc.blocks, p / BLOCK) & B_KIND) != B_LARGE {
+            let l = (p - 1) / LINE
+            while l <= (p - 1 + (h >> 10)) / LINE { if ((at64(vm.gc.marks, l >> 6) >> (l & 63)) & 1) == 0 { let _ = V.trap("the collector lost a line") }; l += 1 }
+        }
+        if (h & 255) < NO_SCAN { work.push(p) }
+    }
 }
 
 /// Whether this is a block that was allocated since the last collection. The table of the memory blocks is in the cache,
@@ -378,13 +514,20 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
     while i <= n { vm.st(a + i, vm.ld(p - 1 + i)); i += 1 }
     vm.st(p - 1, ((a + 1) << 10) | MOVED)
     vm.st(G_OLD, vm.ld(G_OLD) + n + 1)
+    vm.st(G_FOUND, vm.ld(G_FOUND) + n + 1)
     if (h & 255) < NO_SCAN { work.push(a + 1) }
     a + 1
 }
 /// A new object becomes old where it is.
 @overflow(wrap) fn VM.pin(vm: VM, p: u64, h: u64, color: u64, mut work: Vec<u64>) {
     vm.st(p - 1, (h & ~COLOR) | color)
-    vm.keep_lines(p, h >> 10)
+    let n = h >> 10
+    vm.st(G_OLD, vm.ld(G_OLD) + n + 1)
+    if n + 1 < LARGE || (at(vm.gc.blocks, p / BLOCK) & B_KIND) != B_LARGE {
+        let l = (p - 1) / LINE
+        while l <= (p - 1 + n) / LINE { set_at64(vm.gc.lines, l >> 6, at64(vm.gc.lines, l >> 6) | (1u64 << (l & 63))); l += 1 }
+    }
+    vm.keep_lines(p, n)
     if (h & 255) < NO_SCAN { work.push(p) }
 }
 @overflow(wrap) pub fn VM.pin_new(vm: VM, x: u64, color: u64, mut work: Vec<u64>) {
@@ -434,6 +577,7 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
     let l = vm.ld(G_TO_NOTED) / LINE
     let last = (end - 1) / LINE
     while l <= last {
+        if vm.ld(G_MARKING) != 0 { set_at64(vm.gc.marks, l >> 6, at64(vm.gc.marks, l >> 6) | (1u64 << (l & 63))) }
         if !vm.live(l) { set_at64(vm.gc.lines, l >> 6, at64(vm.gc.lines, l >> 6) | (1u64 << (l & 63))); vm.st(G_ALIVE, vm.ld(G_ALIVE) + 1) }
         l += 1
     }
@@ -450,14 +594,14 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
     vm.st(p - 1, (h & ~COLOR) | color)
     if (h & 255) < NO_SCAN { work.push(p) } else { vm.keep_lines(p, h >> 10) }
 }
-/// Notes that an object is alive: the lines that it lies in, and its words.
+/// Notes that an object is marked: the lines that it lies in, and its words.
 @inline(always) @overflow(wrap) fn VM.keep_lines(vm: VM, p: u64, n: u64) {
-    vm.st(G_OLD, vm.ld(G_OLD) + n + 1)
+    vm.st(G_FOUND, vm.ld(G_FOUND) + n + 1)
     // A long object may also lie in a memory block for small ones, if it fitted into a gap.
     if n + 1 >= LARGE && (at(vm.gc.blocks, p / BLOCK) & B_KIND) == B_LARGE { return }
     let line = (p - 1) / LINE
     let last = (p - 1 + n) / LINE
-    while line <= last { let k = line >> 6; set_at64(vm.gc.lines, k, at64(vm.gc.lines, k) | (1u64 << (line & 63))); line += 1 }
+    while line <= last { let k = line >> 6; set_at64(vm.gc.marks, k, at64(vm.gc.marks, k) | (1u64 << (line & 63))); line += 1 }
 }
 /// Values that stay where they are: with `YOUNG`, in a collection of what is new.
 @overflow(wrap) fn VM.scan(vm: VM, from: u64, end: u64, color: u64, mut work: Vec<u64>) {
@@ -466,16 +610,18 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
 }
 /// Marks everything that the objects in `work` refer to. Most of the time goes into waiting for headers that are not in the
 /// cache. So this gathers references, then reads all their headers in a loop that does nothing else, so that the processor waits
-/// for many at once, and then looks at them.
-@overflow(wrap) pub fn VM.trace(vm: VM, color: u64, mut work: Vec<u64>) {
+/// for many at once, and then looks at them. It stops after about `limit` words and says how many it was.
+@overflow(wrap) pub fn VM.trace(vm: VM, color: u64, mut work: Vec<u64>, limit: u64) -> u64 {
     let batch: [u64; 128] = [0; 128]
+    let done: u64 = 0
     loop {
         let n: u64 = 0
-        while n < BATCH && work.len() > 0 {
+        while n < BATCH && work.len() > 0 && done < limit {
             let p = work[work.len() - 1]
             work.truncate(work.len() - 1)
             let size = vm.ld(p - 1) >> 10
             vm.keep_lines(p, size)
+            done += size + 1
             let i: u64 = 0
             while i < size {
                 // A long object fills several batches.
@@ -485,8 +631,10 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
                 if (x & 1) == 0 && (x >> 1) >= vm.gc.start { batch[n & 127] = x >> 1; n += 1 }
             }
         }
-        if n == 0 { return }
+        done += n
+        if n == 0 { return done }
         vm.look(batch, n, color, mut work)
+        if done >= limit { return done }
     }
 }
 /// Marks the first `n` of these objects.

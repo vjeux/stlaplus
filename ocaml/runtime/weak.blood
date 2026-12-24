@@ -24,20 +24,31 @@ pub fn caml_ephe_set_key(e: V, n: i64, x: V, vm: VM, sp: u64) fails { Ex } { let
 pub fn caml_ephe_unset_key(e: V, n: i64, vm: VM, sp: u64) fails { Ex } { vm.st(vm.key_place(e, n, "Weak.set", sp)?, EPHE_NONE) }
 pub fn caml_ephe_set_data(e: V, x: V, vm: VM) { vm.st(G_EPHE_DATA, 1); vm.set(e, EPHE_DATA, x) }
 pub fn caml_ephe_unset_data(e: V, vm: VM) { vm.set(e, EPHE_DATA, V { v: EPHE_NONE }) }
-fn VM.key_option(vm: VM, x: u64, sp: u64) -> V { if x == EPHE_NONE { NONE } else { vm.some(V { v: x }, sp) } }
+fn VM.key_option(vm: VM, x: u64, sp: u64) -> V { vm.darken(x); if x == EPHE_NONE { NONE } else { vm.some(V { v: x }, sp) } }
 pub fn caml_ephe_get_key(e: V, n: i64, vm: VM, sp: u64) -> V fails { Ex } { vm.key_option(vm.ld(vm.key_place(e, n, "Weak.get", sp)?), sp) }
 pub fn caml_weak_get(e: V, n: i64, vm: VM, sp: u64) -> V fails { Ex } { vm.key_option(vm.ld(vm.key_place(e, n, "Weak.get", sp)?), sp) }
 pub fn caml_ephe_get_data(e: V, vm: VM, sp: u64) -> V { vm.key_option(vm.f(e, EPHE_DATA).v, sp) }
-/// The value with a copy of its block, so that looking at it does not keep it.
-fn VM.key_copy(vm: VM, x: u64, sp: u64) -> V {
-    if x == EPHE_NONE { return NONE }
-    let v = V { v: x }
-    if v.is_int() || vm.tag(v) == TAG_CUSTOM || vm.words(v) == 0 { return vm.some(v, sp) }
-    vm.some(caml_obj_dup(v, vm, sp), sp)
+/// The value at this place of an ephemeron with a copy of its block, so that looking at it does not keep it. To make room for the
+/// copy may lose the value, or move it.
+@overflow(wrap) fn VM.key_copy(vm: VM, e: V, at: u64, sp: u64) -> V {
+    vm.root(sp, e)
+    loop {
+        let v = V { v: vm.ld(at) }
+        if v.v == EPHE_NONE { return NONE }
+        if v.is_int() || vm.tag(v) == TAG_CUSTOM || vm.words(v) == 0 { vm.darken(v.v); return vm.some(v, sp + 1) }
+        let n = vm.words(v)
+        let t = vm.tag(v)
+        let p = vm.alloc(n, t, sp + 1)
+        let x = V { v: vm.ld(at) }
+        let i: u64 = 0
+        if x.v == EPHE_NONE || x.is_int() || vm.words(x) != n || vm.tag(x) != t { while i < n { vm.st(p + i, 1); i += 1 }; continue }
+        while i < n { let y = vm.f(x, i).v; vm.st(p + i, y); if t < NO_SCAN { vm.darken(y) }; i += 1 }
+        return vm.some(V.block(p), sp + 1)
+    }
 }
-pub fn caml_ephe_get_key_copy(e: V, n: i64, vm: VM, sp: u64) -> V fails { Ex } { vm.key_copy(vm.ld(vm.key_place(e, n, "Weak.get_copy", sp)?), sp) }
-pub fn caml_weak_get_copy(e: V, n: i64, vm: VM, sp: u64) -> V fails { Ex } { vm.key_copy(vm.ld(vm.key_place(e, n, "Weak.get_copy", sp)?), sp) }
-pub fn caml_ephe_get_data_copy(e: V, vm: VM, sp: u64) -> V { vm.key_copy(vm.f(e, EPHE_DATA).v, sp) }
+pub fn caml_ephe_get_key_copy(e: V, n: i64, vm: VM, sp: u64) -> V fails { Ex } { vm.key_copy(e, vm.key_place(e, n, "Weak.get_copy", sp)?, sp) }
+pub fn caml_weak_get_copy(e: V, n: i64, vm: VM, sp: u64) -> V fails { Ex } { vm.key_copy(e, vm.key_place(e, n, "Weak.get_copy", sp)?, sp) }
+@overflow(wrap) pub fn caml_ephe_get_data_copy(e: V, vm: VM, sp: u64) -> V { vm.key_copy(e, e.at() + EPHE_DATA, sp) }
 pub fn caml_ephe_check_key(e: V, n: i64, vm: VM, sp: u64) -> bool fails { Ex } { vm.ld(vm.key_place(e, n, "Weak.check", sp)?) != EPHE_NONE }
 pub fn caml_weak_check(e: V, n: i64, vm: VM, sp: u64) -> bool fails { Ex } { vm.ld(vm.key_place(e, n, "Weak.check", sp)?) != EPHE_NONE }
 // reads
@@ -65,7 +76,7 @@ pub fn caml_ephe_blit_data(a: V, b: V, vm: VM) { vm.set(b, EPHE_DATA, vm.f(a, EP
                 let all = true
                 let i = EPHE_KEYS
                 while i < vm.words(e) { let k = vm.f(e, i).v; if k != EPHE_NONE && !vm.reached(k, color) { all = false; break }; i += 1 }
-                if all { vm.reach(d, color, mut work); vm.trace(color, mut work); more = true }
+                if all { vm.reach(d, color, mut work); let _ = vm.trace(color, mut work, 0xffffffffffffffff); more = true }
             }
             e = vm.f(e, 0)
         }
@@ -135,10 +146,10 @@ pub fn caml_final_release(u: V, vm: VM) {}
         let next = vm.f(e, 2)
         vm.reach(e.v, color, mut work)
         vm.reach(vm.f(e, 0).v, color, mut work)
-        vm.trace(color, mut work)
+        let _ = vm.trace(color, mut work, 0xffffffffffffffff)
         if vm.reached(vm.f(e, 1).v, color) { vm.st(place, e.v); place = e.at() + 2 } else {
             vm.reach(vm.f(e, 1).v, color, mut work)
-            vm.trace(color, mut work)
+            let _ = vm.trace(color, mut work, 0xffffffffffffffff)
             vm.set(e, 2, V { v: vm.ld(G_PENDING) })
             vm.st(G_PENDING, e.v)
             vm.st(G_ASK, 1)
@@ -158,6 +169,29 @@ pub fn VM.renew_final(vm: VM, color: u64, mut work: Vec<u64>) { vm.renew_list(vm
 @overflow(wrap) pub fn VM.mark_pending(vm: VM, color: u64, mut work: Vec<u64>) {
     let e = V { v: vm.ld(G_PENDING) }
     while e.v > 1 { vm.reach(e.v, color, mut work); vm.reach(vm.f(e, 0).v, color, mut work); vm.reach(vm.f(e, 1).v, color, mut work); e = vm.f(e, 2) }
+}
+/// Marks also what only the lists here know: ephemerons with their keys and data, and values with a function for when they are lost.
+@overflow(wrap) pub fn VM.mark_weak(vm: VM, color: u64, mut work: Vec<u64>) {
+    let e = V { v: vm.ld(G_EPHEMERONS) }
+    while e.v > 1 {
+        vm.reach(e.v, color, mut work)
+        let i = EPHE_DATA
+        while i < vm.words(e) { if vm.f(e, i).v != EPHE_NONE { vm.reach(vm.f(e, i).v, color, mut work) }; i += 1 }
+        e = vm.f(e, 0)
+    }
+    e = V { v: vm.ld(G_FINAL) }
+    while e.v > 1 { vm.reach(e.v, color, mut work); vm.reach(vm.f(e, 0).v, color, mut work); vm.reach(vm.f(e, 1).v, color, mut work); e = vm.f(e, 2) }
+}
+/// Looks whether all of that is marked, see [VM.check_marks].
+@overflow(wrap) pub fn VM.check_weak(vm: VM, seen: Vec<std.sync.Atomic<u64>>, mut work: Vec<u64>) {
+    vm.check_range(G_EPHEMERONS, G_EPHEMERONS + 1, seen, mut work)
+    let e = V { v: vm.ld(G_EPHEMERONS) }
+    while e.v > 1 { vm.check_range(e.at(), e.at() + vm.words(e), seen, mut work); e = vm.f(e, 0) }
+    for list in [G_FINAL, G_PENDING] {
+        vm.check_range(list, list + 1, seen, mut work)
+        e = V { v: vm.ld(list) }
+        while e.v > 1 { vm.check_range(e.at(), e.at() + 3, seen, mut work); e = vm.f(e, 2) }
+    }
 }
 /// Runs what waits. This happens where the program calls a function that is a value.
 @cold pub fn VM.run_pending(vm: VM, sp: u64) needs { Os } fails { Ex } {

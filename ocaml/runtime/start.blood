@@ -108,7 +108,7 @@ fn digit(c: u8) -> u64 { if c <= '9' { (c - '0').to_u64() } else { (c - 'a').to_
     let vm = VM {
         mem: Vec.zeroed_atomic_u64(shared + (if fibers == 0 { 0 } else { roots }) + SLACK)
         turn: turns(if fibers == 0 { 0 } else { fibers + 2 })
-        gc: Gc { start: start, end: end, first: first, shared: shared, roots: roots, blocks: Vec.zeroed_atomic_u32(all), lines: Vec.zeroed_atomic_u64(all * 4), open: Vec.zeroed_atomic_u32(all), part: Vec.zeroed_atomic_u32(all), free: Vec.zeroed_atomic_u32(all), fresh: Vec.zeroed_atomic_u32(all), log: Vec.zeroed_atomic_u64(LOG), weak: Vec.zeroed_atomic_u64(LOG) }
+        gc: Gc { start: start, end: end, first: first, shared: shared, roots: roots, blocks: Vec.zeroed_atomic_u32(all), lines: Vec.zeroed_atomic_u64(all * 4), marks: Vec.zeroed_atomic_u64(all * 4), work: Vec.zeroed_atomic_u64(WORK), open: Vec.zeroed_atomic_u32(all), part: Vec.zeroed_atomic_u32(all), free: Vec.zeroed_atomic_u32(all), fresh: Vec.zeroed_atomic_u32(all), log: Vec.zeroed_atomic_u64(LOG), weak: Vec.zeroed_atomic_u64(LOG) }
         args: args
         env: env
     }
@@ -131,6 +131,9 @@ fn digit(c: u8) -> u64 { if c <= '9' { (c - '0').to_u64() } else { (c - 'a').to_
     vm.st(G_ROOM, room)
     vm.st(G_FIRST_ALL, FIRST_FULL)
     vm.st(G_NEXT_ALL, FIRST_FULL)
+    vm.st(G_SLICE, SLICE)
+    vm.st(G_LOG_ROOM, LOG)
+    vm.st(G_WORK_ROOM, WORK)
     let i = G_ROOTS
     while i < G_ROOTS_END { vm.st(i, 1); i += 1 }
     i = GLOBALS_START
@@ -207,6 +210,7 @@ fn launch() -> u8 needs { Os, std.sys.Env, std.tasks.Tasks } {
     for e in env { vars.push(plain(e.view_of())) }
     let fibers = uses_fibers(name)
     let vm = boot(memory(), if fibers { FIBERS } else { 0 }, stress, minimum, least, room, stats, args, vars)
+    for e in env { vm.settings(e.view_of()) }
     let sp = vm.gc.first
     if fibers { with_fibers(vm, name, sp) } else if stats > 1 { with_clock(vm, name, sp) } else { run(vm, name, sp) }
 }
@@ -218,6 +222,22 @@ fn with_clock(vm: VM, name: Vec<u8>, sp: u64) -> u8 needs { Os, std.tasks.Tasks 
         std.tasks.Task.join_ok(move s)
     }
     0
+}
+/// More of these settings, for the collection of everything: slice=N (words that a slice looks at, at least), always=1 (it starts again
+/// when it has ended), check=1 (everything is searched again before memory is given away), log=N and list=N (room for its lists).
+fn VM.settings(vm: VM, b: [u8]) {
+    if b.len() < 11 || b[0..11] != b"STLA_OCAML=" { return }
+    let i: u64 = 11
+    while i < b.len() {
+        let rest = b[i..b.len()]
+        if rest.starts_with(b"slice=") { vm.st(G_SLICE, number(rest, 6)) }
+        if rest.starts_with(b"always=") { vm.st(G_ALWAYS, number(rest, 7)) }
+        if rest.starts_with(b"check=") { vm.st(G_CHECK, number(rest, 6)) }
+        if rest.starts_with(b"log=") { vm.st(G_LOG_ROOM, std.num.min<u64>(number(rest, 4), LOG)) }
+        if rest.starts_with(b"list=") { vm.st(G_WORK_ROOM, std.num.min<u64>(number(rest, 5), WORK)) }
+        while i < b.len() && b[i] != ',' { i += 1 }
+        i += 1
+    }
 }
 /// Runs a program that uses effects.
 fn with_fibers(vm: VM, name: Vec<u8>, sp: u64) -> u8 needs { Os, std.tasks.Tasks } {
