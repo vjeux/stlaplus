@@ -329,7 +329,7 @@ and own env ty d =
       | 0 | 1 | 2 -> spf "(%s + %s)" (e Int) (e Int) | 3 | 4 -> spf "(%s - %s)" (e Int) (e Int) | 5 -> spf "(%s * %s)" (e Int) (e Int)
       | 6 -> spf "(%s / %s)" (e Int) (e Int) | 7 -> spf "(%s mod %s)" (e Int) (e Int)
       | 8 -> spf "(%s %s %s)" (e Int) (pick [ "land"; "lor"; "lxor" ]) (e Int)
-      | 9 -> spf "(%s %s (Sys.opaque_identity %s land 63))" (e Int) (pick [ "lsl"; "lsr"; "asr" ]) (e Int)
+      | 9 -> spf "(%s %s (Sys.opaque_identity (%s land 63)))" (e Int) (pick [ "lsl"; "lsr"; "asr" ]) (e Int)
       | 10 -> spf "(%s %s)" (pick [ "succ"; "pred"; "abs"; "lnot"; "-"; "Fun.id" ]) (e Int)
       | 11 -> let t = plain_type 2 in spf "(compare %s %s)" (e t) (e t)
       | 12 -> spf "(%s %s %s)" (pick [ "min"; "max" ]) (e Int) (e Int)

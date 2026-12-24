@@ -1185,8 +1185,20 @@ and let_parts st cx p e next =
         | Tpat_tuple ps, Const (Cblock (0, l)) when List.length l = List.length ps -> Check.see_pat p; Check.excuse_node dissolved x; List.fold_left2 (fun k (_, p) c () -> leaf p (mk V (Const c)) k) k ps l ()
         | _ -> bind_pattern st loc p x k
       in
-      let found = ref false in
       let ids = pat_bound_idents_full p in
+      let rec has_tuple (x : exp) =
+        match x.d with
+        | Let (_, _, b) | Seq (_, b) | LetFun (_, b) | LetRec (_, b) -> has_tuple b
+        | If (_, a, b) | Try (a, _, b) -> has_tuple a || has_tuple b
+        | Cases l -> List.exists tuple_step l
+        | Block (0, "", _) | Const (Cblock (0, _)) -> true
+        | _ -> false
+      and tuple_step = function
+        | When (_, l) | Attempt (_, _, _, l) -> List.exists tuple_step l
+        | Switch (_, arms, _) -> List.exists (fun (_, l) -> List.exists tuple_step l) arms
+        | Bind _ -> false
+        | Done e -> has_tuple e
+      in
       let rec leaves (x : exp) =
         match x.d with
         | Let (v, a, b) -> { x with d = Let (v, a, leaves b); ef = None }
@@ -1198,7 +1210,6 @@ and let_parts st cx p e next =
         | Cases l -> { x with d = Cases (List.map step l); ef = None }
         | Raise _ | Trap _ -> x
         | _ ->
-            (match x.d with Block (0, "", _) | Const (Cblock (0, _)) -> found := true | _ -> ());
             (* What the variables get comes out as a tuple. *)
             leaf p x (fun () -> mk V (Block (0, "", List.map (fun (id, _, _, _) -> match Hashtbl.find st.ivals (key id) with Val a -> coerce V a | _ -> assert false) ids)))
       and step = function
@@ -1208,9 +1219,9 @@ and let_parts st cx p e next =
         | Bind _ as b -> b
         | Done e -> Done (coerce V (leaves e))
       in
-      let y = leaves x in
-      if not !found then bind_pattern st loc p x next
+      if not (has_tuple x) then bind_pattern st loc p x next
       else
+        let y = leaves x in
         let v = var "t" V in
         let binds = List.mapi (fun i (id, _, ty, _) -> { id; from = Prims.field i (v_of v); benv = p.pat_env; bty = ty }) ids in
         let steps = bind_all st binds (fun () -> [ Done (next ()) ]) in
