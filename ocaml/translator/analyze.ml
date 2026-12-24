@@ -84,7 +84,7 @@ let cut_at ?(behind = []) e l =
   let rec go = function
     | [] -> None
     | a :: rest when never a -> Check.excuse_behind a rest; Some (a, coerce e.r a)
-    | a :: l -> Option.map (fun (x, k) -> x, { k with d = Seq (coerce U a, k); ef = None }) (go l)
+    | a :: l -> Option.map (fun (x, k) -> x, { k with d = Seq (coerce U a, k); ef = None; n = fresh () }) (go l)
   in
   match go l with
   | Some (a, k) ->

@@ -480,6 +480,15 @@ let rec irrefutable p =
   | Tpat_or (a, _, _) -> irrefutable a
   | _ -> false
 
+(** The alternatives of a pattern, up to the first one that always fits. *)
+let rec alternatives p =
+  match p.pat_desc with
+  | Tpat_or (a, b, _) ->
+      Check.see_pat p;
+      let l = alternatives a in
+      if List.exists irrefutable l then (Check.leave_pat b; l) else l @ alternatives b
+  | _ -> [ p ]
+
 let label_field l a =
   match l.lbl_repres with
   | Record_unboxed _ -> a
@@ -905,10 +914,10 @@ let unneeded = "are names that are matched, but no case looks at the value"
 (** Whether a pattern does more than give a name to a value. *)
 let rec looks p =
   let rec empty p = match p.pat_desc with Tpat_any -> true | Tpat_construct (_, c, l, _) -> single c && List.for_all empty l | Tpat_tuple l -> List.for_all (fun (_, p) -> empty p) l | _ -> false in
-  match p.pat_desc with Tpat_var _ -> false | Tpat_alias (p, _, _, _, _) -> looks p | Tpat_or (a, b, _) -> looks a || looks b | _ -> not (empty p)
+  match p.pat_desc with Tpat_var _ -> false | Tpat_alias (p, _, _, _, _) -> looks p | Tpat_or (a, b, _) -> looks a || ((not (irrefutable a)) && looks b) | _ -> not (empty p)
 
 let rec looks_at_part i p =
-  match p.pat_desc with Tpat_tuple l -> looks (snd (List.nth l i)) | Tpat_or (a, b, _) -> looks_at_part i a || looks_at_part i b | _ -> false
+  match p.pat_desc with Tpat_tuple l -> looks (snd (List.nth l i)) | Tpat_or (a, b, _) -> looks_at_part i a || ((not (irrefutable a)) && looks_at_part i b) | _ -> false
 
 let rec exp st cx e : exp =
   let x = exp0 st cx e in
@@ -1455,7 +1464,6 @@ and fill ?(self = false) ~whole st cx f ps body =
   if f.tupled > 0 then begin
     let value = `Parts (List.map (fun v -> Some (mk v.vrepr (Var v))) f.params) in
     let parts p = Check.see_pat p; match p.pat_desc with Tpat_tuple l -> List.map2 (fun v (_, p) -> mk v.vrepr (Var v), p) f.params l | _ -> [] in
-    let rec alts p = match p.pat_desc with Tpat_or (a, b, _) -> Check.see_pat p; alts a @ alts b | _ -> [ p ] in
     match ps, body with
     | [ { fp_kind = Tparam_pat p; fp_partial; _ } ], Tfunction_body e ->
         let row () = { todo = parts p; binds = []; guarded = false; rhs = (fun b -> bind_all st b (fun () -> arrive st (fun () -> [ Done (result (exp st cx e)) ]))) } in
@@ -1463,7 +1471,7 @@ and fill ?(self = false) ~whole st cx f ps body =
         f.body <- tidy f.ret (compiled st whole ~total value (of_pattern p) (fun () -> negate (close total (fun () -> raise_match_failure whole) (steps_of st [] [ row () ]))))
     | _, Tfunction_cases { cases = original; partial; loc; _ } ->
         let whole = if Check.takes_tuple ps body then whole else loc in
-        let cases = List.concat_map (fun c -> match alts c.c_lhs with [ _ ] -> [ c ] | l -> List.map (fun p -> { c with c_lhs = p }) l) original in
+        let cases = List.concat_map (fun c -> match alternatives c.c_lhs with [ p ] -> [ { c with c_lhs = p } ] | l -> List.map (fun p -> { c with c_lhs = p }) l) original in
         f.body <- tidy f.ret (cases_steps ~original value parts cases partial whole)
     | _ -> assert false
   end
@@ -1550,14 +1558,13 @@ and match_ st cx loc r arg cases partial =
           xs
       in
       let parts = List.map (fun (v, x) -> match v with Some v -> v_of v | None -> x) vs in
-      let rec alts p = match p.pat_desc with Tpat_or (a, b, _) -> Check.see_pat p; alts a @ alts b | _ -> [ p ] in
       let todo p = Check.see_pat p; match p.pat_desc with Tpat_tuple l -> List.map2 (fun a (_, p) -> a, p) parts l | _ -> [] in
       let rows () =
         List.concat_map
           (fun c ->
             let c = value_case c in
-            match alts c.c_lhs with
-            | [ _ ] -> Option.to_list (case_row st cx r c todo)
+            match alternatives c.c_lhs with
+            | [ p ] -> Option.to_list (case_row st cx r { c with c_lhs = p } todo)
             (* Not with a guard: if it says no, the other alternatives do not count any more, and it must not run again. *)
             | l when pat_bound_idents c.c_lhs = [] && small c.c_rhs && c.c_guard = None -> List.filter_map (fun p -> case_row st cx r { c with c_lhs = p } todo) l
             | l ->

@@ -1,3 +1,4 @@
+[@@@warning "-8"]
 (* The order in which the parts of all kinds of expressions are evaluated: each part prints its number. *)
 
 let say n = print_int n; print_char ' '; n
@@ -64,3 +65,12 @@ let () =
   (try ignore (say 1 / opaque 0 + say 2) with Division_by_zero -> print_string "division"); line " a division by zero"; (try ignore (say 1 + say 2 / opaque 0) with Division_by_zero -> print_string "division"); line " on the right";
   (try ignore (failwith "left" + failwith "right") with e -> show e); line " both sides fail"; (try ignore [ failwith "one"; failwith "two" ] with e -> show e); line " both items fail"; (try ignore (failwith "function" (failwith "argument")) with e -> show e); line " both fail";
   (try ignore (List.hd (opaque []) + int_of_string "x") with e -> show e); line " two that fail in a library"; (try ignore ((opaque [| 1 |]).(3) + 1 / opaque 0) with Division_by_zero -> print_string "division" | e -> show e); line " bounds and division"
+
+let () =
+  (try let Some x, y = (ignore (say 1); opaque None), say 2 in ignore (x + y) with Match_failure _ -> print_string "no match"); line " let with two parts, the left one does not fit";
+  (try let x, Some y = say 1, (ignore (say 2); opaque None) in ignore (x + y) with Match_failure _ -> print_string "no match"); line " let with two parts, the right one does not fit";
+  (try let Some x, Some y = (ignore (say 1); opaque None), (ignore (say 2); opaque None) in ignore (x + y) with Match_failure _ -> print_string "no match"); line " let with two parts, none fits";
+  (try let Some x, (y, 3) = (ignore (say 1); Some 1), (say 2, say 4) in ignore (x + y) with Match_failure _ -> print_string "no match"); line " let with a part that has parts";
+  (let lazy x, y = lazy (say 1), say 2 in ignore (x + y)); line "let with a lazy part on the left"; (let x, lazy y = say 1, lazy (say 2) in ignore (x + y)); line "let with a lazy part on the right";
+  (try let Some x, y = if say 1 = 1 then opaque None, say 2 else Some 3, 4 in ignore (x + y) with Match_failure _ -> print_string "no match"); line " let with the parts in a branch";
+  (let p = say 1, say 2 in let 1, y = p in ignore y); line "let with a pair that is there already"

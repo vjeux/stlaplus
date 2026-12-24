@@ -231,6 +231,8 @@ let main () =
   List.iter Analyze.roots live;
   phase "roots";
   Program.number live;
+  Check.order live;
+  phase "order";
   (* Constants that something uses. *)
   let named = Hashtbl.create 1000 in
   List.iter (fun (f : Ir.fn) -> Analyze.iter_exp (fun e -> match e.d with Named (n, _) -> Hashtbl.replace named n () | _ -> ()) f.body) live;

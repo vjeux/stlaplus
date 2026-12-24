@@ -319,30 +319,30 @@ and value_ c r e =
   | FnVal f -> if f.free = [] then const_text (Cfn f), 10 else if f.named then name c f.cvar, 10 else closure c f (fun _ -> None), 10
   | Call (f, l) ->
       let xs = List.map2 (fun (p : var) a -> p, coerce p.vrepr a) f.params l in
-      let texts = operands c (List.map (fun ((p : var), a) -> p.vrepr, a) xs) in
+      let texts = operands c e (List.map (fun ((p : var), a) -> p.vrepr, a) xs) in
       call_text (leaving c e) f (List.filter_map (fun ((p : var), t) -> if p.vrepr = U then None else Some (fst t)) (List.map2 (fun (p, _) t -> p, t) xs texts))
   | Apply (f, l) -> (
       let n = List.length l in
       most := max n !most;
-      let texts = operands ~func:true c (List.map (fun a -> V, a) l @ [ V, f ]) in
+      let texts = operands ~func:true c e (List.map (fun a -> V, a) l @ [ V, f ]) in
       let args = List.filteri (fun i _ -> i < n) texts and f = List.nth texts n in
       Printf.sprintf "vm.apply%d(%s, %s, %s)?" n (fst f) (String.concat ", " (List.map fst args)) (sp (leaving c e)), 10)
   | Send (o, m, l) ->
-      let texts = operands ~front:true c (List.map (fun a -> V, a) (o :: l)) in
+      let texts = operands ~front:true c e (List.map (fun a -> V, a) (o :: l)) in
       Printf.sprintf "vm.send%d(%s, M.%s, %s)?" (List.length l) (fst (List.hd texts)) (Names.ident m) (String.concat ", " (List.map fst (List.tl texts) @ [ sp (leaving c e) ])), 10
   | Op _ when ring e ->
       let s, p = arith c e in
       if bits e <= 63 then s, p else (c.wraps <- true; Printf.sprintf "i63(%s)" s, 10)
   | Op ({ name = "partial"; _ }, (({ d = FnVal g; _ } as fn) | { d = Conv ({ d = FnVal g; _ } as fn); _ }) :: l) when g.free = [] ->
       (* It has a code of its own. *)
-      let texts = List.map fst (operands c (List.map (fun a -> V, a) l)) in
+      let texts = List.map fst (operands c e (List.map (fun a -> V, a) l)) in
       Printf.sprintf "vm.closure(%d, %s, [%s], %s)" (Hashtbl.find given_codes (g.fid, List.length l)) (Check.tag fn (Printf.sprintf "\"%s\"" (last_part g.fname))) (String.concat ", " texts) (sp c), 10
   | Op (o, l) ->
-      let texts = operands c (List.map2 (fun r a -> r, a) o.args l) in
+      let texts = operands c e (List.map2 (fun r a -> r, a) o.args l) in
       if o.name = "absent" then Hashtbl.replace missing (List.nth (String.split_on_char '"' o.text) 1) ();
       fill_template c o texts
   | Block (tag, n, l) -> (
-      let texts = List.map fst (operands c (List.map (fun a -> V, a) l)) in
+      let texts = List.map fst (operands c e (List.map (fun a -> V, a) l)) in
       let args = String.concat ", " texts in
       match n, List.length l with
       | "Some", 1 -> Printf.sprintf "vm.some(%s, %s)" args (sp c), 10
@@ -351,12 +351,12 @@ and value_ c r e =
       | _ -> Printf.sprintf "vm.new(%d, [%s], %s)" (2 * tag) args (sp c), 10)
   | List (l, t) -> (
       let k = List.length l in
-      let texts = List.map fst (operands c (List.map (fun a -> V, a) (l @ [ t ]))) in
+      let texts = List.map fst (operands c e (List.map (fun a -> V, a) (l @ [ t ]))) in
       let items = List.filteri (fun i _ -> i < k) texts and tail = (let s = List.nth texts k in if Check.plain s = "V.int(0)" then Check.instead s "NIL" else s) in
       match items with
       | [ x ] -> Printf.sprintf "vm.cons(%s, %s, %s)" x tail (sp c), 10
       | _ -> Printf.sprintf "vm.list([%s], %s, %s)" (String.concat ", " items) tail (sp c), 10)
-  | Test (a, ls) -> test_text (value c a.r a) a.r ls
+  | Test (a, ls) -> always a ls; test_text (value c a.r a) a.r ls
   | And (a, b) | Or (a, b) -> (
       let is_and = match e.d with And _ -> true | _ -> false in
       if flat b then
@@ -373,6 +373,9 @@ and value_ c r e =
   | Trap s -> (match r with V -> Printf.sprintf "V.trap(%S)" s, 10 | I -> Printf.sprintf "V.trap(%S).i()" s, 10 | B -> Printf.sprintf "V.trap(%S).b()" s, 10 | F -> "0.0", 10 | U -> Printf.sprintf "let _ = V.trap(%S)" s, 10)
   | _ -> hoist c r e
 
+(** A test for [true] and [false] is always true, and the value is not written. *)
+and always e ls = if e.r = B && List.length ls > 1 then Check.excuse_unused ~why:"are matched where only one case is left" e
+
 (** Braces in a condition would start a block. *)
 and head_text s = if String.contains s '{' then "(" ^ s ^ ")" else s
 
@@ -380,7 +383,7 @@ and head_text s = if String.contains s '{' then "(" ^ s ^ ")" else s
 and arith c e =
   match e.d with
   | Op (o, l) when ring e ->
-      let texts = operands ~arith:true c (List.map (fun a -> I, a) l) in
+      let texts = operands ~arith:true c e (List.map (fun a -> I, a) l) in
       let s, p = fill_template c o texts in
       Check.tag e s, p
   | _ -> value c I e
@@ -393,8 +396,30 @@ and hoist c r e =
   bind_to c t r e None;
   t, 10
 
+(** Whether operands that are written like this are evaluated in the order in which OCaml evaluates them, see [Check.operands]. *)
+and look_at_order ~func c e (p : Analyze.plan) ea =
+  let n = Array.length ea in
+  let first = List.map fst p.first in
+  let rest = List.filter (fun i -> not (List.mem i first)) (List.init n Fun.id) in
+  (* Blood goes from left to right, and a function that is not known stands before its arguments. *)
+  let mine = first @ (if func && List.mem (n - 1) rest then (n - 1) :: List.filter (fun i -> i <> n - 1) rest else rest) in
+  let rec go = function
+    | i :: later ->
+        List.iter
+          (fun j ->
+            if not (Analyze.any_order ea.(i) ea.(j)) then begin
+              incr Check.written_pairs;
+              let rec before = function x :: l -> x = i || (x <> j && before l) | [] -> false in
+              if not (before mine) then Check.complain "%s: in %s the operands %d and %d are written in the wrong order" (Check.place ea.(i).loc) c.f.fname (i + 1) (j + 1)
+            end)
+          later;
+        go later
+    | [] -> ()
+  in
+  go (Check.operands e n)
+
 (** Evaluates operands in OCaml's order and returns their texts. *)
-and operands ?(front = false) ?(func = false) ?(arith = false) c (args : (repr * exp) list) =
+and operands ?(front = false) ?(func = false) ?(arith = false) c (e : exp) (args : (repr * exp) list) =
   let es = List.map (fun (r, a) -> coerce r a) args in
   let p = Analyze.plan ~front ~func es in
   (* What needs lines of its own comes before the line with the main operand. If that one may collect, it waits like the first ones. *)
@@ -407,6 +432,7 @@ and operands ?(front = false) ?(func = false) ?(arith = false) c (args : (repr *
   let texts = Array.make (List.length es) ("", 10) in
   let rs = Array.of_list (List.map fst args) in
   let ea = Array.of_list es in
+  look_at_order ~func c e p ea;
   let text i = if arith && ring ea.(i) then arith_ c ea.(i) else value c rs.(i) ea.(i) in
   let rec go = function
     | [] -> ()
@@ -551,7 +577,7 @@ and block c m r e =
   | Call (f, l) when f == c.f && m.tail && c.f.loops ->
       c.flush c e.loc;
       let xs = List.map2 (fun (p : var) a -> p, coerce p.vrepr a) f.params l in
-      let texts = operands c (List.map (fun ((p : var), a) -> p.vrepr, a) xs) in
+      let texts = operands c e (List.map (fun ((p : var), a) -> p.vrepr, a) xs) in
       List.iteri (fun i ((p : var), a) -> match a.d with Var v when v == p && not (List.nth c.varying i) -> Check.excuse "are parameters that stay the same when a function calls itself" a | _ -> ()) xs;
       let l = List.filteri (fun i _ -> List.nth c.varying i) (List.map2 (fun ((p : var), _) t -> p, t) xs texts) in
       line c (Check.tag e @@ Printf.sprintf "continue(%s)" (String.concat ", " (List.filter_map (fun ((p : var), t) -> if p.vrepr = U then None else Some (fst t)) l)))
@@ -560,7 +586,7 @@ and block c m r e =
       let d = c.depth in
       let given = List.map2 (fun (p : var) a -> if p.vrepr = U then U, coerce U a else V, coerce V (coerce p.vrepr a)) f.params l in
       if Analyze.boxes f then failwith (f.fname ^ ": a number with a fraction around a function of a circle");
-      let texts = List.filter (fun (t, _) -> t <> "") (operands c given) @ List.map (fun (v : var) -> convert c v.vrepr V (name c v, 10)) f.free in
+      let texts = List.filter (fun (t, _) -> t <> "") (operands c e given) @ List.map (fun (v : var) -> convert c v.vrepr V (name c v, 10)) f.free in
       c.depth <- d;
       let rec place i = function g :: _ when g == f -> i | _ :: l -> place (i + 1) l | [] -> assert false in
       deliver c m r (Check.tag e @@ Printf.sprintf "vm.next(%d, \"%s\", [%s])" (place 0 (Option.get f.group).members) (last_part f.fname) (String.concat ", " (List.map fst texts)), 10)
@@ -796,6 +822,7 @@ and if_chain c prefix m r l =
 (** A choice by constructor. *)
 and switch c prefix e arms complete body =
   c.flush c e.loc;
+  List.iter (fun (ls, _) -> always e ls) arms;
   let d = c.depth in
   let t = value c e.r e in
   c.depth <- d;

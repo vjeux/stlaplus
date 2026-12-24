@@ -426,6 +426,156 @@ let compare_places fs =
   let it = wanted ~in_left:true (fun what _ _ -> Hashtbl.replace left_counts what (1 + try Hashtbl.find left_counts what with Not_found -> 0)) in
   List.iter (fun t -> it.structure it t) !trees
 
+(* ---------------------------------------------------------------- the order *)
+
+(* What the parts of an expression do must happen in the order in which OCaml's native compiler does it. The typed tree says which
+   parts there are, [sequence] says their order, and the inner tree, when all changes to it are done, says when each of them is
+   evaluated. [Emit.operands] looks once more when it writes them. *)
+
+(** The order in which OCaml's native compiler evaluates the [n] operands of a node, counted from 0: from right to left. A method gets
+    its object first, and a function that is not known, here the last operand, is evaluated after its arguments. *)
+let operands e n =
+  let from_right k = List.init (n - k) (fun i -> n - 1 - i) in
+  match e.d with Send _ -> 0 :: from_right 1 | Apply _ -> List.tl (from_right 0) @ [ n - 1 ] | _ -> from_right 0
+
+(** For each node: the function, when its evaluation begins and ends, whether something in it can raise or change something, and
+    whether something in it reads what can change. *)
+let times : (int, int * int * int * bool * bool) Hashtbl.t = Hashtbl.create 100000
+
+let clock = ref 0
+let tick () = incr clock; !clock
+
+let in_order e l all = all (List.map (List.nth l) (operands e (List.length l)))
+
+(** Goes through a function in the order in which it runs. *)
+let rec visit fid e =
+  let from = tick () in
+  let one = visit fid in
+  let all l = List.fold_left (fun (a, r) e -> let a', r' = one e in a || a', r || r') (false, false) l in
+  let acts (x : eff) = x.fail || x.wr || x.os in
+  let (a, r), (a', r') =
+    match e.d with
+    | Var v -> (false, v.vmut), (false, false)
+    | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Glob _ | FnVal _ | Trap _ | Named _ -> (false, false), (false, false)
+    | Call (f, l) -> (acts f.feff, f.feff.rd), in_order e l all
+    | Op (o, l) -> (acts o.oeff, o.oeff.rd), in_order e l all
+    | Block (_, _, l) -> (false, false), in_order e l all
+    | List (l, x) -> (false, false), in_order e (l @ [ x ]) all
+    | Apply (f, l) -> (true, true), in_order e (l @ [ f ]) all
+    | Send (o, _, l) -> (true, true), in_order e (o :: l) all
+    | SetIvar (x, _, y) -> (true, true), all [ y; x ]
+    | Raise x | Assign (_, x) | SetGlob (_, x) -> (true, false), one x
+    | Ivar (x, _) -> (false, true), one x
+    | Let (_, x, y) | Seq (x, y) | And (x, y) | Or (x, y) | While (x, y) | Try (x, _, y) -> (false, false), all [ x; y ]
+    | LetFun (_, x) | Conv x | Test (x, _) | Object (x, _) -> (false, false), one x
+    | LetRec (l, x) -> (false, false), all (List.map (fun (_, _, y) -> y) l @ [ x ])
+    | If (x, y, z) | For (_, x, y, _, z) -> (false, false), all [ x; y; z ]
+    | Methods l -> (false, false), all (List.map snd l)
+    | Cases l -> (false, false), steps fid l
+  in
+  let a = a || a' and r = r || r' in
+  Hashtbl.add times e.n (fid, from, tick (), a, r);
+  a, r
+
+and steps fid l =
+  let join (a, r) (a', r') = a || a', r || r' in
+  List.fold_left
+    (fun x s ->
+      join x
+        (match s with
+        | When (c, l) -> let y = visit fid c in join y (steps fid l)
+        | Switch (e, arms, _) -> let y = visit fid e in List.fold_left (fun y (_, l) -> join y (steps fid l)) y arms
+        | Attempt (_, e, _, l) -> let y = visit fid e in join y (steps fid l)
+        | Bind (_, e) | Done e -> visit fid e))
+    (false, false) l
+
+(** The parts of an expression that are evaluated when it is, as lists in which each one comes before all that follow it. With
+    [matched] it is a tuple that is matched at once: OCaml evaluates only those from left to right. *)
+let sequence ~matched (e : Typedtree.expression) : Typedtree.expression list list =
+  match e.exp_desc with
+  | Texp_let (_, l, b) -> [ List.map (fun (v : Typedtree.value_binding) -> v.vb_expr) l @ [ b ] ]
+  | Texp_apply (f, args) when List.for_all (function _, Typedtree.Arg _ -> true | _ -> false) args -> (
+      let l = List.filter_map (function _, Typedtree.Arg a -> Some a | _ -> None) args in
+      match f.exp_desc with
+      | Texp_ident (_, _, { val_kind = Val_prim { prim_name = "%sequand" | "%sequor" | "%revapply"; _ }; _ }) when List.length l = 2 -> [ l ]
+      | Texp_send (o, _) -> [ o :: List.rev l ]
+      | _ -> [ List.rev l @ [ f ] ])
+  | Texp_match (a, cases, _, _) -> List.concat_map (fun (c : Typedtree.computation Typedtree.case) -> [ (a :: Option.to_list c.c_guard) @ [ c.c_rhs ] ]) cases
+  | Texp_try (a, cases, _) -> List.map (fun (c : Typedtree.value Typedtree.case) -> (a :: Option.to_list c.c_guard) @ [ c.c_rhs ]) cases
+  | Texp_tuple l -> let l = List.map snd l in [ (if matched then l else List.rev l) ]
+  | Texp_construct (_, _, l) | Texp_array (_, l) -> [ List.rev l ]
+  | Texp_record { fields; extended_expression; _ } ->
+      [ Option.to_list extended_expression @ List.rev (List.filter_map (function _, Typedtree.Overridden (_, x) -> Some x | _ -> None) (Array.to_list fields)) ]
+  | Texp_setfield (a, _, _, v) -> [ [ v; a ] ]
+  | Texp_ifthenelse (c, a, b) -> [ c; a ] :: (match b with Some b -> [ [ c; b ] ] | None -> [])
+  | Texp_sequence (a, b) | Texp_while (a, b) -> [ [ a; b ] ]
+  | Texp_for (_, _, a, b, _, c) -> [ [ a; b; c ] ]
+  | Texp_letop { let_; ands; _ } -> [ List.map (fun (b : Typedtree.binding_op) -> b.bop_exp) (let_ :: ands) ]
+  | _ -> []
+
+(** Pairs of parts whose order matters, and the pairs of operands that [Emit] writes. *)
+let pairs = ref 0
+let written_pairs = ref 0
+
+(** Expressions with several parts for which [sequence] says nothing. *)
+let no_order : (string, int) Hashtbl.t = Hashtbl.create 10
+
+let children (e : Typedtree.expression) =
+  let l = ref [] in
+  let it = { Tast_iterator.default_iterator with expr = (fun _ x -> l := x :: !l) } in
+  Tast_iterator.default_iterator.expr it e;
+  !l
+
+let order fs =
+  List.iter (fun (f : fn) -> ignore (visit f.fid f.body)) fs;
+  (* When a part is evaluated inside of a stretch of time. If it has no node of its own, its parts say it. *)
+  let rec where ((fid, lo, hi) as at) e =
+    match List.concat_map (fun (x : exp) -> List.filter (fun (f, a, b, _, _) -> f = fid && a >= lo && b <= hi) (Hashtbl.find_all times x.n)) (Hashtbl.find_all became (number_of e)) with
+    | [] -> List.concat_map (where at) (children e)
+    | l -> l
+  in
+  let matched = Hashtbl.create 1000 in
+  let rec anywhere e =
+    match List.concat_map (fun (x : exp) -> Hashtbl.find_all times x.n) (Hashtbl.find_all became (number_of e)) with [] -> List.concat_map anywhere (children e) | l -> l
+  in
+  let one (e : Typedtree.expression) =
+    (match e.exp_desc with
+    | Texp_match (({ exp_desc = Texp_tuple _; _ } as a), cases, _, _) when List.for_all (fun (c : Typedtree.computation Typedtree.case) -> snd (Typedtree.split_pattern c.c_lhs) = None) cases ->
+        Hashtbl.replace matched (number_of a) ()
+    | _ -> ());
+    let own = List.concat_map (fun (x : exp) -> Hashtbl.find_all times x.n) (Hashtbl.find_all became (number_of e)) in
+    let l = sequence ~matched:(Hashtbl.mem matched (number_of e)) e in
+    if l = [] && List.length (children e) > 1 then begin let k = kind_of e in Hashtbl.replace no_order k (1 + try Hashtbl.find no_order k with Not_found -> 0) end;
+    if List.exists (fun l -> List.length l > 1) l then begin
+      let at =
+        if own <> [] then List.map (fun (f, a, b, _, _) -> f, a, b) own
+        else List.sort_uniq compare (List.map (fun (f, _, _, _, _) -> f, 0, max_int) (List.concat_map (List.concat_map anywhere) l))
+      in
+      let rec go at = function
+        | a :: rest ->
+            let first = where at a in
+            List.iter
+              (fun b ->
+                List.iter
+                  (fun (_, from, _, acts, reads) ->
+                    List.iter
+                      (fun (_, _, until, acts', reads') ->
+                        if (acts && (acts' || reads')) || (reads && acts') then begin
+                          incr pairs;
+                          if until >= from then complain "%s: %s is evaluated after %s" (place a.Typedtree.exp_loc) (shape a) (shape b)
+                        end)
+                      first)
+                  (where at b))
+              rest;
+            go at rest
+        | [] -> ()
+      in
+      List.iter (fun at -> List.iter (go at) l) at
+    end
+  in
+  let it = iter_typed one in
+  List.iter (fun t -> it.structure it t) !trees
+
 (* ---------------------------------------------------------------- the text *)
 
 let with_key k s = if s = "" then s else "\001" ^ k ^ "\002" ^ s
@@ -528,6 +678,8 @@ let finish ~verbose =
     Printf.eprintf "  %d matches, functions with cases, handlers and patterns of let and parameters were tried out with %d values\n" !Probe.matches !Probe.trials;
     prerr_endline ("  the expressions of the typed tree: " ^ String.concat ", " (List.sort compare (Hashtbl.fold (fun what n l -> Printf.sprintf "%s: %d" what n :: l) reasons [])));
     prerr_endline ("  the typed tree has, and all were looked at: " ^ String.concat ", " (List.sort compare (Hashtbl.fold (fun what n l -> Printf.sprintf "%s: %d" what n :: l) kinds [])));
+    Printf.eprintf "  %d pairs of parts whose order matters are in OCaml's order, and so are %d pairs of operands that were written; not looked at: %s\n" !pairs !written_pairs
+      (String.concat ", " (List.sort compare (Hashtbl.fold (fun k n l -> Printf.sprintf "%s: %d" k n :: l) no_order [])));
     Printf.eprintf "%d expressions and patterns; of %d nodes of the inner tree %d arrived, %d are in functions that nobody uses" !numbers (Hashtbl.length all) !arrived !unused;
     Hashtbl.iter (fun why n -> Printf.eprintf ", %d %s" n why) excuses;
     prerr_newline ();
