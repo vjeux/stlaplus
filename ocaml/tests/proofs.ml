@@ -137,7 +137,7 @@ let () =
   let rec options = function
     | "-j" :: n :: l -> jobs := int_of_string n; options l
     | "-t" :: n :: l -> limit := float_of_string n; options l
-    | "-w" :: d :: l -> dir := d; options l
+    | "-w" :: d :: l -> dir := (if Filename.is_relative d then Filename.concat (Sys.getcwd ()) d else d); options l
     | "-n" :: n :: l -> shown := int_of_string n; options l
     | "-k" :: l -> keep := true; options l
     | l -> l

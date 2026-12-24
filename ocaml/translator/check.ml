@@ -98,7 +98,7 @@ type wanted = Exception | Handler | Assignment | Doing  (** a call or an operati
 (** Primitives that are constants of the system. *)
 let fixed = Hashtbl.of_seq (List.to_seq (List.map (fun n -> n, ()) [ "%big_endian"; "%backend_type"; "%word_size"; "%int_size"; "%max_wosize"; "%ostype_unix"; "%ostype_win32"; "%ostype_cygwin" ]))
 
-let wanted f =
+let wanted ?(in_left = false) f =
   let open Typedtree in
   let with_arguments = Hashtbl.create 1000 in
   let rec fits : type k. k general_pattern -> bool =
@@ -113,7 +113,9 @@ let wanted f =
     | _ -> false
   in
   let expr it (e : expression) =
-    if not (Hashtbl.mem left (number_of e)) then begin
+    let is_left = Hashtbl.mem left (number_of e) in
+    if is_left <> in_left then (if in_left then Tast_iterator.default_iterator.expr it e)
+    else begin
       (match e.exp_desc with
       | Texp_assert (_, l) -> f "assert" Exception l
       | Texp_try _ -> f "try" Handler e.exp_loc
@@ -129,7 +131,8 @@ let wanted f =
           | "%setfield0" | "%setfield1" | "%incr" | "%decr" -> f "assignment" Assignment e.exp_loc
           | "%array_safe_set" | "%array_unsafe_set" | "%bytes_safe_set" | "%bytes_unsafe_set" | "%floatarray_safe_set" | "%floatarray_unsafe_set" -> f "assignment to a part of an array" Assignment e.exp_loc
           (* These are nothing more than their argument, or a condition. *)
-          | "%identity" | "%opaque" | "%ignore" | "%bytes_to_string" | "%bytes_of_string" | "%makemutable" | "%sequand" | "%sequor" | "%field0" | "%raise_with_backtrace" -> ()
+          | "%identity" | "%opaque" | "%ignore" | "%bytes_to_string" | "%bytes_of_string" | "%makemutable" | "%sequand" | "%sequor" | "%field0" -> ()
+          | "%raise_with_backtrace" -> f "raise" Exception e.exp_loc
           | n when n.[0] = '%' && Hashtbl.mem fixed n -> ()
           | "%equal" | "%notequal" when (match l with [ _; _, Arg { exp_desc = Texp_construct (_, { cstr_name = "true" | "false"; _ }, _); _ } ] -> true | _ -> false) -> ()
           | n -> f (if n.[0] = '%' then "operation" else "call of a C function") Doing e.exp_loc)
@@ -146,7 +149,7 @@ let wanted f =
     end
   in
   let value_binding it b =
-    if not (fits b.vb_pat) then f "let that does not always fit" Exception b.vb_pat.pat_loc;
+    if (not in_left) && not (fits b.vb_pat) then f "let that does not always fit" Exception b.vb_pat.pat_loc;
     Tast_iterator.default_iterator.value_binding it b
   in
   { Tast_iterator.default_iterator with expr; value_binding }
@@ -215,7 +218,7 @@ let looked_at tree =
   let pattern (type k) (p : k Typedtree.general_pattern) =
     match p.pat_desc with
     (* These only say whether a pattern is for values or for exceptions. *)
-    | Tpat_value _ | Tpat_exception _ | Tpat_or ({ pat_desc = Tpat_value _ | Tpat_exception _; _ }, _, _) -> ()
+    | Tpat_value _ | Tpat_exception _ | Tpat_or ({ pat_desc = Tpat_value _ | Tpat_exception _; _ }, _, _) -> count "mark of a pattern, for values or for exceptions"
     | _ -> count "pattern"; if not (Hashtbl.mem seen (number_in p.pat_attributes)) then complain "%s: nobody looked at %s" (place p.pat_loc) (what_pattern p)
   in
   let it = iter_typed ~each:{ pattern } (fun e -> count (kind_of e); if not (Hashtbl.mem seen (number_of e)) then complain "%s: nobody looked at %s" (place e.exp_loc) (shape e)) in
@@ -369,6 +372,7 @@ let compare_nodes constants =
 
 (** What the source has and the inner tree must have too, by kind. *)
 let counts : (string, int) Hashtbl.t = Hashtbl.create 10
+let left_counts : (string, int) Hashtbl.t = Hashtbl.create 20
 
 (** What a node is, of what the source can want. *)
 let is_a e =
@@ -401,6 +405,8 @@ let compare_places fs =
         end
         else complain "%s: this %s became nothing" (place loc) what)
   in
+  List.iter (fun t -> it.structure it t) !trees;
+  let it = wanted ~in_left:true (fun what _ _ -> Hashtbl.replace left_counts what (1 + try Hashtbl.find left_counts what with Not_found -> 0)) in
   List.iter (fun t -> it.structure it t) !trees
 
 (* ---------------------------------------------------------------- the text *)
@@ -488,6 +494,9 @@ let cover_file first =
 
 (** What did not arrive, and in how many cases there was a reason. *)
 let finish ~verbose =
+  (* Every number that was given to something has to be among those that were looked at, or a whole part was forgotten. *)
+  let looked = Hashtbl.fold (fun _ n s -> n + s) kinds 0 in
+  if looked <> !numbers then complain "%d expressions and patterns have a number, but %d were looked at" !numbers looked;
   let arrived = ref 0 and unused = ref 0 in
   Hashtbl.iter
     (fun k (what, loc, (f : fn)) ->
@@ -505,6 +514,7 @@ let finish ~verbose =
     Printf.eprintf "%d expressions and patterns; of %d nodes of the inner tree %d arrived, %d are in functions that nobody uses" !numbers (Hashtbl.length all) !arrived !unused;
     Hashtbl.iter (fun why n -> Printf.eprintf ", %d %s" n why) excuses;
     prerr_newline ();
+    prerr_endline ("  the same in what is left out: " ^ String.concat ", " (List.sort compare (Hashtbl.fold (fun what n l -> Printf.sprintf "%s: %d" what n :: l) left_counts [])));
     prerr_endline ("  found again at their places: " ^ String.concat ", " (List.sort compare (Hashtbl.fold (fun what n l -> Printf.sprintf "%s: %d" what n :: l) counts [])))
   end;
   match List.sort compare !complaints with
