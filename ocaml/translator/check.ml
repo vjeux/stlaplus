@@ -313,7 +313,7 @@ let excuse why e =
 
 (** For a value that nobody uses: nothing in it may be able to do something. *)
 let excuse_unused ?(why = "make a value that nobody uses") e =
-  let harmful e = match e.d with While _ | For _ | Trap _ | LetRec _ | Methods _ | Object _ -> true | _ -> kind e <> None && does e in
+  let harmful e = match e.d with While _ | For _ | Trap _ | StandIn _ | Methods _ | Object _ -> true | _ -> kind e <> None && does e in
   ignore (map (fun x -> if harmful x then complain "%s: %s was thrown away, although it can do something" (place x.loc) (Option.value ~default:"something" (kind x)); x) e);
   excuse why e
 
@@ -331,10 +331,9 @@ let rec comes_back e =
   | Cases l -> let gives, through = ways l in gives || through
   | Let (_, a, b) | Seq (a, b) | SetIvar (a, _, b) -> comes_back a && comes_back b
   | LetFun (_, a) | Conv a | Assign (_, a) | SetGlob (_, a) | Test (a, _) | Object (a, _) | Ivar (a, _) -> comes_back a
-  | LetRec (l, a) -> List.for_all (fun (_, _, x) -> comes_back x) l && comes_back a
   | Op (_, l) | Call (_, l) | Block (_, _, l) -> List.for_all comes_back l
   | Apply (f, l) | Send (f, _, l) | List (l, f) -> List.for_all comes_back (f :: l)
-  | Var _ | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Named _ | Glob _ | FnVal _ | Methods _ -> true
+  | Var _ | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Named _ | Glob _ | FnVal _ | StandIn _ | Methods _ -> true
 
 and ways = function
   | [] -> false, true
@@ -445,6 +444,31 @@ let compare_places fs =
   let it = wanted ~in_left:true (fun what _ _ -> Hashtbl.replace left_counts what (1 + try Hashtbl.find left_counts what with Not_found -> 0)) in
   List.iter (fun t -> it.structure it t) !trees
 
+(* ---------------------------------------------------------------- beside OCaml's own code *)
+
+let stand_ins = ref 0
+let texts = ref 0
+
+(** What a stand-in is called in [Compiler.stand_ins]. *)
+let what_stand_in = function
+  | Fields ((246 | 250), _) -> "a lazy value" | Fields (_, n) | Either n -> string_of_int n ^ " fields" | Numbers n -> string_of_int n ^ " numbers" | Closure _ -> "a function" | Computed -> "nothing"
+
+(** Compares a unit with the code that OCaml's compiler makes of all of it: the blocks that stand for recursive values, how many and of
+    which size, and the texts, among them the names of exceptions, functions and places. This knows nothing of the rules in [Lower]. *)
+let compare_code name tree bodies =
+  let code = Compiler.code name tree in
+  let own = ref [] and there = Hashtbl.create 100 in
+  let rec text = function Cstr s -> Hashtbl.replace there s () | Cblock (_, l) -> List.iter text l | _ -> () in
+  let rec node e =
+    (match e.d with StandIn s -> own := what_stand_in s :: !own | Const c -> text c | Named (_, x) -> look x | _ -> ());
+    e
+  and look e = ignore (map node e) in
+  List.iter look bodies;
+  let own = List.sort compare !own and theirs = Compiler.stand_ins code in
+  stand_ins := !stand_ins + List.length theirs;
+  if own <> theirs then complain "%s: OCaml makes blocks for these recursive values: %s; here they are: %s" name (String.concat ", " theirs) (String.concat ", " own);
+  Hashtbl.iter (fun s () -> incr texts; if not (Hashtbl.mem there s) then complain "%s: the text %S is in OCaml's code, but not here" name s) (Compiler.texts code)
+
 (* ---------------------------------------------------------------- the order *)
 
 (* What the parts of an expression do must happen in the order in which OCaml's native compiler does it. The typed tree says which
@@ -475,7 +499,7 @@ let rec visit fid e =
   let (a, r), (a', r') =
     match e.d with
     | Var v -> (false, v.vmut), (false, false)
-    | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Glob _ | FnVal _ | Trap _ | Named _ -> (false, false), (false, false)
+    | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Glob _ | FnVal _ | Trap _ | StandIn _ | Named _ -> (false, false), (false, false)
     | Call (f, l) -> (acts f.feff, f.feff.rd), in_order e l all
     | Op (o, l) -> (acts o.oeff, o.oeff.rd), in_order e l all
     | Block (_, _, l) -> (false, false), in_order e l all
@@ -487,7 +511,6 @@ let rec visit fid e =
     | Ivar (x, _) -> (false, true), one x
     | Let (_, x, y) | Seq (x, y) | And (x, y) | Or (x, y) | While (x, y) | Try (x, _, y) -> (false, false), all [ x; y ]
     | LetFun (_, x) | Conv x | Test (x, _) | Object (x, _) -> (false, false), one x
-    | LetRec (l, x) -> (false, false), all (List.map (fun (_, _, y) -> y) l @ [ x ])
     | If (x, y, z) | For (_, x, y, _, z) -> (false, false), all [ x; y; z ]
     | Methods l -> (false, false), all (List.map snd l)
     | Cases l -> (false, false), steps fid l
@@ -512,7 +535,8 @@ and steps fid l =
     [matched] it is a tuple that is matched at once: OCaml evaluates only those from left to right. *)
 let sequence ~matched (e : Typedtree.expression) : Typedtree.expression list list =
   match e.exp_desc with
-  | Texp_let (_, l, b) -> [ List.map (fun (v : Typedtree.value_binding) -> v.vb_expr) l @ [ b ] ]
+  | Texp_let (Nonrecursive, l, b) -> [ List.map (fun (v : Typedtree.value_binding) -> v.vb_expr) l @ [ b ] ]
+  | Texp_let (Recursive, l, b) -> [ (if List.for_all (fun (v : Typedtree.value_binding) -> match v.vb_expr.exp_desc with Texp_function _ -> true | _ -> false) l then [] else List.map (fun (v : Typedtree.value_binding) -> v.vb_expr) (Compiler.order l)) @ [ b ] ]
   | Texp_apply (f, args) when List.for_all (function _, Typedtree.Arg _ -> true | _ -> false) args -> (
       let l = List.filter_map (function _, Typedtree.Arg a -> Some a | _ -> None) args in
       match f.exp_desc with

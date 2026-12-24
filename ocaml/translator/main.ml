@@ -148,7 +148,7 @@ let instruction l =
   | "circle" :: ns -> in_circles := !in_circles @ ns
   | "shift_by_63" :: place :: _ -> Hashtbl.replace Lower.known_shifts place ()
   | "any_cases" :: _ -> Lower.any_cases := true
-  | "leave_out" :: ns -> List.iter (fun n -> Hashtbl.replace left_out n (ref 0)) ns
+  | "leave_out" :: ns -> List.iter (fun n -> Hashtbl.replace left_out n (ref 0); Hashtbl.replace Compiler.without n ()) ns
   | w :: _ -> failwith ("unknown instruction " ^ w)
 
 (** Finds the functions that run in circles: the lexers, which read as much as there is, and what the instructions name. *)
@@ -207,6 +207,15 @@ let main () =
   Check.made_nowhere fixed;
   Check.compare_nodes fixed;
   Check.compare_places every;
+  List.iter
+    (fun u ->
+      match u.Program.src.Load.tree with
+      | Cmt_format.Implementation t ->
+          let own = Program.functions u @ List.concat_map (fun (e : entry) -> e.fns) u.Program.entries in
+          let fixed = List.filter_map (fun (e : entry) -> match e.item with Constant (_, x) | Global (_, x) | Effect (_, x) -> Some x | _ -> None) u.Program.entries in
+          Check.compare_code u.Program.src.Load.uname t (List.map (fun (f : Ir.fn) -> f.body) own @ fixed)
+      | _ -> ())
+    us;
   Analyze.clean_all every;
   phase "cleaned";
   let started = Program.reach (List.map fst !programs) in

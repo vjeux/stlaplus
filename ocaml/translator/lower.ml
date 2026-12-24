@@ -1253,7 +1253,7 @@ and let_parts st cx p e next =
       let ids = pat_bound_idents_full p in
       let rec has_tuple (x : exp) =
         match x.d with
-        | Let (_, _, b) | Seq (_, b) | LetFun (_, b) | LetRec (_, b) -> has_tuple b
+        | Let (_, _, b) | Seq (_, b) | LetFun (_, b) -> has_tuple b
         | If (_, a, b) | Try (a, _, b) -> has_tuple a || has_tuple b
         | Cases l -> List.exists tuple_step l
         | Block (0, "", _) | Const (Cblock (0, _)) -> true
@@ -1269,7 +1269,6 @@ and let_parts st cx p e next =
         | Let (v, a, b) -> { x with d = Let (v, a, leaves b); ef = None }
         | Seq (a, b) -> { x with d = Seq (a, leaves b); ef = None }
         | LetFun (l, b) -> { x with d = LetFun (l, leaves b); ef = None }
-        | LetRec (l, b) -> { x with d = LetRec (l, leaves b); ef = None }
         | If (c, a, b) -> { x with d = If (c, leaves a, leaves b); ef = None }
         | Try (a, v, b) -> { x with d = Try (leaves a, v, leaves b); ef = None }
         | Cases l -> { x with d = Cases (List.map step l); ef = None }
@@ -1400,20 +1399,49 @@ and letrec st cx l (body : unit -> exp) : exp =
   let fs = List.map (fun (id, b) -> let f = declare_function st cx id b in Hashtbl.replace st.ivals (key id) (Fun f); f, b) funs in
   let vs = List.map (fun (id, b) -> let v = var (Ident.name id) V in Hashtbl.replace st.ivals (key id) (Val (v_of v)); v, b) others in
   List.iter (fun (f, b) -> define_function st cx f b) fs;
-  let defs = List.map (fun (v, b) -> Check.see_pat b.vb_pat; let x = coerce V (exp st cx b.vb_expr) in v, static_size x, x) vs in
+  let defs = List.map (fun (v, b) -> Check.see_pat b.vb_pat; let x = coerce V (exp st cx b.vb_expr) in v, rec_shape l b x, x) vs in
+  let now, later = first_computed defs in
   let k = body () in
-  let fl = List.map fst fs in
-  let k = if defs = [] then k else mk ~loc:k.loc k.r (LetRec (defs, k)) in
-  if fl = [] then k else mk ~loc:k.loc k.r (LetFun (fl, k))
+  let k = List.fold_right (fun (v, _, x) k -> seq (complete (v_of v) x) k) later k in
+  let k = if fs = [] then k else mk ~loc:k.loc k.r (LetFun (List.map fst fs, k)) in
+  let k = List.fold_right (fun (v, _, x) (k : exp) -> mk ~loc:k.loc k.r (Let (v, x, k))) now k in
+  List.fold_right (fun (v, s, _) (k : exp) -> mk ~loc:k.loc k.r (Let (v, mk V (StandIn s), k))) later k
 
-(** Size of the block that a recursive value has. -1 if it does not refer to itself in a way that needs one. *)
-and static_size x =
-  match x.d with
-  | Block (_, _, l) -> List.length l
-  | List _ -> 2
-  | Op ({ name = "lazy"; _ }, _) -> 1
-  | Let (_, _, b) | Seq (_, b) | LetFun (_, b) -> static_size b
-  | _ -> -1
+(** The order of recursive values is that of `compile_letrec` in value_rec_compiler.ml: blocks that stand for those that refer to
+    others, then the values that do not, the functions, and at last what the blocks stand for. *)
+and first_computed : 'a. ('a * shape * exp) list -> ('a * shape * exp) list * ('a * shape * exp) list =
+ fun l -> List.partition (fun (_, s, _) -> match s with Computed -> true | _ -> false) l
+
+(** Puts a recursive value into the block that stands for it. *)
+and complete at x = Prims.app (Prims.op ~eff:Prims.writes "update" "vm.update(%0, %1)" [ V; V ] U) [ at; x ]
+
+(** What stands for a recursive value until it is complete. OCaml's compiler says whether there is something. *)
+and rec_shape l (b : Typedtree.value_binding) x =
+  let known = Hashtbl.create 5 in
+  let rec go ~made x =
+    match x.d with
+    | Block (t, _, l) -> Fields (t, List.length l)
+    | Const (Cblock (t, l)) | Named (_, { d = Const (Cblock (t, l)); _ }) -> Fields (t, List.length l)
+    | Named ("V.ATOM", _) -> Fields (0, 0)
+    | List _ -> Fields (0, 2)
+    (* OCaml puts another lazy value around one that somebody can have seen already. *)
+    | Op ({ name = "lazy" | "forward"; _ }, _) when not made -> bug b.vb_loc "a recursive lazy value that has another name before"
+    | Op ({ name = "lazy"; _ }, _) -> Fields (246, 1)
+    | Op ({ name = "forward"; _ }, _) -> Fields (250, 1)
+    | Op ({ name = "floats"; _ }, l) -> Numbers (List.length l)
+    | Op ({ name = "array"; _ }, l) -> Either (List.length l)
+    | FnVal f -> Closure f
+    | Conv a -> go ~made a
+    | Var v -> ( match Hashtbl.find_opt known v.vid with Some a -> go ~made:false a | None -> bug b.vb_loc "a recursive value that is another one")
+    | Let (v, a, k) -> Hashtbl.replace known v.vid a; go ~made k
+    | Seq (_, k) | LetFun (_, k) -> go ~made k
+    | _ -> bug b.vb_loc "a recursive value of an unknown kind"
+  in
+  let id = Compiler.id_of b in
+  match List.assoc id (List.map2 (fun b a -> Compiler.id_of b, a) l (Compiler.ask l)) with
+  | Now -> Computed
+  | Plain | Later_function -> ( match go ~made:true x with Closure _ as s -> s | _ -> bug b.vb_loc "a recursive function that is something else")
+  | Later n -> ( match go ~made:true x with Closure _ -> bug b.vb_loc "a recursive value that is a function" | s -> if words s = n then s else bug b.vb_loc "a recursive value of another size")
 
 (* ---------------------------------------------------------------- functions *)
 
@@ -1730,7 +1758,7 @@ and call loc f args =
         let l = List.init (k + 1) (fun i -> "%" ^ string_of_int i) in
         mk ~loc V (Op (Prims.op ~eff:Prims.allocs "partial" (Printf.sprintf "vm.partial(%s, [%s], sp)" (List.hd l) (String.concat ", " (List.tl l))) (List.map (fun _ -> V) l) V, f :: List.map (coerce V) args))
       end
-  | Seq _ | Let _ | LetFun _ | LetRec _ when List.exists (fun a -> not (simple a)) args && known f <> None ->
+  | Seq _ | Let _ | LetFun _ when List.exists (fun a -> not (simple a)) args && known f <> None ->
       (* What is done to find a known function is done after the arguments. *)
       let vs = List.map (fun a -> if simple a then None, a else let v = var "t" (if a.r = U then V else a.r) in Some v, coerce v.vrepr a) args in
       let xs = List.map (fun (v, a) -> match v with Some v -> v_of v | None -> a) vs in
@@ -1739,14 +1767,13 @@ and call loc f args =
         | Seq (a, b) -> let k = go b in { f with r = k.r; d = Seq (a, k) }
         | Let (v, a, b) -> let k = go b in { f with r = k.r; d = Let (v, a, k) }
         | LetFun (l, b) -> let k = go b in { f with r = k.r; d = LetFun (l, k) }
-        | LetRec (l, b) -> let k = go b in { f with r = k.r; d = LetRec (l, k) }
         | _ -> call loc f xs
       in
       List.fold_left (fun k (v, a) -> match v with Some v -> mk ~loc k.r (Let (v, a, k)) | None -> k) (go f) vs
   | _ -> generic loc f args
 
 (** The function that an expression ends with, if it is a known one. *)
-and known f = match f.d with FnVal g -> Some g | Seq (_, f) | Let (_, _, f) | LetFun (_, f) | LetRec (_, f) -> known f | _ -> None
+and known f = match f.d with FnVal g -> Some g | Seq (_, f) | Let (_, _, f) | LetFun (_, f) -> known f | _ -> None
 
 and apply st cx loc e f args =
   match f.exp_desc with
@@ -1954,7 +1981,7 @@ and prim_exp st cx loc env _path (p : Primitive.description) types result xs ori
         | "%loc_LINE" -> Cint line
         | "%loc_POS" -> Cblock (0, [ Cstr file; Cint line; Cint char; Cint last ])
         | "%loc_MODULE" -> Cstr st.src.Load.uname
-        | _ -> Cstr (!local_ cx.prefix ^ "." ^ cx.owner)
+        | _ -> Cstr (match st.src.Load.tree with Cmt_format.Implementation t -> Compiler.function_name st.src.Load.uname t loc | _ -> assert false)
       in
       if xs = [] then mk ~loc V (Const c) else block 0 (mk V (Const c) :: xs)
   | "%big_endian" | "%ostype_win32" | "%ostype_cygwin" -> after (mk ~loc B (Bool false))
@@ -2750,15 +2777,12 @@ and top_letrec st cx into at l =
     fs;
   if gs <> [] then begin
     let n = fresh_name st cx.prefix "do" in
-    let xs = List.map (fun (g, b) -> Check.see_pat b.vb_pat; let x = coerce V (exp st { cx with owner = Names.ident (Ident.name (match b.vb_pat.pat_desc with Tpat_var (id, _, _) -> id | _ -> assert false)) } b.vb_expr) in g, static_size x, x) gs in
-    (* A value that refers to itself exists before it is complete. *)
+    let xs = List.map (fun (g, b) -> Check.see_pat b.vb_pat; let x = coerce V (exp st { cx with owner = Names.ident (Ident.name (match b.vb_pat.pat_desc with Tpat_var (id, _, _) -> id | _ -> assert false)) } b.vb_expr) in g, rec_shape l b x, x) gs in
+    let now, later = first_computed xs in
+    let all f l k = List.fold_right (fun x k -> seq (f x) k) l k in
     let e =
-      List.fold_right
-        (fun (g, n, _) k -> if n < 0 then k else seq (mk U (SetGlob (g, Prims.app (Prims.op ~eff:Prims.allocs "dummy" (Printf.sprintf "vm.dummy(%d, sp)" n) [] V) []))) k)
-        xs
-        (List.fold_right
-           (fun (g, n, x) k -> seq (if n < 0 then mk U (SetGlob (g, x)) else Prims.app (Prims.op ~eff:Prims.writes "update" "vm.update(%0, %1)" [ V; V ] U) [ mk V (Glob g); x ]) k)
-           xs unit_)
+      all (fun (g, s, _) -> mk U (SetGlob (g, mk V (StandIn s)))) later
+        (all (fun (g, _, x) -> mk U (SetGlob (g, x))) now (all (fun (g, _, x) -> complete (mk V (Glob g)) x) later unit_))
     in
     add st at (Effect (cx.prefix ^ "." ^ n, e));
     add st Location.none (Slots (List.map fst gs))

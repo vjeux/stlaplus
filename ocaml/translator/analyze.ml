@@ -10,7 +10,7 @@ let rec iter_exp f e = f e; iter_sub f e
 and iter_sub f e =
   let g = iter_exp f in
   match e.d with
-  | Var _ | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Glob _ | FnVal _ | Trap _ -> ()
+  | Var _ | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Glob _ | FnVal _ | Trap _ | StandIn _ -> ()
   | Named (_, a) | Object (a, _) | Ivar (a, _) -> g a
   | Methods l -> List.iter (fun (_, a) -> g a) l
   | SetIvar (a, _, b) -> g a; g b
@@ -18,7 +18,6 @@ and iter_sub f e =
   | Apply (a, l) | Send (a, _, l) | List (l, a) -> g a; List.iter g l
   | Let (_, a, b) | Seq (a, b) | And (a, b) | Or (a, b) | While (a, b) | Try (a, _, b) -> g a; g b
   | LetFun (_, a) | Assign (_, a) | Raise a | Conv a | SetGlob (_, a) | Test (a, _) -> g a
-  | LetRec (l, b) -> List.iter (fun (_, _, a) -> g a) l; g b
   | If (a, b, c) | For (_, a, b, _, c) -> g a; g b; g c
   | Cases l -> List.iter (iter_step f) l
 
@@ -168,7 +167,6 @@ and clean_ e =
         Check.excuse_unused ~why:known a;
         Bool (List.exists (function Lint n -> n = value | Lchar ch -> Char.code ch = value | _ -> false) l)
     | Test (a, l) -> Test (c a, l)
-    | LetRec (l, b) -> LetRec (List.map (fun (v, n, a) -> v, n, c a) l, c b)
     | If (a, b, d) -> If (c a, c b, c d)
     | For (v, a, b, u, d) -> For (v, c a, c b, u, c d)
     | Cases l -> Cases (coerce_steps e.r (clean_steps l))
@@ -235,7 +233,6 @@ let info_of (f : fn) =
       | Assign (v, _) -> use v
       | Let (v, _, _) | For (v, _, _, _, _) | Try (_, v, _) -> bind v
       | LetFun (l, _) -> List.iter (fun g -> g.named <- true; bind g.cvar) l; i.locals <- l @ i.locals
-      | LetRec (l, _) -> List.iter (fun (v, _, _) -> bind v) l
       | Call (g, _) -> i.calls <- g :: i.calls
       | FnVal g -> i.values <- g :: i.values
       | Cases l -> List.iter step l
@@ -250,7 +247,7 @@ let waits (f : fn) =
     match e.d with
     | Apply _ | Send _ -> Hashtbl.replace last e.n ()
     | Conv a | And (_, a) | Or (_, a) -> go a
-    | Let (_, _, b) | Seq (_, b) | LetFun (_, b) | LetRec (_, b) | Try (_, _, b) -> go b
+    | Let (_, _, b) | Seq (_, b) | LetFun (_, b) | Try (_, _, b) -> go b
     | If (_, a, b) -> go a; go b
     | Cases l -> List.iter step l
     | _ -> ()
@@ -271,7 +268,7 @@ let recursive (fs : fn list) =
     let rec go e =
       match e.d with
       | Call (g, _) -> if g == f || (match f.group with Some c -> List.memq g c.members | None -> false) then Hashtbl.replace jumps e.n ()
-      | Let (_, _, b) | Seq (_, b) | LetFun (_, b) | LetRec (_, b) | Try (_, _, b) | And (_, b) | Or (_, b) -> go b
+      | Let (_, _, b) | Seq (_, b) | LetFun (_, b) | Try (_, _, b) | And (_, b) | Or (_, b) -> go b
       | If (_, a, b) -> go a; go b
       | Cases l -> List.iter step l
       | _ -> ()
@@ -365,7 +362,7 @@ and eff0 e =
   | List (l, a) -> join { pure with vm = true; gc = true } (effs (a :: l))
   | Let (_, a, b) | Seq (a, b) | And (a, b) | Or (a, b) | While (a, b) -> join (eff a) (eff b)
   | LetFun (l, b) -> join (if List.exists (fun f -> f.valued && f.free <> []) l then { pure with vm = true; gc = true } else pure) (eff b)
-  | LetRec (l, b) -> join { pure with vm = true; gc = true; wr = true } (join (effs (List.map (fun (_, _, a) -> a) l)) (eff b))
+  | StandIn _ -> { pure with vm = true; gc = true }
   | Assign (_, a) -> join { pure with wr = true } (eff a)
   | If (a, b, c) | For (_, a, b, _, c) -> join (eff a) (join (eff b) (eff c))
   | Cases l -> eff_steps l
@@ -415,7 +412,7 @@ let guards_that_change ~refuse l =
         match e.d with
         | Call (f, _) -> if f.feff.wr then found := true
         | Op (o, _) -> if o.oeff.wr then found := true
-        | Apply _ | Send _ | LetRec _ | Assign _ | SetGlob _ | Methods _ | Object _ | SetIvar _ -> found := true
+        | Apply _ | Send _ | StandIn _ | Assign _ | SetGlob _ | Methods _ | Object _ | SetIvar _ -> found := true
         | Var _ | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Named _ | Trap _ | Glob _ | FnVal _ | Block _ | List _ | Let _ | Seq _ | And _ | Or _ | While _
         | LetFun _ | If _ | For _ | Cases _ | Try _ | Raise _ | Conv _ | Ivar _ | Test _ -> ())
       g;
@@ -532,6 +529,7 @@ let rec live self ~tail e after =
   | Var v -> S.union (one v) after
   | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Named _ | Glob _ -> after
   | Trap _ -> S.empty
+  | StandIn _ -> mark after; after
   | FnVal f ->
       if f.free <> [] && not f.named then mark (if boxes f then S.union (ones f.free) after else after);
       S.union (captured f) after
@@ -563,12 +561,6 @@ let rec live self ~tail e after =
           let s = without f.cvar s in
           if f.valued && f.free <> [] then (mark (if boxes f then S.union (ones f.free) s else s); S.union s (List.fold_left (fun s f -> without f.cvar s) (ones f.free) l)) else s)
         s (List.rev l)
-  | LetRec (l, b) ->
-      let s = live self ~tail b after in
-      let all = List.fold_left (fun s (v, _, a) -> S.union (one v) (S.union s (vars a))) s l in
-      mark all;
-      List.iter (fun (_, _, a) -> ignore (live_ a all)) l;
-      List.fold_left (fun s (v, _, _) -> without v s) all l
   | Assign (v, a) -> live_ a (S.union (one v) after)
   | While (c, b) ->
       let s = S.union after (S.union (vars c) (vars b)) in
@@ -628,7 +620,7 @@ and operands self ?(front = false) ?(func = false) args after =
 let rec tail_calls self e =
   match e.d with
   | Call (f, _) -> f == self
-  | Let (_, _, b) | Seq (_, b) | LetFun (_, b) | LetRec (_, b) | Try (_, _, b) -> tail_calls self b
+  | Let (_, _, b) | Seq (_, b) | LetFun (_, b) | Try (_, _, b) -> tail_calls self b
   | If (_, a, b) -> tail_calls self a || tail_calls self b
   | And (_, b) | Or (_, b) -> tail_calls self b
   | Cases l -> List.exists (tail_step self) l
@@ -646,7 +638,7 @@ let last_calls f =
   let rec go e =
     match e.d with
     | Call (g, _) -> if not (List.memq g !r) then r := g :: !r
-    | Let (_, _, b) | Seq (_, b) | LetFun (_, b) | LetRec (_, b) | Try (_, _, b) -> go b
+    | Let (_, _, b) | Seq (_, b) | LetFun (_, b) | Try (_, _, b) -> go b
     | If (_, a, b) -> go a; go b
     | And (_, b) | Or (_, b) -> go b
     | Cases l -> List.iter step l
@@ -693,7 +685,7 @@ let jumps f =
   let rec to_jump e =
     match e.d with
     | Call (g, _) -> jump g
-    | Let (_, _, b) | Seq (_, b) | LetFun (_, b) | LetRec (_, b) | Try (_, _, b) | And (_, b) | Or (_, b) -> to_jump b
+    | Let (_, _, b) | Seq (_, b) | LetFun (_, b) | Try (_, _, b) | And (_, b) | Or (_, b) -> to_jump b
     | If (_, a, b) -> to_jump a || to_jump b
     | Cases l -> List.exists step l
     | _ -> false
@@ -711,7 +703,6 @@ let jumps f =
     | Let (v, a, b) -> d (Let (v, a, go b))
     | Seq (a, b) -> d (Seq (a, go b))
     | LetFun (l, b) -> d (LetFun (l, go b))
-    | LetRec (l, b) -> d (LetRec (l, go b))
     | Try (a, x, b) -> d (Try (a, x, go b))
     | If (c, a, b) -> d (If (c, go a, go b))
     | Cases l -> d (Cases (List.map go_step l))

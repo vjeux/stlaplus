@@ -25,7 +25,9 @@ let read file =
 let envs : (Env.summary, Env.t) Hashtbl.t = Hashtbl.create 1000
 
 (** The environments in the files are only outlines. *)
-let env e = try Envaux.env_of_only_summary e with _ -> e
+let env e =
+  try Envaux.env_of_only_summary e
+  with Envaux.Error (Envaux.Module_not_found p) -> failwith ("no directory in programs.txt has the module " ^ Path.name p)
 
 let set_path dirs =
   Load_path.init ~auto_include:Load_path.no_auto_include ~visible:dirs ~hidden:[];

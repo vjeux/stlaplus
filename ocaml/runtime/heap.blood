@@ -465,13 +465,18 @@ pub fn VM.floats(vm: VM, l: [f64], sp: u64) -> V { let p = vm.alloc(l.len(), TAG
 @inline(always) pub fn VM.forced(vm: VM, x: V) -> bool { if x.is_int() { return true }; let t = vm.tag(x); t != TAG_LAZY && t != TAG_FORCING }
 /// What a computed lazy value is.
 @inline(always) pub fn VM.forced_value(vm: VM, x: V) -> V { if !x.is_int() && vm.tag(x) == TAG_FORWARD { vm.f(x, 0) } else { x } }
-/// Stands for a value that is not complete yet (`caml_alloc_dummy`).
-@overflow(wrap) pub fn VM.dummy(vm: VM, n: u64, sp: u64) -> V { if n == 0 { return V.ATOM }; let p = vm.alloc(n, 0, sp); let i: u64 = 0; while i < n { vm.st(p + i, 1); i += 1 }; V.block(p) }
+/// Stands for a value that is not complete yet (`caml_alloc_dummy`). It is always a new block: one without fields would be the one
+/// that all empty arrays share.
+@overflow(wrap) pub fn VM.dummy(vm: VM, n: u64, sp: u64) -> V { if n == 0 { let _ = V.trap("a stand-in without fields") }; let p = vm.alloc(n, 0, sp); let i: u64 = 0; while i < n { vm.st(p + i, 1); i += 1 }; V.block(p) }
+/// Puts a value into the block that stands for it (`caml_update_dummy`). It has to fit exactly.
 @overflow(wrap) pub fn VM.update(vm: VM, x: V, new: V) {
+    if x == V.ATOM && new == V.ATOM { return }
     let h = vm.header(new)
+    if new.is_int() || x.is_int() || x.at() < vm.gc.start || vm.words(x) != h >> 10 { let _ = V.trap("a value that does not fit into its stand-in") }
     vm.st(x.at() - 1, (vm.header(x) & ~255u64) | (h & 255))
     let i: u64 = 0
-    while i < (h >> 10) { vm.set(x, i, vm.f(new, i)); i += 1 }
+    // Numbers with a fraction are no references.
+    if (h & 255) >= NO_SCAN { while i < (h >> 10) { vm.st(x.at() + i, vm.ld(new.at() + i)); i += 1 } } else { while i < (h >> 10) { vm.set(x, i, vm.f(new, i)); i += 1 } }
 }
 @overflow(wrap) pub fn VM.fresh_id(vm: VM) -> i64 { let n = vm.ld(G_OO_ID); vm.st(G_OO_ID, n + 1); n.to_i64() }
 /// An exception or another extension constructor that is defined where code runs.

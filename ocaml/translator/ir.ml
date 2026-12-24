@@ -91,6 +91,14 @@ and op = {
 
 and exp = { d : desc; r : repr; loc : Location.t; mutable ef : eff option;  (** remembered by [Analyze.eff] *) n : int  (** a number, see [Check] *) }
 
+(** What a recursive value needs before it is complete. *)
+and shape =
+  | Computed  (** nothing: it is computed before the others, which can refer to it, and does not refer to them *)
+  | Fields of int * int  (** a block with this tag and so many fields *)
+  | Numbers of int  (** a block of so many numbers with a fraction *)
+  | Either of int  (** an array of so many elements, which are such numbers or not *)
+  | Closure of fn  (** a value of this function, with its variables *)
+
 and desc =
   | Var of var
   | Unit
@@ -110,7 +118,7 @@ and desc =
   | List of exp list * exp  (** [a :: b :: rest] *)
   | Let of var * exp * exp
   | LetFun of fn list * exp
-  | LetRec of (var * int * exp) list * exp  (** recursive values: variable, size of the block, definition *)
+  | StandIn of shape  (** a new block that stands for a recursive value until it is complete, see [Lower.letrec] *)
   | Assign of var * exp
   | Seq of exp * exp
   | If of exp * exp * exp
@@ -214,7 +222,7 @@ let rec map f e =
   let g = map f in
   let d =
     match e.d with
-    | (Var _ | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Glob _ | FnVal _ | Trap _ | Named _) as d -> d
+    | (Var _ | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Glob _ | FnVal _ | Trap _ | StandIn _ | Named _) as d -> d
     | Call (x, l) -> Call (x, List.map g l)
     | Op (o, l) -> Op (o, List.map g l)
     | Block (t, n, l) -> Block (t, n, List.map g l)
@@ -233,7 +241,6 @@ let rec map f e =
     | Conv a -> Conv (g a)
     | SetGlob (x, a) -> SetGlob (x, g a)
     | Test (a, l) -> Test (g a, l)
-    | LetRec (l, b) -> LetRec (List.map (fun (v, n, a) -> v, n, g a) l, g b)
     | If (a, b, c) -> If (g a, g b, g c)
     | For (v, a, b, u, c) -> For (v, g a, g b, u, g c)
     | Cases l -> Cases (map_steps f l)
@@ -254,3 +261,6 @@ and map_steps f l =
       | Bind (v, a) -> Bind (v, g a)
       | Done e -> Done (g e))
     l
+
+(** How many words the block of a stand-in has. The variables that a function takes along are known when all changes are done. *)
+let words = function Computed -> invalid_arg "words" | Fields (_, n) | Numbers n | Either n -> n | Closure f -> 1 + List.length f.free

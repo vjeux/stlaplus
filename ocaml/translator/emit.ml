@@ -321,6 +321,8 @@ and value_ c r e =
   | Const k -> const_text k, 10
   | Named (n, _) -> global_name c n, 10
   | Glob g -> Printf.sprintf "%s(vm)" (global_name c g.gname), 10
+  (* All arrays without elements are the same block, and nothing has to be put into it. *)
+  | StandIn s -> (match words s with 0 -> "V.ATOM" | n -> Printf.sprintf "vm.dummy(%d, %s)" n (sp c)), 10
   | FnVal f -> if f.free = [] then const_text (Cfn f), 10 else if f.named then name c f.cvar, 10 else closure c f (fun _ -> None), 10
   | Call (f, l) ->
       let xs = List.map2 (fun (p : var) a -> p, coerce p.vrepr a) f.params l in
@@ -508,7 +510,7 @@ and bind_to c n r e slot =
   let ty = match r with I | F -> ": " ^ type_name r | _ -> "" in
   c.flush c e.loc;
   (match (coerce r e).d with
-  | (If _ | Cases _ | Try _ | Let _ | Seq _ | LetFun _ | LetRec _) when not (diverges e) && not (short_if c r e) ->
+  | (If _ | Cases _ | Try _ | Let _ | Seq _ | LetFun _) when not (diverges e) && not (short_if c r e) ->
       complex c (Printf.sprintf "let %s%s = " n ty) inner r (coerce r e);
       c.depth <- d;
       Option.iter (fun k -> let s = { c with depth = k } in line c (Printf.sprintf "vm.root(%s, %s)" (sp s) n); if k > 0 then c.wraps <- true) slot
@@ -566,17 +568,6 @@ and block c m r e =
   | LetFun (l, b) ->
       let d = c.depth in
       closures c l b;
-      block c m r b;
-      c.depth <- d
-  | LetRec (l, b) ->
-      let d = c.depth in
-      List.iter
-        (fun (v, n, _) ->
-          let s = declare c v (fun w -> occurs w b || List.exists (fun (_, _, a) -> occurs w a) l) in
-          line c (Printf.sprintf "let %s = vm.dummy(%d, %s).keep(vm, %s)" s (max n 0) (sp c) (sp c));
-          c.depth <- c.depth + 1)
-        l;
-      List.iter (fun (v, _, a) -> let t = value c V a in line c (Printf.sprintf "vm.update(%s, %s)" (name c v) (fst t))) l;
       block c m r b;
       c.depth <- d
   | Call (f, l) when f == c.f && m.tail && c.f.loops ->
@@ -676,7 +667,7 @@ and straight = function
 (** Writes an [if], a match or a [try]. [prefix] comes before its first word, such as [let x = ]. *)
 and complex c prefix m r e =
   match e.d with
-  | Let _ | Seq _ | LetFun _ | LetRec _ ->
+  | Let _ | Seq _ | LetFun _ ->
       let t = scoped c (fun () -> braces_long c (fun c -> block c m r e)) in
       line c (prefix ^ t)
   | If (cond, a, b) ->
@@ -875,7 +866,7 @@ and stmt c e =
       c.flush c e.loc;
       let t = value c V a in
       line c (Check.tag e (Printf.sprintf "fail raise(%s)" (fst t)))
-  | Let _ | LetFun _ | LetRec _ ->
+  | Let _ | LetFun _ ->
       let t = scoped c (fun () -> braces_long c (fun c -> block c inner U (coerce U e))) in
       line c t
   | If (cond, a, b) when diverges a && diverges b ->
@@ -954,7 +945,7 @@ let varying f =
   let rec go e =
     match e.d with
     | Call (g, l) when g == f -> List.iteri (fun i a -> match a.d with Var v when v == List.nth f.params i -> () | _ -> r.(i) <- true) l
-    | Let (_, _, b) | Seq (_, b) | LetFun (_, b) | LetRec (_, b) | Try (_, _, b) -> go b
+    | Let (_, _, b) | Seq (_, b) | LetFun (_, b) | Try (_, _, b) -> go b
     | If (_, a, b) -> go a; go b
     | Cases l -> List.iter step l
     | _ -> ()
