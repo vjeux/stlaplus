@@ -103,6 +103,35 @@ pub shareable extern service Os {
 pub fn VM.print_stats(vm: VM) needs { Os } {
     if vm.ld(G_STATS) == 0 { return }
     let _ = try { Os.write(2, "words: ${vm.allocated()}, collections: ${vm.ld(G_ROUNDS)}, of everything: ${vm.ld(G_ROUNDS_ALL)}, survivors: ${vm.ld(G_PROMOTED)} words, marked in all: ${vm.ld(G_MARKED)} words, old lines: ${vm.ld(G_ALIVE)}, blocks: ${vm.ld(G_TOP)}\n")? } catch { std.os.Errno { .. } => 0 }
+    if vm.ld(G_STATS) > 1 { vm.print_stops() }
+}
+/// The time for the collector, which cannot ask the system: a thread that writes it down again and again.
+pub fn ticker(vm: VM) needs { Os } { loop { let t = TimeSpec { s: 0, n: 0 }; let _ = Os.clock(1, mut t); vm.st(G_CLOCK, t.s.to_u64() * 1000000000 + t.n.to_u64()); if endless() { break } } }
+/// Notes that the program has stood still since `from`.
+@overflow(wrap) pub fn VM.stopped(vm: VM, kind: u64, from: u64) {
+    if from == 0 { return }
+    let d = vm.ld(G_CLOCK) - from
+    let a = G_STOPS + kind * STOPS
+    vm.st(a, vm.ld(a) + 1)
+    vm.st(a + 1, vm.ld(a + 1) + d)
+    if d > vm.ld(a + 2) { vm.st(a + 2, d) }
+    let i: u64 = 0
+    for limit in [1u64, 2, 5, 10, 20, 50, 100] { if d > limit * 1000000 { vm.st(a + 3 + i, vm.ld(a + 3 + i) + 1) }; i += 1 }
+}
+pub const S_NEW: u64 = 0
+pub const S_NEW_ROOTS: u64 = 1
+pub const S_NEW_LOG: u64 = 2
+pub const S_ALL: u64 = 3
+pub const S_ALL_ROOTS: u64 = 4
+pub const S_ALL_MARK: u64 = 5
+pub const S_ALL_END: u64 = 6
+fn VM.print_stops(vm: VM) needs { Os } {
+    let k: u64 = 0
+    for name in ["small collection", "  its roots", "  its log", "collection of everything", "  its roots", "  marking", "  the end"] {
+        let a = G_STOPS + k * STOPS
+        let _ = try { Os.write(2, "$name: ${vm.ld(a)} times, ${vm.ld(a + 1) / 1000000} ms, longest ${vm.ld(a + 2) / 1000} us, longer than 1, 2, 5, 10, 20, 50, 100 ms: ${vm.ld(a + 3)}, ${vm.ld(a + 4)}, ${vm.ld(a + 5)}, ${vm.ld(a + 6)}, ${vm.ld(a + 7)}, ${vm.ld(a + 8)}, ${vm.ld(a + 9)}\n")? } catch { std.os.Errno { .. } => 0 }
+        k += 1
+    }
 }
 /// A path for the system, or `None` if there is a zero in it.
 fn VM.path(vm: VM, name: V, sp: u64) -> Vec<u8> needs { Os } fails { Ex } {

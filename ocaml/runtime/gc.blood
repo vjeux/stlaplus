@@ -278,18 +278,22 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
     if vm.ld(G_WANT_ALL) != 0 || vm.ld(G_ALIVE) >= vm.ld(G_NEXT_ALL) { vm.collect_all(sp) } else { vm.collect_new(sp) }
 }
 @overflow(wrap) fn VM.collect_new(vm: VM, sp: u64) {
+    let t0 = vm.ld(G_CLOCK)
     let before = vm.ld(G_OLD)
     let color = vm.ld(G_COLOR)
     vm.settle()
     let work: Vec<u64> = Vec.with_capacity(4096)
     // First what has to stay.
     vm.scan_stacks(sp, color | YOUNG, mut work)
+    vm.stopped(S_NEW_ROOTS, t0)
+    let t1 = vm.ld(G_CLOCK)
     let i = G_ROOTS
     while i < G_ROOTS_END { vm.renew(i, color, mut work); i += 1 }
     i = GLOBALS_START
     while i < GLOBALS_END { vm.renew(i, color, mut work); i += 1 }
     i = 0
     while i < vm.ld(G_LOG) { vm.renew(at64(vm.gc.log, i), color, mut work); i += 1 }
+    vm.stopped(S_NEW_LOG, t1)
     vm.renew_final(color, mut work)
     vm.follow(color, mut work)
     vm.clean_young_ephemerons(color, mut work)
@@ -301,10 +305,13 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
     vm.st(G_PROMOTED, vm.ld(G_PROMOTED) + vm.ld(G_OLD) - before)
     vm.st(G_ROUNDS, vm.ld(G_ROUNDS) + 1)
     if vm.ld(G_SIGNAL_SET) != 0 { vm.st(G_ASK, 1); vm.ask_again() }
+    vm.stopped(S_NEW, t0)
 }
 @cold @overflow(wrap) pub fn VM.collect_all(vm: VM, sp: u64) {
     // What is new moves first, unless it is not known any more what old blocks refer to.
+    let t0 = vm.ld(G_CLOCK)
     if vm.ld(G_WANT_ALL) == 0 { vm.collect_new(sp) }
+    let t1 = vm.ld(G_CLOCK)
     let color = vm.ld(G_COLOR) ^ COLOR
     vm.st(G_COLOR, color)
     let before = vm.ld(G_OLD)
@@ -318,7 +325,11 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
     vm.scan(GLOBALS_START, GLOBALS_END, color, mut work)
     vm.scan_stacks(sp, color, mut work)
     vm.mark_pending(color, mut work)
+    vm.stopped(S_ALL_ROOTS, t1)
+    let t2 = vm.ld(G_CLOCK)
     vm.trace(color, mut work)
+    vm.stopped(S_ALL_MARK, t2)
+    let t3 = vm.ld(G_CLOCK)
     vm.mark_ephemerons(color, mut work)
     if vm.ld(G_FINAL) != 0 { vm.mark_final(color, mut work); vm.mark_ephemerons(color, mut work) }
     vm.clean_ephemerons(color)
@@ -339,6 +350,8 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
     vm.st(G_ROUNDS, vm.ld(G_ROUNDS) + 1)
     vm.st(G_ROUNDS_ALL, vm.ld(G_ROUNDS_ALL) + 1)
     if vm.ld(G_SIGNAL_SET) != 0 { vm.st(G_ASK, 1); vm.ask_again() }
+    vm.stopped(S_ALL_END, t3)
+    vm.stopped(S_ALL, t0)
 }
 
 /// Whether this is a block that was allocated since the last collection. The table of the memory blocks is in the cache,
