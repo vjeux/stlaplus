@@ -5,6 +5,8 @@ The proof manager of TLA+ starts other programs to do its proofs. Two of them ar
 - `ls4/`: [LS4](https://github.com/quickbeam123/ls4) 1.0, for temporal logic, with the patch that tlapm applies. The proof manager runs `ptl_to_trp -i FILE | ls4`.
 - `z3/`: [Z3](https://github.com/Z3Prover/z3) 5.4.1, everything that a file of the proof manager can reach. It runs `z3 -smt2 -v:0 AUTO_CONFIG=false smt.MBQI=true FILE`.
 
+**Known mistake, found on 24 December 2026, a fix is being tested:** two classes of Z3, `smt::theory_arith<mi_ext>` and `smt::theory_arith<i_ext>`, have two numbers each in the port, because Clang prints their names differently in the file that instantiates them by hand. A `dynamic_cast` to them in `arith_value::init` therefore always fails, and Z3 does not see the bounds that its old arithmetic solver knows. This changes the search, not what counts as a proof: it concerns `smt.arith.solver=2` and the logics for which Z3 takes that solver itself, not the options that the proof manager uses by default. It was found with Z3's own regression files: in 3 of 1,042 the statistics differ from the release while the answer is the same. The comparisons below did not show it.
+
 ## What is where
 
 - `translator/` reads the syntax tree that Clang makes of a C++ file, with all types resolved and all templates filled in, and writes Blood.
