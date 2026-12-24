@@ -8,8 +8,8 @@ without `stla.wasm`, since the page loads `stla.wasm.gz`.
 node web/build.mjs --serve
 ```
 
-This makes the page in `out/web` and shows it at <http://localhost:8000/>. You need Blood 0.0.19, Clang with `wasm-ld`, and Node
-(tested with version 24). The program is the same as the native one, all of the TLA+ tools: 39 MB, of which 9 MB are loaded (gzip).
+This makes the page in `out/web` and shows it at <http://localhost:8000/>. You need Blood 0.0.22, Clang with `wasm-ld`, and Node
+(tested with versions 22 and 24). The program is the same as the native one, all of the TLA+ tools: 46 MB, of which 10 MB are loaded (gzip).
 
 ## Use it in a page of your own
 
@@ -53,8 +53,8 @@ suspend WebAssembly (JavaScript Promise Integration).
 ## How it is checked
 
 `tests/web/stla` runs the program in Node with the files of the machine, so `tests/compare` can take it for `--port`. On the test models of
-tlaplus, 428 of 431 give the same output as Java. The others: a race in TLC itself, two warnings whose order changes in Java too, and
-a shorter text for a NullPointerException. In browsers, only a few models were run, in Chromium 158 and Firefox 153. Safari was not tried.
+tlaplus, all 431 that Java finishes give the same output, except for the number of processors that TLC prints: Node counts them in
+another way than Java. In browsers, only a few models were run, in Chromium 158 and Firefox 153. Safari was not tried.
 
 One model with 5,854 states and temporal properties, on the same machine:
 
