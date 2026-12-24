@@ -172,30 +172,49 @@ let wanted ?(in_left = false) f =
 (** Cases of a match that cannot be reached need not be looked at. The compiler decides which these are. *)
 let unreachable tree =
   let open Typedtree in
-  let redundant = ref [] in
+  let redundant = ref [] and parts = ref [] in
   let useless (cases : (value general_pattern * bool) list) =
     let whole = { Tast_mapper.default with env = (fun _ e -> Load.env e) } in
     let cases = List.map (fun (p, g) -> whole.pat whole p, g) cases in
     redundant := [];
+    parts := [];
     (try Parmatch.check_unused (fun _ p -> Some p) (List.map (fun (pattern, has_guard) -> { Parmatch.pattern; has_guard; needs_refute = false }) cases) with _ -> ());
     let l = !redundant in
     fun (p : value general_pattern) -> List.mem p.pat_loc l
   in
   let leave_case c = never_reached.case never_reached c in
+  (* Alternatives that no value comes to, since those before them take it. *)
+  let leave_parts (p : value general_pattern) =
+    let l = !parts in
+    let pat (type k) it (q : k general_pattern) = if List.mem q.pat_loc l then never_reached.pat never_reached q else Tast_iterator.default_iterator.pat it q in
+    let it = { Tast_iterator.default_iterator with pat } in
+    it.pat it p
+  in
+  let overlooked (p : value general_pattern) =
+    let found = ref false in
+    let it = iter_typed ~each:{ pattern = (fun q -> if not (Hashtbl.mem seen (number_in q.pat_attributes)) then found := true) } ignore in
+    it.pat it p;
+    !found
+  in
   let missed c = not (Hashtbl.mem seen (number_of c.c_rhs)) || Option.fold ~none:false ~some:(fun g -> not (Hashtbl.mem seen (number_of g))) c.c_guard in
+  let missed c = missed c || overlooked c.c_lhs in
   let values cases = if List.exists missed cases then begin
     let useless = useless (List.map (fun c -> c.c_lhs, c.c_guard <> None) cases) in
-    List.iter (fun c -> if missed c && useless c.c_lhs then leave_case c) cases end
+    List.iter (fun c -> if missed c then if useless c.c_lhs then leave_case c else leave_parts c.c_lhs) cases end
   in
   let expr it (e : expression) =
     (match e.exp_desc with
-    | Texp_match (_, cases, _, _) when List.exists missed cases ->
+    | Texp_match (_, cases, _, _) when List.exists (fun c -> let v, x = split_pattern c.c_lhs in missed { c with c_lhs = (match v, x with Some p, _ | None, Some p -> p | None, None -> assert false) } || Option.fold ~none:false ~some:overlooked x) cases ->
         let part f = List.filter_map (fun c -> Option.map (fun p -> p, c.c_guard <> None) (f (split_pattern c.c_lhs))) cases in
-        let value = useless (part fst) and exn = useless (part snd) in
+        let value = useless (part fst) in
+        List.iter (fun c -> Option.iter leave_parts (fst (split_pattern c.c_lhs))) cases;
+        let exn = useless (part snd) in
+        List.iter (fun c -> Option.iter leave_parts (snd (split_pattern c.c_lhs))) cases;
         List.iter
           (fun c ->
             let v, x = split_pattern c.c_lhs in
-            if missed c && Option.fold ~none:true ~some:value v && Option.fold ~none:true ~some:exn x then leave_case c)
+            let missed = not (Hashtbl.mem seen (number_of c.c_rhs)) || Option.fold ~none:false ~some:(fun g -> not (Hashtbl.mem seen (number_of g))) c.c_guard || Option.fold ~none:false ~some:overlooked v || Option.fold ~none:false ~some:overlooked x in
+            if missed && Option.fold ~none:true ~some:value v && Option.fold ~none:true ~some:exn x then leave_case c)
           cases
     | Texp_try (_, cases, _) -> values cases
     | Texp_function (_, Tfunction_cases { cases; _ }) -> values cases
@@ -203,7 +222,7 @@ let unreachable tree =
     Tast_iterator.default_iterator.expr it e
   in
   let old = !Location.warning_reporter in
-  Location.warning_reporter := (fun loc w -> (match w with Warnings.Redundant_case -> redundant := loc :: !redundant | _ -> ()); None);
+  Location.warning_reporter := (fun loc w -> (match w with Warnings.Redundant_case -> redundant := loc :: !redundant | Warnings.Redundant_subpat -> parts := loc :: !parts | _ -> ()); None);
   ignore (Warnings.parse_options false "+11+12");
   let it = { Tast_iterator.default_iterator with expr } in
   it.structure it tree;

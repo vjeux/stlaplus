@@ -125,6 +125,8 @@ let rec with_type r e =
 (* Literals between which a condition chooses. Blood knows their type if the result has the same. *)
 let chosen e = match e.d with If (_, a, b) -> literal a && literal b | _ -> false
 
+let known = "are literals that are matched, so the answer is known"
+
 let rec clean e =
   match e.d with
   | Let (v, a, ({ d = Var w; _ } as b)) when v == w && not v.vmut -> Check.excuse "only say the name of a value that is the result" b; { (coerce v.vrepr (clean a)) with loc = e.loc }
@@ -160,8 +162,8 @@ and clean_ e =
     | Object (a, l) -> Object (c a, l)
     | Ivar (a, n) -> Ivar (c a, n)
     | SetIvar (a, n, b) -> SetIvar (c a, n, c b)
-    | Test ({ d = Int n; _ }, l) when List.for_all (function Lint _ -> true | _ -> false) l -> Bool (List.mem (Lint n) l)
-    | Test ({ d = Char ch; _ }, l) when List.for_all (function Lchar _ -> true | _ -> false) l -> Bool (List.mem (Lchar ch) l)
+    | Test (({ d = Int n; _ } as a), l) when List.for_all (function Lint _ -> true | _ -> false) l -> Check.excuse_unused ~why:known a; Bool (List.mem (Lint n) l)
+    | Test (({ d = Char ch; _ } as a), l) when List.for_all (function Lchar _ -> true | _ -> false) l -> Check.excuse_unused ~why:known a; Bool (List.mem (Lchar ch) l)
     | Test (a, l) -> Test (c a, l)
     | LetRec (l, b) -> LetRec (List.map (fun (v, n, a) -> v, n, c a) l, c b)
     | If (a, b, d) -> If (c a, c b, c d)

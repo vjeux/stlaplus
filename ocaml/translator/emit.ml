@@ -224,11 +224,16 @@ let label_text = function
   | Lchar ch -> char_text ch
   | Lvariant (n, _) -> "Q." ^ n
 
+(** Whether these are all the constructors that there are, for the types whose constructors have no names of their own in Blood. *)
+let all_labels r ls =
+  let has n = List.exists (function Lcon (m, _) -> m = n | _ -> false) ls in
+  if r = B then List.length ls > 1 else (has "[]" && has "::") || (has "None" && has "Some")
+
 (** A test for constructors. *)
 let test_text (s, p) r ls =
   match ls with
+  | _ when all_labels r ls -> "true", 10
   | [ Lcon (_, k) ] when r = B -> if k = 3 then s, p else "!" ^ paren 9 (s, p), 9
-  | _ when r = B -> "true", 10
   | [ Lcon ("[]", _) ] -> paren 2 (s, p) ^ " == NIL", 1
   | [ Lcon ("::", _) ] -> paren 2 (s, p) ^ " != NIL", 1
   | [ Lcon ("None", 1) ] -> paren 2 (s, p) ^ " == NONE", 1
@@ -373,8 +378,8 @@ and value_ c r e =
   | Trap s -> (match r with V -> Printf.sprintf "V.trap(%S)" s, 10 | I -> Printf.sprintf "V.trap(%S).i()" s, 10 | B -> Printf.sprintf "V.trap(%S).b()" s, 10 | F -> "0.0", 10 | U -> Printf.sprintf "let _ = V.trap(%S)" s, 10)
   | _ -> hoist c r e
 
-(** A test for [true] and [false] is always true, and the value is not written. *)
-and always e ls = if e.r = B && List.length ls > 1 then Check.excuse_unused ~why:"are matched where only one case is left" e
+(** A test for all constructors is always true, and the value is not written. *)
+and always e ls = if all_labels e.r ls then Check.excuse_unused ~why:"are matched where only one case is left" e
 
 (** Braces in a condition would start a block. *)
 and head_text s = if String.contains s '{' then "(" ^ s ^ ")" else s

@@ -480,6 +480,9 @@ let rec irrefutable p =
   | Tpat_or (a, _, _) -> irrefutable a
   | _ -> false
 
+(** Whether a pattern fits every value, because one of its alternatives does. *)
+let rec always_fits p = match p.pat_desc with Tpat_or (a, b, _) -> always_fits a || always_fits b | _ -> irrefutable p
+
 (** The alternatives of a pattern, up to the first one that always fits. *)
 let rec alternatives p =
   match p.pat_desc with
@@ -626,6 +629,8 @@ let rec cond st env a p =
   | Tpat_construct (_, c, l, _) ->
       (if single c then [] else [ test (typed a p) [ con_label c ] ]) @ List.concat_map (fun (a, p) -> cond st env a p) (con_args c a l)
   | Tpat_variant (n, arg, _) -> test a [ variant_label n ] :: (match arg with Some p -> cond st env (Prims.field 1 a) p | None -> [])
+  | Tpat_or (x, y, _) when irrefutable x -> Check.see_all x; Check.leave_pat y; []
+  | Tpat_or (_, y, _) when irrefutable y -> Check.see_all p; []
   | Tpat_or (x, y, _) -> (
       match labels p with
       | Some ls -> Check.see_all p; [ test (typed a p) ls ]
@@ -914,10 +919,10 @@ let unneeded = "are names that are matched, but no case looks at the value"
 (** Whether a pattern does more than give a name to a value. *)
 let rec looks p =
   let rec empty p = match p.pat_desc with Tpat_any -> true | Tpat_construct (_, c, l, _) -> single c && List.for_all empty l | Tpat_tuple l -> List.for_all (fun (_, p) -> empty p) l | _ -> false in
-  match p.pat_desc with Tpat_var _ -> false | Tpat_alias (p, _, _, _, _) -> looks p | Tpat_or (a, b, _) -> looks a || ((not (irrefutable a)) && looks b) | _ -> not (empty p)
+  match p.pat_desc with Tpat_var _ -> false | Tpat_alias (p, _, _, _, _) -> looks p | Tpat_or (a, b, _) -> (not (always_fits p)) && (looks a || looks b) | _ -> not (empty p)
 
 let rec looks_at_part i p =
-  match p.pat_desc with Tpat_tuple l -> looks (snd (List.nth l i)) | Tpat_or (a, b, _) -> looks_at_part i a || ((not (irrefutable a)) && looks_at_part i b) | _ -> false
+  match p.pat_desc with Tpat_tuple l -> looks (snd (List.nth l i)) | Tpat_or (a, b, _) -> (not (always_fits p)) && (looks_at_part i a || looks_at_part i b) | _ -> false
 
 let rec exp st cx e : exp =
   let x = exp0 st cx e in
@@ -1540,7 +1545,7 @@ and match_ st cx loc r arg cases partial =
   let exn_case c = match snd (split c) with Some p -> { c with c_lhs = p } | None -> assert false in
   let total = partial = Total in
   (* The cases up to the first one that always fits. *)
-  let rec reached = function c :: l -> if c.c_guard = None && irrefutable (value_case c).c_lhs then [ c ] else c :: reached l | [] -> [] in
+  let rec reached = function c :: l -> if c.c_guard = None && always_fits (value_case c).c_lhs then [ c ] else c :: reached l | [] -> [] in
   let rows todo = List.filter_map (fun c -> case_row st cx r (value_case c) todo) vals in
   let fail () = raise_match_failure loc in
   match arg.exp_desc with
