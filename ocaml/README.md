@@ -75,17 +75,18 @@ Two more sets of options depend on time, and there the two programs do not alway
 
 **What stood beside the port.** For `tlapm`, `tlapm_lsp`, `zenon` and `ptl_to_trp`: the original programs, built with OCaml
 5.5.2. In the runs with recorded answers both programs get the same answers, which come from the original provers: Z3, Zenon,
-`ptl_to_trp`, LS4 and Isabelle2025. The others that tlapm can ask are not installed and answer "unknown". The comparisons in
-which Isabelle is asked were made with an older port of Isabelle at first, and then repeated with the original: 223 of the 579
-modules in each way of running, the 4 largest, 97 with 23 sets of options, 27 of the sessions over TCP, 223 of the other
-sessions, the changed proofs of Zenon, the situations, and the runs with real provers. While an answer is recorded a session
-takes longer, and then the two servers can say different things. This happened in 1 of the 579 sessions, and in 2 of the 223
-when they were repeated. With all answers recorded these were the same each time, three times or more. The two Isabelles were
-also compared directly, on the 1,538 theories that tlapm wrote in these runs: 728 are accepted by both, 615 are refused by both,
-and 193 did not end within 30 seconds, tlapm's limit, with either. Two are left. One was accepted by the original after 23
-seconds, and the port needed more than 30 that time, but 18 in two other runs. With the other one the original had not ended
-after 15 minutes, and the port gives up after half a minute because its stack is full. No theory was accepted by one of them and
-refused by the other.
+`ptl_to_trp`, LS4 and Isabelle2025. The others that tlapm can ask are not installed and answer "unknown". Four rows of the table
+say nothing about provers: the 378 small modules and those with random damage never got to one, and in the damaged sessions and
+the 52 situations of the server every call of a prover ends with an error at once. The comparisons in which Isabelle is asked
+were made with an older port of Isabelle at first, and then repeated with the original: 223 of the 579 modules in each way of
+running, the 4 largest, 97 with 23 sets of options, 27 of the sessions over TCP, 223 of the other sessions, the changed proofs
+of Zenon, the situations, and the runs with real provers. While an answer is recorded a session takes longer, and then the two
+servers can say different things. This happened in 1 of the 579 sessions, and in 2 of the 223 when they were repeated. With all
+answers recorded these were the same each time, three times or more. The two Isabelles were also compared directly, on the 1,538
+theories that tlapm wrote in these runs: 728 are accepted by both, 615 are refused by both, and 193 did not end within 30
+seconds, tlapm's limit, with either. Two are left. One was accepted by the original after 23 seconds, and the port needed more
+than 30 that time, but 18 in two other runs. With the other one the original had not ended after 15 minutes, and the port gives
+up after half a minute because its stack is full. No theory was accepted by one of them and refused by the other.
 
 The only things that are not compared are the paths of the two programs and OCaml's backtraces, which the port does not have.
 OCaml's own settings in `OCAMLRUNPARAM` do nothing in the port, except `R`, which its library reads itself, and neither do the
