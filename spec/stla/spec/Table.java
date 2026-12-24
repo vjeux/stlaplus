@@ -33,8 +33,8 @@ final class Table {
    * What `checkFPs` of TLC's sets says: they are told apart by the first `bits` bits, and each has the numbers without the first bit, in order.
    * The answer is the smallest distance of two neighbors in one of them.
    */
-  long distance(int bits) {
-    long[] a = all(); for (int i = 0; i < a.length; i++) a[i] ^= Long.MIN_VALUE; Arrays.sort(a);
+  static long distance(long[] a, int bits) {
+    for (int i = 0; i < a.length; i++) a[i] ^= Long.MIN_VALUE; Arrays.sort(a);
     long d = Long.MAX_VALUE;
     for (int i = 1; i < a.length; i++) { long x = a[i - 1] ^ Long.MIN_VALUE, y = a[i] ^ Long.MIN_VALUE; if (x >>> 64 - bits == y >>> 64 - bits) d = Math.min(d, (y & Long.MAX_VALUE) - (x & Long.MAX_VALUE)); }
     return d;

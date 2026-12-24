@@ -9,7 +9,7 @@ import tlc2.value.impl.*;
  * `of` answers false if the state has no place in the row; then somebody has to look at the state itself.
  */
 final class Fit {
-  private static final int COPY = 0, CONST = 1, MAP = 2, MOST = 3, SAME = 4, BEHIND = 5;
+  static final int COPY = 0, CONST = 1, MAP = 2, MOST = 3, SAME = 4, BEHIND = 5, RANGE = 6;
   private int[] p = new int[32]; private int n;
   private long[] consts = new long[8]; private int m;
   private final List<int[]> maps = new ArrayList<>();
@@ -44,7 +44,7 @@ final class Fit {
       case Shape.BOOL: if (!(v instanceof V.Bool)) throw no(); op(COPY, from[0]++, to[0]++); return;
       case Shape.STR: if (!(v instanceof V.Str)) throw no(); op(COPY, from[0]++, to[0]++); return;
       case Shape.MOD: if (!(v instanceof V.Mod)) throw no(); op(COPY, from[0]++, to[0]++); return;
-      case Shape.RANGE: if (!(v instanceof V.Range)) throw no(); op(COPY, from[0]++, to[0]++); op(COPY, from[0]++, to[0]++); return;
+      case Shape.RANGE: if (!(v instanceof V.Range)) throw no(); op(RANGE, from[0], to[0]); from[0] += 2; to[0] += 2; return;
       case Shape.SET: {
         if (!(v instanceof V.Set)) throw no();
         Value[] l = ((V.Set) v).list;
@@ -85,6 +85,24 @@ final class Fit {
   }
   private void zeros(Shape s, int[] to) { if (s != null) for (int i = s.words(); i > 0; i--) constant(0, to[0]++, -1, 0); }
 
+  /** The steps one by one, for those who write code for them. `from` and `to` count the words of the state and of the row from 0; -1 for none. */
+  static final class Step { int kind, from = -1, to = -1, limit, place; long k; int[] map; }
+  List<Step> steps() {
+    List<Step> l = new ArrayList<>();
+    for (int i = 0; i < n; ) {
+      Step s = new Step(); s.kind = p[i]; l.add(s);
+      switch (p[i]) {
+        case COPY: s.from = p[i + 1]; s.to = p[i + 2]; i += 3; break;
+        case CONST: s.k = consts[p[i + 1]]; s.to = p[i + 2]; i += 3; break;
+        case MAP: s.from = p[i + 1]; s.to = p[i + 2]; s.map = maps.get(p[i + 3]); i += 4; break;
+        case MOST: case SAME: s.from = p[i + 1]; s.limit = p[i + 2]; i += 3; break;
+        case RANGE: s.from = p[i + 1]; s.to = p[i + 2]; i += 3; break;
+        default: s.k = consts[p[i + 1]]; s.to = p[i + 2]; s.from = p[i + 3]; s.place = p[i + 4]; i += 5;
+      }
+    }
+    return l;
+  }
+
   /** The words of the state begin at `from`, those of the row at `to`. */
   boolean of(long[] w, int from, long[] row, int to) {
     for (int i = 0; i < n; ) switch (p[i]) {
@@ -93,6 +111,7 @@ final class Fit {
       case MAP: { int[] t = maps.get(p[i + 3]); long r = 0; for (long b = w[from + p[i + 1]]; b != 0; b &= b - 1) { int k = t[Long.numberOfTrailingZeros(b)]; if (k < 0) return false; r |= 1L << k; } row[to + p[i + 2]] = r; i += 4; break; }
       case MOST: if (w[from + p[i + 1]] > p[i + 2]) return false; i += 3; break;
       case SAME: if (w[from + p[i + 1]] != p[i + 2]) return false; i += 3; break;
+      case RANGE: { long lo = w[from + p[i + 1]], hi = w[from + p[i + 1] + 1]; row[to + p[i + 2]] = lo > hi ? 1 : lo; row[to + p[i + 2] + 1] = lo > hi ? 0 : hi; i += 3; break; }
       default: row[to + p[i + 2]] = p[i + 4] < w[from + p[i + 3]] ? consts[p[i + 1]] : 0; i += 5;
     }
     return true;

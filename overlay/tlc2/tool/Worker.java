@@ -306,7 +306,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	public final synchronized void writeState(final TLCState curState, final long sucStateFp, final TLCState sucState) throws IOException {
 		// Keep track of maximum diameter.
 		maxLevel = Math.max(curState.getLevel() + 1, maxLevel);
-		if (this.compiled != null && this.compiled.wrote(sucStateFp, sucState)) { // sTLA+: the record is written when somebody needs it
+		if (this.compiled != null && this.compiled.wrote(sucState)) { // sTLA+: the record is written when somebody needs it
 			sucState.setPredecessor(curState);
 			unseenSuccessorStates++;
 			return;
@@ -540,6 +540,28 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		this.raf.writeLong(fp);
 		return this.lastPtr;
 	}
+	/** Some next states of the present one are done: how many there were, how many of them were new, and their level. */
+	public final void some(final long generated, final int unseen, final int level) {
+		this.statesGenerated += generated;
+		this.unseenSuccessorStates += unseen;
+		if (unseen > 0 && level > maxLevel) { maxLevel = level; }
+	}
+	/** What {@link #addElement(TLCState, Action, TLCState)} does with a next state that is new and inside of the constraints. */
+	public final void finish(final TLCState curState, final Action action, final TLCState succState) {
+		this.statesGenerated++;
+		try {
+			this.writeState(curState, 0L, succState);
+			if (this.doNextCheckInvariants(curState, succState)) {
+				throw new InvariantViolatedException();
+			}
+			if (this.doNextCheckImplied(curState, succState)) {
+				throw new InvariantViolatedException();
+			}
+			this.squeue.sEnqueue(succState);
+		} catch (Exception e) {
+			throw new WrappingRuntimeException(e, succState);
+		}
+	}
 	/** One state is done: how many next states there were, how many of them were new, and their level. */
 	public final void done(final long generated, final int unseen, final int level) {
 		this.statesGenerated += generated;
@@ -575,7 +597,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	private final boolean isSeenState(final TLCState curState, final TLCState succState, final Action action)
 			throws IOException {
 		final long fp = succState.fingerPrint(tool);
-		final boolean seen = this.theFPSet.put(fp);
+		final boolean seen = this.compiled != null && this.compiled.stored() ? this.compiled.seen(fp, succState) : this.theFPSet.put(fp); // sTLA+: the store looks for the state itself
 		// Write out succState when needed:
 		this.allStateWriter.writeState(curState, succState, seen ? IStateWriter.IsSeen : IStateWriter.IsUnseen, action);
 		if (!seen) {

@@ -8,8 +8,9 @@ import java.util.*;
  */
 final class Code {
   static final int CONST = 0, ADD = 1, SUB = 2, MUL = 3, AND = 4, OR = 5, XOR = 6, EQ = 7, LT = 8, SHL = 9, SHR = 10, COUNT = 11, PICK = 12, DIV = 13, REM = 14, MOVE = 15,
-      IF = 20, ASK = 21, EMIT = 22, RESULT = 23;
+      IF = 20, ASK = 21, EMIT = 22, RESULT = 23, TRY = 24;
 
+  // TRY runs `yes`. If that asks, what it has emitted so far is dropped, a mark with the number `k` takes its place, and the code goes on.
   static final class Ins {
     final int op, to, a, b, c;
     final long k;
@@ -24,10 +25,12 @@ final class Code {
   final List<Ins> all = new ArrayList<>();
   List<Ins> cur = all;
   int regs, size;
+  /** Registers below this one have the words of the state. */
+  final int inputs;
   final int limit;
   final Map<Integer, Long> consts = new HashMap<>();
   final Map<String, Integer> asks = new TreeMap<>();
-  Code(int inputs, int limit) { regs = inputs; this.limit = limit; }
+  Code(int inputs, int limit) { regs = this.inputs = inputs; this.limit = limit; }
 
   int put(int op, int a, int b, int c, long k) { int r = regs++; add(new Ins(op, r, a, b, c, k)); return r; }
   void add(Ins i) { if (++size > limit) throw new TooLong(); cur.add(i); }
@@ -85,6 +88,7 @@ final class Code {
   private static void keeps(List<Ins> l, int inputs) {
     for (Ins i : l) switch (i.op) {
       case ASK: case EMIT: case RESULT: break;
+      case TRY: if (i.to < inputs) throw new IllegalStateException("a register of the state is written"); keeps(i.yes, inputs); break;
       case IF: if (i.yes != null) keeps(i.yes, inputs); if (i.no != null) keeps(i.no, inputs); break;
       default: if ((i.op == MOVE ? i.k : i.to) < inputs) throw new IllegalStateException("a register of the state is written");
     }
@@ -98,6 +102,7 @@ final class Code {
       case ASK: return false;
       case EMIT: for (V v : i.state) read(b, v); break;
       case RESULT: read(b, i.a); break;
+      case TRY: verify(i.yes, (BitSet) b.clone()); break; // it may have ended anywhere
       case MOVE: read(b, i.a); b.set((int) i.k); break;
       case IF: {
         read(b, i.a);
@@ -127,6 +132,7 @@ final class Code {
       case ASK: asked = (int) i.k; return false;
       case EMIT: out.add(i.state); regs.add(r.clone()); break;
       case RESULT: r[0] = r[i.a]; break;
+      case TRY: { int n = out.size(); if (!run(i.yes, r, out, regs)) { while (out.size() > n) { out.remove(out.size() - 1); regs.remove(regs.size() - 1); } out.add(null); regs.add(new long[] {i.k, asked}); } break; }
       default: r[i.to] = work(i.op, r[i.a], r[i.b]);
     }
     return true;

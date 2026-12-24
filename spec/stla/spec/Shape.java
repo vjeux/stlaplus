@@ -115,7 +115,7 @@ final class Shape {
       case STR: if (!(v instanceof StringValue)) return false; r[at[0]++] = kept.add(((StringValue) v).val); return true;
       case MOD: if (atom(v) != 3) return false; r[at[0]++] = ((ModelValue) v).index; return true;
       case HELD: r[at[0]++] = kept.add(v); return true;
-      case RANGE: if (!(v instanceof IntervalValue)) return false; r[at[0]++] = ((IntervalValue) v).low; r[at[0]++] = ((IntervalValue) v).high; return true;
+      case RANGE: if (!(v instanceof IntervalValue)) return false; { IntervalValue i = (IntervalValue) v; if ((long) i.high - i.low >= Integer.MAX_VALUE) throw new Code.Ask("an interval that TLC finds too long"); boolean none = i.low > i.high; r[at[0]++] = none ? 1 : i.low; r[at[0]++] = none ? 0 : i.high; return true; }
       case SEQ: {
         if (!(v instanceof TupleValue)) return false;
         Value[] e = ((TupleValue) v).elems;

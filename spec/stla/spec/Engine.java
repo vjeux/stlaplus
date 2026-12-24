@@ -96,18 +96,31 @@ public final class Engine {
     if (changed) { free(); codes = null; } // the words of a state mean something else from now on
     return changed;
   }
-  void compile() {
+  /** The forms that have room for `s`, too. Null if one of its values would have to be kept as it is. */
+  Shape[] wider(TLCState s) {
+    Shape[] l = shapes.clone(); kept.clear();
+    for (int i = 0; i < l.length; i++) try { Value v = value(s, i); if (!l[i].write(v, new long[l[i].words()], new int[1], kept)) l[i] = Shape.join(l[i], Shape.of(v)); } catch (Code.Ask x) { return null; }
+    for (Shape x : l) if (x.holds()) return null;
+    return l;
+  }
+  /** Takes other forms. There is no code for them yet. */
+  void take(Shape[] l) { free(); codes = null; shapes = l; layout(); }
+  private void layout() {
     words = 0; wide = new int[shapes.length]; for (int i = 0; i < wide.length; i++) words += wide[i] = shapes[i].words();
-    V[] old = new V[shapes.length]; int[] at = {1};
+    old = new V[shapes.length]; int[] at = {1};
     for (int i = 0; i < old.length; i++) old[i] = shapes[i].value(at);
+  }
+  void compile() {
+    layout(); V[] old = this.old;
     codes = new Code[actions.length];
     for (int i = 0; i < actions.length; i++) {
       int j = i;
       codes[i] = code(old, () -> comp.next(actions[j].pred, null, comp.scope(actions[j].con), new V[old.length]));
     }
-    this.old = old; tests = null;
+    tests = null;
   }
-  private V[] old;
+  /** The state as the code sees it. */
+  V[] old;
   /** What TLC looks at in a next state, as code on the words of the state before it and its own. Each of them may ask. */
   static final class Tests { int used; boolean made; Test model, implied, valid; }
   static final class Test { final Code code; final Mach mach; final long at; Test(Code c, Mach m, long at) { code = c; mach = m; this.at = at; } }
@@ -134,6 +147,29 @@ public final class Engine {
     if (a.length + b.length > 0) t.model = test(n, () -> comp.result(comp.all(comp.all(comp.code.constant(1), a, now, null), b, old, now)));
     if (c.length > 0) t.implied = test(n, () -> comp.result(comp.all(comp.code.constant(1), c, old, now)));
     if (invariants.length > 0) t.valid = test(n, () -> comp.result(comp.all(comp.code.constant(1), invariants, now, null)));
+    return t;
+  }
+  /** The tests of a next state: the constraints on it, those on the step to it, the implied actions, the invariants. They read the words of the
+   *  next state, for a step those of the state in front of them. Null where there is nothing to test. */
+  Code[] tests() {
+    ExprNode[] a = tool.getModelConstraints(), b = tool.getActionConstraints(); Action[] c = tool.getImpliedActions(); int n = 2 * words + 1; int[] at = {words + 1}; V[] one = old, two = V2.renumber(old, at);
+    return new Code[] {a.length == 0 ? null : code(one, words + 1, () -> comp.result(comp.all(comp.code.constant(1), a, one, null))),
+        b.length == 0 ? null : code(one, n, () -> comp.result(comp.all(comp.code.constant(1), b, one, two))),
+        c.length == 0 ? null : code(one, n, () -> comp.result(comp.all(comp.code.constant(1), c, one, two))),
+        invariants.length == 0 ? null : code(one, words + 1, () -> comp.result(comp.all(comp.code.constant(1), invariants, one, null)))};
+  }
+  /** What TLC says to the same tests. */
+  boolean holds(int test, TLCState s, TLCState t) {
+    if (test == 0) return tool.isInModel(t);
+    if (test == 1) return tool.isInActions(s, t);
+    if (test == 2) { for (Action x : tool.getImpliedActions()) if (!tool.isValid(x, s, t)) return false; return true; }
+    for (Action x : invariants) if (!tool.isValid(x, t)) return false; return true;
+  }
+  Print print() { return new Print(old); }
+  /** The next state of `s` that has these words, from 1 on. */
+  TLCState next(TLCState s, Action a, long[] w) {
+    TLCState t = TLCState.Empty.createEmpty(); t.setPredecessor(s).setAction(a); UniqueString[] n = names(s); int[] q = {1};
+    for (int j = 0; j < old.length; j++) t.bind(n[j], V2.read(old[j], w, q, kept));
     return t;
   }
   private Test test(int inputs, Part p) { Code c = code(old, inputs, p); Mach m = new Mach(c); long at = Machine.code(m.code()); if (at == 0) return null; made++; return new Test(c, m, at); }

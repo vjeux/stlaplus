@@ -38,6 +38,8 @@ public final class Run {
   /** After leaving the store, TLC does so many states before the next try. */
   private static final int AGAIN = Integer.getInteger("stla.compile.again", 1000);
   private long enter; private int wait = AGAIN; private Store in;
+  /** All states that TLC has done, as long as there are not many of them and it was TLC alone. */
+  private java.util.List<TLCState> done = new ArrayList<>();
   /**
    * Between two states: goes on in the store if the code is ready. Afterwards the worker takes the next state from the queue as always: one
    * that TLC has to do itself, or none if all are done.
@@ -50,16 +52,18 @@ public final class Run {
     }
     if (in == null) {
       if (!machine || !engine.ready() || seen < enter) return;
-      in = Store.enter(this, engine, w, (Store.Set) s, (Store.Queue) q, f);
+      in = Store.enter(this, engine, w, (Store.Set) s, (Store.Queue) q, f, done);
       if (in == null) { out(); return; }
     }
     in.run();
     if (f.store == null) out();
   }
   // What TLC takes back costs as much as all states so far, so there must not be many tries.
-  private void out() { in = null; enter = seen + wait; if (!Store.TEST && wait < 1 << 24) wait *= 4; }
-  /** For `Worker`: whether the store writes down where a new state came from. */
-  public boolean wrote(long fp, TLCState s) throws java.io.IOException { if (in == null || !in.used()) return false; in.wrote(fp, s); return true; }
+  private void out() { if (in != null) done = null; in = null; enter = seen + wait; if (!Store.TEST && wait < 1 << 24) wait *= 4; }
+  /** For `Worker`: whether the store is in use; whether it has a state; and that it writes down where a new state came from. */
+  public boolean stored() { return in != null && in.used(); }
+  public boolean seen(long fp, TLCState s) throws java.io.IOException { return in.seen(fp, s); }
+  public boolean wrote(TLCState s) throws java.io.IOException { if (!stored()) return false; in.wrote(s); return true; }
   private static Run of(Tool tool, tlc2.util.IStateWriter all) { return !ON || all.isConstrained() || TLCGlobals.Coverage.isEnabled() || tool.getMode() != Tool.Mode.MC ? null : new Run(tool); }
 
   /** The search, if it takes fingerprints instead of states. */
@@ -115,6 +119,9 @@ public final class Run {
   }
   private static boolean same(List<TLCState> a, List<TLCState> b) { if (a == null || b == null) return a == b; if (a.size() != b.size()) return false; for (int i = 0; i < a.size(); i++) if (!a.get(i).toString().equals(b.get(i).toString())) return false; return true; }
   public void next(Tool tool, INextStateFunctor to, TLCState s) {
+    if (in != null && in.next(tool, plain, s)) return;
+    if (stored()) throw new IllegalStateException("a state that is not from the store");
+    if (done != null) if (plain == null || done.size() >= 100000) done = null; else done.add(s);
     if (++seen <= next) {
       engine.learn(s);
       tool.getNextStates(to, s); evaluated += actions.length;
@@ -123,8 +130,8 @@ public final class Run {
       if (seen == next) { engine.compile(); machine = MACHINE > 0 && engine.machine(); }
       return;
     }
+    if (machine && !engine.ready()) { engine.compile(); machine = engine.machine(); } // the store has taken other forms
     long[] in = machine ? engine.read(s, engine.regs) : engine.read(s);
-    if (in == null && this.in != null && this.in.used()) throw new IllegalStateException("a state from the store without a row");
     if (in == null) { // a value of another form: learn from some more states, then compile again
       engine.learn(s); next = seen + Math.min(seen, 100000);
       tool.getNextStates(to, s); evaluated += actions.length;
