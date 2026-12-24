@@ -80,7 +80,15 @@ final class Code {
   void branch(int c, List<Ins> yes, List<Ins> no) { Ins i = new Ins(IF, 0, c, 0, 0, 0); i.yes = yes; i.no = no; add(i); }
   void when(int c, Runnable r) { if (is(c, 0)) return; if (is(c, 1)) { r.run(); return; } List<Ins> l = block(r); if (!l.isEmpty()) branch(c, l, null); }
   /** Makes sure that on every way each register is written before something reads it. */
-  void verify(int inputs) { BitSet b = new BitSet(); b.set(0, inputs); verify(all, b); }
+  void verify(int inputs) { BitSet b = new BitSet(); b.set(0, inputs); verify(all, b); keeps(all, inputs); }
+  /** Makes sure that no instruction writes into the registers of the state. So these are filled once for all the code that runs on a state. */
+  private static void keeps(List<Ins> l, int inputs) {
+    for (Ins i : l) switch (i.op) {
+      case ASK: case EMIT: case RESULT: break;
+      case IF: if (i.yes != null) keeps(i.yes, inputs); if (i.no != null) keeps(i.no, inputs); break;
+      default: if ((i.op == MOVE ? i.k : i.to) < inputs) throw new IllegalStateException("a register of the state is written");
+    }
+  }
   private static void read(BitSet b, int r) { if (!b.get(r)) throw new IllegalStateException("register " + r + " is read before it is written"); }
   private static void read(BitSet b, V v) { for (int r : V2.registers(v, new ArrayList<>())) read(b, r); }
   /** False if nothing comes after this list. */

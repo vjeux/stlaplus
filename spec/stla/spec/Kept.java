@@ -1,0 +1,20 @@
+package stla.spec;
+
+import java.util.Arrays;
+import tlc2.value.impl.Value;
+import util.UniqueString;
+
+/**
+ * What the numbers of a state stand for where they are no values themselves: values that stay as they are, and names. TLC's table of names
+ * would have to be searched from its start for a number, so each worker keeps the names that it has seen, the same objects as in TLC's values.
+ */
+final class Kept {
+  private Value[] values = new Value[16]; private int n;
+  private UniqueString[] names = new UniqueString[256];
+  /** Forgets the values, but not the names: the code has some of them in it. */
+  void clear() { Arrays.fill(values, 0, n, null); n = 0; }
+  int add(Value v) { if (n == values.length) values = Arrays.copyOf(values, n * 2); values[n] = v; return n++; }
+  Value value(long k) { return values[(int) k]; }
+  int add(UniqueString s) { int k = s.getTok(); if (k >= names.length) names = Arrays.copyOf(names, Math.max(k + 1, names.length * 2)); names[k] = s; return k; }
+  UniqueString name(long k) { return names[(int) k]; }
+}

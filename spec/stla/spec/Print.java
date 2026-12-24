@@ -15,6 +15,9 @@ final class Print implements ValueConstants {
   private static final int BYTES = 1, INT = 2, BOOL = 3, STR = 4, MOD = 5, HELD = 6, SET = 7, RANGE = 8, SEQ = 9;
   private int[] p = new int[16]; private int n;
   private final ByteArrayOutputStream same = new ByteArrayOutputStream(); private byte[] c;
+  /** Where the constant pieces stand in the program, and their bytes as numbers of eight, the first one lowest. */
+  private final List<Integer> pieces = new ArrayList<>(); private long[] eights;
+  private final long[] later = later();
   /** Where the bytes of the members of a set stand: for each list the first place, and one place more than it has members. */
   private final List<int[]> sets = new ArrayList<>();
   /** Words of the state. */
@@ -24,6 +27,28 @@ final class Print implements ValueConstants {
     int k = 0;
     for (V v : state) { add(v); k += V2.registers(v, new ArrayList<>()).size(); }
     words = k; c = same.toByteArray();
+    eights = new long[c.length / 8 + 1]; int m = 0;
+    for (int i : pieces) { p[i + 3] = m; for (int j = p[i + 1]; j + 8 <= p[i + 2]; j += 8) { long x = 0; for (int b = 7; b >= 0; b--) x = x << 8 | c[j + b] & 0xFF; eights[m++] = x; } }
+  }
+
+  /**
+   * TLC's fingerprint takes one byte after the other: fp = fp >>> 8 ^ T[(b ^ fp) & 255]. That is linear, so eight bytes can go in at once:
+   * `later[k * 256 + b]` is T[b] after k more steps with bytes that are 0. T belongs to the polynomial, which each run of TLC chooses.
+   */
+  private static long[] tables; private static long polynomial;
+  static synchronized long[] later() {
+    if (tables != null && polynomial == FP64.New()) return tables;
+    long[] t = new long[2048];
+    for (int b = 0; b < 256; b++) { t[b] = FP64.Extend(0L, (byte) b); for (int k = 1; k < 8; k++) t[k * 256 + b] = FP64.Extend(t[(k - 1) * 256 + b], (byte) 0); }
+    polynomial = FP64.New(); return tables = t;
+  }
+  static long eight(long[] t, long fp, long y) {
+    long x = y ^ fp;
+    return t[1792 + (int) (x & 255)] ^ t[1536 + (int) (x >>> 8 & 255)] ^ t[1280 + (int) (x >>> 16 & 255)] ^ t[1024 + (int) (x >>> 24 & 255)] ^ t[768 + (int) (x >>> 32 & 255)] ^ t[512 + (int) (x >>> 40 & 255)] ^ t[256 + (int) (x >>> 48 & 255)] ^ t[(int) (x >>> 56)];
+  }
+  static long four(long[] t, long fp, int v) {
+    int x = (int) fp ^ v;
+    return fp >>> 32 ^ t[768 + (x & 255)] ^ t[512 + (x >>> 8 & 255)] ^ t[256 + (x >>> 16 & 255)] ^ t[x >>> 24];
   }
 
   private void op(int... l) { for (int x : l) { if (n == p.length) p = Arrays.copyOf(p, n * 2); p[n++] = x; } }
@@ -33,7 +58,7 @@ final class Print implements ValueConstants {
     int from = same.size(); r.run(); int to = same.size();
     if (from == to) return;
     if (open >= 0) { p[open + 2] = to; return; }
-    open = n; op(BYTES, from, to);
+    open = n; pieces.add(n); op(BYTES, from, to, 0);
   }
   private void dynamic(int... l) { open = -1; op(l); }
   private void one(int b) { same.write(b); }
@@ -88,15 +113,15 @@ final class Print implements ValueConstants {
 
   private int at;
   /** The fingerprint of the state whose words begin at `from`. */
-  long of(long[] w, int from, List<Value> held) { at = from; return run(0, n, FP64.New(), w, held); }
-  private long run(int i, int end, long fp, long[] w, List<Value> held) {
+  long of(long[] w, int from, Kept kept) { at = from; return run(0, n, FP64.New(), w, kept); }
+  private long run(int i, int end, long fp, long[] w, Kept kept) {
     while (i < end) switch (p[i]) {
-      case BYTES: fp = FP64.Extend(fp, c, p[i + 1], p[i + 2] - p[i + 1]); i += 3; break;
-      case INT: fp = FP64.Extend(fp, (int) w[at++]); i++; break;
+      case BYTES: { int a = p[i + 1], z = p[i + 2]; for (int k = p[i + 3]; z - a >= 8; a += 8) fp = eight(later, fp, eights[k++]); if (a < z) fp = FP64.Extend(fp, c, a, z - a); i += 4; break; }
+      case INT: fp = four(later, fp, (int) w[at++]); i++; break;
       case BOOL: fp = FP64.Extend(fp, w[at++] != 0 ? 't' : 'f'); i++; break;
-      case STR: { String s = UniqueString.uidToUniqueString((int) w[at++]).toString(); fp = FP64.Extend(FP64.Extend(fp, s.length()), s); i++; break; }
+      case STR: { String s = kept.name(w[at++]).toString(); fp = FP64.Extend(FP64.Extend(fp, s.length()), s); i++; break; }
       case MOD: fp = FP64.Extend(fp, ModelValue.mvs[(int) w[at++]].val.getTok()); i++; break;
-      case HELD: fp = held.get((int) w[at++]).fingerPrint(fp); i++; break;
+      case HELD: fp = kept.value(w[at++]).fingerPrint(fp); i++; break;
       case RANGE: { int lo = (int) w[at++], hi = (int) w[at++], k = new IntervalValue(lo, hi).size(); fp = FP64.Extend(fp, k); for (int j = 0; j < k; j++) fp = FP64.Extend(FP64.Extend(fp, INTVALUE), lo + j); i++; break; }
       case SET: {
         int[] l = sets.get(p[i + 1]); long bits = w[at++];
@@ -106,7 +131,7 @@ final class Print implements ValueConstants {
       }
       case SEQ: {
         int k = p[i + 1], len = (int) w[at++]; fp = FP64.Extend(fp, len); i += 2;
-        for (int j = 0; j < k; j++) { int next = p[i + 1]; if (j < len) fp = run(i + 2, next, fp, w, held); else at += p[i]; i = next; }
+        for (int j = 0; j < k; j++) { int next = p[i + 1]; if (j < len) fp = run(i + 2, next, fp, w, kept); else at += p[i]; i = next; }
         break;
       }
       default: throw new IllegalStateException();

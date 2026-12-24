@@ -107,20 +107,20 @@ final class Shape {
     }
   }
   /** Writes a value into registers; false if it has another form. */
-  boolean write(Value v, long[] r, int[] at, List<Value> held) {
+  boolean write(Value v, long[] r, int[] at, Kept kept) {
     switch (kind) {
       case INT: if (!(v instanceof IntValue)) return false; r[at[0]++] = ((IntValue) v).val; return true;
       case BOOL: if (!(v instanceof BoolValue)) return false; r[at[0]++] = ((BoolValue) v).val ? 1 : 0; return true;
-      case STR: if (!(v instanceof StringValue)) return false; r[at[0]++] = ((StringValue) v).val.getTok(); return true;
+      case STR: if (!(v instanceof StringValue)) return false; r[at[0]++] = kept.add(((StringValue) v).val); return true;
       case MOD: if (atom(v) != 3) return false; r[at[0]++] = ((ModelValue) v).index; return true;
-      case HELD: r[at[0]++] = held.size(); held.add(v); return true;
+      case HELD: r[at[0]++] = kept.add(v); return true;
       case RANGE: if (!(v instanceof IntervalValue)) return false; r[at[0]++] = ((IntervalValue) v).low; r[at[0]++] = ((IntervalValue) v).high; return true;
       case SEQ: {
         if (!(v instanceof TupleValue)) return false;
         Value[] e = ((TupleValue) v).elems;
         if (e.length > parts.length || e.length > 0 && parts[0] == null) return false;
         r[at[0]++] = e.length;
-        for (int i = 0; i < parts.length; i++) if (parts[i] != null) { if (i < e.length) { if (!parts[i].write(e[i], r, at, held)) return false; } else { int n = parts[i].words(); Arrays.fill(r, at[0], at[0] + n, 0); at[0] += n; } }
+        for (int i = 0; i < parts.length; i++) if (parts[i] != null) { if (i < e.length) { if (!parts[i].write(e[i], r, at, kept)) return false; } else { int n = parts[i].words(); Arrays.fill(r, at[0], at[0] + n, 0); at[0] += n; } }
         return true;
       }
       case SET: {
@@ -129,7 +129,7 @@ final class Shape {
         for (Value x : e) { for (Value y : list) if (!fits(x, y)) return false; while (j < list.length && !list[j].equals(x)) j++; if (j == list.length) return false; bits |= 1L << j; }
         r[at[0]++] = bits; return true;
       }
-      default: { Value[] l = values(v); if (l == null) return false; for (int i = 0; i < parts.length; i++) if (!parts[i].write(l[i], r, at, held)) return false; return true; }
+      default: { Value[] l = values(v); if (l == null) return false; for (int i = 0; i < parts.length; i++) if (!parts[i].write(l[i], r, at, kept)) return false; return true; }
     }
   }
 }

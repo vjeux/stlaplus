@@ -14,7 +14,7 @@ abstract class V {
   /** An untyped model value: its index. */
   static final class Mod extends V { final int r; Mod(int r) { this.r = r; } }
   /** Tuple, record or function with a domain that is known, in TLC's order. */
-  static final class Fcn extends V { final int kind; final Value[] dom; final V[] vals; Fcn(int kind, Value[] dom, V[] vals) { this.kind = kind; this.dom = dom; this.vals = vals; } }
+  static final class Fcn extends V { final int kind; final Value[] dom; final V[] vals; util.UniqueString[] names; IntervalValue interval; Fcn(int kind, Value[] dom, V[] vals) { this.kind = kind; this.dom = dom; this.vals = vals; } }
   static final int TUPLE = 0, RECORD = 1, FUNCTION = 2, INTERVAL = 3;
   /** An enumerated set: one bit for each value of a list that is in TLC's order. */
   static final class Set extends V { final Value[] list; final int r; Set(Value[] list, int r) { this.list = list; this.r = r; } }

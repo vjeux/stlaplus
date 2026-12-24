@@ -57,40 +57,40 @@ final class V2 {
   static V[] renumber(V[] l, int[] next) { V[] r = new V[l.length]; for (int i = 0; i < r.length; i++) r[i] = renumber(l[i], next); return r; }
   static V[] known(Value[] l) { V[] r = new V[l.length]; for (int i = 0; i < r.length; i++) r[i] = new V.Known(l[i]); return r; }
   /** Like {@link #build}, from words that stand one after the other, in the order of {@link #registers}. */
-  static Value read(V v, long[] w, int[] at, List<Value> held) {
+  static Value read(V v, long[] w, int[] at, Kept kept) {
     if (v instanceof V.Known) return ((V.Known) v).v;
     if (v instanceof V.Int) return IntValue.gen((int) w[at[0]++]);
     if (v instanceof V.Bool) return w[at[0]++] != 0 ? BoolValue.ValTrue : BoolValue.ValFalse;
-    if (v instanceof V.Str) return new StringValue(UniqueString.uidToUniqueString((int) w[at[0]++]));
+    if (v instanceof V.Str) return new StringValue(kept.name(w[at[0]++]));
     if (v instanceof V.Mod) return ModelValue.mvs[(int) w[at[0]++]];
-    if (v instanceof V.Held) return held.get((int) w[at[0]++]);
+    if (v instanceof V.Held) return kept.value(w[at[0]++]);
     if (v instanceof V.Set) return members((V.Set) v, w[at[0]++]);
     if (v instanceof V.Range) { int lo = (int) w[at[0]++]; return new IntervalValue(lo, (int) w[at[0]++]); }
-    if (v instanceof V.Seq) { V.Seq s = (V.Seq) v; int n = (int) w[at[0]++]; Value[] e = new Value[n]; for (int i = 0; i < s.vals.length; i++) if (i < n) e[i] = read(s.vals[i], w, at, held); else at[0] += words(s.vals[i]); return new TupleValue(e); }
+    if (v instanceof V.Seq) { V.Seq s = (V.Seq) v; int n = (int) w[at[0]++]; Value[] e = new Value[n]; for (int i = 0; i < s.vals.length; i++) if (i < n) e[i] = read(s.vals[i], w, at, kept); else at[0] += words(s.vals[i]); return new TupleValue(e); }
     V.Fcn f = (V.Fcn) v; Value[] e = new Value[f.vals.length];
-    for (int i = 0; i < e.length; i++) e[i] = read(f.vals[i], w, at, held);
+    for (int i = 0; i < e.length; i++) e[i] = read(f.vals[i], w, at, kept);
     return whole(f, e);
   }
   private static Value members(V.Set s, long bits) { ValueVec l = new ValueVec(Long.bitCount(bits)); for (int i = 0; i < s.list.length; i++) if ((bits >>> i & 1) != 0) l.addElement(s.list[i]); return new SetEnumValue(l, true); }
-  static Value build(V v, long[] r, List<Value> held) {
+  static Value build(V v, long[] r, Kept kept) {
     if (v instanceof V.Known) return ((V.Known) v).v;
     if (v instanceof V.Int) return IntValue.gen((int) r[((V.Int) v).r]);
     if (v instanceof V.Bool) return r[((V.Bool) v).r] != 0 ? BoolValue.ValTrue : BoolValue.ValFalse;
-    if (v instanceof V.Str) return new StringValue(UniqueString.uidToUniqueString((int) r[((V.Str) v).r]));
+    if (v instanceof V.Str) return new StringValue(kept.name(r[((V.Str) v).r]));
     if (v instanceof V.Mod) return ModelValue.mvs[(int) r[((V.Mod) v).r]];
-    if (v instanceof V.Held) return held.get((int) r[((V.Held) v).r]);
+    if (v instanceof V.Held) return kept.value(r[((V.Held) v).r]);
     if (v instanceof V.Set) return members((V.Set) v, r[((V.Set) v).r]);
     if (v instanceof V.Range) return new IntervalValue((int) r[((V.Range) v).lo], (int) r[((V.Range) v).hi]);
-    if (v instanceof V.Seq) { V.Seq s = (V.Seq) v; Value[] e = new Value[(int) r[s.len]]; for (int i = 0; i < e.length; i++) e[i] = build(s.vals[i], r, held); return new TupleValue(e); }
+    if (v instanceof V.Seq) { V.Seq s = (V.Seq) v; Value[] e = new Value[(int) r[s.len]]; for (int i = 0; i < e.length; i++) e[i] = build(s.vals[i], r, kept); return new TupleValue(e); }
     V.Fcn f = (V.Fcn) v; Value[] e = new Value[f.vals.length];
-    for (int i = 0; i < e.length; i++) e[i] = build(f.vals[i], r, held);
+    for (int i = 0; i < e.length; i++) e[i] = build(f.vals[i], r, kept);
     return whole(f, e);
   }
   private static Value whole(V.Fcn f, Value[] e) {
     if (f.kind == V.TUPLE) return new TupleValue(e);
-    if (f.kind == V.INTERVAL) { int low = ((IntValue) f.dom[0]).val; return new FcnRcdValue(new IntervalValue(low, low + e.length - 1), e); }
+    if (f.kind == V.INTERVAL) { if (f.interval == null) { int low = ((IntValue) f.dom[0]).val; f.interval = new IntervalValue(low, low + e.length - 1); } return new FcnRcdValue(f.interval, e); }
     if (f.kind == V.FUNCTION) return new FcnRcdValue(f.dom, e, true);
-    UniqueString[] n = new UniqueString[e.length]; for (int i = 0; i < n.length; i++) n[i] = ((StringValue) f.dom[i]).val;
-    return new RecordValue(n, e, true);
+    if (f.names == null) { UniqueString[] n = new UniqueString[e.length]; for (int i = 0; i < n.length; i++) n[i] = ((StringValue) f.dom[i]).val; f.names = n; }
+    return new RecordValue(f.names, e, true);
   }
 }

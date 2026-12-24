@@ -37,7 +37,9 @@ final class Compiler implements ToolGlobals {
   Code code;
   V[] old;
   int deep;
-  Compiler(Tool tool) { this.tool = tool; this.quiet = new QuietTool(tool); this.id = tool.getId(); }
+  /** Names that the code compares with. */
+  private final Kept kept;
+  Compiler(Tool tool, Kept kept) { this.tool = tool; this.kept = kept; this.quiet = new QuietTool(tool); this.id = tool.getId(); }
 
   static Code.Ask ask(String why) { return new Code.Ask(why); }
 
@@ -284,7 +286,7 @@ final class Compiler implements ToolGlobals {
         if (op == 0) { if (d.getInRecursive()) throw ask("a recursive operator"); return eval(d.getBody(), call(d, args, c), s0, s1); }
       } else if (v instanceof MethodValue) { V[] a = new V[args.length]; for (int i = 0; i < a.length; i++) a[i] = eval(args[i], c, s0, s1); return method((MethodValue) v, a); }
       else if (v instanceof OpValue) throw ask("an operator in Java: " + n.getName());
-      else if (v instanceof UserValue && args.length == 0 && n instanceof OpDefNode && v.toString().startsWith("Seq(")) return eval(((OpDefNode) n).getBody(), Scope.Empty, s0, s1);
+      else if (v instanceof Value && args.length == 0 && n instanceof OpDefNode && sequences((Value) v)) return eval(((OpDefNode) n).getBody(), Scope.Empty, s0, s1);
       else if (v instanceof Value) { if (args.length != 0) throw ask("a constant with arguments"); return new V.Known((Value) v); }
       else throw ask("the name " + n.getName());
     }
@@ -313,11 +315,19 @@ final class Compiler implements ToolGlobals {
       case OPCODE_sso: return filter(e, c, s0, s1);
       case OPCODE_domain: { V f = eval(args[0], c, s0, s1); if (f instanceof V.Seq) return new V.Range(code.constant(1), seq(f).len); V.Fcn g = fcn(f); if (f instanceof V.Known) return known(((FunctionValue) ((V.Known) f).v).getDomain()); return known(((FunctionValue) sample(g)).getDomain()); }
       case OPCODE_union: return constant(e, c, s0, s1);
-      case OPCODE_subset: case OPCODE_cp: case OPCODE_sof: case OPCODE_sor: { V k = tried(e, c, s0, s1); return k != null ? k : lots(op, e, c, s0, s1); }
+      case OPCODE_subset: case OPCODE_cp: case OPCODE_sof: case OPCODE_sor: { V k = tried(e, c, s0, s1); return k != null && !sequences(((V.Known) k).v) ? k : lots(op, e, c, s0, s1); }
       case OPCODE_soa: return map(e, c, s0, s1);
       case OPCODE_bc: return first(e, c, s0, s1);
       default: throw ask("operator " + op);
     }
+  }
+  /** Whether Seq(S) is a part of a set that TLC does not list. */
+  static boolean sequences(Value v) {
+    if (v instanceof UserValue) return v.toString().startsWith("Seq(");
+    if (v instanceof SetOfFcnsValue) return sequences(((SetOfFcnsValue) v).domain) || sequences(((SetOfFcnsValue) v).range);
+    if (v instanceof SetOfRcdsValue) { for (Value x : ((SetOfRcdsValue) v).values) if (sequences(x)) return true; return false; }
+    if (v instanceof SetOfTuplesValue) { for (Value x : ((SetOfTuplesValue) v).sets) if (sequences(x)) return true; return false; }
+    return v instanceof SubsetValue && !(v instanceof KSubsetValue) && sequences(((SubsetValue) v).set);
   }
   /** A set that depends on the state. TLC works its parts out first, in this order, and nothing else until a member is looked for. */
   V lots(int op, OpApplNode e, Scope c, V[] s0, V[] s1) {
@@ -450,7 +460,7 @@ final class Compiler implements ToolGlobals {
   static boolean isBool(V v) { return v instanceof V.Bool || v instanceof V.Known && ((V.Known) v).v instanceof BoolValue; }
   int num(V v) { if (v instanceof V.Int) return ((V.Int) v).r; if (isInt(v)) return code.constant(((IntValue) ((V.Known) v).v).val); throw ask("not a number"); }
   int bool(V v) { if (v instanceof V.Bool) return ((V.Bool) v).r; if (isBool(v)) return code.constant(((BoolValue) ((V.Known) v).v).val ? 1 : 0); throw ask("not a boolean"); }
-  int str(V v) { return v instanceof V.Str ? ((V.Str) v).r : v instanceof V.Known && ((V.Known) v).v instanceof StringValue ? code.constant(((StringValue) ((V.Known) v).v).val.getTok()) : -1; }
+  int str(V v) { return v instanceof V.Str ? ((V.Str) v).r : v instanceof V.Known && ((V.Known) v).v instanceof StringValue ? code.constant(kept.add(((StringValue) ((V.Known) v).v).val)) : -1; }
   int mod(V v) { return v instanceof V.Mod ? ((V.Mod) v).r : v instanceof V.Known && Shape.atom(((V.Known) v).v) == 3 ? code.constant(((ModelValue) ((V.Known) v).v).index) : -1; }
   /** 1 number, 2 string, 3 model value, 4 boolean, 5 set, 6 function, 0 not known. */
   static int kind(V v) {
@@ -841,7 +851,7 @@ final class Compiler implements ToolGlobals {
     String name = i < 0 || j < 0 ? "" : n.substring(n.lastIndexOf(' ', j) + 1, j).substring("tlc2.module.".length());
     boolean pure = name.startsWith("Naturals.") || name.startsWith("Integers.") || name.startsWith("Sequences.") || name.equals("FiniteSets.Cardinality") || name.equals("TLC.Assert") || name.equals("TLC.MakeFcn") || name.equals("TLC.CombineFcn");
     if (!pure) throw ask("the method " + (name.isEmpty() ? "of a user" : name));
-    if (all) { Value[] v = new Value[a.length]; for (int k = 0; k < v.length; k++) v[k] = ((V.Known) a[k]).v; try { Value r = m.eval(v, EvalControl.Clear); r.deepNormalize(); return known(r); } catch (RuntimeException e) { throw ask("a constant that can't be worked out"); } }
+    if (all && !name.equals("Sequences.Seq")) { Value[] v = new Value[a.length]; for (int k = 0; k < v.length; k++) v[k] = ((V.Known) a[k]).v; try { Value r = m.eval(v, EvalControl.Clear); r.deepNormalize(); return known(r); } catch (RuntimeException e) { throw ask("a constant that can't be worked out"); } }
     return method(name.substring(name.indexOf('.') + 1), name, a);
   }
   private V method(String op, String name, V[] a) {

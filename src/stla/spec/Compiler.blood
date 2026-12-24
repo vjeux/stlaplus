@@ -28,19 +28,23 @@ pub const Compiler.CHANGED: i32 = 2
 @inline(always) pub fn Compiler.old_set(this: Compiler, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) @overflow(wrap) pub fn Compiler.deep_(this: Compiler, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 7].load(std.sync.Ordering.Relaxed).to_i32() }
 @inline(always) @overflow(wrap) pub fn Compiler.deep_set(this: Compiler, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 7].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Compiler.kept_(this: Compiler, vm: VM) -> Kept { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Kept { r: m[this.r.to_u64() + 8].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Compiler.kept_set(this: Compiler, v: Kept, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 8].store(v.r, std.sync.Ordering.Relaxed) }
 
 // Steps that constants may take in all.
-pub fn Compiler.init(this: Compiler, tool: Tool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+// Names that the code compares with.
+pub fn Compiler.init(this: Compiler, tool: Tool, kept: Kept, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     this.steps_set(4000000, vm)
     this.tool_set(tool, vm)
+    this.kept_set(kept, vm)
     this.quiet_set({ let _ = Tool.on(vm, mut th)?; QuietTool.new(tool, vm, mut th)? }, vm)
     this.id_set(Spec.getId_v(Spec { r: tool.r }.nn(0x11da59d)?, vm, mut th)?, vm)
     return ()
 }
-pub fn Compiler.new(a0: Tool, vm: VM, mut th: Th) -> Compiler needs { Os } fails { Ex } {
+pub fn Compiler.new(a0: Tool, a1: Kept, vm: VM, mut th: Th) -> Compiler needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let this = Compiler { r: alloc(C_Compiler, 8, vm, mut th)? }.keep(sf, vm)
-    this.init(a0, vm, mut th)?
+    let this = Compiler { r: alloc(C_Compiler, 9, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
@@ -890,7 +894,7 @@ pub fn Compiler.apply(this: Compiler, e: OpApplNode, c: Compiler_Scope, s0: Arr,
             return leave(Compiler.method_MethodValue_Vs(this, MethodValue.cast(v.r, vm)?, a, vm, mut th)?, sf, mut th)
         } else if OpValue.is(v.r, vm) {
             fail thrown(Compiler.ask(cat2(S_an_operator_in_Java, Str.valueOf_Object(Object { r: SymbolNode.getName(n.nn(0xa65aa51)?, vm).r }.keep(sf + 3, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf + 5, vm), vm, mut th)?.nn(0x4cd9819)?.r)
-        } else if ((UserValue.is(v.r, vm) && (args.len(0x21f5f7c, vm)? == 0)) && OpDefNode.is(n.r, vm)) && Str.startsWith_Str(Object.toString_v(v.nn(0x2df9a0e)?, vm, mut th)?.nn(0x6df002d)?, S_Seq__485e, vm)? {
+        } else if ((Value.is(v.r, vm) && (args.len(0x21f5f7c, vm)? == 0)) && OpDefNode.is(n.r, vm)) && Compiler.sequences(Value.cast(v.r, vm)?, vm, mut th)? {
             return leave(Compiler.eval(this, SemanticNode { r: OpDefNode.getBody(OpDefNode.cast(n.r, vm)?.nn(0xb4a1106)?, vm).r }.keep(sf + 3, vm), Compiler_Scope.Empty_(Compiler_Scope.on(vm, mut th)?), s0, s1, vm, mut th)?, sf, mut th)
         } else if Value.is(v.r, vm) {
             if args.len(0x21f5f7c, vm)? != 0 {
@@ -1057,8 +1061,8 @@ pub fn Compiler.apply(this: Compiler, e: OpApplNode, c: Compiler_Scope, s0: Arr,
         }
         ToolGlobals.OPCODE_subset | ToolGlobals.OPCODE_cp | ToolGlobals.OPCODE_sof | ToolGlobals.OPCODE_sor => {
             {
-                let k: V = Compiler.tried(this, e, c, s0, s1, vm, mut th)?
-                return leave(if k.r != 0 { k } else { Compiler.lots(this, op, e, c, s0, s1, vm, mut th)? }, sf, mut th)
+                let k: V = Compiler.tried(this, e, c, s0, s1, vm, mut th)?.keep(sf + 2, vm)
+                return leave(if (k.r != 0) && !Compiler.sequences(V_Known.cast(k.r, vm)?.nn(0x0accaee)?.v_(vm), vm, mut th)? { k } else { Compiler.lots(this, op, e, c, s0, s1, vm, mut th)? }, sf, mut th)
             }
         }
         ToolGlobals.OPCODE_soa => {
@@ -1072,6 +1076,49 @@ pub fn Compiler.apply(this: Compiler, e: OpApplNode, c: Compiler_Scope, s0: Arr,
         }
     }
     return V.null
+}
+
+/// Whether Seq(S) is a part of a set that TLC does not list.
+@overflow(wrap)
+pub fn Compiler.sequences(v: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    if UserValue.is(v.r, vm) {
+        return leave(Str.startsWith_Str(Value.toString(v.nn(0x5d6a7c6)?, vm, mut th)?.nn(0x7304a1b)?, S_Seq__485e, vm)?, sf, mut th)
+    }
+    if SetOfFcnsValue.is(v.r, vm) {
+        return leave(Compiler.sequences(SetOfFcnsValue.cast(v.r, vm)?.nn(0xee70632)?.domain_(vm), vm, mut th)? || Compiler.sequences(SetOfFcnsValue.cast(v.r, vm)?.nn(0x4b8beef)?.range_(vm), vm, mut th)?, sf, mut th)
+    }
+    if SetOfRcdsValue.is(v.r, vm) {
+        {
+            let arr_: Arr = SetOfRcdsValue.cast(v.r, vm)?.nn(0xc10356e)?.values_(vm).keep(sf, vm)
+            let len_: i32 = arr_.len(0xecac649, vm)?
+            let i_: i32 = 0
+            while i_ < len_ {
+                let x: Value = Value { r: arr_.at(i_, 0x0449d62, vm)? }
+                if Compiler.sequences(x.keep(sf + 1, vm), vm, mut th)? {
+                    return leave(true, sf, mut th)
+                }
+                i_ = i_ + 1
+            }
+        }
+        return leave(false, sf, mut th)
+    }
+    if SetOfTuplesValue.is(v.r, vm) {
+        {
+            let arr_: Arr = SetOfTuplesValue.cast(v.r, vm)?.nn(0xbc2efe0)?.sets_(vm).keep(sf, vm)
+            let len_: i32 = arr_.len(0xecac649, vm)?
+            let i_: i32 = 0
+            while i_ < len_ {
+                let x: Value = Value { r: arr_.at(i_, 0x0449d62, vm)? }
+                if Compiler.sequences(x.keep(sf + 1, vm), vm, mut th)? {
+                    return leave(true, sf, mut th)
+                }
+                i_ = i_ + 1
+            }
+        }
+        return leave(false, sf, mut th)
+    }
+    return leave((SubsetValue.is(v.r, vm) && !KSubsetValue.is(v.r, vm)) && Compiler.sequences(SubsetValue.cast(v.r, vm)?.nn(0xc832104)?.set_(vm), vm, mut th)?, sf, mut th)
 }
 
 /// A set that depends on the state. TLC works its parts out first, in this order, and nothing else until a member is looked for.
@@ -1151,7 +1198,7 @@ pub fn Compiler.sample(f: V_Fcn, vm: VM, mut th: Th) -> Value needs { Os } fails
     let z: Arr = Arr.new(f.nn(0x9b1816e)?.vals_(vm).len(0x548dec9, vm)?, C_Value, vm, mut th)?.keep(sf, vm)
     Arrays.fill_Objects_Object(z, Object { r: BoolValue.ValFalse_(BoolValue.on(vm, mut th)?).r }, vm)?
     let k: Arr = V2.known(z, vm, mut th)?
-    return leave(V2.build(V { r: V_Fcn.new(f.nn(0xac1b54a)?.kind_(vm), f.nn(0x2919027)?.dom_(vm), k.keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 2, vm), LongArr.null, List_java.null, vm, mut th)?, sf, mut th)
+    return leave(V2.build(V { r: V_Fcn.new(f.nn(0xac1b54a)?.kind_(vm), f.nn(0x2919027)?.dom_(vm), k.keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 2, vm), LongArr.null, Kept.null, vm, mut th)?, sf, mut th)
 }
 
 /// An operator that is only worked out when all of its operands are known. TLC does it.
@@ -1541,7 +1588,7 @@ pub fn Compiler.bool(this: Compiler, v: V, vm: VM, mut th: Th) -> i32 needs { Os
 
 pub fn Compiler.str(this: Compiler, v: V, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    return leave(if V_Str.is(v.r, vm) { V_Str.cast(v.r, vm)?.nn(0xd17276f)?.r_(vm) } else { if V_Known.is(v.r, vm) && StringValue.is(V_Known.cast(v.r, vm)?.nn(0x98c332a)?.v_(vm).r, vm) { { let t1: Code = this.code_(vm).keep(sf, vm); let t2: i64 = UniqueString.getTok(StringValue.cast(V_Known.cast(v.r, vm)?.nn(0x98c332a)?.v_(vm).r, vm)?.nn(0x3027178)?.val_(vm).nn(0x6ecb51c)?, vm).to_i64(); Code.constant(t1.nn(0xea6f029)?, t2, vm, mut th)? } } else { -1 } }, sf, mut th)
+    return leave(if V_Str.is(v.r, vm) { V_Str.cast(v.r, vm)?.nn(0xd17276f)?.r_(vm) } else { if V_Known.is(v.r, vm) && StringValue.is(V_Known.cast(v.r, vm)?.nn(0x98c332a)?.v_(vm).r, vm) { { let t3: Code = this.code_(vm).keep(sf, vm); let t4: i64 = ({ let t1: Kept = this.kept_(vm); let t2: UniqueString = StringValue.cast(V_Known.cast(v.r, vm)?.nn(0x98c332a)?.v_(vm).r, vm)?.nn(0x3027178)?.val_(vm); Kept.add_UniqueString(t1.nn(0x1fe82d4)?, t2, vm, mut th)? }).to_i64(); Code.constant(t3.nn(0xea6f029)?, t4, vm, mut th)? } } else { -1 } }, sf, mut th)
 }
 
 pub fn Compiler.mod(this: Compiler, v: V, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
@@ -1674,7 +1721,7 @@ pub fn Compiler.pack(this: Compiler, f: V_Fcn, vm: VM, mut th: Th) -> V needs { 
             i_ = i_ + 1
         }
     }
-    return leave(Compiler.known_Value(V2.build(V { r: f.r }, LongArr.null, List_java.null, vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+    return leave(Compiler.known_Value(V2.build(V { r: f.r }, LongArr.null, Kept.null, vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Compiler.fcn(this: Compiler, v: V, vm: VM, mut th: Th) -> V_Fcn needs { Os } fails { Ex } {
@@ -2290,7 +2337,7 @@ pub fn Compiler.may(this: Compiler, x: V, vm: VM, mut th: Th) -> List_java needs
             let i_: Iterator = Iterable.iterator_v(Iterable { r: l.r }.nn(0x3a75514)?, vm, mut th)?.keep(sf + 3, vm)
             while Iterator.hasNext_v(i_.nn(0x2ee54a4)?, vm, mut th)? {
                 let a: Arr = Arr.cast(Iterator.next_v(i_.nn(0x80bfd3b)?, vm, mut th)?.r, C_V, vm)?
-                let _ = { let t5: List_java = r; let t6: Object = Object { r: V2.build(V { r: V_Fcn.new(f.nn(0xac1b54a)?.kind_(vm), f.nn(0x2919027)?.dom_(vm), a.keep(sf + 4, vm), vm, mut th)?.r }.keep(sf + 5, vm), LongArr.null, List_java.null, vm, mut th)?.r }.keep(sf + 6, vm); List_java.add_Object_v(t5.nn(0x56115e9)?, t6, vm, mut th)? }
+                let _ = { let t5: List_java = r; let t6: Object = Object { r: V2.build(V { r: V_Fcn.new(f.nn(0xac1b54a)?.kind_(vm), f.nn(0x2919027)?.dom_(vm), a.keep(sf + 4, vm), vm, mut th)?.r }.keep(sf + 5, vm), LongArr.null, Kept.null, vm, mut th)?.r }.keep(sf + 6, vm); List_java.add_Object_v(t5.nn(0x56115e9)?, t6, vm, mut th)? }
             }
         }
         return leave(r, sf, mut th)
@@ -2952,7 +2999,7 @@ pub fn Compiler.method_MethodValue_Vs(this: Compiler, m: MethodValue, a: Arr, vm
     if !pure {
         fail thrown(Compiler.ask(cat2(S_the_method, if Str.isEmpty(name.nn(0x582e622)?, vm)? { S_of_a_user } else { name }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.nn(0x4cd9819)?.r)
     }
-    if all_ {
+    if (all_ && !Str.equals(name.nn(0x85a345a)?, Object { r: S_Sequences_Seq.r }, vm, mut th)?) {
         let v: Arr = Arr.new(a.len(0x3fe6da9, vm)?, C_Value, vm, mut th)?
         {
             let k: i32 = 0
@@ -2982,112 +3029,112 @@ pub fn Compiler.method_MethodValue_Vs(this: Compiler, m: MethodValue, a: Arr, vm
 pub fn Compiler.method_Str_Str_Vs(this: Compiler, op: Str, name: Str, a: Arr, vm: VM, mut th: Th) -> V needs { Os } fails { Ex } {
     let sf = th.enter(9, vm)?
     {
-        let s62117_: Str = op.keep(sf, vm)
-        let tmp62117_: i32 = -1
-        match Str.hashCode(s62117_.nn(0x9ce9647)?, vm, mut th)? {
+        let s62940_: Str = op.keep(sf, vm)
+        let tmp62940_: i32 = -1
+        match Str.hashCode(s62940_.nn(0x9ce9647)?, vm, mut th)? {
             2490810 => {
-                if (Str.equals(s62117_.nn(0xd966f45)?, Object { r: S_Plus.r }, vm, mut th)?) {
-                    tmp62117_ = 0
+                if (Str.equals(s62940_.nn(0xd966f45)?, Object { r: S_Plus.r }, vm, mut th)?) {
+                    tmp62940_ = 0
                 }
             }
             74348624 => {
-                if (Str.equals(s62117_.nn(0xd966f45)?, Object { r: S_Minus.r }, vm, mut th)?) {
-                    tmp62117_ = 1
+                if (Str.equals(s62940_.nn(0xd966f45)?, Object { r: S_Minus.r }, vm, mut th)?) {
+                    tmp62940_ = 1
                 }
             }
             80811814 => {
-                if (Str.equals(s62117_.nn(0xd966f45)?, Object { r: S_Times.r }, vm, mut th)?) {
-                    tmp62117_ = 2
+                if (Str.equals(s62940_.nn(0xd966f45)?, Object { r: S_Times.r }, vm, mut th)?) {
+                    tmp62940_ = 2
                 }
             }
             78192 => {
-                if (Str.equals(s62117_.nn(0xd966f45)?, Object { r: S_Neg.r }, vm, mut th)?) {
-                    tmp62117_ = 3
+                if (Str.equals(s62940_.nn(0xd966f45)?, Object { r: S_Neg.r }, vm, mut th)?) {
+                    tmp62940_ = 3
                 }
             }
             2440 => {
-                if (Str.equals(s62117_.nn(0xd966f45)?, Object { r: S_LT.r }, vm, mut th)?) {
-                    tmp62117_ = 4
+                if (Str.equals(s62940_.nn(0xd966f45)?, Object { r: S_LT.r }, vm, mut th)?) {
+                    tmp62940_ = 4
                 }
             }
             2285 => {
-                if (Str.equals(s62117_.nn(0xd966f45)?, Object { r: S_GT.r }, vm, mut th)?) {
-                    tmp62117_ = 5
+                if (Str.equals(s62940_.nn(0xd966f45)?, Object { r: S_GT.r }, vm, mut th)?) {
+                    tmp62940_ = 5
                 }
             }
             2425 => {
-                if (Str.equals(s62117_.nn(0xd966f45)?, Object { r: S_LE.r }, vm, mut th)?) {
-                    tmp62117_ = 6
+                if (Str.equals(s62940_.nn(0xd966f45)?, Object { r: S_LE.r }, vm, mut th)?) {
+                    tmp62940_ = 6
                 }
             }
             70451 => {
-                if (Str.equals(s62117_.nn(0xd966f45)?, Object { r: S_GEQ.r }, vm, mut th)?) {
-                    tmp62117_ = 7
+                if (Str.equals(s62940_.nn(0xd966f45)?, Object { r: S_GEQ.r }, vm, mut th)?) {
+                    tmp62940_ = 7
                 }
             }
             77538 => {
-                if (Str.equals(s62117_.nn(0xd966f45)?, Object { r: S_Mod.r }, vm, mut th)?) {
-                    tmp62117_ = 8
+                if (Str.equals(s62940_.nn(0xd966f45)?, Object { r: S_Mod.r }, vm, mut th)?) {
+                    tmp62940_ = 8
                 }
             }
             2047371417 => {
-                if (Str.equals(s62117_.nn(0xd966f45)?, Object { r: S_Divide.r }, vm, mut th)?) {
-                    tmp62117_ = 9
+                if (Str.equals(s62940_.nn(0xd966f45)?, Object { r: S_Divide.r }, vm, mut th)?) {
+                    tmp62940_ = 9
                 }
             }
             1970626406 => {
-                if (Str.equals(s62117_.nn(0xd966f45)?, Object { r: S_Assert.r }, vm, mut th)?) {
-                    tmp62117_ = 10
+                if (Str.equals(s62940_.nn(0xd966f45)?, Object { r: S_Assert.r }, vm, mut th)?) {
+                    tmp62940_ = 10
                 }
             }
             2024039220 => {
-                if (Str.equals(s62117_.nn(0xd966f45)?, Object { r: S_Concat.r }, vm, mut th)?) {
-                    tmp62117_ = 11
+                if (Str.equals(s62940_.nn(0xd966f45)?, Object { r: S_Concat.r }, vm, mut th)?) {
+                    tmp62940_ = 11
                 }
             }
             83007 => {
-                if (Str.equals(s62117_.nn(0xd966f45)?, Object { r: S_Seq.r }, vm, mut th)?) {
-                    tmp62117_ = 12
+                if (Str.equals(s62940_.nn(0xd966f45)?, Object { r: S_Seq.r }, vm, mut th)?) {
+                    tmp62940_ = 12
                 }
             }
             -1781885586 => {
-                if (Str.equals(s62117_.nn(0xd966f45)?, Object { r: S_Cardinality.r }, vm, mut th)?) {
-                    tmp62117_ = 13
+                if (Str.equals(s62940_.nn(0xd966f45)?, Object { r: S_Cardinality.r }, vm, mut th)?) {
+                    tmp62940_ = 13
                 }
             }
             76277 => {
-                if (Str.equals(s62117_.nn(0xd966f45)?, Object { r: S_Len.r }, vm, mut th)?) {
-                    tmp62117_ = 14
+                if (Str.equals(s62940_.nn(0xd966f45)?, Object { r: S_Len.r }, vm, mut th)?) {
+                    tmp62940_ = 14
                 }
             }
             2245120 => {
-                if (Str.equals(s62117_.nn(0xd966f45)?, Object { r: S_Head.r }, vm, mut th)?) {
-                    tmp62117_ = 15
+                if (Str.equals(s62940_.nn(0xd966f45)?, Object { r: S_Head.r }, vm, mut th)?) {
+                    tmp62940_ = 15
                 }
             }
             2599024 => {
-                if (Str.equals(s62117_.nn(0xd966f45)?, Object { r: S_Tail.r }, vm, mut th)?) {
-                    tmp62117_ = 16
+                if (Str.equals(s62940_.nn(0xd966f45)?, Object { r: S_Tail.r }, vm, mut th)?) {
+                    tmp62940_ = 16
                 }
             }
             1967766330 => {
-                if (Str.equals(s62117_.nn(0xd966f45)?, Object { r: S_Append.r }, vm, mut th)?) {
-                    tmp62117_ = 17
+                if (Str.equals(s62940_.nn(0xd966f45)?, Object { r: S_Append.r }, vm, mut th)?) {
+                    tmp62940_ = 17
                 }
             }
             2052817760 => {
-                if (Str.equals(s62117_.nn(0xd966f45)?, Object { r: S_DotDot.r }, vm, mut th)?) {
-                    tmp62117_ = 18
+                if (Str.equals(s62940_.nn(0xd966f45)?, Object { r: S_DotDot.r }, vm, mut th)?) {
+                    tmp62940_ = 18
                 }
             }
             -1807693281 => {
-                if (Str.equals(s62117_.nn(0xd966f45)?, Object { r: S_SubSeq.r }, vm, mut th)?) {
-                    tmp62117_ = 19
+                if (Str.equals(s62940_.nn(0xd966f45)?, Object { r: S_SubSeq.r }, vm, mut th)?) {
+                    tmp62940_ = 19
                 }
             }
             _ => {}
         }
-        match tmp62117_ {
+        match tmp62940_ {
             0 => {
                 return leave(Compiler.in_(this, { let t1: Code = this.code_(vm).keep(sf + 3, vm); let t2: i32 = Compiler.num(this, V { r: a.at(0, 0x6ee3840, vm)? }.keep(sf + 1, vm), vm, mut th)?; let t3: i32 = Compiler.num(this, V { r: a.at(1, 0x6ee3840, vm)? }.keep(sf + 2, vm), vm, mut th)?; Code.op(t1.nn(0xa9886c3)?, Code.ADD, t2, t3, vm, mut th)? }, vm, mut th)?, sf, mut th)
             }
