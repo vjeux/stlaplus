@@ -104,6 +104,10 @@ let situations =
     ("cache, a file", [ File ("Fp.tla", text); File (".tlacache", "x"); Run [ "Fp.tla" ] ]);
     ("cache, not writable", [ File ("Fp.tla", text); Directory "c"; Mode ("c", 0o555); Run [ "--cache-dir"; "c"; "Fp.tla" ]; Run [ "--cache-dir"; "c/d"; "Fp.tla" ]; Run [ "--cache-dir"; "no/such/place"; "Fp.tla" ]; Mode ("c", 0o755) ]);
     ("cache, by a variable", [ File ("Fp.tla", text); With ([ "TLAPM_CACHE_DIR", "other" ], [ "Fp.tla" ]); With ([ "TLAPM_CACHE_DIR", "other" ], [ "--cache-dir"; "third"; "Fp.tla" ]); With ([ "TLAPM_CACHE_DIR", "" ], [ "Fp.tla" ]) ]);
+    ("modules saved, by a variable", [ File ("Fp.tla", text) ] @ List.map (fun v -> With ([ "TLAPM_CACHE", v ], [ "--nofp"; "Fp.tla" ])) [ "gen"; "use"; "no"; "" ]);
+    ("flattened, by a variable", [ File ("Fp.tla", text) ] @ List.map (fun v -> With ([ "TLAPM_FLATTEN", v ], [ "--nofp"; "--debug=tempfiles"; "Fp.tla" ])) [ "yes"; "true"; "no"; "" ]);
+    ("normalized, by a variable", [ File ("Fp.tla", text) ] @ List.map (fun v -> With ([ "TLAPM_NORMALIZE", v ], [ "--nofp"; "--debug=tempfiles"; "Fp.tla" ])) [ "yes"; "true"; "no"; "" ]);
+    ("solver, by a variable", [ File ("Fp.tla", text) ] @ List.map (fun v -> With ([ "TLAPM_SMT_SOLVER", v ], [ "--nofp"; "--method"; "smt"; "Fp.tla" ])) [ "z3 -smt2 \"$file\""; "cvc5 \"$file\""; "no_such_solver"; "" ]);
     ("no such file", [ File ("Fp.tla", text); Run [ "Nothing.tla" ]; Run [ "Nothing" ]; Run [ "Fp.tla"; "Nothing.tla" ]; Run [ "Nothing.tla"; "Fp.tla" ]; Run [ "a/b/Fp.tla" ]; Run [ "" ]; Run [ "." ] ]);
     ("file without its ending", [ File ("Fp.tla", text); File ("Other", text); Run [ "Fp" ]; Run [ "Other" ]; Run [ "./Fp.tla" ]; Run [ "../w/Fp.tla" ]; Run [ "Fp."; "Fp.tla.tla" ] ]);
     ("file that cannot be read", [ File ("Fp.tla", text); Mode ("Fp.tla", 0); Run [ "Fp.tla" ]; Mode ("Fp.tla", 0o644) ]);
