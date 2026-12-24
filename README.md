@@ -66,7 +66,7 @@ Each is a program of its own, translated from its original sources in the same w
 
 - [`ocaml/`](ocaml/README.md): tlapm, its translator for temporal logic, and Zenon.
 - [`cpp/`](cpp/README.md): Z3 and LS4.
-- [`sml/`](sml): the part of Isabelle that the TLA+ theory needs, with the theory itself.
+- [`sml/`](sml): the part of Isabelle that the TLA+ theory needs, with the theory itself. **Do not rely on what it proves yet:** about 45 checks of the original are missing in this version, some of them in its kernel, so it can accept a proof that Isabelle refuses. This was found on 2026-12-24 and is being fixed.
 
 They have been compared with the originals one by one, and all together: with only ported programs, tlapm proves the same obligations as the original installation in 577 of 579 modules. In the other two, 5 of 6,217 obligations reached a time limit that tlapm gives Z3. Z3 has become quicker since, and one of them is still close to its limit: the original needs 4.2 to 4.5 of the 5 seconds, the port 4.8 to 5.1 on a busy machine. Their pages say how, and what is open.
 
