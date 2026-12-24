@@ -273,21 +273,28 @@ pub fn Int.parse(s: [u8], mut vm: VM) -> V {
     let m = vm.ld(a.r + 1).to_u64() | (if (h >> 8) > 1 { vm.ld(a.r + 2).to_u64() << 32 } else { 0 })
     if (h & F_NEGATIVE) != 0 { 0 - m } else { m }
 }
-pub fn Int.to_f64(a: V, vm: VM) -> f64 {
+/// The nearest real number, the even one of two.
+@overflow(wrap) pub fn Int.to_f64(a: V, vm: VM) -> f64 {
     if !a.ptr() { return a.n().to_f64() }
     let x = Big.of(a, vm)
-    // Exact up to 64 bits, and what lies below them only decides how to round.
     let n = x.d.len()
-    let hi: u64 = 0
-    let k = n
-    let used: u64 = 0
-    while k > 0 && used < 3 { k -= 1; used += 1; if used < 3 { hi = (hi << 32) | x.d[k].to_u64() } else { if x.d[k] != 0 { hi = hi | 1 } } }
-    let e = if n > 2 { 32 * (n - 2) } else { 0 }
-    let rest = k
-    while rest > 0 { rest -= 1; if x.d[rest] != 0 { hi = hi | 1 } }
-    let f = hi.to_f64()
-    let i: u64 = 0
-    while i < e { f = f * 4294967296.0; i += 32 }
+    let f: f64 = 0.0
+    if n <= 2 {
+        f = (if n == 2 { x.d[1].to_u64() << 32 } else { 0 } | x.d[0].to_u64()).to_f64()
+    } else {
+        // The first 64 bits, and whether there is anything below them: that only decides how to round.
+        let s = std.u32.leading_zeros(x.d[n - 1]).to_u64()
+        let hi = ((x.d[n - 1].to_u64() << 32) | x.d[n - 2].to_u64()) << s
+        hi = hi | (x.d[n - 3].to_u64() >> (32 - s))
+        let below = ((x.d[n - 3].to_u64() << s) & 0xffffffff) != 0
+        let k = n - 3
+        while k > 0 { k -= 1; if x.d[k] != 0 { below = true } }
+        if below { hi = hi | 1 }
+        f = hi.to_f64()
+        let e = 32 * (n - 2) - s
+        while e >= 32 { f = f * 4294967296.0; e -= 32 }
+        while e > 0 { f = f * 2.0; e -= 1 }
+    }
     if x.neg { -f } else { f }
 }
 
@@ -316,7 +323,7 @@ pub fn Fixed.rem(a: V, b: V, mut vm: VM) -> V fails { Ex } { if b == num(0) { fa
 @inline(always) pub fn Word.rem(a: V, b: V) -> V { word(a.w() % b.w()) }
 @inline(always) @overflow(wrap) pub fn Word.shl(a: V, b: V) -> V { if b.w() > 30 { word(0) } else { word(a.r << b.w()) } }
 @inline(always) @overflow(wrap) pub fn Word.shr(a: V, b: V) -> V { if b.w() > 30 { word(0) } else { word(a.w() >> b.w()) } }
-@inline(always) @overflow(wrap) pub fn Word.sar(a: V, b: V) -> V { num(a.n() >> (if b.w() > 30 { 30 } else { b.w() })) }
+@inline(always) @overflow(wrap) pub fn Word.sar(a: V, b: V) -> V { num(a.n() >> (if b.w() > 30 { 30 } else { b.w().to_i32() })) }
 @inline(always) pub fn Word.andb(a: V, b: V) -> V { V { r: a.r & b.r } }
 @inline(always) pub fn Word.orb(a: V, b: V) -> V { V { r: a.r | b.r } }
 @inline(always) pub fn Word.xorb(a: V, b: V) -> V { word(a.r ^ b.r) }
@@ -350,7 +357,8 @@ pub fn LargeWord.quot(a: V, b: V, mut vm: VM) -> V { large(vm.u64(a) / vm.u64(b)
 pub fn LargeWord.rem(a: V, b: V, mut vm: VM) -> V { large(vm.u64(a) % vm.u64(b), mut vm) }
 @overflow(wrap) pub fn LargeWord.shl(a: V, b: V, mut vm: VM) -> V { large(if b.w() > 63 { 0 } else { vm.u64(a) << b.w().to_u64() }, mut vm) }
 @overflow(wrap) pub fn LargeWord.shr(a: V, b: V, mut vm: VM) -> V { large(if b.w() > 63 { 0 } else { vm.u64(a) >> b.w().to_u64() }, mut vm) }
-@overflow(wrap) pub fn LargeWord.sar(a: V, b: V, mut vm: VM) -> V { large((vm.u64(a).to_i64() >> (if b.w() > 63 { 63 } else { b.w().to_i64() })).to_u64(), mut vm) }
+/// Poly/ML leaves the number as it is when the shift is too large.
+@overflow(wrap) pub fn LargeWord.sar(a: V, b: V, mut vm: VM) -> V { if b.w() > 63 { a } else { large((vm.u64(a).to_i64() >> b.w().to_i64()).to_u64(), mut vm) } }
 pub fn LargeWord.andb(a: V, b: V, mut vm: VM) -> V { large(vm.u64(a) & vm.u64(b), mut vm) }
 pub fn LargeWord.orb(a: V, b: V, mut vm: VM) -> V { large(vm.u64(a) | vm.u64(b), mut vm) }
 pub fn LargeWord.xorb(a: V, b: V, mut vm: VM) -> V { large(vm.u64(a) ^ vm.u64(b), mut vm) }
@@ -388,6 +396,43 @@ pub fn round_even(x: f64) -> f64 {
     let f = floor(x)
     let d = x - f
     if d > 0.5 || d == 0.5 && floor(f / 2.0) * 2.0 != f { f + 1.0 } else { f }
+}
+
+/// The same as in Poly/ML, also where adding a half is not exact, and for the sign of zero.
+pub fn round_real(x: f64) -> f64 {
+    let d = x - truncate(x / 2.0) * 2.0
+    if d == 0.5 || d == -1.5 { -floor(-(x - 0.5)) } else { floor(x + 0.5) }
+}
+/// As in C libraries: exact, with the sign of x.
+pub fn fmod(x: f64, y: f64) -> f64 {
+    if y == 0.0 || y != y || x - x != 0.0 { return (x * y) / (x * y) }
+    if y - y != 0.0 { return x }
+    let a = if x < 0.0 { -x } else { x }
+    let b = if y < 0.0 { -y } else { y }
+    if a < b { return x }
+    let (m, e) = mantissa(a)
+    let (n, f) = mantissa(b)
+    while e > f { m = (m % n) << 1; e -= 1 }
+    m = m % n
+    let r = m.to_f64()
+    while f >= 1000 { r = r * std.f64.from_bits(2023 << 52); f -= 1000 }
+    while f <= -1000 { r = r * std.f64.from_bits(23 << 52); f += 1000 }
+    r = r * std.f64.from_bits((f + 1023).to_u64() << 52)
+    if x.to_bits() >= 0x8000000000000000 { -r } else { r }
+}
+/// A number above zero as a whole number times a power of two.
+fn mantissa(x: f64) -> (u64, i32) {
+    let b = x.to_bits()
+    let e = ((b >> 52) & 0x7ff).to_i32()
+    if e == 0 { (b, -1074) } else { ((b & 0xfffffffffffff) | 0x10000000000000, e - 1075) }
+}
+/// The next number on the way from x to y.
+pub fn next_after(x: f64, y: f64) -> f64 {
+    if x != x || y != y { return x + y }
+    if x == y { return y }
+    if x == 0.0 { return std.f64.copysign(std.f64.from_bits(1), y) }
+    let b = x.to_bits()
+    std.f64.from_bits(if (x > 0.0) == (x < y) { b + 1 } else { b - 1 })
 }
 
 // Reals of 32 bits: only the structure that is there from the start uses them. They are kept as doubles that were rounded.

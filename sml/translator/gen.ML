@@ -54,17 +54,23 @@ fun given_suffix k = if k = 0 then "" else string_of_int k;
 fun closure_index f c k =
   find_index (fn (a, b) => a = code_id c andalso b = k) (Inttab.lookup_list (! fctor_closures) (fctor_id f));
 
+(*The names of its code word and of its value. A function inside of this one can have the same name: then it is another one.*)
+fun closure_name what c k =
+  let fun free n = if Symtab.defined (! Elab.used_names) n then free (n ^ "_") else n
+  in free (code_name c ^ "_" ^ what ^ given_suffix k) end;
+
 (*The code word of a closure.*)
 fun code_word c i k =
   (case (code_owner c, i) of
-    (NONE, _) => q (code_name c) ^ "_c" ^ given_suffix k
+    (NONE, _) => q (closure_name "c" c k)
   | (SOME f, SOME i) => q (fctor_name f) ^ ".code<" ^ type_text i ^ ">(" ^ string_of_int (closure_index f c k) ^ ")"
   | _ => raise Error ("instance of " ^ code_name c, code_loc c));
-(*A closure without values.*)
-fun code_value c i =
+(*A closure without values: there are no free variables, and the arguments that it got are all ().*)
+fun no_values c k = null (code_env c) andalso forall (fn PN [] => true | _ => false) (take k (code_pars c));
+fun code_value c i k =
   (case (code_owner c, i) of
-    (NONE, _) => q (code_name c) ^ "_f"
-  | (SOME f, SOME i) => q (fctor_name f) ^ ".fun_<" ^ type_text i ^ ">(" ^ string_of_int (closure_index f c 0) ^ ")"
+    (NONE, _) => q (closure_name "f" c k)
+  | (SOME f, SOME i) => q (fctor_name f) ^ ".fun_<" ^ type_text i ^ ">(" ^ string_of_int (closure_index f c k) ^ ")"
   | _ => raise Error ("instance of " ^ code_name c, code_loc c));
 
 fun slot_text t i =
@@ -377,12 +383,12 @@ fun value (st: st) (live: vset) e want : bs list * bx =
            else if n <= 8 then Call (arity "list" n, xs @ [memory, mvm], false)
            else Call ("list", [Arr xs, memory, mvm], false)) RV want
       end
-  | XFun (c, i, _, []) => ([], T (code_value c i))
+  | XFun (c, i, k, []) => ([], conv (T (code_value c i k)) RV want)
   | XFun (c, i, k, es) =>
       let
         val vars = code_params c;
         val (s, xs) = args st live (map (rpair RV) es);
-      in (s, Call (arity "closure" (length xs), T (code_word c i k) :: xs @ [memory, mvm], false)) end
+      in result s (Call (arity "closure" (length xs), T (code_word c i k) :: xs @ [memory, mvm], false)) RV want end
   | XExn (i, n, e) =>
       let val (s, xs) = args st live [(i, RV), (e, RV)]
       in result s (Call ("exn_value", [hd xs, T (Static.string n), List.last xs, mvm], false)) RV want end
@@ -861,9 +867,11 @@ end;
 
 (*What is called, raised, handled, compared or changed, with how often. Calls of unknown functions are all the same here.*)
 fun count name =
-  Symtab.map_default
-    (if String.isPrefix "ap_" name orelse String.isPrefix "look_ap_" name then "an unknown function" else if name = "!=" then "==" else name, 0)
-    (fn n => n + 1);
+  let
+    (*two ways to write the same, which depend on constants among the arguments*)
+    val same = [("!=", "=="), ("Int.eq", "=="), ("set", "store_word")];
+    val name' = if String.isPrefix "ap_" name orelse String.isPrefix "look_ap_" name then "an unknown function" else the_default name (AList.lookup (op =) same name);
+  in Symtab.map_default (name', 0) (fn n => n + 1) end;
 
 (*A primitive has the name that it gets for such arguments: some have another one for constants.*)
 fun prim_text n ty es =

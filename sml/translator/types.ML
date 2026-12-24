@@ -35,7 +35,7 @@ and describe ty =
     TVar _ => ["?"]
   | TFun _ => ["F"]
   | TBad => ["E"]
-  | TOver _ => describe (TCon ("int", "IntInf.int", []))
+  | TOver l => (case Dump.default_type l of "IntInf.int" => describe (TCon ("int", "IntInf.int", [])) | d => describe (TCon (d, d, [])))
   | TRec [] => ["U"]
   | TRec fs =>
       let val fs' = sort (label_ord o apply2 #1) fs in

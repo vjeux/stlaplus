@@ -28,9 +28,6 @@ fun marker_inst m = IM (m, Option.map (K IK) (marker_owner m));
 
 (* the functions that stand for the arguments of functors *)
 
-val impl_codes = Unsynchronized.ref (Symtab.empty: (code * code list) Symtab.table);  (*marker, path*)
-fun impl_key m (Param {path, ...}) = string_of_int (marker_id m) ^ " " ^ path;
-
 fun is_fun_param (Param {ty = Dump.TFun _, exn = false, ...}) = true | is_fun_param _ = false;
 
 fun make_impl m (p as Param {name, ty, ...}) =
@@ -43,10 +40,7 @@ fun make_impl m (p as Param {name, ty, ...}) =
     fun arg (P1 v) = XVar v | arg (PN []) = XUnit | arg (PN vs) = XTuple (map XVar vs);
     val e = Simp.simplify (XApp (ent_cx (param_ent (marker_inst m) p), map arg pars));
     val owner = marker_owner m;
-    val _ = Lift.new_codes := [];
-    val body = Lift.split_apps (Lift.norm (Lift.lift_code owner (marker_name m ^ "." ^ name) Inttab.empty e));
-    val inner = rev (! Lift.new_codes);
-    val _ = List.app (fn Code {body = b, ...} => b := Lift.split_apps (Lift.norm (! b))) inner;
+    val (body, inner) = Lift.lift_eval owner (marker_name m ^ "." ^ name) e;
     val c = Code {id = new_id (), name = name, owner = owner, env = [], pars = pars, ret = rep_of r,
       body = Unsynchronized.ref body, ty = ty, loc = no_loc};
   in
@@ -63,7 +57,9 @@ val fctor_inits = Unsynchronized.ref (Inttab.empty: code Inttab.table);
 val init_parts = Unsynchronized.ref (Inttab.empty: code list Inttab.table);
 val part_size = 12;
 
-fun init_code owner name items =
+fun parts_of c = Inttab.lookup_list (! init_parts) (code_id c);
+
+fun make_init owner name items =
   let
     fun new name body =
       Code {id = new_id (), name = name, owner = owner, env = [], pars = [], ret = RU, body = Unsynchronized.ref body, ty = Dump.TBad, loc = no_loc};
@@ -89,7 +85,9 @@ fun init_code owner name items =
       in Unsynchronized.change init_parts (Inttab.update (code_id c, parts)); c end
   end;
 
-fun parts_of c = Inttab.lookup_list (! init_parts) (code_id c);
+fun init_code owner name items =
+  audit "making the functions that load" (K name) (map_filter (fn Eval (e, _, _) => SOME e | _ => NONE) items)
+    (fn () => make_init owner name items) (fn c => map code_body (c :: parts_of c));
 
 fun functor_init it =
   (case it of

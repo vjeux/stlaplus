@@ -1,7 +1,7 @@
 (*  Title:      translate.ML
 
-The whole translation. The files are loaded in this order: dump, core, elab, types, simp, lift, unused, program, blood, static,
-prim, analysis, gen, whole, files, tables, translate; often.txt has to be in the current directory. The environment says where
+The whole translation. The files are loaded in this order: dump, core, elab, ledger, types, simp, lift, dead, unused, program, blood,
+static, prim, analysis, gen, whole, files, tables, translate; often.txt has to be in the current directory. The environment says where
 things are:
 
   SML_DUMPS   files with typed trees, in the order in which their programs are loaded
@@ -40,7 +40,7 @@ fun skip_evals (p: program) : program =
 (*Names that the runtime declares. Those of its system calls tell which ones there are.*)
 fun read_runtime dir =
   let
-    val names = ["value", "heap", "gc", "numbers", "sys", "rts", "thread", "statistics", "pretty", "compiler", "image", "start"];
+    val names = ["value", "heap", "gc", "numbers", "sys", "errors", "rts", "thread", "statistics", "pretty", "compiler", "image", "start"];
     (*functions for each number of values that it uses*)
     fun numbers s = map_filter Int.fromString (String.fields (fn c => c = #"_") s);
     fun note w =
@@ -115,6 +115,11 @@ fun main () =
       let val tables = if i > 0 andalso i = length dumps - 1 then tables else Dump.new_tables ()
       in read tables name; tables end) (map_index I dumps) (Dump.new_tables ());
     val _ = List.app (fn s => message ("not translated: " ^ s)) (rev (! errors));
+    (*what has no file is the command line of the process that wrote the trees*)
+    val _ =
+      (case filter_out (String.isPrefix ":0:") (! errors) of
+        [] => ()
+      | es => raise Fail (string_of_int (length es) ^ " programs are not translated"));
     val ps = map skip_evals (rev (! programs));
     val boot = the (Int.fromString (env "SML_BOOT"));
     val _ = note_fctors ps;
@@ -132,7 +137,8 @@ fun main () =
     val codes = argument ::
       maps (fn p: program => maps Whole.item_codes (#items p)) ps @ map #2 (Symtab.dest (! Lift.shared)) @
       maps (fn (_, (c, cs)) => c :: cs) (Symtab.dest (! Whole.impl_codes)) @ map #2 (Inttab.dest (! Whole.fctor_inits)) @ inits @ maps #2 (Inttab.dest (! Whole.init_parts));
-    val _ = List.app (fn Code {body, ...} => body := Lift.short_cut (! body)) codes;
+    val _ = Lift.short_cuts codes;
+    val _ = Dead.run codes;
     val _ = Unused.run codes;
     val main_code = (case find_first (fn c => code_name c = "Main.run") codes of SOME c => c | NONE => raise Fail "no function Main.run");
     val _ = by_id := Inttab.build (fold (fn c => Inttab.update (code_id c, c)) codes);
@@ -149,7 +155,7 @@ fun main () =
     val _ = is_reached := Inttab.build (Symtab.fold (fn (_, (c, _)) => Inttab.update (code_id c, ())) (! reached) #> fold (fn c => Inttab.update (code_id c, ())) inits);
     val live = filter reached_code codes;
     val _ = message (string_of_int (length live) ^ " of them are used, in " ^ string_of_int (Symtab.size (! reached)) ^ " instances");
-    val impls = maps (fn (_, (c, cs)) => c :: cs) (Symtab.dest (! Whole.impl_codes));
+    val impls = maps (fn (_, (c, cs)) => c :: cs) (Symtab.dest (! Whole.impl_codes)) |> filter_out reached_code;
     val _ = note_closures (live @ impls);
     val _ = find_uses ms (live @ impls);
     val _ = find_uses ms (live @ impls);
@@ -178,7 +184,16 @@ fun main () =
     val _ = add_lines "basis/primitives.blood" (["// Primitives and constructors that are used as values.", "namespace " ^ namespace, ""] @
       map (con_line o #2) (Symtab.dest (! Elab.compiler_cons)) @ [""] @ maps (function_lines o #2) (Symtab.dest (! Lift.shared)));
     val _ = if ! failed = 0 then () else raise Fail (string_of_int (! failed) ^ " files are not complete");
+    val _ = message "names, arguments of calls, exceptions, handlers, loops and settings that a step had to keep:";
+    val _ = Symtab.dest (! steps) |> List.app (fn (step, (i, k)) => message ("  " ^ step ^ ": " ^ string_of_int k ^ " in " ^ string_of_int i ^ " functions and values"));
+    val _ = List.app (fn s => message ("LOST: " ^ s)) (rev (! losses));
+    val _ = if null (! losses) then () else raise Fail (string_of_int (length (! losses)) ^ " names are lost");
     val _ = List.app message (Gen.report ());
+    val written = Inttab.make (map (fn c => (code_id c, ())) (live @ impls));
+    val lost =
+      Ledger.report message (map code_body (live @ impls)) (map code_body (filter_out (Inttab.defined written o code_id) codes))
+        (maps (fn p: program => map_filter (fn Skip e => SOME e | _ => NONE) (#items p)) ps);
+    val _ = if lost = 0 then () else raise Fail (string_of_int lost ^ " parts of the source are missing without a reason");
     val (main_program, others) = List.partition (fn (p: program, _) => #file p = main_file) (ps ~~ inits);
     val (first, later) = List.partition (fn (p: program, _) => #number p < boot) others;
     fun calls l = l |> map_filter (fn (p: program, c) =>

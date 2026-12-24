@@ -47,9 +47,9 @@ pub fn Rts.PolyGCDArbitrary(a: V, b: V, mut vm: VM) -> V {
     while y != num(0) { let (_, r) = Int.divide(x, y, mut vm); x = y; y = r }
     x
 }
-pub fn Rts.PolyLCMArbitrary(a: V, b: V, mut vm: VM) -> V {
+pub fn Rts.PolyLCMArbitrary(a: V, b: V, mut vm: VM) -> V fails { Ex } {
     let g = Rts.PolyGCDArbitrary(a, b, mut vm)
-    if g == num(0) { return num(0) }
+    nonzero(g, mut vm)?
     let (q, _) = Int.divide(Int.abs(a, mut vm), g, mut vm)
     Int.mul(q, Int.abs(b, mut vm), mut vm)
 }
@@ -104,7 +104,9 @@ pub fn Rts.PolyFloatArbitraryPrecision(a: V, mut vm: VM) -> V { real(Int.to_f64(
 pub fn Rts.PolyRealFloor(a: V, mut vm: VM) -> V { real(floor(vm.f64(a)), mut vm) }
 pub fn Rts.PolyRealCeil(a: V, mut vm: VM) -> V { real(-floor(-vm.f64(a)), mut vm) }
 pub fn Rts.PolyRealTrunc(a: V, mut vm: VM) -> V { real(truncate(vm.f64(a)), mut vm) }
-pub fn Rts.PolyRealRound(a: V, mut vm: VM) -> V { real(round_even(vm.f64(a)), mut vm) }
+pub fn Rts.PolyRealRound(a: V, mut vm: VM) -> V { real(round_real(vm.f64(a)), mut vm) }
+pub fn Rts.PolyRealRem(a: V, b: V, mut vm: VM) -> V { real(fmod(vm.f64(a), vm.f64(b)), mut vm) }
+pub fn Rts.PolyRealNextAfter(a: V, b: V, mut vm: VM) -> V { real(next_after(vm.f64(a), vm.f64(b)), mut vm) }
 pub fn Rts.PolyRealSqrt(a: V, mut vm: VM) -> V { real(std.f64.sqrt(vm.f64(a)), mut vm) }
 pub fn Rts.PolyRealSin(a: V, mut vm: VM) -> V { real(std.f64.sin(vm.f64(a)), mut vm) }
 pub fn Rts.PolyRealCos(a: V, mut vm: VM) -> V { real(std.f64.cos(vm.f64(a)), mut vm) }
@@ -156,8 +158,16 @@ fn digits_of(x: f64, mode: i32, n: i32) -> (Vec<u8>, i32) {
     if mode == 0 {
         let k: i32 = 1
         while k < 17 {
+            // The nearest one, or the next one above: below a power of two the numbers are twice as close to each other, so the
+            // nearest one can already belong to another number when the one above does not.
             let (d, e) = digits_of(x, 2, k)
             if from_digits(d, e) == x { return (d, e) }
+            let up = d.clone()
+            while up.len().to_i32() < k { up.push('0') }
+            if up[up.len() - 1] < '9' {
+                up[up.len() - 1] = up[up.len() - 1] + 1
+                if from_digits(up, e) == x { return (up, e) }
+            }
             k += 1
         }
         return digits_of(x, 2, 17)
@@ -252,11 +262,11 @@ pub fn Rts.PolyTimingGetChildSystem(mut vm: VM) -> V { num(0) }
 
 // ---------------------------------------------------------------- the process
 
-/// An error of the system: SysErr with the text and the number.
+/// An error of the system: SysErr with its text and its number. What failed is only said if there is no number.
 @cold pub fn sys_err(what: str, code: i32, mut vm: VM) -> Ex {
-    let s = vm.string(what)
+    let s = vm.string(if code == 0 { what } else { error_text(code) })
     let v = large(code.to_u64(), mut vm)
-    let n = vm.some(v)
+    let n = if code == 0 { NONE } else { vm.some(v) }
     let a = vm.pair(s, n)
     fault(EX_SYSERR, S_SysErr, a, mut vm)
 }
@@ -284,15 +294,21 @@ pub fn Rts.PolyGetEnvironment(mut vm: VM) -> V {
 pub fn Rts.PolyFinish(code: V, mut vm: VM) -> V needs { Os } { Os.exit(code.n()); unit }
 pub fn Rts.PolyTerminate(code: V, mut vm: VM) -> V needs { Os } { Os.exit(code.n()); unit }
 pub fn Rts.PolyProcessEnvErrorMessage(e: V, mut vm: VM) -> V { let n = vm.ld(e.r + 1).to_i32(); vm.string(error_text(n)) }
-fn error_text(n: i32) -> str {
-    if n == 0 { "Success" } else if n == 1 { "Operation not permitted" } else if n == 2 { "No such file or directory" } else if n == 4 { "Interrupted system call" } else if n == 5 { "Input/output error" } else if n == 9 { "Bad file descriptor" } else if n == 13 { "Permission denied" } else if n == 17 { "File exists" } else if n == 20 { "Not a directory" } else if n == 21 { "Is a directory" } else if n == 22 { "Invalid argument" } else if n == 24 { "Too many open files" } else if n == 28 { "No space left on device" } else if n == 32 { "Broken pipe" } else if n == 36 { "File name too long" } else if n == 39 { "Directory not empty" } else { "Unknown error ${n}" }
+pub fn Rts.PolyProcessEnvErrorName(e: V, mut vm: VM) -> V {
+    let n = vm.ld(e.r + 1).to_i32()
+    let (name, _) = system_error(n)
+    vm.string(if name == "" { "ERROR${n}" } else { name })
 }
-pub fn Rts.PolyProcessEnvErrorName(e: V, mut vm: VM) -> V { let n = vm.ld(e.r + 1); vm.string("ERROR${n}") }
 pub fn Rts.PolyProcessEnvErrorFromString(s: V, mut vm: VM) -> V {
     let b = vm.bytes(s)
-    let n: u64 = 0
-    for c in b { if c >= '0' && c <= '9' { n = n * 10 + (c - '0').to_u64() } }
-    large(n, mut vm)
+    let name = try { b.to_str()? } catch { std.Malformed { .. } => "" }
+    let n = error_number(name)
+    if n == 0 && name.starts_with("ERROR") {
+        // A name that was made from a number.
+        let i: u64 = 5
+        while i < b.len() && b[i] >= '0' && b[i] <= '9' { n = n * 10 + (b[i] - '0').to_i32(); i += 1 }
+    }
+    large(n.to_u64(), mut vm)
 }
 
 pub fn Rts.PolySetSignalHandler(signal: V, action: V, mut vm: VM) -> V { num(0) }

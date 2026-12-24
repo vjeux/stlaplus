@@ -86,7 +86,8 @@ val current_functor = Unsynchronized.ref (NONE: fctor option);
 fun install_printer ty f =
   (case ty of
     TFun (TFun (_, TFun (_, TFun (TCon (name, id, _), _))), _) =>
-      if is_some (! current_functor) then (Unsynchronized.change printers (Symtab.map_default (id, NONE) I); XUnit)
+      if is_some (! current_functor)
+      then (drop_part "a printer that a functor installs, which is not supported" f; Unsynchronized.change printers (Symtab.map_default (id, NONE) I); XUnit)
       else
         let
           fun new () =
@@ -249,9 +250,9 @@ fun prim_desc n ty =
     ("OGetPretty", TFun (TRec [(_, a), _], _)) => full_ty a
   | ("OMakeString", TFun (a, _)) => full_ty a
   | ("TypeNumber", _) => full_ty ty
-  | _ => (case arg_ty ty of TCon (_, d, _) => d | TOver _ => "IntInf.int" | _ => "?"));
+  | _ => (case arg_ty ty of TCon (_, d, _) => d | TOver l => Dump.default_type l | _ => "?"));
 
-fun ty_desc ty = (case ty of TCon (_, d, _) => d | TOver _ => "IntInf.int" | _ => "?");
+fun ty_desc ty = (case ty of TCon (_, d, _) => d | TOver l => Dump.default_type l | _ => "?");
 
 (*A type behind a signature has another description, but it comes from the same file.*)
 fun ty_file d =
@@ -436,6 +437,7 @@ and elab_fields env n p acc =
   else
     let
       val (q, acc) = elab_pat env p acc;
+      val same = Unsynchronized.ref ([]: (var * var) list);  (*other names of the whole tuple*)
       fun fields q =
         (case q of
           PTuple qs => (qs, NONE)
@@ -451,9 +453,13 @@ and elab_fields env n p acc =
                     | name i PWild = PVar (new_var (#name v ^ string_of_int i) RV false)
                     | name i q = PAs (new_var (#name v ^ string_of_int i) RV false, q);
                 in (map2 name (1 upto n) qs, SOME v) end
-            | _ => raise Error ("layered pattern", loc_of p))
+            | (qs, SOME w) => (Unsynchronized.change same (cons (w, v)); (qs, SOME v)))
         | _ => raise Error ("fields of a constructor", loc_of p));
-    in (fields q, acc) end;
+      val res = fields q;
+      fun alias (w, v) = map (fn (n, EVar x) => (n, EVar (if eq_var (x, w) then v else x)) | b => b);
+    in (res, fold_rev alias (! same) acc) end;
+
+fun read_pat env p acc = let val (q, acc) = elab_pat env p acc in (comes_tests q; (q, acc)) end;
 
 fun bind_vals acc env = fold add_val (rev acc) env;
 
@@ -506,23 +512,12 @@ fun make_params tys (clauses0: clause list) =
 
 (** expressions **)
 
+(*Everything that is read here is noted (comes), and has to be in what the outermost call answers.*)
 fun elab env e =
   (case e of
-    Id (loc, n, ty, v) =>
-      if n = "true" then XBool true
-      else if n = "false" then XBool false
-      else if String.isPrefix "O" (#access v) then
-        (case #access v of
-          "OTypeDep" => ent_cx (overloaded n ty loc)
-        | "OEqual" => ent_cx (overloaded n ty loc)
-        | "ONotEqual" => ent_cx (overloaded n ty loc)
-        | acc => typed_prim acc ty)
-      else
-        (case find_val env n v ty loc of
-          EPrim (m, TBad) => typed_prim m ty  (*from an opened structure*)
-        | ent => ent_cx ent)
+    Id (loc, n, ty, v) => let val e = elab_id env loc n ty v in (comes e; e) end
   | Lit (loc, conv, s, ty) => literal conv s ty loc
-  | App (loc, _, _, f, arg) => elab_app env loc f arg
+  | App (loc, _, _, f, arg) => (note_place seen loc; elab_app env loc f arg)
   | If (l, a, b, c) => XIf (elab env a, elab env b, elab env c, #l1 l)
   | Tup (_, _, es) => XTuple (map (elab env) es)
   | Con (_, e) => elab env e
@@ -530,14 +525,16 @@ fun elab env e =
   | Fn (loc, ty, ms) => XLam (elab_fn env "fn" loc ty ms)
   | Let (_, ds, es) => elab_let env ds (fn env => elab_seq env es)
   | Seq (_, es) => elab_seq env es
-  | Raise (l, e) => XRaise (elab env e, l)
+  | Raise (l, e) => (comes_one raising; XRaise (elab env e, l))
   | Handle (l, e, ms) =>
       let
+        val _ = comes_one handling;
         val a = elab env e;
         val v = new_var "exn" RV false;
+        val _ = Unsynchronized.change handler_places (Inttab.update (#id v, l));
         val _ = if exists (fn (_, p, _) => irrefutable (#1 (elab_pat env p []))) ms then catches_all := true else ();
       in XHandle (a, v, XMatch ([XVar v], map (elab_match env) ms, Reraise, l)) end
-  | While (_, a, b) => let val a = elab env a in XWhile (a, elab env b) end
+  | While (_, a, b) => let val _ = comes_one looping; val a = elab env a in XWhile (a, elab env b) end
   | Case (l, _, e, ms) =>
       let val a = elab env e in match_on [a] (map (elab_match env) ms) Match_Fail l end
   | And (l, a, b) => let val a = elab env a in XIf (a, elab env b, XBool false, #l1 l) end
@@ -569,6 +566,20 @@ fun elab env e =
   | Par (_, e) => elab env e
   | Empty => raise Error ("empty expression", no_loc))
 
+and elab_id env loc n ty v =
+  if n = "true" then XBool true
+  else if n = "false" then XBool false
+  else if String.isPrefix "O" (#access v) then
+    (case #access v of
+      "OTypeDep" => ent_cx (overloaded n ty loc)
+    | "OEqual" => ent_cx (overloaded n ty loc)
+    | "ONotEqual" => ent_cx (overloaded n ty loc)
+    | acc => typed_prim acc ty)
+  else
+    (case find_val env n v ty loc of
+      EPrim (m, TBad) => typed_prim m ty  (*from an opened structure*)
+    | ent => ent_cx ent)
+
 and elab_seq env es =
   (case es of
     [e] => elab env e
@@ -579,14 +590,15 @@ and elab_app env loc f arg =
   let
     val a = elab env f;
     val b = elab env arg;
+    val _ = comes_one argument;
   in
     (case a of
       XPrimRef (n, _) =>
         if String.isPrefix "RunCall.rtsCall" n orelse String.isPrefix "Real.rtsCall" n orelse String.isPrefix "rtsCall" n then
           (case (b, elab_type_of f) of
-            (XStr s, TFun (_, ty)) => XPrimRef (s, ty)
+            (XStr s, TFun (_, ty)) => (goes a; goes_arguments 1; comes (XPrimRef (s, ty)); XPrimRef (s, ty))
           | _ => raise Error ("call of the runtime system", loc))
-        else if n = "OAddPretty" then install_printer (elab_type_of f) b
+        else if n = "OAddPretty" then (goes a; goes_arguments 1; install_printer (elab_type_of f) b)
         else XApp (a, [b])
     | XApp (g, bs) => XApp (g, bs @ [b])
     | _ => XApp (a, [b]))
@@ -595,7 +607,7 @@ and elab_app env loc f arg =
 and elab_type_of e = (case strip e of Id (_, _, ty, _) => ty | _ => TBad)
 
 and elab_match env (loc, p, e) : clause =
-  let val (q, acc) = elab_pat env p []
+  let val (q, acc) = read_pat env p []
   in {pats = [q], body = elab (bind_vals acc env) e, line = #l1 loc} end
 
 (*A match on expressions that are evaluated first. A tuple that is taken apart at once is never made.*)
@@ -624,21 +636,22 @@ and elab_fn env name loc ty ms : lam =
 and make_lam name loc tys ret (clauses: clause list) : lam =
   let
     val (pars, scruts, clauses') = make_params tys clauses;
-    val body =
-      (case clauses' of
-        [{pats, body, ...}] =>
-          if forall (fn PWild => true | _ => false) pats then body
-          else XMatch (scruts, clauses', Match_Fail, loc)
-      | _ => XMatch (scruts, clauses', Match_Fail, loc));
-    val single = (case clauses' of [{pats, ...}] => forall irrefutable pats | _ => false);
+    fun is_wild p = (case p of PWild => true | _ => false);
+    fun this body : lam = {pars = pars, body = body, ret = ret, name = name, loc = loc};
+    fun one pars2 body ret2 : lam = {pars = pars @ pars2, body = body, ret = ret2, name = name, loc = loc};
   in
-    (case body of
-      XLam {pars = pars2, body = body2, ret = ret2, ...} => {pars = pars @ pars2, body = body2, ret = ret2, name = name, loc = loc}
-    | XMatch (_, [{pats, body = XLam {pars = pars2, body = body2, ret = ret2, ...}, line}], k, l) =>
-        if single then
-          {pars = pars @ pars2, body = XMatch (scruts, [{pats = pats, body = body2, line = line}], k, l), ret = ret2, name = name, loc = loc}
-        else {pars = pars, body = body, ret = ret, name = name, loc = loc}
-    | _ => {pars = pars, body = body, ret = ret, name = name, loc = loc})
+    (case clauses' of
+      [{pats, body, line}] =>
+        (case (forall is_wild pats, body) of
+          (true, XLam {pars = pars2, body = body2, ret = ret2, ...}) => one pars2 body2 ret2
+        | (true, _) => this body
+        | (false, XLam {pars = pars2, body = body2, ret = ret2, ...}) =>
+            (*a reference is read when it is matched, which may not wait for more arguments*)
+            if forall irrefutable pats andalso not (exists reads_ref pats)
+            then one pars2 (XMatch (scruts, [{pats = pats, body = body2, line = line}], Match_Fail, loc)) ret2
+            else this (XMatch (scruts, clauses', Match_Fail, loc))
+        | _ => this (XMatch (scruts, clauses', Match_Fail, loc)))
+    | _ => this (XMatch (scruts, clauses', Match_Fail, loc)))
   end
 
 and elab_fbind env ({loc, arity, ty, res, clauses, value, ...}: fbind) : lam =
@@ -647,7 +660,7 @@ and elab_fbind env ({loc, arity, ty, res, clauses, value, ...}: fbind) : lam =
     val tys = take arity tys;
     val _ = if length tys = arity then () else raise Error ("arity of " ^ #name value ^ ": " ^ string_of_int arity ^ ", type " ^ full_ty ty, loc);
     fun clause {loc, args, body, ...} : clause =
-      let val (qs, acc) = fold_map (elab_pat env) args []
+      let val (qs, acc) = fold_map (read_pat env) args []
       in {pats = qs, body = elab (bind_vals acc env) body, line = #l1 loc} end;
     val clauses' = map clause clauses;
     val (pars, scruts, clauses'') = make_params tys clauses';
@@ -686,7 +699,7 @@ and elab_dec env d body =
         and bind_pat l p e rest env' =
           let
             val a = elab env e;
-            val (q, acc) = elab_pat env p [];
+            val (q, acc) = read_pat env p [];
             val b = bind rest (bind_vals acc env');
           in match_on [a] [{pats = [q], body = b, line = #l1 l}] Bind_Fail l end;
       in
@@ -856,10 +869,19 @@ fun compiler_body [P1 get, P1 params] = compiler_body [PN [get, params]]
       in XLet (n, XPrim ("PolyReadProgram", TBad, [XVar get]), XPrim ("PolyCompilerResult", TBad, [XVar params, XLam run]), 0) end
   | compiler_body _ = raise Fail "compiler_body";
 
+(*An expression or a function of the source, with everything that is in it.*)
+fun reading (l: loc) run new = audit "reading the source" (K (#file l ^ ":" ^ string_of_int (#l1 l))) [] run new;
+fun read_exp env e = reading (loc_of e) (fn () => elab env e) single;
+fun read_fn env name loc ty ms = reading loc (fn () => elab_fn env name loc ty ms) (fn lam => [XLam lam]);
+fun read_fbind env (b: fbind) = reading (#loc b) (fn () => elab_fbind env b) (fn lam => [XLam lam]);
+
 (*The simplifier may expand calls of functions that are complete.*)
 fun define_fun place top lam =
   let
     val lam' = ! unpack (#1 (strip_fun (top_ty top))) (! simplify_lam lam);
+    val _ =
+      if top_name top = "polyCompiler" orelse AList.defined (op =) natives (top_name top)
+      then Unsynchronized.change replaced (cons (#loc lam)) else ();
     val lam' =
       if top_name top = "polyCompiler" then
         {pars = #pars lam', body = compiler_body (#pars lam'), ret = #ret lam', name = #name lam', loc = #loc lam'}
@@ -880,11 +902,11 @@ fun define_val place name ty loc e env0 env =
     Fn (l, fty, ms) =>
       let
         val top = new_top place name ty loc;
-        val _ = define_fun place top (elab_fn env0 (ident name) l fty ms);
+        val _ = define_fun place top (read_fn env0 (ident name) l fty ms);
       in add_val (name, top_ent place top) env end
   | _ =>
       let
-        val a = ! eta (! simplify (elab env0 e));
+        val a = ! eta (! simplify (read_exp env0 e));
         fun alias ent = add_val (name, ent) env;
       in
         (case a of
@@ -900,6 +922,9 @@ fun define_val place name ty loc e env0 env =
             let
               val top = new_top place name ty loc;
               val _ = define top (Slot (new_slot place));
+              val _ =
+                if member (op =) skipped_values (top_name top) orelse AList.defined (op =) native_values (top_name top)
+                then Unsynchronized.change replaced (cons (loc_of e)) else ();
               val a' =
                 if member (op =) skipped_values (top_name top) then XUnit
                 else
@@ -915,22 +940,23 @@ fun overload_dec place env e =
   (case strip e of
     App (loc, _, _, f, arg) =>
       (case strip f of
-        App (_, _, _, g, h) =>
+        App (loc', _, _, g, h) =>
           (case strip g of
-            Id (_, _, TFun (ty, _), {access = "OAddOverload", ...}) => SOME (loc, ty, h, arg)
+            Id (_, _, TFun (ty, _), {access = "OAddOverload", ...}) => SOME (loc, loc', ty, h, arg)
           | Id (_, n, TFun (ty, _), _) =>
               (case lookup_path env (split_path n) of
-                SOME (EPrim ("OAddOverload", _)) => SOME (loc, ty, h, arg)
+                SOME (EPrim ("OAddOverload", _)) => SOME (loc, loc', ty, h, arg)
               | _ => NONE)
           | _ => NONE)
       | _ => NONE)
   | _ => NONE)
   |> (fn NONE => false
-      | SOME (loc, ty, h, arg) =>
+      | SOME (loc, loc', ty, h, arg) =>
           (case elab env arg of
             XStr s =>
               let
                 val d = ty_desc (arg_ty ty);
+                val _ = List.app (note_place followed) [loc, loc'];
                 fun install ent =
                   Unsynchronized.change overloads (Symtab.update (s ^ " " ^ d, ent) #> Symtab.update (s ^ " " ^ ty_file d, ent));
                 val _ =
@@ -955,7 +981,7 @@ fun top_dec (place: place) d env =
               (Id (_, n, ty, _), Fn (l', ty', ms)) => (n, new_top place n ty l, (l', ty', ms))
             | _ => raise Error ("recursive value", l)));
           val env' = fold (fn (n, t, _) => add_val (n, top_ent place t)) fs env;
-          val lams = fs |> map (fn (n, _, (l, ty, ms)) => elab_fn env' (ident n) l ty ms);
+          val lams = fs |> map (fn (n, _, (l, ty, ms)) => read_fn env' (ident n) l ty ms);
           val _ = List.app (fn ((_, t, _), lam) => define_fun place t lam) (fs ~~ lams);
         in env' end
       else
@@ -971,7 +997,7 @@ fun top_dec (place: place) d env =
             | Wild _ => eval l e env'
             | _ =>
                 let
-                  val a = elab env e;
+                  val a = read_exp env e;
                   val (q, acc) = elab_pat env p [];
                   (*each variable gets a slot*)
                   val tops = rev acc |> map (fn (n, ent) =>
@@ -981,13 +1007,13 @@ fun top_dec (place: place) d env =
                   val b = fold_rev (fn (_, t, v) => fn b => XSeq (XSet (t, own_inst place, XVar v), b, #l1 l)) tops XUnit;
                   val _ = add_item place (IEval (! simplify (match_on [a] [{pats = [q], body = b, line = #l1 l}] Bind_Fail l), #l1 l));
                 in fold (fn (n, t, _) => add_val (n, top_ent place t)) tops env' end)
-          and eval l e env' = (add_item place (IEval (! simplify (elab env e), #l1 l)); env');
+          and eval l e env' = (add_item place (IEval (! simplify (read_exp env e), #l1 l)); env');
         in fold bind binds env end
   | Fun (_, binds) =>
       let
         val tops = binds |> map (fn {value, ty, loc, ...} => (#name value, new_top place (#name value) ty loc));
         val env' = fold (fn (n, t) => add_val (n, top_ent place t)) tops env;
-        val lams = map (elab_fbind env') binds;
+        val lams = map (read_fbind env') binds;
         val _ = List.app (fn ((_, t), lam) => define_fun place t lam) (tops ~~ lams);
       in env' end
   | Open (loc, names, vs, ss) => fold (open_str loc vs) names env
@@ -1017,7 +1043,7 @@ fun top_dec (place: place) d env =
       in fold bind l env end
   | Do e =>
       if overload_dec place env e then env
-      else (add_item place (IEval (! simplify (elab env e), #l1 (loc_of e))); env))
+      else (add_item place (IEval (! simplify (read_exp env e), #l1 (loc_of e))); env))
 
 and top_datatypes place l dts env =
   let
@@ -1079,19 +1105,31 @@ fun formal (Fctor {id, params, slots, name, ...}) prefix iface =
 
 type state = {env: senv, fctors: fctor Symtab.table};
 
+(*What two values say about a type, taken together: NONE leaves open what SOME would hold.*)
+fun join_ty (a, b) =
+  (case (a, b) of
+    (TVar _, _) => b
+  | (TBad, _) => b
+  | (TCon (n, d, ts), TCon (_, d', ts')) => if d = d' andalso length ts = length ts' then TCon (n, d, map join_ty (ts ~~ ts')) else a
+  | (TFun (a1, a2), TFun (b1, b2)) => TFun (join_ty (a1, b1), join_ty (a2, b2))
+  | (TRec fs, TRec fs') => if map #1 fs = map #1 fs' then TRec (map2 (fn (l, t) => fn (_, t') => (l, join_ty (t, t'))) fs fs') else a
+  | _ => a);
+
 (*What the types of an argument's signature stand for.*)
 fun match_ty (a, b) =
+  let fun note d = AList.map_default (op =) (d, b) (fn a => join_ty (a, b)) in
   (case (a, b) of
     (TCon (_, d, ts), TCon (_, d', ts')) =>
       if d = d' andalso length ts = length ts' then fold match_ty (ts ~~ ts')
-      else if null ts then AList.default (op =) (d, b) else I
+      else if null ts then note d else I
   | (TCon (_, _, _ :: _), _) => I
   | (TCon (_, _, []), TVar _) => I
   | (TCon (_, _, []), TBad) => I
-  | (TCon (_, d, []), _) => AList.default (op =) (d, b)
+  | (TCon (_, d, []), _) => note d
   | (TFun (a, b), TFun (a', b')) => match_ty (a, a') #> match_ty (b, b')
   | (TRec fs, TRec fs') => fold (fn (l, t) => (case AList.lookup (op =) fs' l of SOME t' => match_ty (t, t') | NONE => I)) fs
-  | _ => I);
+  | _ => I)
+  end;
 
 fun match_iface (Iface {vals, strs}) (SEnv {vals = vs, strs = ss, ...}) =
   fold (fn (n, _, ty) =>

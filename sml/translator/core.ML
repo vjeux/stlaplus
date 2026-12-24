@@ -207,13 +207,19 @@ fun full_ty ty =
   | TCon (_, d, ts) => d ^ "(" ^ commas (map full_ty ts) ^ ")"
   | TFun (a, b) => "(" ^ full_ty a ^ "->" ^ full_ty b ^ ")"
   | TRec fs => "{" ^ commas (map (fn (l, t) => l ^ ":" ^ full_ty t) fs) ^ "}"
-  | TOver _ => "IntInf.int"
+  | TOver l => Dump.default_type l
   | TBad => "bad");
+
+(*A type is known by its name and the place of its declaration. Inside of a functor the name can have the argument in front.*)
+fun type_place d =
+  (case first_field "@" d of
+    SOME (n, place) => List.last (space_explode "." n) ^ "@" ^ place
+  | NONE => d);
 
 fun subst_ty env ty =
   (case ty of
     TVar (n, _) => the_default ty (AList.lookup (op =) env ("'" ^ string_of_int n))
-  | TCon (n, d, ts) => (case AList.lookup (op =) env d of SOME t => t | NONE => TCon (n, d, map (subst_ty env) ts))
+  | TCon (n, d, ts) => (case AList.lookup (op =) env (type_place d) of SOME t => t | NONE => TCon (n, d, map (subst_ty env) ts))
   | TFun (a, b) => TFun (subst_ty env a, subst_ty env b)
   | TRec fs => TRec (map (apsnd (subst_ty env)) fs)
   | _ => ty);
@@ -234,7 +240,7 @@ end;
 val formal_types = Unsynchronized.ref (Inttab.empty: string list Inttab.table);
 val marker_types = Unsynchronized.ref (Inttab.empty: (string * Dump.ty) list Inttab.table);
 
-fun is_formal_type f ty = exists_con (member (op =) (Inttab.lookup_list (! formal_types) (fctor_id f))) ty;
+fun is_formal_type f ty = exists_con (member (op =) (Inttab.lookup_list (! formal_types) (fctor_id f)) o type_place) ty;
 
 (*A type as one more argument of a functor, for what is printed by type.*)
 fun type_param (Fctor {id, params, ...}) ty =
@@ -272,6 +278,16 @@ fun irrefutable p =
   | PRef p => irrefutable p
   | _ => false);
 
+
+(*Whether a pattern looks into a reference.*)
+fun reads_ref p =
+  (case p of
+    PRef _ => true
+  | PAs (_, p) => reads_ref p
+  | PCon (_, ps, _) => exists reads_ref ps
+  | PTuple ps => exists reads_ref ps
+  | PExn (_, _, SOME p) => reads_ref p
+  | _ => false);
 
 (*Whether some row matches every value.*)
 fun exhaustive rows =
@@ -383,12 +399,155 @@ fun fold_cx f e =
   | XArg (_, es) => fold f es
   | _ => I);
 
+
+(* books *)
+
+(*Each step of the translation has to account for every name that it was given: of functions and values, of primitives, of parameters
+  of functors. The same goes for arguments of calls, exceptions, handlers, loops, settings, and constants and constructors in patterns.
+  What a step leaves out or puts in on purpose it notes; everything else must still be there after it.*)
+
+(*names of functions and values at the top level have their own number, everything else gets one below 0*)
+val numbers = Unsynchronized.ref (Symtab.empty: int Symtab.table);
+fun number_of s =
+  (case Symtab.lookup (! numbers) s of
+    SOME n => n
+  | NONE => let val n = ~ 1 - Symtab.size (! numbers) in (Unsynchronized.change numbers (Symtab.update (s, n)); n) end);
+
+val argument = number_of "argument of a call";
+val [raising, handling, looping, setting, new_exception, testing] =
+  map number_of ["raise", "handle", "while", "setting of a value", "new exception", "constant or constructor in a pattern"];
+
+(*How many constants, and constructors that are not the only one of their type, a pattern asks for.*)
+fun tests p =
+  (case p of
+    PWild => 0
+  | PVar _ => 0
+  | PAs (_, p) => tests p
+  | PCon ({nullaries, blocks, ...}, ps, _) => (if nullaries + blocks > 1 then 1 else 0) + Integer.sum (map tests ps)
+  | PTuple ps => Integer.sum (map tests ps)
+  | PExn (_, _, p) => 1 + (case p of SOME p => tests p | NONE => 0)
+  | PRef p => tests p
+  | _ => 1);
+
+(*Functions that are made for primitives that are used as values.*)
+val made_for = Unsynchronized.ref (Inttab.empty: int Inttab.table);
+fun code_number c = (case Inttab.lookup (! made_for) (code_id c) of SOME n => n | NONE => code_id c);
+
+(*env: what variables will be replaced by*)
+fun names_in env e =
+  let
+    fun add n k = Inttab.map_default (n, 0) (fn m => m + k);
+    fun param (Param {fctor, path, ...}) = number_of ("parameter " ^ string_of_int fctor ^ " " ^ path);
+    fun go e =
+      (case e of
+        XVar v => (case Inttab.lookup env (#id v) of SOME e => names_in Inttab.empty e | NONE => I)
+      | XTop (t, _) => add (top_id t) 1
+      | XParam p => add (param p) 1
+      | XArg (p, _) => add (param p) 1
+      | XPrim (n, _, _) => add (number_of n) 1
+      | XPrimRef (n, _) => add (number_of n) 1
+      | XCall (c, _, _) => add (code_number c) 1
+      | XFun (c, _, _, _) => add (code_number c) 1
+      | XApp (_, es) => add argument (length es)
+      | XRaise _ => add raising 1
+      | XHandle _ => add handling 1
+      | XWhile _ => add looping 1
+      | XSet _ => add setting 1
+      | XExnId _ => add new_exception 1
+      | XMatch (_, cs, _, _) => (case Integer.sum (maps (map tests o #pats) cs) of 0 => I | n => add testing n)
+      | _ => I) #> fold_cx go e;
+  in go e end;
+val names = names_in Inttab.empty;
+
+(*What has to be there in addition to what was there before the step, or less.*)
+val booked = Unsynchronized.ref (Inttab.empty: int Inttab.table);
+fun book sign tab = Unsynchronized.change booked (Inttab.fold (fn (n, k) => Inttab.map_default (n, 0) (fn m => m + sign * k)) tab);
+fun comes e = book 1 (names e Inttab.empty);
+fun goes e = book ~1 (names e Inttab.empty);
+fun goes_in env e = book ~1 (names_in env e Inttab.empty);
+fun goes_arguments n = book ~1 (Inttab.make [(argument, n)]);
+fun comes_one n = book 1 (Inttab.make [(n, 1)]);
+fun comes_tests p = (case tests p of 0 => () | n => book 1 (Inttab.make [(testing, n)]));
+
+(*applications of the source that were read, by their places, and those that are for the translator itself*)
+val seen = Unsynchronized.ref (Symtab.empty: Symtab.set);
+val followed = Unsynchronized.ref (Symtab.empty: Symtab.set);
+fun place_key ({file, l1, p1, p2, ...}: Dump.loc) = file ^ " " ^ string_of_int l1 ^ " " ^ string_of_int p1 ^ " " ^ string_of_int p2;
+fun note_place tab l = Unsynchronized.change tab (Symtab.update (place_key l, ()));
+
+(*steps: how many there were and how many names they had to keep*)
+val steps = Unsynchronized.ref (Symtab.empty: (int * int) Symtab.table);
+val losses = Unsynchronized.ref ([]: string list);
+
+fun audit step where_ old run new =
+  let
+    val outer = ! booked;
+    val _ = booked := Inttab.empty;
+    val res = run ();
+    val due = fold names old (! booked);
+    val _ = booked := outer;
+    val there = fold names (new res) Inttab.empty;
+    fun check (n, k) total =
+      if k <= 0 then total
+      else
+       (if the_default 0 (Inttab.lookup there n) >= k then ()
+        else
+          let
+            fun name (XTop (t, _)) = if top_id t = n then insert (op =) (top_name t) else I
+              | name e = fold_cx name e;
+            val what = (case Symtab.fold (fn (s, m) => if m = n then cons s else I) (! numbers) (fold name old []) of s :: _ => s | [] => string_of_int n);
+          in
+            Unsynchronized.change losses (cons (step ^ ", " ^ where_ res ^ ": " ^ what ^ " is there " ^
+              string_of_int (the_default 0 (Inttab.lookup there n)) ^ " times and should be " ^ string_of_int k ^ " times"))
+          end;
+        total + k);
+    val total = Inttab.fold check due 0;
+    val _ = Unsynchronized.change steps (Symtab.map_default (step, (0, 0)) (fn (i, j) => (i + 1, j + total)));
+  in res end;
+
+(*Parts that a step leaves out on purpose, with the reason.*)
+val dropped = Unsynchronized.ref ([]: (string * cx) list);
+fun drop_part reason e =
+  let
+    exception Yes;
+    fun go e () = (case e of XRaise _ => raise Yes | XHandle _ => raise Yes | XStr _ => raise Yes | _ => fold_cx go e ());
+    val _ = goes e;
+  in (go e () handle Yes => Unsynchronized.change dropped (cons (reason, e))) end;
+
+(*A value that is left out because nobody needs it: nothing in it may be a call, or able to fail or to change something.*)
+fun drop_value reason e =
+  let
+    fun harmless e =
+      (case e of
+        XVar _ => true | XTop _ => true | XParam _ => true | XInt _ => true | XChr _ => true | XWord _ => true | XLarge _ => true
+      | XReal _ => true | XStr _ => true | XBool _ => true | XUnit => true | XCon0 _ => true | XPrimRef _ => true | XLam _ => true
+      | XCon (_, es) => forall harmless es
+      | XTuple es => forall harmless es
+      | XList es => forall harmless es
+      | XSel (_, e) => harmless e
+      | XExn (i, _, e) => harmless i andalso harmless e
+      | XFun (_, _, _, es) => forall harmless es
+      | _ => false);
+    fun name e = (case e of XTop (t, _) => cons (top_name t) | XPrim (n, _, _) => cons n | XCall (c, _, _) => cons (code_name c) | _ => I) #> fold_cx name e;
+  in
+    if harmless e then ()
+    else Unsynchronized.change losses (cons (reason ^ ", but it can have an effect: " ^ commas (rev (name e []))));
+    drop_part reason e
+  end;
+
 fun size_cx e = fold_cx (fn e => fn n => n + size_cx e) e 1;
 
 (*Gives new numbers to everything that is bound.*)
 fun rename_var tab (v: var) = (case Inttab.lookup tab (#id v) of SOME w => w | NONE => v);
+(*where the handlers are in the source, by their variables*)
+val handler_places = Unsynchronized.ref (Inttab.empty: Dump.loc Inttab.table);
+(*definitions that the runtime has instead of the source*)
+val replaced = Unsynchronized.ref ([]: Dump.loc list);
 fun fresh (v: var) tab =
-  let val w = {id = new_id (), name = #name v, rep = #rep v, imm = #imm v} in (w, Inttab.update (#id v, w) tab) end;
+  let
+    val w = {id = new_id (), name = #name v, rep = #rep v, imm = #imm v};
+    val _ = (case Inttab.lookup (! handler_places) (#id v) of SOME l => Unsynchronized.change handler_places (Inttab.update (#id w, l)) | NONE => ());
+  in (w, Inttab.update (#id v, w) tab) end;
 fun fresh_list vs tab = fold_map fresh vs tab;
 
 fun rename_pat tab p =

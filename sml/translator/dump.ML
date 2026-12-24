@@ -13,7 +13,7 @@ datatype ty =
 | TCon of string * string * ty list       (*name, unique description, arguments*)
 | TFun of ty * ty
 | TRec of (string * ty) list              (*sorted by label*)
-| TOver of string list                    (*overloaded and never resolved*)
+| TOver of string list                    (*overloaded and never resolved: the types that it could have*)
 | TBad;
 
 type loc = {file: string, l1: int, p1: int, l2: int, p2: int};
@@ -96,6 +96,12 @@ fun loc_of e =
 
 
 (* generic trees *)
+
+(*The type that Standard ML takes if nothing says which one it is.*)
+fun default_type names =
+  (case List.find (fn d => List.exists (fn n => n = d) names) ["IntInf.int", "real", "word", "char", "string"] of
+    SOME d => d
+  | NONE => "IntInf.int");
 
 datatype tree = T of string * tree list | N of int | S of string | R of string;
 

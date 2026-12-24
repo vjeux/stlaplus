@@ -80,7 +80,7 @@ fun bind_args (pars: par list) args k =
     val last = fold (fn (i, p) => fn l => if direct p then l else i) (map_index I pairs) ~1;
     fun flat (P1 _, e) = [e]
       | flat (PN vs, XTuple es) = es
-      | flat (PN [], _) = []
+      | flat (PN [], e) = (drop_value "an argument that the function does not use" e; [])
       | flat (PN vs, e) = map (fn i => XSel (i, e)) (0 upto length vs - 1);
     fun go i [] acc = k (maps flat (rev acc))
       | go i ((p, e) :: rest) acc =
@@ -103,6 +103,7 @@ fun saturate code inst env args =
     val pars = code_pars code;
     val n = length pars;
     val env' = map XVar env;
+    val _ = goes_arguments (Int.min (n, length args));
   in
     if length args >= n then
       let
@@ -133,9 +134,11 @@ fun prim_code n ty =
       val size = Elab.prim_size n ty;
       val vs = map (fn i => new_var ("x" ^ string_of_int i) RV false) (1 upto size);
       val pars = if size = 1 then [P1 (hd vs)] else [PN vs];
+      val id = new_id ();
+      val _ = Unsynchronized.change made_for (Inttab.update (id, number_of n));
       val name = String.translate (fn #"." => "_" | c => if Char.isAlphaNum c orelse c = #"_" then String.str c else "_" ^ Elab.symbol c) n;
     in
-      Code {id = new_id (), name = Elab.unique ("Prim." ^ name), owner = NONE, env = [], pars = pars, ret = rep_of r,
+      Code {id = id, name = Elab.unique ("Prim." ^ name), owner = NONE, env = [], pars = pars, ret = rep_of r,
         body = Unsynchronized.ref (XPrim (n, ty, map XVar vs)), ty = ty, loc = no_loc}
     end);
 
@@ -188,6 +191,7 @@ fun lift_code owner prefix (fenv: local_fun Inttab.table) =
                     let
                       fun par ty = if is_unit ty then PN [] else if ty_size ty = 1 then P1 (temp ()) else PN (replicate (ty_size ty) (temp ()));
                       val (args1, args2) = chop (length tys) args';
+                      val _ = goes_arguments (length tys);
                       val e = bind_args (map par tys) args1 (fn es => XArg (p, es));
                     in if null args2 then e else XApp (e, args2) end
                 end
@@ -304,11 +308,14 @@ fun short_cut e =
               val params = code_params c;
               val names = map2 (fn v: var => fn e => if Simp.atom e then (NONE, e) else let val t = new_var "t" (#rep v) (#imm v) in (SOME t, XVar t) end) params es;
               val tab = fold2 (fn v: var => fn (_, x) => Inttab.update (#id v, x)) params names Inttab.empty;
+              fun needed (v: var) = exists (fn XVar w => eq_var (v, w) | _ => false) vals;
+              val _ = List.app (fn (v, e) => if Simp.atom e andalso not (needed v) then drop_value "an argument that the function does not use" e else ()) (params ~~ es);
               fun subst e = (case e of XVar v => the_default e (Inttab.lookup tab (#id v)) | _ => e);
               fun view e = (case i of NONE => e | SOME inst => view_cx inst e);
               val vals' = map (subst o view) vals;
               val j' = (case i of NONE => j | SOME inst => Option.map (view_inst (SOME inst)) j);
               val pars = drop k (code_pars d);
+              val _ = (goes (XCall (c, i, [])); comes (XFun (d, j, k, vals)); goes_arguments (Int.min (length args, length pars)));
               val b =
                 if length args >= length pars then
                   let val (args1, args2) = chop (length pars) args
@@ -323,26 +330,31 @@ fun short_cut e =
   | e' => e');
 
 
+fun short_cuts codes = codes |> List.app (fn c as Code {body, ...} =>
+  let val e = ! body in body := audit "shortening calls" (K (code_name c)) [e] (fn () => short_cut e) single end);
+
+
 (* whole programs *)
+
+fun lift_eval owner prefix e =
+  let
+    fun run () =
+      let
+        val _ = new_codes := [];
+        val e' = split_apps (norm (lift_code owner prefix Inttab.empty e));
+        val inner = rev (! new_codes);
+        val _ = List.app (fn Code {body = b, ...} => b := split_apps (norm (! b))) inner;
+      in (e', inner) end;
+  in audit "taking functions out of functions" (K prefix) [e] run (fn (e', inner) => e' :: map code_body inner) end;
 
 fun lift_top t =
   (case top_def t of
     Function {body, name, ...} =>
       let
         val c as Code {body = b, name = cname, owner, ...} = code_of_top t;
-        val _ = new_codes := [];
-        val _ = b := split_apps (norm (lift_code owner cname Inttab.empty body));
-        val inner = rev (! new_codes);
-        val _ = List.app (fn Code {body = b, ...} => b := split_apps (norm (! b))) inner;
+        val (e', inner) = lift_eval owner cname body;
+        val _ = b := e';
       in (c, inner) end
   | _ => raise Fail "lift_top");
-
-fun lift_eval owner prefix e =
-  let
-    val _ = new_codes := [];
-    val e' = split_apps (norm (lift_code owner prefix Inttab.empty e));
-    val inner = rev (! new_codes);
-    val _ = List.app (fn Code {body = b, ...} => b := split_apps (norm (! b))) inner;
-  in (e', inner) end;
 
 end;

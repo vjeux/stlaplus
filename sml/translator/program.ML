@@ -55,6 +55,7 @@ fun read tables name =
     (fn Dump.Program (l, ds) =>
           let
             val items = Unsynchronized.ref ([]: Elab.item list);
+            val _ = List.app Ledger.topdec ds;
             val _ = Elab.local_cons := [];
             val _ = Elab.catches_all := false;
             val place = {fctor = NONE, prefix = "", items = items};
@@ -89,6 +90,10 @@ fun resolve NONE i = i
 
 (* reachability *)
 
+(*The functions that stand for the arguments of functors, with those inside of them.*)
+val impl_codes = Unsynchronized.ref (Symtab.empty: (code * code list) Symtab.table);  (*marker, path*)
+fun impl_key m (Param {path, ...}) = string_of_int (marker_id m) ^ " " ^ path;
+
 type use = {code: code, inst: inst option, given: int};
 
 val reached = Unsynchronized.ref (Symtab.empty: (code * inst option) Symtab.table);
@@ -122,6 +127,12 @@ fun reach work =
                 if Symtab.defined (! params) key then ()
                 else
                   (Unsynchronized.change params (Symtab.update (key, (p, inst)));
+                    (case inst of
+                      IM (m, owner) =>
+                        (case Symtab.lookup (! impl_codes) (impl_key m p) of
+                          SOME (c, _) => more := (code_body c, owner) :: ! more
+                        | NONE => ())
+                    | IK => ());
                     case ent_cx (param_ent inst p) of
                       XTop (t, i) =>
                         (case top_def t of

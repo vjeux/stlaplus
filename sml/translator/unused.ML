@@ -43,15 +43,18 @@ fun nothing (v: var) = (case #rep v of RB => XBool false | _ => XUnit);
 
 fun drop_unused e =
   let
-    fun args c es = map2 (fn (e, u) => fn v => if u then drop_unused e else nothing v) (with_params c es) (take (length es) (code_params c));
+    fun args c es = map2 (fn (e, u) => fn v => if u then drop_unused e else (drop_value "an argument that the function does not use" e; nothing v))
+      (with_params c es) (take (length es) (code_params c));
   in
     (case e of
-      XLet (v, a, b, l) => if is_used v orelse not (pure a) then XLet (v, drop_unused a, drop_unused b, l) else drop_unused b
+      XLet (v, a, b, l) => if is_used v orelse not (pure a) then XLet (v, drop_unused a, drop_unused b, l)
+        else (drop_value "in a value that nothing uses" a; drop_unused b)
     | XCall (c, i, es) => XCall (c, i, args c es)
     | XFun (c, i, k, es) => XFun (c, i, k, args c es)
     | _ => map_cx drop_unused e)
   end;
 
-fun run codes = (find codes; List.app (fn Code {body, ...} => body := drop_unused (! body)) codes);
+fun run codes = (find codes; codes |> List.app (fn c as Code {body, ...} =>
+  let val e = ! body in body := audit "removing unused arguments" (K (code_name c)) [e] (fn () => drop_unused e) single end));
 
 end;

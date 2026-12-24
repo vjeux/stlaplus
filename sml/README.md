@@ -4,11 +4,11 @@ The TLA+ proof manager `tlapm` checks proofs with [Isabelle](https://isabelle.in
 and runs on [Poly/ML](https://polyml.org). This directory has the part of Isabelle2025 that it needs in Blood: a program
 without an ML compiler that does what `tlapm` starts Poly/ML for.
 
-> **Until 24 December 2026, checks were missing here.** The translator lost statements of the form `val _ = A orelse error "..."`:
-> 46 calls that raise an error, in 32 functions, ten of them in the kernel (`Thm.future_result`, `Thm.unconstrainT`). Versions
-> before this one can accept something that Isabelle refuses, for example a theory whose name does not fit its file. The checks
-> are back, and the translator stops when a call, an exception or a handler of the source does not arrive in its output. The
-> search for other losses of this kind goes on. Until it is done, do not rely on "proved" from this program alone.
+> **Take this version or a later one.** The versions before it, up to 24 December 2026, are wrong in two ways that matter for proofs.
+> The translator had lost 46 calls that raise an error, ten of them in the kernel (`Thm.future_result`, `Thm.unconstrainT`), so they
+> can accept something that Isabelle refuses. And it evaluated some arguments too early or too late, in 228 functions. What has been
+> done to find everything of this kind is described under [Whether something got lost](#whether-something-got-lost). Still, this is a
+> translation that was compared with the original, not a verified program: for a result that matters, let Isabelle check it, too.
 
 | Directory | What | From | License |
 |---|---|---|---|
@@ -18,6 +18,7 @@ without an ML compiler that does what `tlapm` starts Poly/ML for.
 | `tla` | the ML code inside of the TLA+ theory | `isabelle` in tlapm | `tla/LICENSE` |
 | `tables` | dispatch of unknown functions, constants, strings, places | written by the translator | |
 | `main` | the program around it: builds the sessions, takes the command line | `main/main.ML`, written for this project | |
+| `tests` | programs that show whether the translator keeps the meaning, most of them random | written for this project | |
 | `runtime` | memory, threads, integers, files, exceptions, text of values | written by hand, after `libpolyml` in Poly/ML | |
 | `isabelle` | what the program reads when it builds the sessions: the theory files of Pure and TLA+ and the ML files that they load, unchanged | Isabelle2025 and tlapm | `isabelle/COPYRIGHT`, `isabelle/src/TLA+/LICENSE` |
 
@@ -66,8 +67,8 @@ It loads only the last file of that list. So as `lib/tlapm/backends/Isabelle-ins
 `lib/tlapm/backends/Isabelle-install/heaps/Options`, it stands in for the original.
 
 More arguments: `-o NAME=VALUE` changes an option of Isabelle for what comes after it, `--facts FILE` writes all constants,
-axioms and theorems, `--threads` checks the functions for threads, `--options FROM TO` makes `etc/options.yxml` from
-`etc/options`.
+axioms and theorems, `--threads` checks the functions for threads, `--refusals` asks functions of the kernel for things that they
+must refuse, `--options FROM TO` makes `etc/options.yxml` from `etc/options`.
 
 ## How it is checked
 
@@ -87,9 +88,62 @@ axioms and theorems, `--threads` checks the functions for threads, `--options FR
 - **One thread and several.** The facts are identical with `-o threads=1` and with 8 threads, build after build. `--threads`
   runs 17 checks of locks, waiting, timeouts, interrupts, cancelled proofs and deep or endless recursion; the original prints
   the same.
-- **Memory.** `SML_STRESS=N` in the environment collects at every Nth occasion and overwrites what is free. In 551 runs of
+- **Memory.** `SML_STRESS=N` in the environment collects at every Nth occasion and overwrites what is free. In 709 runs of
   theories that take less than 0.4 seconds, with random N and 1, 2 or 8 threads, a program with more checks (`CHECKS`) wrote
-  nothing that the original does not write, too. Another 61 runs were stopped after 150 seconds.
+  nothing that the original does not write, too; 158 of them were made with this version. Another 69 runs were stopped after 150
+  seconds.
+
+## Whether something got lost
+
+A program that gives the same answers can still lack a check that never fires on good input. So the translation itself is checked.
+
+**Counts.** Each thing in the source has a place there, and the translator stops if it does not know what became of it:
+
+| | in the source | |
+|---|---:|---|
+| applications | 107,489 | all of them are read; 298 only tell what an overloaded operator means |
+| `raise` | 1,262 | 969 are in the output, 259 in functions that nothing calls, 29 in parts of the library that do not start (C functions, signals, sockets, reals of 32 bits), 3 in functions that the runtime has instead, 1 is for calls of C functions, 1 behind `if true` |
+| handlers | 601 | 543 are in the output, 57 in functions that nothing calls, 1 in a part of the library that does not start |
+| texts | 5,410 | 4,388 are in the output, 231 in functions that nothing calls, 579 in parts of the library that do not start; 193 are names of functions and conversions that the translator resolves, 13 headings of the file that loads the others, 6 have other reasons that it prints |
+
+What is read, and after that every step, has to hand on what it got: 204,838 things after reading, namely each name of a function, a
+value or a primitive, each argument of a call, each exception, handler, loop and setting of a value, and each constant and constructor
+that a pattern asks for. Only what a step notes as expanded or unused may go, and nothing that can have an effect may be unused
+(`audit` in `translator/core.ML`). In the last step, 54,751 calls, 2,209 exceptions and matches that can fail, 832 handlers and 3,480
+settings arrive, all of them. Mistakes that were put into the translator on purpose are found in this way.
+
+**Programs in which nearly everything has an effect.** They are in `tests`, or are made there. Each one runs in the original and, after
+the translator, here:
+
+| | | answers | differ |
+|---|---|---:|---:|
+| `unused.ML` | 60 expressions that can fail or have an effect, each in 108 places that do not need its value | 6,481 | 0 |
+| `effects.ML` | 959 random programs: every operand, argument, condition, field and binding can print, change or raise something; functors, references, arrays, nested handlers, local exceptions, lazy values, futures, timeouts | 16,277 | 0 |
+| `shapes.ML` | 319 random programs: datatypes, patterns, equality, functors that do not know a type, exceptions with arguments | 61,763 | 0 |
+| `numbers.ML` | arithmetic, words, reals, text, characters and times around all limits | 328,257 | 0 |
+| `library.ML` | files, directories, paths, system errors, exceptions, mathematical functions | 8,198 | 558 |
+
+The 558 are functions that Isabelle's files do not use. `Math` has functions of Blood's library, whose last digit can be another one than
+in the C library, and `Math.e` with it; `OS.FileSys.setTime` is missing; and one text depends on the moment at which the test starts.
+`Math.sinh`, `cosh`, `tanh` and the local time are missing, too. Whatever is missing stops the program with its name.
+
+These programs found what no comparison of proofs had shown: the wrong order of evaluation, reals made from integers above 2^64 that
+were rounded wrongly, and a value that got lost in `fn () => let val (1, x) = e in fn y => .. end`, which Isabelle does not have. To make
+them, start the original with the saved state of Pure, then
+
+```
+use "tests/programs.ML"; use "tests/effects.ML";
+Programs.write {help = "tests/help.ML", make = Effects.program, number = 200, seed = 1, file = "effects-1.ML"};
+```
+
+This keeps the programs that compile and end soon, and writes their answers to `effects-1.ML.answers`. The file `effects-1.ML` can
+take the place of `main/main.ML` under [Making the files again](#making-the-files-again); the program that comes out writes the answers.
+
+**What must be refused.** `--refusals` puts 88 questions to functions of the kernel and of the parts around it that no theory can reach
+from outside, among them six of the seven checks of `Thm.future_result`; the 116 lines are the same as in the original. 51 theories with
+one mistake each are refused with the same text and exit code. And of theories that Isabelle proves, 1,020 broken ones were made, by
+another statement, a missing hypothesis, a changed step, a cut proof, another type, a lost line or a wrong character: both programs
+refuse the same 663 and accept the same 332, with the same text. The other 25 did not end within a minute in either of them.
 
 ## Speed
 
@@ -98,13 +152,13 @@ On a machine with 40 cores, both with 8 threads:
 | | this program | original |
 |---|---|---|
 | building the two sessions | 8 s | 31 s |
-| 941 theories from `tlapm`, together | 1,139 s | 1,042 s |
-| the largest of them, 7 MB | 33 s | 26 s |
-| a module of 3.9 MB | 55 s | 34 s |
+| 941 theories from `tlapm`, together | 1,145 s | 1,042 s |
+| the largest of them, 7 MB | 36 s | 26 s |
+| a module of 3.9 MB | 58 s | 34 s |
 
-It starts in 20 milliseconds, so 789 of the 941 theories are checked faster than by the original. Long proofs are
+It starts in 20 milliseconds, so 799 of the 941 theories are checked faster than by the original. Long proofs are
 slower: the 70 for which the original needs more than two seconds take 1.2 times as long together, and the module of 3.9 MB takes
-1.6 times as long.
+1.7 times as long.
 
 ## Reading the translation
 

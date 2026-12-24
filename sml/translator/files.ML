@@ -108,7 +108,7 @@ fun number_closures () =
       in
         Unsynchronized.change shape_entries (Symtab.update (s, e :: es));
         Unsynchronized.change words (Symtab.update (entry_key e, w));
-        if #given e = 0 andalso null (code_env (#code e)) then
+        if Gen.no_values (#code e) (#given e) then
           (Unsynchronized.change statics (Symtab.update (entry_key e, length (! static_list)));
             static_list := e :: ! static_list)
         else ()
@@ -206,7 +206,7 @@ fun ty_text ty =
       | Dump.TRec fs =>
           if map #1 fs = map string_of_int (1 upto length fs) then paren (p = 1 orelse p = 2) (space_implode " * " (map (go 2 o #2) fs))
           else "{" ^ commas (map (fn (l, t) => l ^ ": " ^ go 0 t) fs) ^ "}"
-      | Dump.TOver _ => "int"
+      | Dump.TOver l => (case Dump.default_type l of "IntInf.int" => "int" | d => d)
       | Dump.TBad => "?");
   in go 0 ty end;
 
@@ -223,8 +223,8 @@ fun closure_consts c =
   else
     sort int_ord (Inttab.lookup_list (! Gen.closure_uses) (code_id c)) |> maps (fn k =>
       let val key = code_key c NONE ^ "/" ^ string_of_int k in
-        ["pub const " ^ code_name c ^ "_c" ^ Gen.given_suffix k ^ ": u32 = " ^ word_of key] @
-        (if k = 0 andalso null (code_env c) then ["pub const " ^ code_name c ^ "_f: V = " ^ v_const (static_address key)] else [])
+        ["pub const " ^ Gen.closure_name "c" c k ^ ": u32 = " ^ word_of key] @
+        (if Gen.no_values c k then ["pub const " ^ Gen.closure_name "f" c k ^ ": V = " ^ v_const (static_address key)] else [])
       end);
 
 fun function_lines c =
