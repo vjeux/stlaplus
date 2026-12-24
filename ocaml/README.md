@@ -50,7 +50,7 @@ comparisons were made with Blood 0.0.22.
 | | 378 small modules, one for each message that an input can reach: errors in the syntax, in names, levels, instances, proofs and actions | 378 |
 | | 5,500 modules with random damage | 5,500 |
 | | 129 situations with 276 commands: fingerprints that are old, damaged or of another program, files that cannot be read, wrong options, variables of the environment, outputs that are closed or full | 129 |
-| | 432 proofs of Zenon that were made wrong on purpose and checked by Isabelle (`-C`): 124 changes do no harm and are accepted, 260 are refused, 48 are no proofs | 432 |
+| | 432 proofs of Zenon that were made wrong on purpose and checked by Isabelle (`-C`): 124 changes do no harm and are accepted, with 260 tlapm names the proof that Isabelle rejected, and with 48 it ends with another error | 432 |
 | | tlapm's own 52 inline tests (`let%test`), and its test programs in `test/cli` (38 tests), `test/parser` (442 with small pieces of TLA+) and `test/sany` (31 that compare its parser with SANY), translated too | all pass; the parser's leave out the same 14 as the original |
 | `tlapm_lsp` | sessions with 579 of these modules: opening, code actions, renaming, proving, editing and proving again; about 107,000 messages from the server | 579 |
 | | sessions with 58 of them over TCP (`--port`) instead of standard input and output | 58 |
