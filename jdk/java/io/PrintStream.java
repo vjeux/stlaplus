@@ -59,9 +59,9 @@ public class PrintStream extends FilterOutputStream implements Appendable, Close
   public void println(String v) { if (plain()) line(String.valueOf(v)); else synchronized (this) { print(v); line(""); } }
   public void println(Object v) { String s = String.valueOf(v); if (plain()) line(s); else synchronized (this) { print(s); line(""); } }
   public PrintStream printf(String f, Object... a) { return format(f, a); }
-  public PrintStream printf(Locale l, String f, Object... a) { return format(f, a); }
+  public PrintStream printf(Locale l, String f, Object... a) { return format(l, f, a); }
   public PrintStream format(String f, Object... a) { synchronized (this) { if (out == null) trouble = true; else new java.util.Formatter(this).format(f, a); } return this; }
-  public PrintStream format(Locale l, String f, Object... a) { return format(f, a); }
+  public PrintStream format(Locale l, String f, Object... a) { synchronized (this) { if (out == null) trouble = true; else new java.util.Formatter(this, l).format(f, a); } return this; }
   public PrintStream append(CharSequence s) { print(String.valueOf(s)); return this; }
   public PrintStream append(CharSequence s, int a, int b) { return append((s == null ? "null" : s).subSequence(a, b)); }
   public PrintStream append(char c) { print(c); return this; }

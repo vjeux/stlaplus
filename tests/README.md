@@ -41,6 +41,22 @@ The port of the tools is only right if Java's own rules arrive.
 - The other programs in `lang/` look at one thing each, for example `Charsets.java` at damaged UTF-8, `FileOps.java` at files, `Order.java` at the order in which operands are evaluated. Compile one, run it with `java` and with `./stla -cp CLASSES NAME`, and compare what they print.
 - `memory.c` tests `runtime/native/memory.c`.
 
+## Languages and encodings
+
+These programs print what depends on the user's settings. Run each with `java` and with `./stla -cp CLASSES NAME`, and compare all bytes.
+
+- `lang/Languages.java`: numbers, dates, messages, names, encodings, for the locale in `LC_ALL` (`dnf install glibc-all-langpacks` brings 885) and for properties such as `-Duser.language=tr -Dstdout.encoding=GBK`. The text of a stack trace is the only thing that is missing here.
+- `lang/Cases.java`: small and capital letters in Turkish, Azerbaijani, Lithuanian and two other languages.
+- `lang/Encodings.java`: all character sets, every sequence of up to three bytes, every character, and random texts through readers and writers.
+
+`lang/tables/` has the programs that write `resources/tables`. They ask the Java that runs them, so take JDK 21, and give them memory:
+
+```
+javac -d /tmp/tables tests/lang/tables/*.java
+java -Xmx24g -cp /tmp/tables Locales resources/tables/locales.txt resources/tables/zone-names.txt
+java -Xmx28g -Xss16m -cp /tmp/tables Charsets resources/tables/charsets.txt
+```
+
 ## Others
 
 - `junit/`: a small replacement for JUnit, to run the tests of the tools: suite `junit`.

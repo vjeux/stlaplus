@@ -5,11 +5,11 @@ import java.util.*;
 
 public final class System {
   public static InputStream in = new BufferedInputStream(new FileInputStream(FileDescriptor.in));
-  public static PrintStream out = new PrintStream(new FileOutputStream(FileDescriptor.out));
-  public static PrintStream err = new PrintStream(new FileOutputStream(FileDescriptor.err));
+  public static PrintStream out = stream(FileDescriptor.out, "stdout.encoding"), err = stream(FileDescriptor.err, "stderr.encoding");
   private static Properties props;
   private static Map<String, String> env;
 
+  private static PrintStream stream(FileDescriptor f, String k) { java.nio.charset.Charset c = java.nio.charset.Charset.early(first(k)); return new PrintStream(new FileOutputStream(f), false, c == null ? java.nio.charset.StandardCharsets.UTF_8 : c); }
   public static void setIn(InputStream s) { in = s; }
   public static void setOut(PrintStream s) { out = s; }
   public static void setErr(PrintStream s) { err = s; }
@@ -28,6 +28,9 @@ public final class System {
 
   public static synchronized Properties getProperties() { if (props == null) props = defaults(); return props; }
   private static String dir, temp;
+  private static Map<String, String> first;
+  /** What a property was when the program started. Java looks at some of them only then. */
+  public static String first(String k) { getProperties(); return first.get(k); }
   /** The working directory and the one for temporary files: changes of the properties have no effect on them. */
   public static String dir() { getProperties(); return dir; }
   public static String temp() { getProperties(); return temp; }
@@ -35,27 +38,29 @@ public final class System {
     Properties p = new Properties();
     String home = getenv("HOME"), user = getenv("USER");
     String[] fixed = {"java.version", "21.0.13", "java.specification.version", "21", "java.vendor", "sTLA+", "java.vm.name", "Blood", "java.io.tmpdir", "/tmp", "java.class.path", "",
-        "java.home", "", "os.name", "Linux", "os.arch", "amd64", "sun.arch.data.model", "64", "file.separator", "/", "path.separator", ":", "line.separator", "\n",
-        "file.encoding", "UTF-8", "native.encoding", "UTF-8", "user.language", "en"};
+        "java.home", "", "os.name", "Linux", "os.arch", "amd64", "sun.arch.data.model", "64", "file.separator", "/", "path.separator", ":", "line.separator", "\n"};
     for (int i = 0; i < fixed.length; i += 2) p.setProperty(fixed[i], fixed[i + 1]);
     p.setProperty("os.version", release());
     p.setProperty("user.dir", directory());
     p.setProperty("user.home", home == null ? "?" : home);
     p.setProperty("user.name", user == null ? "?" : user);
-    String o;
-    for (int i = 0; (o = Sys.option(i)) != null; i++) { int k = o.indexOf('='); if (k < 0) p.setProperty(o, ""); else p.setProperty(o.substring(0, k), o.substring(k + 1)); }
+    byte[] b;
+    for (int i = 0; (b = Sys.option(i)) != null; i++) { String o = Host.text(b, 0, b.length); int k = o.indexOf('='); if (k < 0) p.setProperty(o, ""); else p.setProperty(o.substring(0, k), o.substring(k + 1)); }
+    Host.properties(p);
+    first = new HashMap<>();
+    for (String k : p.stringPropertyNames()) first.put(k, p.getProperty(k));
     dir = p.getProperty("user.dir");
     temp = p.getProperty("java.io.tmpdir");
     return p;
   }
-  private static String directory() { byte[] b = new byte[4096]; int n = Sys.getcwd(b); return n < 0 ? "." : new String(b, 0, n); }
+  private static String directory() { byte[] b = new byte[4096]; int n = Sys.getcwd(b); return n < 0 ? "." : Host.text(b, 0, n); }
   private static String release() {
     byte[] b = new byte[256];
-    int fd = Sys.open("/proc/sys/kernel/osrelease\0".getBytes(), 0, 0);
+    int fd = Sys.open(Host.bytes("/proc/sys/kernel/osrelease\0"), 0, 0);
     if (fd < 0) return "";
     int n = Sys.read(fd, b, 0, b.length);
     Sys.close(fd);
-    return n <= 0 ? "" : new String(b, 0, n).trim();
+    return n <= 0 ? "" : Host.text(b, 0, n).trim();
   }
   private static void check(String k) { if (k == null) throw new NullPointerException("key can't be null"); if (k.isEmpty()) throw new IllegalArgumentException("key can't be empty"); }
   public static String getProperty(String k) { check(k); return getProperties().getProperty(k); }
@@ -65,21 +70,28 @@ public final class System {
   public static void setProperties(Properties p) { props = p; }
 
   private static final class Name {
-    final String s;
-    Name(String s) { this.s = s; }
-    @Override public int hashCode() { return Arrays.hashCode(s.getBytes()); }
-    @Override public boolean equals(Object o) { return o instanceof Name && s.equals(((Name) o).s); }
+    final byte[] b;
+    Name(byte[] b) { this.b = b; }
+    @Override public int hashCode() { return Arrays.hashCode(b); }
+    @Override public boolean equals(Object o) { return o instanceof Name && Arrays.equals(b, ((Name) o).b); }
   }
+  /** For each text of `env` its bytes: a program that this one starts gets the same ones again. */
+  private static Map<String, byte[]> raw;
+  static synchronized byte[] raw(String s) { getenv(); byte[] b = raw.get(s); return b != null ? b : Host.bytes(s); }
+  private static String known(byte[] b) { String s = Host.text(b, 0, b.length); raw.put(s, b); return s; }
+  /** The place of the `=` behind a name, as its distance from the start, or 0. */
+  private static int split(byte[] b, int from, int to) { for (int i = from + 1; i < to; i++) if (b[i] == '=') return i - from; return 0; }
   public static synchronized Map<String, String> getenv() {
     if (env == null) {
-      List<String> l = new ArrayList<>();
+      List<byte[]> l = new ArrayList<>();
       byte[] b = Sys.environment();
-      for (int a = 0, i = 0; i < b.length; i++) if (b[i] == 0) { String s = new String(b, a, i - a); if (s.indexOf('=', 1) > 0) l.add(s); a = i + 1; }
+      for (int a = 0, i = 0; i < b.length; i++) if (b[i] == 0) { if (split(b, a, i) > 0) l.add(Arrays.copyOfRange(b, a, i)); a = i + 1; }
       // The first of two equal names counts. The order is the one of Java's table, which has the names as bytes.
-      Map<Name, String> t = new HashMap<>(l.size() + 3);
-      for (int i = l.size() - 1; i >= 0; i--) { String s = l.get(i); int k = s.indexOf('=', 1); t.put(new Name(s.substring(0, k)), s.substring(k + 1)); }
+      Map<Name, byte[]> t = new HashMap<>(l.size() + 3);
+      for (int i = l.size() - 1; i >= 0; i--) { byte[] s = l.get(i); int k = split(s, 0, s.length); t.put(new Name(Arrays.copyOf(s, k)), Arrays.copyOfRange(s, k + 1, s.length)); }
       Map<String, String> m = new LinkedHashMap<>();
-      for (Map.Entry<Name, String> e : t.entrySet()) m.put(e.getKey().s, e.getValue());
+      raw = new IdentityHashMap<>();
+      for (Map.Entry<Name, byte[]> e : t.entrySet()) m.put(known(e.getKey().b), known(e.getValue()));
       env = Collections.unmodifiableMap(m);
     }
     return env;

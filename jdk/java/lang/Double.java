@@ -41,6 +41,14 @@ public final class Double extends Number implements Comparable<Double> {
   @Fx("vm") static native double read(char[] s);
 
   public static String toString(double v) { return Decimal.toString(v); }
+  public static String toHexString(double v) {
+    if (v != v || isInfinite(v)) return toString(v);
+    long b = doubleToRawLongBits(v), m = b & 0xfffffffffffffL;
+    int e = (int) (b >> 52) & 0x7ff;
+    String s = Long.toHexString(m | 1L << 52).substring(1);
+    while (s.length() > 1 && s.endsWith("0")) s = s.substring(0, s.length() - 1);
+    return (b < 0 ? "-0x" : "0x") + (e == 0 ? "0." : "1.") + s + "p" + (e > 0 ? e - 1023 : m == 0 ? 0 : -1022);
+  }
   public static double parseDouble(String in) { return Decimal.parse(in.trim()); }
   @SuppressWarnings("unchecked") public static final Class<Double> TYPE = (Class<Double>) Class.primitive(6);
 }

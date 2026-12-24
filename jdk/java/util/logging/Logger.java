@@ -43,7 +43,7 @@ public class Logger {
     if (level.intValue() < Level.INFO.intValue()) return; // the handler
     for (Logger l = this; l != ROOT; l = l.getParent()) if (!l.up) return;
     if (a != null && a.length > 0 && text != null) try { for (int i = text.indexOf('{'); i >= 0 && i < text.length() - 1; i = text.indexOf('{', i + 1)) if (text.charAt(i + 1) >= '0' && text.charAt(i + 1) <= '9') { text = java.text.MessageFormat.format(text, a); break; } } catch (Exception e) { }
-    StringBuilder b = new StringBuilder(new java.text.SimpleDateFormat("MMM dd, yyyy h:mm:ss a").format(new Date())).append(' ').append(c == null ? name : m == null ? c : c + " " + m).append('\n').append(level.getName()).append(": ").append(text);
+    StringBuilder b = new StringBuilder(String.format("%1$tb %1$td, %1$tY %1$tl:%1$tM:%1$tS %1$Tp", new Date())).append(' ').append(c == null ? name : m == null ? c : c + " " + m).append('\n').append(level.getLocalizedName()).append(": ").append(text);
     if (t != null) { java.io.StringWriter w = new java.io.StringWriter(); t.printStackTrace(new java.io.PrintWriter(w, true)); b.append('\n').append(w); }
     synchronized (ROOT) { System.err.println(b); }
   }

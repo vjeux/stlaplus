@@ -62,6 +62,8 @@ function common(my, memory, processors) {
     stla_poll: p => { view(p).setInt16((p >>> 0) + 6, 1, true); return 1; },
     stla_here: () => BigInt(my.x.__stack_pointer.value >>> 0),
     stla_low: () => BigInt(my.low + SPARE),
+    // No locales. These answer with addresses.
+    stla_newlocale: () => 0n, stla_uselocale: () => 0n, stla_nl_langinfo_l: () => 0n, stla_strerror_l: () => 0n, stla_gai_strerror: () => 0n, stla_strlen: () => 0n,
     memory,
   };
   return new Proxy(env, { get: (t, name) => t[name] ?? none });

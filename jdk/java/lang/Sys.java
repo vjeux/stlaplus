@@ -34,7 +34,11 @@ public final class Sys {
   /** Whether exceptions are to be written down. */
   @Fx("vm") public static native boolean logs();
   /** The i-th `-Dkey=value` of the command line, or null. */
-  @Fx("gc") public static native String option(int i);
+  @Fx("gc") public static native byte[] option(int i);
+  /** What the C library calls the user's locale for messages, the one for characters, and the encoding, each with a zero behind it. Answers their length; 0 if there is no such thing. */
+  @Fx("vm io") static native int locale(byte[] out);
+  /** The text for an error of the system, or of the resolver if `names`, in the user's language and encoding. Answers its length, or 0. */
+  @Fx("vm io") private static native int message(int e, boolean names, byte[] out);
 
   // Sockets, processes.
   /** Addresses have 4 or 16 bytes; `out` gets the port and the size of the address. */
@@ -63,8 +67,17 @@ public final class Sys {
       + "110 Connection timed out;111 Connection refused;113 No route to host;";
   /** The text of an error number. */
   public static String error(int e) {
+    byte[] b = new byte[1024];
+    int n = message(Math.abs(e), false, b);
+    if (n > 0) return Host.text(b, 0, n);
     String k = ";" + Math.abs(e) + " ", t = ";" + TEXTS;
     int i = t.indexOf(k);
     return i < 0 ? "Unknown error " + Math.abs(e) : t.substring(i + k.length(), t.indexOf(";", i + 1));
+  }
+  /** Why the resolver does not know a name. */
+  public static String unknown(int e) {
+    byte[] b = new byte[1024];
+    int n = e == 0 ? 0 : message(-Math.abs(e), true, b);
+    return n > 0 ? Host.text(b, 0, n) : Math.abs(e) == 3 ? "Temporary failure in name resolution" : "Name or service not known";
   }
 }

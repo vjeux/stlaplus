@@ -12,7 +12,7 @@ public final class Scanner implements Iterator<String>, Closeable {
   public Scanner(InputStream s) { this(new InputStreamReader(Objects.requireNonNull(s, "source"))); }
   public Scanner(InputStream s, String cs) { this(new InputStreamReader(Objects.requireNonNull(s, "source"), charset(cs))); }
   /** Unlike a stream, a file ends for a Scanner where it is not valid in its character set. */
-  public Scanner(File f) throws FileNotFoundException { this(new InputStreamReader(new Whole(f), java.nio.charset.StandardCharsets.UTF_8.newDecoder())); }
+  public Scanner(File f) throws FileNotFoundException { this(new InputStreamReader(new Whole(f), java.nio.charset.Charset.defaultCharset().newDecoder())); }
   /** Java reads the file through a channel, which always has more to give until its end has been seen. */
   private static final class Whole extends FileInputStream { Whole(File f) throws FileNotFoundException { super(f); } public int available() { return 1; } }
   private static java.nio.charset.Charset charset(String s) { Objects.requireNonNull(s, "charsetName"); try { return java.nio.charset.Charset.forName(s); } catch (java.nio.charset.IllegalCharsetNameException | java.nio.charset.UnsupportedCharsetException e) { throw new IllegalArgumentException(e); } }

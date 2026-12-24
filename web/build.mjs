@@ -13,6 +13,8 @@ function build() {
   mkdirSync(work, { recursive: true });
   for (const d of ['src', 'lib', 'gen', 'runtime']) { rmSync(join(work, d), { recursive: true, force: true }); cpSync(join(root, d), join(work, d), { recursive: true }); }
   rmSync(join(work, 'runtime/native'), { recursive: true });
+  // The big tables of locales and character sets stay out: web/runtime/tables.blood stands for them.
+  rmSync(join(work, 'gen/tables.blood'));
   cpSync(join(root, 'web/runtime'), join(work, 'runtime'), { recursive: true });
   cpSync(join(root, 'web/package.blood'), join(work, 'package.blood'));
   const r = spawnSync('blood', ['build', '--target', 'wasm32-unknown-unknown', '--emit', 'cdylib', '-o', 'stla.wasm'], { cwd: work, stdio: 'inherit', env: { ...process.env, BLOOD_CC: join(root, 'web/tools/clang'), BLOOD_WASM_LD: join(root, 'web/tools/wasm-ld') } });

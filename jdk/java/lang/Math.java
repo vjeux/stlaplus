@@ -46,6 +46,19 @@ public final class Math {
     return (long) (v - f >= 0.5 ? f + 1 : f);
   }
   public static int round(float v) { return (int) max(min(round((double) v), Integer.MAX_VALUE), Integer.MIN_VALUE); }
+  /** The distance to the next number away from zero. */
+  public static double ulp(double v) { double a = Double.longBitsToDouble(Double.doubleToRawLongBits(v) & 0x7ff0000000000000L); return v != v || a == Double.POSITIVE_INFINITY ? abs(v) : max(a * 0x1p-52, Double.MIN_VALUE); }
+  public static double nextUp(double v) { return v != v || v == Double.POSITIVE_INFINITY ? v : v == 0 ? Double.MIN_VALUE : Double.longBitsToDouble(Double.doubleToRawLongBits(v) + (v > 0 ? 1 : -1)); }
+  public static double nextDown(double v) { return -nextUp(-v); }
+  /** What is left of `a` when the nearest multiple of `b` is taken away, or the even one of two that are as near. */
+  public static double IEEEremainder(double a, double b) {
+    double x = abs(a), y = abs(b);
+    if (x != x || y != y || x == Double.POSITIVE_INFINITY || y == 0) return Double.NaN;
+    if (y <= Double.MAX_VALUE / 2) x %= y + y;
+    boolean small = y < 4.5E-308; // half of it may not be exact
+    if (small ? x + x > y : x > y / 2) { x -= y; if (small ? x + x >= y : x >= y / 2) x -= y; }
+    return a < 0 || 1 / a < 0 ? -x : x;
+  }
   public static double signum(double v) { return v > 0 ? 1 : v < 0 ? -1 : v; }
   public static double toRadians(double v) { return v * 0.017453292519943295; }
   public static double toDegrees(double v) { return v * 57.29577951308232; }

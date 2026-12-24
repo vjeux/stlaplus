@@ -7,12 +7,15 @@ namespace stla
 pub const ResourceBundle.null: ResourceBundle = ResourceBundle { r: 0 }
 @inline(always) pub fn ResourceBundle.nn(this: ResourceBundle, site: u64) -> ResourceBundle fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
 @inline(always) pub fn ResourceBundle.keep(this: ResourceBundle, at: u32, vm: VM) -> ResourceBundle { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn ResourceBundle.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_ResourceBundle && k <= 930) || (k >= CLASS_COUNT && vm.isUser(k, C_ResourceBundle)) }
+@inline(always) pub fn ResourceBundle.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_ResourceBundle && k <= 950) || (k >= CLASS_COUNT && vm.isUser(k, C_ResourceBundle)) }
 @inline(always) pub fn ResourceBundle.cast(o: u32, vm: VM) -> ResourceBundle fails { Ex } { if o != 0 && !ResourceBundle.is(o, vm) { fail badCast(o, C_ResourceBundle, vm) }; ResourceBundle { r: o } }
 @inline(always) pub fn ResourceBundle.parent_(this: ResourceBundle, vm: VM) -> ResourceBundle { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ResourceBundle { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn ResourceBundle.parent_set(this: ResourceBundle, v: ResourceBundle, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn ResourceBundle.locale_(this: ResourceBundle, vm: VM) -> Locale { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Locale { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn ResourceBundle.locale_set(this: ResourceBundle, v: Locale, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
 
-@inline(always) pub fn ResourceBundle.init(this: ResourceBundle) {
+@inline(always) pub fn ResourceBundle.init(this: ResourceBundle, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.locale_set(Locale.ROOT_(Locale.on(vm, mut th)?), vm)
     return ()
 }
 
@@ -20,8 +23,8 @@ pub const ResourceBundle.null: ResourceBundle = ResourceBundle { r: 0 }
 
 // abstract getKeys()Ljava.util.Enumeration;
 
-@inline(always) pub fn ResourceBundle.getLocale(this: ResourceBundle, vm: VM, mut th: Th) -> Locale needs { Os } fails { Ex } {
-    return Locale.ROOT_(Locale.on(vm, mut th)?)
+@inline(always) pub fn ResourceBundle.getLocale(this: ResourceBundle, vm: VM) -> Locale {
+    return this.locale_(vm)
 }
 
 pub fn ResourceBundle.getObject(this: ResourceBundle, k: Str, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
@@ -47,28 +50,120 @@ pub fn ResourceBundle.containsKey(this: ResourceBundle, k: Str, vm: VM, mut th: 
 
 pub fn ResourceBundle.getBundle_Str(name: Str, vm: VM, mut th: Th) -> ResourceBundle needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    return leave(ResourceBundle.getBundle_Str_Locale(name, Locale.getDefault(Locale.on(vm, mut th)?).keep(sf, vm), vm, mut th)?, sf, mut th)
+    return leave(ResourceBundle.getBundle_Str_Locale(name, Locale.getDefault(Locale.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
 }
 
+/// The files for a locale, from the one with all of its parts to the one without any: each asks the next one for what it does not have.
 pub fn ResourceBundle.getBundle_Str_Locale(name: Str, l: Locale, vm: VM, mut th: Th) -> ResourceBundle needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
+    let sf = th.enter(6, vm)?
     if l.r == 0 {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
     }
-    let in_: InputStream = Resources.open(cat2(Str.replace_char_char(name.nn(0xf9c34ee)?, '.', '/', vm, mut th)?.keep(sf, vm), S_properties, vm, mut th)?.keep(sf + 1, vm), Resources.on(vm, mut th)?, mut th)?.keep(sf, vm)
-    if in_.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; MissingResourceException.new(cat4(S_Can_t_find_bundle_for_base_name, name, S_locale__0c8a, Str.valueOf_Object(Object { r: l.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 4, vm), cat3(name, S__b696, Str.valueOf_Object(Object { r: l.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), S__00000, vm, mut th)? }).r)
+    let base: ResourceBundle = ResourceBundle.null.keep(sf, vm)
+    // If there is only the last file, the default locale may have a better one.
+    {
+        let to: Locale = l.keep(sf + 1, vm)
+        while to.r != 0 {
+            let first: ResourceBundle = ResourceBundle.null.keep(sf + 2, vm)
+            let last: ResourceBundle = ResourceBundle.null.keep(sf + 3, vm)
+            {
+                let i_: Iterator = Iterable.iterator_v(Iterable { r: LocaleData.candidates(to, LocaleData.on(vm, mut th)?, mut th)?.r }.keep(sf + 4, vm).nn(0xa6da92f)?, vm, mut th)?.keep(sf + 4, vm)
+                while Iterator.hasNext_v(i_.nn(0xbef91ab)?, vm, mut th)? {
+                    let c: Locale = Locale.cast(Iterator.next_v(i_.nn(0x10d3a42)?, vm, mut th)?.r, vm)?
+                    {
+                        let r: ResourceBundle = ResourceBundle.load(name, c.keep(sf + 5, vm), vm, mut th)?
+                        if r.r == 0 {
+                            continue
+                        }
+                        if first.r == 0 {
+                            first = r.keep(sf + 2, vm)
+                        } else {
+                            last.nn(0x1eb7596)?.parent_set(r, vm)
+                        }
+                        last = r.keep(sf + 3, vm)
+                    }
+                }
+            }
+            if first.r == 0 {
+                to = (if ((to.r == l.r) && !({ let t1: Locale = l; let t2: Object = Object { r: Locale.getDefault(Locale.on(vm, mut th)?, mut th)?.r }.keep(sf + 4, vm); Locale.equals(t1.nn(0x06b3bf8)?, t2, vm, mut th)? })) { Locale.getDefault(Locale.on(vm, mut th)?, mut th)? } else { Locale.null }).keep(sf + 1, vm)
+                continue
+            }
+            if (!({ let t3: Locale = first.nn(0xbaa7f2d)?.locale_(vm).keep(sf + 4, vm); let t4: Object = Object { r: Locale.ROOT_(Locale.on(vm, mut th)?).r }; Locale.equals(t3.nn(0x60e2890)?, t4, vm, mut th)? }) || ({ let t5: Locale = l; let t6: Object = Object { r: Locale.ROOT_(Locale.on(vm, mut th)?).r }; Locale.equals(t5.nn(0x06b3bf8)?, t6, vm, mut th)? })) {
+                return leave(first, sf, mut th)
+            }
+            if base.r == 0 {
+                base = first.keep(sf, vm)
+            }
+            to = (if ((to.r == l.r) && !({ let t7: Locale = l; let t8: Object = Object { r: Locale.getDefault(Locale.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm); Locale.equals(t7.nn(0x06b3bf8)?, t8, vm, mut th)? })) { Locale.getDefault(Locale.on(vm, mut th)?, mut th)? } else { Locale.null }).keep(sf + 1, vm)
+        }
     }
+    if base.r == 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; MissingResourceException.new(cat4(S_Can_t_find_bundle_for_base_name, name, S_locale__0c8a, Str.valueOf_Object(Object { r: l.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 4, vm), cat3(name, S__b696, Str.valueOf_Object(Object { r: l.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), S__0000, vm, mut th)? }).r)
+    }
+    return leave(base, sf, mut th)
+}
+
+pub fn ResourceBundle.load(name: Str, l: Locale, vm: VM, mut th: Th) -> ResourceBundle needs { Os } fails { Ex } {
+    let sf = th.enter(8, vm)?
+    let s: Str = Locale.getScript(l.nn(0x43a67df)?, vm).keep(sf, vm)
+    let c: Str = Locale.getCountry(l.nn(0xc1e6162)?, vm).keep(sf + 1, vm)
+    let v: Str = Locale.getVariant(l.nn(0x2922eb1)?, vm).keep(sf + 2, vm)
+    let k: Str = if ({ let t1: Locale = l; let t2: Object = Object { r: Locale.ROOT_(Locale.on(vm, mut th)?).r }; Locale.equals(t1.nn(0x06b3bf8)?, t2, vm, mut th)? }) { S__0000 } else { cat4(S__b696, Locale.getLanguage(l.nn(0x531c971)?, vm).keep(sf + 5, vm), (if Str.isEmpty(s.nn(0xb0c9169)?, vm)? { S__0000 } else { cat2(S__b696, s, vm, mut th)? }).keep(sf + 4, vm), (if Str.isEmpty(v.nn(0xd780aee)?, vm)? { if Str.isEmpty(c.nn(0xe24b3fa)?, vm)? { S__0000 } else { cat2(S__b696, c, vm, mut th)? } } else { cat4(S__b696, c, S__b696, v, vm, mut th)? }).keep(sf + 3, vm), vm, mut th)? }
     try {
-        return leave(ResourceBundle { r: PropertyResourceBundle.new_InputStream(in_, vm, mut th)?.r }, sf, mut th)
-    } catch { ee1 => {
-        th.sp = sf + 5
-        vm.drop(sf + 1, sf + 5)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }.keep(sf + 2, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; MissingResourceException.new(Throwable.getMessage_v(Throwable { r: e.r }.nn(0x76eb5e3)?, vm, mut th)?.keep(sf + 3, vm), name, S__00000, vm, mut th)? }).r)
-        } else { fail ee1 }
+        let in_: InputStream = Resources.open(cat2(Str.replace_char_char(cat2(name, k.keep(sf + 3, vm), vm, mut th)?.keep(sf + 4, vm), '.', '/', vm, mut th)?.keep(sf + 5, vm), S_properties, vm, mut th)?.keep(sf + 6, vm), Resources.on(vm, mut th)?, mut th)?.keep(sf + 3, vm)
+        let ff1: bool = false
+        try {
+            if in_.r == 0 {
+                let rr2: ResourceBundle = ResourceBundle.null
+                ff1 = true
+                {
+                    if in_.r != 0 {
+                        InputStream.close_v(in_.nn(0x055cc1f)?, vm, mut th)?
+                    }
+                }
+                return leave(rr2, sf, mut th)
+            }
+            let r: ResourceBundle = ResourceBundle { r: PropertyResourceBundle.new_InputStream(in_, vm, mut th)?.r }
+            r.nn(0xdf16f18)?.locale_set(l, vm)
+            let rr3: ResourceBundle = r.keep(sf + 4, vm)
+            ff1 = true
+            {
+                if in_.r != 0 {
+                    InputStream.close_v(in_.nn(0x055cc1f)?, vm, mut th)?
+                }
+            }
+            return leave(rr3, sf, mut th)
+        } catch { ee4 => {
+            if ff1 { fail ee4 }
+            th.sp = sf + 8
+            vm.drop(sf + 4, sf + 8)
+            let xx5: Throwable = caught(ee4, sf + 4, vm, mut th)
+            if Throwable.is(xx5.r, vm) {
+                let t_: Throwable = xx5.keep(sf + 5, vm)
+                if in_.r != 0 {
+                    try {
+                        InputStream.close_v(in_.nn(0x055cc1f)?, vm, mut th)?
+                    } catch { ee6 => {
+                        th.sp = sf + 8
+                        vm.drop(sf + 6, sf + 8)
+                        let xx7: Throwable = caught(ee6, sf + 6, vm, mut th)
+                        if Throwable.is(xx7.r, vm) {
+                            let x2: Throwable = xx7
+                            Throwable.addSuppressed(t_.nn(0x4492c22)?, x2.keep(sf + 7, vm), vm, mut th)?
+                        } else { fail ee6 }
+                    } }
+                }
+                fail thrown(t_.nn(0x705dcdd)?.r)
+            } else { fail ee4 }
+        } }
+    } catch { ee8 => {
+        th.sp = sf + 8
+        vm.drop(sf + 3, sf + 8)
+        let xx9: Throwable = caught(ee8, sf + 3, vm, mut th)
+        if IOException.is(xx9.r, vm) {
+            let e: IOException = IOException { r: xx9.r }.keep(sf + 4, vm)
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; MissingResourceException.new(Throwable.getMessage_v(Throwable { r: e.r }.nn(0x76eb5e3)?, vm, mut th)?.keep(sf + 5, vm), name, S__0000, vm, mut th)? }).r)
+        } else { fail ee8 }
     } }
     return ResourceBundle.null
 }

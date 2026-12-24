@@ -138,7 +138,41 @@ pub fn Reflection.quiet(id: i32, off: bool, vm: VM) {
     while i < 16 { if vm.ld(G_QUIET + i) == cls { return false }; i += 1 }
     true
 }
-pub fn Sys.option(i: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } { if i.to_u64() >= vm.options.len() { return Str.null }; newString(vm.options[i.to_u64()], vm, mut th)? }
+pub fn Sys.option(i: i32, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } { if i.to_u64() >= vm.options.len() { return ByteArr.null }; newBytes(vm.options[i.to_u64()], vm, mut th)? }
+/// The user's locale. If a part of it is not installed, it is `C`. 0 if there are no locales. This one belongs to nobody else, so the C library behaves as before.
+fn userLocale() -> u64 needs { Os } { let l = Os.newlocale(0x1fbf, "\0", 0); if l != 0 { l } else { Os.newlocale(0x1fbf, "C\0", 0) } }
+/// Appends a text of the C library with its zero.
+fn push(mut b: Vec<u8>, at: u64) needs { Os } {
+    let t: Vec<u8> = std.Vec.zeroed_u8(if at == 0 { 1 } else { std.num.min<u64>(Os.length(at), 4000) + 1 })
+    let n = t.len() - 1
+    if n > 0 { let _ = Os.fetch(mut t, at, n) }
+    for c in t { b.push(c) }
+}
+pub fn Sys.locale(out: ByteArr, vm: VM) -> i32 needs { Os } {
+    let l = userLocale()
+    if l == 0 { return 0 }
+    let b: Vec<u8> = Vec.new()
+    // The names of LC_MESSAGES and LC_CTYPE, and the encoding.
+    for item in [0x5ffffi32, 0xffff, 14] { push(mut b, Os.langinfo(item, l)) }
+    Os.freelocale(l)
+    if b.len() > vm.ld(out.r + 1).to_u64() { return 0 }
+    vm.fillBytes(out.r, 0, b)
+    b.len().to_i32()
+}
+pub fn Sys.message(e: i32, names: bool, out: ByteArr, vm: VM) -> i32 needs { Os } {
+    let l = userLocale()
+    if l == 0 { return 0 }
+    let b: Vec<u8> = Vec.new()
+    if names {
+        let old = Os.uselocale(l)
+        push(mut b, Os.gaiStrerror(e))
+        let _ = Os.uselocale(old)
+    } else { push(mut b, Os.strerror(e, l)) }
+    Os.freelocale(l)
+    if b.len() > vm.ld(out.r + 1).to_u64() { return 0 }
+    vm.fillBytes(out.r, 0, b)
+    b.len().to_i32() - 1
+}
 @overflow(wrap) pub fn clockNanos(id: i32) -> i64 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let _ = Os.clock(id, mut t); t.s * 1000000000 + t.n }
 pub fn System.nanoTime(vm: VM, mut th: Th) -> i64 needs { Os } { clockNanos(1) }
 pub fn System.currentTimeMillis(vm: VM, mut th: Th) -> i64 needs { Os } { clockNanos(0) / 1000000 }

@@ -4,6 +4,7 @@ import java.io.*;
 
 /** Time zones from the files in /usr/share/zoneinfo, with the names that Java gives them. */
 public class TimeZone implements Cloneable, java.io.Serializable {
+  public static final int SHORT = 0, LONG = 1;
   private static final String FILES = "/usr/share/zoneinfo/";
   private static TimeZone dflt;
   private String id;
@@ -100,13 +101,14 @@ public class TimeZone implements Cloneable, java.io.Serializable {
     if (size == 8) {
       int e = ab + be(b, at + 40) + be(b, at + 28) * 12 + be(b, at + 24) + be(b, at + 20) + 1, z = e;
       while (z < b.length && b[z] != '\n') z++;
-      if (z > e) rule = Rule.of(new String(b, e, z - e));
+      if (z > e) rule = Rule.of(new String(b, e, z - e, java.nio.charset.StandardCharsets.ISO_8859_1));
     }
     return true;
   }
   private int index(long ms) { long s = Math.floorDiv(ms, 1000L); int lo = 0, hi = from.length; while (lo < hi) { int m = lo + hi >>> 1; if (from[m] <= s) lo = m + 1; else hi = m; } return lo; }
   private boolean ruled(int i) { return rule != null && i == from.length; }
-  public int getOffset(long ms) { int i = index(ms); return (!ruled(i) ? offset[i] : rule.summer(Math.floorDiv(ms, 1000L)) ? rule.summer : rule.winter) * 1000; }
+  /** Java takes no change before 1900 from the files. */
+  public int getOffset(long ms) { if (ms < -2208988800000L) return getRawOffset(); int i = index(ms); return (!ruled(i) ? offset[i] : rule.summer(Math.floorDiv(ms, 1000L)) ? rule.summer : rule.winter) * 1000; }
   /** The files call the winter of Ireland and Namibia their summer, with an hour less. Java does not, and still has an hour more all year in Namibia. */
   private int normal() { return id.equals("Europe/Dublin") || id.equals("Eire") ? 0 : id.equals("Africa/Windhoek") ? 3600 : -1; }
   private boolean isSummer(long ms) {
@@ -116,25 +118,38 @@ public class TimeZone implements Cloneable, java.io.Serializable {
     for (int k = i - 1; k <= i + 1; k += 2) if (k >= 0 && k < offset.length && summer[k] != summer[i]) { int d = summer[i] ? offset[k] - offset[i] : offset[i] - offset[k]; if (d > 0) return !summer[i]; }
     return summer[i];
   }
-  String name(long ms) { return isSummer(ms) ? summerName : winterName; }
+  public boolean inDaylightTime(Date d) { return isSummer(d.getTime()); }
+  String name(long ms, boolean full, Locale l) { return getDisplayName(isSummer(ms), full ? LONG : SHORT, l); }
+  /** Names like GMT-03:00 that Java has in a list. It makes the others itself, with the digits of the locale. */
+  private static final String FIXED = " America/Punta_Arenas Asia/Barnaul Asia/Tomsk Europe/Astrakhan Europe/Saratov Europe/Ulyanovsk ";
+  public String getDisplayName(boolean summer, int style, Locale l) {
+    if (style != SHORT && style != LONG) throw new IllegalArgumentException("Illegal style: " + style);
+    String s = LocaleData.zone(id, summer, style == LONG, l);
+    if (s == null) s = summer ? summerName : winterName;
+    return FIXED.contains(" " + id + " ") || id.startsWith("GMT") || s.contains("(+") ? s : LocaleData.digits(s, l);
+  }
+  public final String getDisplayName(boolean summer, int style) { return getDisplayName(summer, style, Locale.getDefault(Locale.Category.DISPLAY)); }
+  public final String getDisplayName(Locale l) { return getDisplayName(false, LONG, l); }
   public int getRawOffset() { return (normal() >= 0 ? normal() : rule != null ? rule.both ? Math.min(rule.winter, rule.summer) : rule.winter : offset[offset.length - 1]) * 1000; }
   public String getID() { return id; }
-  public String getDisplayName() { return id; }
+  public final String getDisplayName() { return getDisplayName(false, LONG); }
 
   /** Three letters that Java knows beside the files. */
-  private static final String SHORT = " ACT=Australia/Darwin AET=Australia/Sydney AGT=America/Argentina/Buenos_Aires ART=Africa/Cairo AST=America/Anchorage BET=America/Sao_Paulo BST=Asia/Dhaka CAT=Africa/Harare CNT=America/St_Johns CST=America/Chicago"
+  private static final String FORMER = " ACT=Australia/Darwin AET=Australia/Sydney AGT=America/Argentina/Buenos_Aires ART=Africa/Cairo AST=America/Anchorage BET=America/Sao_Paulo BST=Asia/Dhaka CAT=Africa/Harare CNT=America/St_Johns CST=America/Chicago"
       + " CTT=Asia/Shanghai EAT=Africa/Addis_Ababa ECT=Europe/Paris IET=America/Indiana/Indianapolis IST=Asia/Kolkata JST=Asia/Tokyo MIT=Pacific/Apia NET=Asia/Yerevan NST=Pacific/Auckland PLT=Asia/Karachi PNT=America/Phoenix PRT=America/Puerto_Rico PST=America/Los_Angeles SST=Pacific/Guadalcanal VST=Asia/Ho_Chi_Minh ";
   /** The zone by its name in Java, or null. */
   private static TimeZone known(String id) {
     TimeZone z = custom(id);
     if (z != null) return z;
-    int k = SHORT.indexOf(" " + id + "=");
-    String file = k < 0 ? id : SHORT.substring(k + id.length() + 2, SHORT.indexOf(' ', k + 1));
-    try (InputStream in = Resources.open("zones.txt")) {
-      for (String l : new String(in.readAllBytes()).split("\n")) {
+    int k = FORMER.indexOf(" " + id + "=");
+    String file = k < 0 ? id : FORMER.substring(k + id.length() + 2, FORMER.indexOf(' ', k + 1));
+    try (InputStream in = Resources.library("zones.txt")) {
+      for (String l : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1).split("\n")) {
         String[] p = l.split(" ");
         if (!("," + p[2] + ",").contains("," + id + ",")) continue;
         z = new TimeZone(id, p[0], p[1]);
+        int f = "EST MST HST ".indexOf(id + " "); // these are places in newer files
+        if (f >= 0 && id.length() == 3) { z.offset[0] = (f == 0 ? -5 : f == 4 ? -7 : -10) * 3600; return z; }
         return z.read(file(FILES + file)) || p[0].equals("UTC") || p[0].equals("GMT") && p[1].equals("GMT") ? z : null;
       }
     } catch (IOException e) { }
@@ -164,8 +179,8 @@ public class TimeZone implements Cloneable, java.io.Serializable {
     String s = System.getenv("TZ");
     if (s == null || s.isEmpty()) {
       byte[] b = new byte[4096];
-      int n = Sys.readlink("/etc/localtime\0".getBytes(), b);
-      if (n > 0) { String to = new String(b, 0, n); int k = to.indexOf("zoneinfo/"); return k < 0 ? null : to.substring(k + 9); }
+      int n = Sys.readlink(Host.bytes("/etc/localtime\0"), b);
+      if (n > 0) { String to = Host.text(b, 0, n); int k = to.indexOf("zoneinfo/"); return k < 0 ? null : to.substring(k + 9); }
       b = file("/etc/localtime");
       return b == null ? null : same(b, "");
     }

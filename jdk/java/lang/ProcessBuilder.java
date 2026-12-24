@@ -21,11 +21,11 @@ public final class ProcessBuilder {
 
   public Process start() throws IOException {
     if (command.isEmpty()) throw new IndexOutOfBoundsException("Index 0 out of bounds for length 0");
-    StringBuilder a = new StringBuilder(), e = new StringBuilder();
-    for (String s : command) a.append(s).append('\0');
-    for (Map.Entry<String, String> x : environment().entrySet()) e.append(x.getKey()).append('=').append(x.getValue()).append('\0');
+    ByteArrayOutputStream a = new ByteArrayOutputStream(), e = new ByteArrayOutputStream();
+    for (String s : command) { a.writeBytes(Host.bytes(s)); a.write(0); }
+    for (Map.Entry<String, String> x : environment().entrySet()) { e.writeBytes(System.raw(x.getKey())); e.write('='); e.writeBytes(System.raw(x.getValue())); e.write(0); }
     int[] fds = {inherit ? 1 : 0, merge ? 1 : 0, 0};
-    int pid = Sys.spawn(a.toString().getBytes(), e.toString().getBytes(), ((dir == null ? "" : dir.getPath()) + "\0").getBytes(), fds);
+    int pid = Sys.spawn(a.toByteArray(), e.toByteArray(), Host.zero(Host.bytes(dir == null ? "" : dir.getPath())), fds);
     if (pid < 0) {
       IOException x = new IOException("Exec failed, error: " + -pid + " (" + Sys.error(pid) + ") ");
       throw new IOException("Cannot run program \"" + command.get(0) + "\"" + (dir == null ? "" : " (in directory \"" + dir + "\")") + ": " + x.getMessage(), x);

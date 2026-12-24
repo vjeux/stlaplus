@@ -49,6 +49,7 @@ final class Native {
   /** Starts the program. */
   static void run(String cls, String[] args) throws Throwable {
     Thread t = Thread.currentThread();
+    Host.warn();
     try {
       Class<?> c;
       try { c = Class.forName(tool(cls)); } catch (ClassNotFoundException e) { System.err.println("Error: Could not find or load main class " + cls + "\nCaused by: " + e); System.exit(1); return; }

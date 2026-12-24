@@ -36,6 +36,6 @@ public class InetSocketAddress extends SocketAddress {
     InetSocketAddress a = (InetSocketAddress) o;
     return port == a.port && (addr != null ? addr.equals(a.addr) : a.addr == null && (hostname != null ? hostname.equalsIgnoreCase(a.hostname) : a.hostname == null));
   }
-  @Override public final int hashCode() { return addr != null ? addr.hashCode() + port : hostname != null ? hostname.toLowerCase().hashCode() + port : port; }
+  @Override public final int hashCode() { return addr != null ? addr.hashCode() + port : hostname != null ? hostname.toLowerCase(java.util.Locale.ROOT).hashCode() + port : port; }
   private void writeObject(ObjectOutputStream o) throws IOException { o.defaultWriteObject(); }
 }

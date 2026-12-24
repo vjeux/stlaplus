@@ -29,12 +29,16 @@ public final class String implements java.io.Serializable, Comparable<String>, C
     value = Native.sub(b.value, 0, b.count);
   }
   public String(byte[] b) { this(b, 0, b.length); }
-  public String(byte[] b, int off, int n) { check(off, n, b.length); value = Native.decode(b, off, n); }
+  public String(byte[] b, int off, int n) { this(b, off, n, usual()); }
   public String(byte[] b, Charset c) { this(b, 0, b.length, c); }
-  public String(byte[] b, int off, int n, Charset c) { check(off, n, b.length); value = c.decode(b, off, n); }
+  public String(byte[] b, int off, int n, Charset c) { check(off, n, b.length); value = c.utf8() ? Native.decode(b, off, n) : c.decode(b, off, n); }
   public String(byte[] b, String charset) throws java.io.UnsupportedEncodingException { this(b, 0, b.length, Charset.named(charset)); }
   public String(StringBuffer b) { value = Native.sub(b.value, 0, b.count); }
   public String(StringBuilder b) { value = Native.sub(b.value, 0, b.count); }
+
+  private static Charset usual;
+  /** The default character set, near at hand. */
+  private static Charset usual() { Charset c = usual; if (c == null) usual = c = Charset.defaultCharset(); return c; }
 
   static void check(int off, int n, int len) {
     if (off < 0 || n < 0 || off > len - n) throw new StringIndexOutOfBoundsException("Range [" + off + ", " + off + " + " + n + ") out of bounds for length " + len);
@@ -60,9 +64,9 @@ public final class String implements java.io.Serializable, Comparable<String>, C
     checkRange(a, b, value.length);
     for (int i = a; i < b; i++) dst[at++] = (byte) value[i];
   }
-  public byte[] getBytes() { return Native.encode(value, 0, value.length); }
-  public byte[] getBytes(Charset c) { return c.encode(value, 0, value.length); }
-  public byte[] getBytes(String charset) throws java.io.UnsupportedEncodingException { return Charset.named(charset).encode(value, 0, value.length); }
+  public byte[] getBytes() { return getBytes(usual()); }
+  public byte[] getBytes(Charset c) { return c.utf8() ? Native.encode(value, 0, value.length) : c.encode(value, 0, value.length); }
+  public byte[] getBytes(String charset) throws java.io.UnsupportedEncodingException { return getBytes(Charset.named(charset)); }
 
   public boolean equals(Object o) {
     if (this == o) return true;
@@ -202,48 +206,98 @@ public final class String implements java.io.Serializable, Comparable<String>, C
     return n == r.length ? r : java.util.Arrays.copyOf(r, n);
   }
 
-  public String toLowerCase() {
-    int i = 0;
-    while (i < value.length && value[i] < 128 && !(value[i] >= 'A' && value[i] <= 'Z')) i++;
-    if (i == value.length) return this;
+  /** Where the first character is that is no ASCII or one of 26 letters. */
+  private int first(char from) { int i = 0; while (i < value.length && value[i] < 128 && !(value[i] >= from && value[i] < from + 26)) i++; return i; }
+  public String toLowerCase() { return first('A') == value.length ? this : lower(Locale.getDefault()); }
+  public String toLowerCase(Locale l) { if (l == null) throw new NullPointerException(); return first('A') == value.length ? this : lower(l); }
+  private String lower(Locale l) {
+    String r = plain('A', 'I', 32, l);
+    if (r != null) return r;
     StringBuilder b = new StringBuilder(value.length);
     boolean same = true;
-    b.append(value, 0, i);
+    int rules = rules(l), i = 0;
     while (i < value.length) {
       int c = Character.codePointAt(value, i, value.length), n = Character.charCount(c);
-      if (c == 0x130) { b.append("i\u0307"); same = false; } else {
-        int l = c == 0x3a3 && lastSigma(i) ? 0x3c2 : Character.toLowerCase(c);
-        same &= l == c;
-        b.appendCodePoint(l);
+      String s = rules > 0 ? small(rules, c, i) : null;
+      if (s == null && c == 0x130) s = "i\u0307";
+      if (s != null) { b.append(s); same &= s.length() == 1 && s.charAt(0) == c; } else {
+        int x = c == 0x3a3 && lastSigma(i) ? 0x3c2 : Character.toLowerCase(c);
+        same &= x == c;
+        b.appendCodePoint(x);
       }
       i += n;
     }
     return same ? this : b.toString();
   }
+  /** Text in ASCII with all letters from `first` on moved by `by`, or null for other text and if there is an I with rules of its own. */
+  private String plain(char first, char own, int by, Locale l) {
+    char[] r = new char[value.length];
+    boolean seen = false;
+    for (int i = 0; i < r.length; i++) {
+      int c = value[i];
+      if (c >= 128) return null;
+      if (c >= first && c < first + 26) { seen |= c == own; c += by; }
+      r[i] = (char) c;
+    }
+    return seen && rules(l) == 1 ? null : new String(r, true);
+  }
+  /** Languages with rules of their own: 1 for Turkish and Azerbaijani, 2 for Lithuanian. */
+  private static int rules(Locale l) { String s = l.getLanguage(); return s.equals("tr") || s.equals("az") ? 1 : s.equals("lt") ? 2 : 0; }
+  /** The small letters there for the character at `at`, or null for the usual ones. In Turkish an I without a dot is another letter; Lithuanian keeps the dot of an i below other marks. */
+  private String small(int rules, int c, int at) {
+    if (rules == 1) return c == 0x130 ? "i" : c == 'I' ? marked(at + 1, false) ? "i" : "\u0131" : c == 0x307 && follows(at, false) ? "" : null;
+    if (c == 0xcc || c == 0xcd || c == 0x128) return "i\u0307" + (c == 0xcc ? '\u0300' : c == 0xcd ? '\u0301' : '\u0303');
+    return (c == 'I' || c == 'J' || c == 0x12e) && marked(at + 1, true) ? (c == 'I' ? 'i' : c == 'J' ? 'j' : '\u012f') + "\u0307" : null;
+  }
+  /** Whether a mark above the letter comes next, or a dot above; other marks may stand between. */
+  private boolean marked(int i, boolean any) {
+    for (int c; i < value.length; i += Character.charCount(c)) { c = codePointAt(i); if (any ? java.util.LocaleData.mark("above", c) : c == 0x307) return true; if (!java.util.LocaleData.mark("between", c)) return false; }
+    return false;
+  }
+  /** Whether the letter before is one with a dot, or an I; marks may stand between. */
+  private boolean follows(int i, boolean any) {
+    for (int c; i > 0; i -= Character.charCount(c)) { c = codePointBefore(i); if (any ? java.util.LocaleData.mark("dotted", c) : c == 'I') return true; if (!java.util.LocaleData.mark("between", c)) return false; }
+    return false;
+  }
+  /** Whether there is something that carries the marks before a place. */
+  private boolean based(int i) {
+    int t = Character.NON_SPACING_MARK;
+    while (i > 0 && (t == Character.NON_SPACING_MARK || t == Character.ENCLOSING_MARK)) { int c = codePointBefore(i); i -= Character.charCount(c); t = Character.getType(c); }
+    return t != Character.NON_SPACING_MARK && t < Character.SPACE_SEPARATOR && t != Character.ENCLOSING_MARK;
+  }
   /** Whether a sigma is at the end of a word: there it has another small form. */
   private boolean lastSigma(int at) {
-    int i = at;
-    while (i > 0) { int c = codePointBefore(i); i -= Character.charCount(c); if (Unicode.cased(c)) break; if (!Unicode.ignorable(c)) return false; if (i == 0) return false; }
-    if (i == at) return false;
-    for (i = at + 1; i < value.length; ) { int c = codePointAt(i); i += Character.charCount(c); if (Unicode.cased(c)) return false; if (!Unicode.ignorable(c)) return true; }
+    for (int i = at; ; ) {
+      if (i == 0) return false;
+      int c = codePointBefore(i);
+      i -= Character.charCount(c);
+      // Java counts a pair of surrogates only at the start of a text. An iota below a letter counts, but not alone.
+      if (c == 0x345 ? based(i) : Unicode.cased(c)) { if (c > 0xffff && i > 0) return false; break; }
+      if (!Unicode.ignorable(c)) return false;
+    }
+    for (int i = at + 1; i < value.length; ) { int c = codePointAt(i); i += Character.charCount(c); if (c == 0x345 || Unicode.cased(c)) return false; if (!Unicode.ignorable(c)) return true; }
     return true;
   }
-  public String toUpperCase() {
-    int i = 0;
-    while (i < value.length && value[i] < 128 && !(value[i] >= 'a' && value[i] <= 'z')) i++;
-    if (i == value.length) return this;
+  public String toUpperCase() { return first('a') == value.length ? this : upper(Locale.getDefault()); }
+  public String toUpperCase(Locale l) { if (l == null) throw new NullPointerException(); return first('a') == value.length ? this : upper(l); }
+  private String upper(Locale l) {
+    String p = plain('a', 'i', -32, l);
+    if (p != null) return p;
     StringBuilder b = new StringBuilder(value.length);
+    int rules = rules(l), i = 0;
+    // Java looks at the marks only behind the first letter that has another capital one.
+    if (rules == 2) while (!Character.isSurrogate(value[i]) && value[i] != 0x130 && Unicode.upper(value[i]).equals(String.valueOf(value[i]))) if (++i == value.length) return this;
     b.append(value, 0, i);
     while (i < value.length) {
       int c = Character.codePointAt(value, i, value.length);
-      if (c < 128) b.append((char) Character.toUpperCase(c)); else b.append(Unicode.upper(c));
+      if (rules == 1 && c == 'i') b.append('\u0130');
+      else if (rules == 2 && c == 0x307 && follows(i, true)) { }
+      else if (c < 128) b.append((char) Character.toUpperCase(c)); else b.append(Unicode.upper(c));
       i += Character.charCount(c);
     }
     String r = b.toString();
     return r.equals(this) ? this : r;
   }
-  public String toLowerCase(Locale l) { return toLowerCase(); }
-  public String toUpperCase(Locale l) { return toUpperCase(); }
   public String trim() {
     int a = 0, b = value.length;
     while (a < b && value[a] <= ' ') a++;

@@ -16,7 +16,7 @@ public class Level implements java.io.Serializable {
     throw new IllegalArgumentException("Bad level \"" + name + "\"");
   }
   public String getName() { return name; }
-  public String getLocalizedName() { return name; }
+  public String getLocalizedName() { return java.util.LocaleData.level(name); }
   public final int intValue() { return value; }
   public final String toString() { return name; }
   public boolean equals(Object o) { return o instanceof Level && ((Level) o).value == value; }

@@ -9,10 +9,10 @@ pub const MAIN_NATIVE_MOST: u64 = 100000000
 fn physical() -> u64 needs { Os } { Os.sysconf(85).to_u64() * Os.sysconf(30).to_u64() }
 
 pub fn main() -> u8 needs { std.sys.Env } {
-    let args = std.os.args()
+    let args = std.os.args_bytes()
     let env: Vec<u8> = Vec.new()
     for e in std.os.environ_bytes() { for c in e.view_of() { env.push(c) }; env.push(0) }
-    let options: Vec<str> = Vec.new()
+    let options: Vec<Vec<u8>> = Vec.new()
     let asserts = false
     let stress: u32 = 0
     let logs = false
@@ -20,15 +20,16 @@ pub fn main() -> u8 needs { std.sys.Env } {
     let cp = false
     let heap: u64 = 0
     let stack: u64 = NATIVE_STACK
-    let rest: Vec<str> = Vec.new()
+    let rest: Vec<Vec<u8>> = Vec.new()
     let i: u64 = 0
     while i < args.len() {
-        let a = args[i].clone()
+        let b = args[i].view_of()
+        let a = plain(b)
         i += 1
-        if rest.len() > 0 || !a.starts_with("-") { rest.push(a); continue }
-        if a == "-ea" || a == "-enableassertions" { asserts = true } else if a.starts_with("-D") { options.push(a[2..a.len()].clone()) } else if a == "-cp" || a == "-classpath" || a == "--class-path" { cp = true; if i < args.len() { options.push("java.class.path=${args[i]}"); i += 1 } } else if a.starts_with("-Xmx") { heap = size(a[4..a.len()]) } else if a == "-Xlog:exceptions" { logs = true } else if a.starts_with("-Xss") { stack = std.num.min<u64>(std.num.max<u64>(size(a[4..a.len()]), NATIVE_STACK), MAIN_NATIVE_MOST) } else if a == "-Xheap" { count = true } else if a.starts_with("-Xstress=") { stress = size(a[9..a.len()]).to_u32() } else if a.starts_with("-X") {} else { rest.push(a) }
+        if rest.len() > 0 || !a.starts_with("-") { rest.push(b.to_vec()); continue }
+        if a == "-ea" || a == "-enableassertions" { asserts = true } else if a.starts_with("-D") { options.push(b[2..b.len()].to_vec()) } else if a == "-cp" || a == "-classpath" || a == "--class-path" { cp = true; if i < args.len() { options.push(property("java.class.path=", args[i].view_of())); i += 1 } } else if a.starts_with("-Xmx") { heap = size(a[4..a.len()]) } else if a == "-Xlog:exceptions" { logs = true } else if a.starts_with("-Xss") { stack = std.num.min<u64>(std.num.max<u64>(size(a[4..a.len()]), NATIVE_STACK), MAIN_NATIVE_MOST) } else if a == "-Xheap" { count = true } else if a.starts_with("-Xstress=") { stress = size(a[9..a.len()]).to_u32() } else if a.starts_with("-X") {} else { rest.push(b.to_vec()) }
     }
-    if !cp { for e in std.os.environ_bytes() { let t = lossy(e); if t.starts_with("CLASSPATH=") { options.push("java.class.path=${t[10..t.len()]}") } } }
+    if !cp { for e in std.os.environ_bytes() { let b = e.view_of(); if plain(b).starts_with("CLASSPATH=") { options.push(property("java.class.path=", b[10..b.len()])) } } }
     let _ = provide { std.os.Libc } { std.os.raise_stack_limit(1073741824) }
     let machine = provide { Os } { physical() }
     // Like Java: a quarter of the memory unless told otherwise, and at most half of the addresses if these are limited.
@@ -53,6 +54,10 @@ pub fn main() -> u8 needs { std.sys.Env } {
         }
     }
 }
+
+/// The text of an option as far as it is ASCII: with a `?` for each other byte.
+fn plain(b: [u8]) -> str { let t: Vec<u8> = Vec.new(); for c in b { t.push(if c < 128 { c } else { '?' }) }; lossy(t) }
+fn property(name: str, value: [u8]) -> Vec<u8> { let k: [u8] = name; let r: Vec<u8> = k.to_vec(); for c in value { r.push(c) }; r }
 
 /// A size like 512m or 2G in bytes.
 fn size(s: str) -> u64 {

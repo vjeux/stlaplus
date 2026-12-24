@@ -5,8 +5,8 @@ import java.nio.charset.*;
 public class InputStreamReader extends Reader {
   private final InputStream in;
   private final Charset charset;
-  private final int bad;
-  // Bytes from at[0] to `n` are waiting. at[1] is for the characters, at[2] the order of the bytes.
+  private final int bad, none;
+  // Bytes from at[0] to `n` are waiting. at[1] is for the characters, at[2] what the bytes before mean for the next ones.
   private final byte[] b = new byte[8192];
   private int n;
   private final int[] at = new int[3];
@@ -16,10 +16,10 @@ public class InputStreamReader extends Reader {
 
   public InputStreamReader(InputStream in) { this(in, Charset.defaultCharset()); }
   public InputStreamReader(InputStream in, String cs) throws UnsupportedEncodingException { this(java.util.Objects.requireNonNull(in), Charset.named(cs)); }
-  public InputStreamReader(InputStream in, Charset cs) { this(in, java.util.Objects.requireNonNull(java.util.Objects.requireNonNull(in) == in ? cs : null, "charset"), Charset.REPLACE); }
+  public InputStreamReader(InputStream in, Charset cs) { this(in, java.util.Objects.requireNonNull(java.util.Objects.requireNonNull(in) == in ? cs : null, "charset"), Charset.REPLACE, Charset.REPLACE); }
   /** Reports broken bytes, unless the decoder says something else. */
-  public InputStreamReader(InputStream in, CharsetDecoder d) { this(in, d.charset(), d.malformed()); }
-  private InputStreamReader(InputStream in, Charset cs, int bad) { super(in); this.in = in; charset = cs; this.bad = bad; }
+  public InputStreamReader(InputStream in, CharsetDecoder d) { this(in, d.charset(), d.malformed(), d.unmappable()); }
+  private InputStreamReader(InputStream in, Charset cs, int bad, int none) { super(in); this.in = in; charset = cs; this.bad = bad; this.none = none; }
 
   public String getEncoding() { return closed ? null : charset.old(); }
   private void open() throws IOException { if (closed) throw new IOException("Stream closed"); }
@@ -30,8 +30,8 @@ public class InputStreamReader extends Reader {
     if (broken) throw new IllegalStateException("Current state = CODING_END, new state = CODING");
     at[1] = from;
     while (true) {
-      int k = charset.decode(b, n, c, to, at, end, bad);
-      if (k > 0) { broken = end; throw new MalformedInputException(k); }
+      int k = charset.decode(b, n, c, to, at, end, bad, none);
+      if (k > 0) { broken = end; throw Charset.broken(k); }
       if (end || k < 0 || at[1] == to) break;
       if (at[1] > from && in.available() <= 0) break;
       System.arraycopy(b, at[0], b, 0, n - at[0]);

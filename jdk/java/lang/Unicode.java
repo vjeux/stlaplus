@@ -13,7 +13,7 @@ final class Unicode {
   private static final Map<Integer, String> special = new HashMap<>();
   static {
     String[] l;
-    try (java.io.InputStream in = Resources.open("unicode.txt")) { l = new String(in.readAllBytes()).split("\n"); } catch (java.io.IOException e) { throw new InternalError(e); }
+    try (java.io.InputStream in = Resources.library("unicode.txt")) { l = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1).split("\n"); } catch (java.io.IOException e) { throw new InternalError(e); }
     for (int k = 0; k < 13; k++) {
       String[] x = l[k < 11 ? k : k + 4].split(" ");
       int n = x.length - 1, at = 0;

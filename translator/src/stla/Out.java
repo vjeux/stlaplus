@@ -41,7 +41,8 @@ final class Out {
     file("gen/reflect.blood", reflection + selectors());
     file("gen/strings.blood", strings());
     file("gen/nulls.blood", nulls());
-    file("gen/resources.blood", resources());
+    file("gen/resources.blood", files("resource", false));
+    file("gen/tables.blood", files("table", true));
     natives();
     for (String top : new String[] {"lib", "src", "gen"}) {
       if (!Files.exists(dir.resolve(top))) continue;
@@ -505,15 +506,17 @@ final class Out {
 
   static Path resources;
 
-  /** The files that lie in the jar, as strings. */
-  String resources() throws IOException {
-    StringBuilder s = new StringBuilder("namespace stla\n\n// Files that are part of the program.\n\npub fn resource(name: str) -> str {\n    match name {\n"), t = new StringBuilder();
+  /** Files as strings: those that lie in the jar, or the big tables of the library. The version for browsers has no tables. */
+  String files(String function, boolean tables) throws IOException {
+    StringBuilder s = new StringBuilder("namespace stla\n\n// Files that are part of the program.\n\npub fn " + function + "(name: str) -> str {\n    match name {\n"), t = new StringBuilder();
     if (resources != null) try (Stream<Path> l = Files.walk(resources)) {
       int n = 0;
       for (Path p : l.filter(Files::isRegularFile).sorted().collect(Collectors.toList())) {
         String k = resources.relativize(p).toString();
-        s.append("        \"").append(k).append("\" => R_").append(n).append(",\n");
-        t.append("\n// ").append(k).append("\npub const R_").append(n++).append(": str = \"").append(Files.readString(p).replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "$$").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")).append("\"\n");
+        if (k.startsWith("tables/") != tables) continue;
+        if (tables) k = k.substring(7);
+        s.append("        \"").append(k).append("\" => ").append(tables ? "T_" : "R_").append(n).append(",\n");
+        t.append("\n// ").append(k).append("\npub const ").append(tables ? "T_" : "R_").append(n++).append(": str = \"").append(Files.readString(p).replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "$$").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")).append("\"\n");
       }
     }
     return s.append("        _ => \"\",\n    }\n}\n").append(t).toString();

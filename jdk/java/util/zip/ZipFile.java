@@ -20,7 +20,7 @@ public class ZipFile implements Closeable {
     for (long n = number(end + 10, 2); n > 0; n--) {
       int p = (int) at, l = (int) number(p + 28, 2);
       if (number(p, 4) != 0x02014b50) throw new ZipException("invalid CEN header (bad signature)");
-      ZipEntry e = new ZipEntry(new String(b, p + 46, l));
+      ZipEntry e = new ZipEntry(new String(b, p + 46, l, java.nio.charset.StandardCharsets.UTF_8));
       e.method = (int) number(p + 10, 2);
       e.packed = number(p + 20, 4);
       e.size = number(p + 24, 4);

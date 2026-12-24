@@ -63,6 +63,7 @@ java @translator/java.txt -cp /tmp/translator stla.Main @translator/tools.txt
 - The JUnit tests of tlaplus, translated too: 855 test classes ran, and all of them pass and fail like in Java. In another 68 classes no test runs, in Java neither: most are switched off by their authors.
 - Distributed TLC: server, workers and fingerprint servers speak the protocol of Java's remote method invocation. One model ran with all mixes of Java and port, for example a server in Java with a worker of the port, and each printed the same. TLC itself refuses this mode at the moment, because its fingerprint sets cannot be sent to workers any more since February 2026; the test uses a class that brings that back.
 - Serialization: about 100 kinds of objects give the same bytes.
+- Languages and encodings: a program that prints everything that depends on them (numbers, dates, small and capital letters, names of files, messages of the system) says the same, byte for byte, in all 885 locales of the C library. Of 20,000 random combinations of properties such as `user.language` and `stdout.encoding` one differs: dates of `zh_SG` together with the formats of another region (`u-rg`). All 173 character sets of Java read every sequence of up to three bytes and write every character as they do there.
 
 ## The proof manager and its provers
 
@@ -77,10 +78,11 @@ They have been compared with the originals one by one, and all together: with on
 ## What is missing
 
 - HTTPS, line editing in the REPL, and stack traces.
+- For your own Java classes: names of languages and countries (`Locale.getDisplayLanguage`), currencies, and sorting by the rules of a language (`Collator`).
 - Speed: it starts faster than Java, but long runs of the model checker take two to three times as long.
 - The proof manager and its provers in the browser.
 - The Toolbox, which is an Eclipse application.
 
 ## License
 
-MIT, like the TLA+ tools. See [LICENSE](LICENSE).
+MIT, like the TLA+ tools. See [LICENSE](LICENSE). The words and patterns of other languages in `resources/tables` come from the Unicode CLDR project and have [its license](resources/tables/UNICODE-LICENSE.txt).

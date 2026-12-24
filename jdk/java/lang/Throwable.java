@@ -22,7 +22,7 @@ public class Throwable implements java.io.Serializable {
   private void log(String m) {
     Thread t = Thread.currentThread(); // null for those made before the first thread has an object
     if (t == null) return;
-    byte[] b = ("[exception] " + getClass().getName() + ": " + m + " in " + t.getName() + "\n").getBytes();
+    byte[] b = ("[exception] " + getClass().getName() + ": " + m + " in " + t.getName() + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
     Sys.write(2, b, 0, b.length);
   }
   protected Throwable(String message, Throwable cause, boolean suppression, boolean writable) { this(message, cause); }

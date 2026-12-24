@@ -67,7 +67,9 @@ private int encode(char[] c, int from, int to, boolean last) throws IOException 
     synchronized (lock) {
       if (closed) return;
       try {
-        if (high != 0) { char[] one = {high}; high = 0; while (encode(one, 0, 1, true) == 0 && bad != Charset.IGNORE) push(); }
+        char[] one = high != 0 ? new char[] {high} : new char[0];
+        high = 0;
+        while (encode(one, 0, one.length, true) < one.length || charset.unfinished(at)) push();
         push();
         out.flush();
       } finally { closed = true; out.close(); }

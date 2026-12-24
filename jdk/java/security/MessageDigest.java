@@ -9,7 +9,7 @@ public class MessageDigest {
   private final ByteArrayOutputStream data = new ByteArrayOutputStream();
   private MessageDigest(String a) { algorithm = a; }
   public static MessageDigest getInstance(String a) throws NoSuchAlgorithmException {
-    String n = a.toUpperCase();
+    String n = a.toUpperCase(java.util.Locale.ROOT);
     if (!n.equals("SHA-1") && !n.equals("SHA1") && !n.equals("SHA") && !n.equals("SHA-256") && !n.equals("MD5")) throw new NoSuchAlgorithmException(a + " MessageDigest not available");
     return new MessageDigest(n);
   }

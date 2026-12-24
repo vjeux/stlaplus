@@ -261,8 +261,8 @@ final class Parser {
   /** Lines with a name, the first and the last character. */
   private static String[] blocks;
   private Chars block(String n) {
-    if (blocks == null) try (java.io.InputStream in = Resources.open("unicode-blocks.txt")) { blocks = new String(in.readAllBytes()).split("\n"); } catch (java.io.IOException e) { throw new InternalError(e); }
-    String k = n.toUpperCase().replaceAll("[ _-]", "");
+    if (blocks == null) try (java.io.InputStream in = Resources.library("unicode-blocks.txt")) { blocks = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1).split("\n"); } catch (java.io.IOException e) { throw new InternalError(e); }
+    String k = n.toUpperCase(java.util.Locale.ROOT).replaceAll("[ _-]", "");
     for (String b : blocks) { String[] x = b.split(" "); if (x[0].equals(k)) return new Range(Integer.parseInt(x[1], 16), Integer.parseInt(x[2], 16)); }
     throw bad("Unknown character property name {In" + n + "}");
   }

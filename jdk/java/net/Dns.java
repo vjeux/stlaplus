@@ -9,7 +9,7 @@ public final class Dns {
   /** The answers as text: an address, or `priority host.` for mail servers. Null if the name does not exist. */
   public static List<String> query(String name, int type) throws IOException {
     String server = "127.0.0.1";
-    try (BufferedReader r = new BufferedReader(new FileReader("/etc/resolv.conf"))) {
+    try (BufferedReader r = new BufferedReader(new FileReader("/etc/resolv.conf", java.nio.charset.StandardCharsets.ISO_8859_1))) {
       for (String l; (l = r.readLine()) != null; ) { String[] w = l.trim().split("\\s+"); if (w.length > 1 && w[0].equals("nameserver")) { server = w[1]; break; } }
     } catch (IOException e) { }
     ByteArrayOutputStream q = new ByteArrayOutputStream();
@@ -42,7 +42,7 @@ public final class Dns {
   private static int skip(byte[] b, int at) { while (b[at] != 0) { if ((b[at] & 0xc0) == 0xc0) return at + 2; at += b[at] + 1; } return at + 1; }
   private static String name(byte[] b, int at) {
     StringBuilder s = new StringBuilder();
-    for (int k = 0; b[at] != 0 && k < 128; k++) { if ((b[at] & 0xc0) == 0xc0) { at = u16(b, at) & 0x3fff; continue; } s.append(new String(b, at + 1, b[at])).append('.'); at += b[at] + 1; }
+    for (int k = 0; b[at] != 0 && k < 128; k++) { if ((b[at] & 0xc0) == 0xc0) { at = u16(b, at) & 0x3fff; continue; } s.append(new String(b, at + 1, b[at], java.nio.charset.StandardCharsets.ISO_8859_1)).append('.'); at += b[at] + 1; }
     return s.toString();
   }
 }

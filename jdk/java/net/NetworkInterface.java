@@ -9,7 +9,7 @@ public final class NetworkInterface {
   public static Enumeration<NetworkInterface> getNetworkInterfaces() throws SocketException { List<NetworkInterface> l = new ArrayList<>(); String[] a = new File("/sys/class/net").list(); if (a != null) for (String s : a) l.add(new NetworkInterface(s)); return Collections.enumeration(l); }
   public String getName() { return name; }
   public byte[] getHardwareAddress() throws SocketException {
-    try (BufferedReader r = new BufferedReader(new FileReader("/sys/class/net/" + name + "/address"))) {
+    try (BufferedReader r = new BufferedReader(new FileReader("/sys/class/net/" + name + "/address", java.nio.charset.StandardCharsets.ISO_8859_1))) {
       String[] p = r.readLine().split(":");
       byte[] b = new byte[p.length];
       boolean any = false;

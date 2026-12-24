@@ -48,7 +48,8 @@ suspend WebAssembly (JavaScript Promise Integration).
 - **Recursion:** the engine decides how deep calls may go. A recursive operator that Java evaluates to depth 416 with its usual
   stack of 1 MB gets to 272 in Firefox 153 and to 128 in Chromium 158. What is deeper ends with TLC's message about a
   StackOverflowError, as in Java. When threads take turns it is 288 in both, but beyond that the program ends without that message.
-- **Not there:** network, other programs, line editing, and `-Xss`. Class files beside a module work.
+- **Not there:** network, other programs, line editing, `-Xss`, other languages than English, and character sets beside those of
+  Unicode, ASCII and Latin-1. Class files beside a module work.
 
 ## How it is checked
 

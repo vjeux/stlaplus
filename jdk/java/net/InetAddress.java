@@ -18,7 +18,7 @@ public class InetAddress implements Serializable {
     if (Sys.nameOf(bytes, b) != 0) return getHostAddress();
     int n = 0;
     while (b[n] != 0) n++;
-    String h = new String(b, 0, n);
+    String h = Host.text(b, 0, n);
     // Only a name that leads back here counts.
     try { for (InetAddress a : getAllByName(h)) if (a.equals(this)) return h; } catch (UnknownHostException e) { }
     return getHostAddress();
@@ -41,7 +41,7 @@ public class InetAddress implements Serializable {
   public static InetAddress getByAddress(String h, byte[] b) throws UnknownHostException { if (b.length != 4 && b.length != 16) throw new UnknownHostException("addr is of illegal length"); return make(h, b.clone()); }
   public static InetAddress getLocalHost() throws UnknownHostException {
     String h;
-    try (InputStream in = new FileInputStream("/proc/sys/kernel/hostname")) { h = new String(in.readAllBytes()).trim(); } catch (IOException e) { h = "localhost"; }
+    try (InputStream in = new FileInputStream("/proc/sys/kernel/hostname")) { h = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1).trim(); } catch (IOException e) { h = "localhost"; }
     if (h.equals("localhost")) return getLoopbackAddress();
     try { return getAllByName(h)[0]; } catch (UnknownHostException e) { throw new UnknownHostException(h + ": " + e.getMessage()); }
   }
@@ -51,8 +51,8 @@ public class InetAddress implements Serializable {
     if (h == null || h.isEmpty()) return new InetAddress[] {getLoopbackAddress()};
     if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
     byte[] out = new byte[17 * 64];
-    int n = Sys.lookup((h + "\0").getBytes(), out);
-    if (n <= 0) throw new UnknownHostException(h + ": " + (n == 3 || n == -3 ? "Temporary failure in name resolution" : "Name or service not known"));
+    int n = Sys.lookup(Host.zero(Host.bytes(h)), out);
+    if (n <= 0) throw new UnknownHostException(h + ": " + Sys.unknown(n));
     boolean literal = h.indexOf(':') >= 0 || h.matches("[0-9.]+");
     List<InetAddress> l = new ArrayList<>();
     for (int size : new int[] {4, 16}) for (int i = 0; i < n; i++) if (out[17 * i] == size) {

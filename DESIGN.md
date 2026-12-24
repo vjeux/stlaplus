@@ -50,6 +50,12 @@ Each Java thread is a thread of the system, or a worker of the page in a browser
 
 `jdk/` has the parts of the Java library that the tools use. Iteration order, number formatting, random numbers, the serialization format and the texts of exceptions match Java's. Methods that call each other in Java and can be overridden call each other here too. `resources/zones.txt` has Java's names of the time zones (`tests/lang/tables/ZoneNames.java` prints it); when their clocks change comes from the system's files.
 
+## Languages and encodings
+
+Java takes the language of its messages, the one of its numbers and dates, and the encoding from the C library. `jdk/java/lang/Host.java` does that too. It also turns names of files, arguments and variables from bytes into text and back, with the same `?` for characters that the encoding does not have.
+
+`resources/tables/` has what differs between languages, `locales.txt` and `zone-names.txt`, and the character sets, `charsets.txt`. Nothing in them is from Java's sources: the programs in `tests/lang/tables/` ask Java for every answer and write the answers down. `gen/tables.blood` has the three files as strings. English and the character sets of Unicode are in the code, so a program that needs nothing else never unpacks a table. In browsers there are only those.
+
 ## What cannot be the same
 
 - JMX and Java Flight Recorder only exist inside a JVM.

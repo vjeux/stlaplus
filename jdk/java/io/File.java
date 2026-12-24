@@ -39,7 +39,7 @@ public File(String dir, String p) { known(p); path = dir == null ? clean(p) : di
   private synchronized void readObject(ObjectInputStream s) throws IOException, ClassNotFoundException { s.defaultReadObject(); s.readChar(); }
 
   public String getPath() { return path; }
-  private boolean mode(int bits, boolean on) { long[] s = new long[8]; byte[] p = (path + "\0").getBytes(); return Sys.stat(p, s, true) == 0 && Sys.chmod(p, (int) (on ? s[0] | bits : s[0] & ~bits) & 07777) == 0; }
+  private boolean mode(int bits, boolean on) { long[] s = new long[8]; byte[] p = zero(path); return Sys.stat(p, s, true) == 0 && Sys.chmod(p, (int) (on ? s[0] | bits : s[0] & ~bits) & 07777) == 0; }
   public boolean setReadable(boolean b) { return mode(0400, b); }
   public boolean setReadable(boolean b, boolean owner) { return mode(owner ? 0400 : 0444, b); }
   public String toString() { return path; }
@@ -52,29 +52,15 @@ public File(String dir, String p) { known(p); path = dir == null ? clean(p) : di
   /** Resolves `.`, `..` and symbolic links, as far as the path exists. */
   public String getCanonicalPath() throws IOException {
     if (broken()) throw new IOException("Invalid file path");
-    Deque<String> todo = new ArrayDeque<>(Arrays.asList(getAbsolutePath().split("/")));
-    String at = "";
-    byte[] b = new byte[4096];
-    for (int links = 0; !todo.isEmpty(); ) {
-      String s = todo.pop();
-      if (s.isEmpty() || s.equals(".")) continue;
-      if (s.equals("..")) { at = at.substring(0, Math.max(at.lastIndexOf('/'), 0)); continue; }
-      int n = Sys.readlink(zero(at + "/" + s), b);
-      if (n <= 0 || ++links > 40) { at += "/" + s; continue; }
-      String to = new String(b, 0, n);
-      if (to.startsWith("/")) at = "";
-      String[] parts = to.split("/");
-      for (int i = parts.length - 1; i >= 0; i--) todo.push(parts[i]);
-    }
-    return at.isEmpty() ? "/" : at;
+    return Host.textOf(Host.real(Host.raw(Host.name(getAbsolutePath()))));
   }
   public File getCanonicalFile() throws IOException { return new File(getCanonicalPath()); }
-  public URI toURI() { String p = getAbsolutePath(); return URI.create("file:" + java.net.URL.quote(isDirectory() && !p.endsWith("/") ? p + "/" : p)); }
+  public URI toURI() { String p = getAbsolutePath(); try { return new URI("file", null, isDirectory() && !p.endsWith("/") ? p + "/" : p, null); } catch (java.net.URISyntaxException e) { throw new InternalError(e); } }
   public java.net.URL toURL() throws java.net.MalformedURLException { return toURI().toURL(); }
   public Path toPath() { return Path.of(path); }
 
   /** The bytes of a path with the zero that system calls want. No file has a zero in its name: such a path becomes the empty one, which is no file either. */
-  static byte[] zero(String s) { return s.indexOf('\0') >= 0 ? new byte[1] : (s + "\0").getBytes(); }
+  static byte[] zero(String s) { return s.indexOf('\0') >= 0 ? new byte[1] : Host.zero(Host.name(s)); }
   boolean broken() { return path.indexOf('\0') >= 0; }
   private long[] stat() { long[] s = new long[8]; return path.indexOf('\0') < 0 && Sys.stat(zero(path), s, true) == 0 ? s : null; }
   private boolean kind(int k) { long[] s = stat(); return s != null && (s[0] & 0170000) == k; }
@@ -113,19 +99,11 @@ public File(String dir, String p) { known(p); path = dir == null ? clean(p) : di
   public boolean setExecutable(boolean w) { long[] s = stat(); return s != null && Sys.chmod(zero(path), (int) (w ? s[0] | 0100 : s[0] & ~0111) & 07777) == 0; }
 
   public String[] list() {
-    int fd = Sys.open(zero(path), 0x10000, 0);
-    if (fd < 0) return null;
-    List<String> l = new ArrayList<>();
-    byte[] b = new byte[32768];
-    for (int n; (n = Sys.getdents(fd, b)) > 0; ) for (int i = 0; i < n; ) {
-      int size = b[i + 16] & 0xff | (b[i + 17] & 0xff) << 8, e = i + 19;
-      while (b[e] != 0) e++;
-      String s = new String(b, i + 19, e - i - 19);
-      if (!s.equals(".") && !s.equals("..")) l.add(s);
-      i += size;
-    }
-    Sys.close(fd);
-    return l.toArray(new String[0]);
+    List<String> l = Host.names(zero(path));
+    if (l == null) return null;
+    String[] a = new String[l.size()];
+    for (int i = 0; i < a.length; i++) a[i] = Host.textOf(l.get(i));
+    return a;
   }
   public String[] list(FilenameFilter f) {
     String[] a = list();

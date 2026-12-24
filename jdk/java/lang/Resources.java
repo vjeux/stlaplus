@@ -19,7 +19,7 @@ public final class Resources {
   private static final Map<File, ZipFile> JARS = new HashMap<>();
 
   public static synchronized File program() {
-    if (program == null) { byte[] b = new byte[4096]; program = new File(new String(b, 0, Math.max(Sys.readlink("/proc/self/exe\0".getBytes(), b), 0))); }
+    if (program == null) { byte[] b = new byte[4096]; program = new File(Host.text(b, 0, Math.max(Sys.readlink(Host.bytes("/proc/self/exe\0"), b), 0))); }
     return program;
   }
   public static URL home() { return url(program(), null); }
@@ -34,7 +34,7 @@ public final class Resources {
     if (!cp.isEmpty()) for (String s : cp.split(":", -1)) {
       if (s.endsWith("/*") || s.equals("*")) {
         File[] fs = new File(s.length() > 1 ? s.substring(0, s.length() - 2) : ".").listFiles();
-        if (fs != null) for (File f : fs) if (f.getName().toLowerCase().endsWith(".jar")) l.add(f);
+        if (fs != null) for (File f : fs) if (f.getName().toLowerCase(Locale.ROOT).endsWith(".jar")) l.add(f);
         continue;
       }
       File f = new File(s.isEmpty() ? "." : s);
@@ -72,6 +72,11 @@ public final class Resources {
   }
   public static URL url(String name) { for (File e : path()) { URL u = find(e, name); if (u != null) return u; } return null; }
   public static List<URL> urls(String name) { List<URL> l = new ArrayList<>(); for (File e : path()) { URL u = find(e, name); if (u != null) l.add(u); } return l; }
+  /** Files of the library itself: those of the user can't take their place. */
+  public static InputStream library(String name) { return new ByteArrayInputStream(builtin(name)); }
+  /** One of the big tables, or null in a program that was built without them. */
+  public static InputStream table(String name) { byte[] b = tables(name); return b.length == 0 ? null : new ByteArrayInputStream(b); }
+  @Fx("gc") private static native byte[] tables(String name);
   public static InputStream open(String name) { URL u = url(name); try { return u == null ? null : u.openStream(); } catch (IOException e) { return null; } }
 
   /** Opens `file:JAR!/NAME`. */

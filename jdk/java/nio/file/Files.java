@@ -8,8 +8,8 @@ import java.util.stream.Stream;
 
 public final class Files {
   private static final Random RANDOM = new Random();
-  /** The path of nothing is the current directory. */
-  static byte[] zero(Path p) { String s = p.toString(); return ((s.isEmpty() ? "." : s) + "\0").getBytes(); }
+  private static byte[] zero(Path p) { return p.zero(); }
+  static void check(Path p) throws IOException { long[] s = look(p, true); if (s[8] != 0) throw error((int) s[8], p); }
   private static IOException error(int e, Path p) { return error(e, p, null); }
   private static IOException error(int e, Path p, Path other) {
     String a = p.toString(), b = other == null ? null : other.toString();
@@ -209,9 +209,15 @@ public final class Files {
   }
   public static boolean isSameFile(Path a, Path b) throws IOException { if (a.equals(b)) return true; long[] s = look(a, true), t = look(b, true); if (s[8] != 0) throw error((int) s[8], a); if (t[8] != 0) throw error((int) t[8], b); return same(s, t); }
 
-  public static Stream<Path> list(Path p) throws IOException { return Arrays.stream(names(p)).map(s -> p.resolve(s)); }
-  private static String[] all(Path p) { return new File(p.toString().isEmpty() ? "." : p.toString()).list(); }
-  private static String[] names(Path p) throws IOException { int fd = open(p, 0x10000); Sys.close(fd); String[] a = all(p); if (a == null) throw new NotDirectoryException(p.toString()); return a; }
-  private static void walk(Path p, List<Path> l) { l.add(p); String[] a = isDirectory(p, LinkOption.NOFOLLOW_LINKS) ? all(p) : null; if (a != null) for (String s : a) walk(p.resolve(s), l); }
+  public static Stream<Path> list(Path p) throws IOException {
+    int fd = Sys.open(zero(p), 0x10000, 0);
+    if (fd == -20) throw new NotDirectoryException(p.toString());
+    if (fd < 0) throw error(fd, p);
+    Sys.close(fd);
+    List<Path> l = new ArrayList<>();
+    for (String s : Host.names(zero(p))) l.add(p.resolve(new Path(s)));
+    return l.stream();
+  }
+  private static void walk(Path p, List<Path> l) { l.add(p); List<String> a = isDirectory(p, LinkOption.NOFOLLOW_LINKS) ? Host.names(zero(p)) : null; if (a != null) for (String s : a) walk(p.resolve(new Path(s)), l); }
   public static Stream<Path> walk(Path p, FileVisitOption... o) throws IOException { long[] s = look(p, true); if (s[8] != 0) throw error((int) s[8], p); List<Path> l = new ArrayList<>(); walk(p, l); return l.stream(); }
 }

@@ -36,7 +36,7 @@ public class MimeMessage extends Message {
       String[] talk = {"EHLO " + InetAddress.getLocalHost().getHostName(), "MAIL FROM:<" + from.getAddress() + ">"};
       for (String l : talk) { out.write((l + "\r\n").getBytes(StandardCharsets.UTF_8)); answer(in, '2'); }
       for (InternetAddress a : to) { out.write(("RCPT TO:<" + a.getAddress() + ">\r\n").getBytes(StandardCharsets.UTF_8)); answer(in, '2'); }
-      out.write("DATA\r\n".getBytes());
+      out.write("DATA\r\n".getBytes(StandardCharsets.UTF_8));
       answer(in, '3');
       StringBuilder b = new StringBuilder();
       b.append("Date: ").append(new SimpleDateFormat("EEE, d MMM yyyy HH:mm:ss Z (z)").format(new Date())).append("\r\nFrom: ").append(from).append("\r\nTo: ");
@@ -44,9 +44,9 @@ public class MimeMessage extends Message {
       b.append("\r\nMessage-ID: <").append(System.identityHashCode(this)).append('.').append(System.currentTimeMillis()).append('@').append(InetAddress.getLocalHost().getHostName()).append(">\r\nSubject: ").append(subject).append("\r\nMIME-Version: 1.0\r\n");
       content.write(b);
       out.write(b.toString().replace("\r\n.", "\r\n..").getBytes(StandardCharsets.UTF_8));
-      out.write("\r\n.\r\n".getBytes());
+      out.write("\r\n.\r\n".getBytes(StandardCharsets.UTF_8));
       answer(in, '2');
-      out.write("QUIT\r\n".getBytes());
+      out.write("QUIT\r\n".getBytes(StandardCharsets.UTF_8));
     } catch (MessagingException e) { throw new SendFailedException("Sending failed", e); }
     catch (IOException e) { throw new MessagingException("Couldn't connect to host, port: " + host + ", " + (port == null ? "25" : port) + "; timeout -1", e); }
   }

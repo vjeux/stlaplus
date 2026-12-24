@@ -4,4 +4,7 @@ public abstract class Format implements java.io.Serializable, Cloneable {
   protected Format() {}
   public final String format(Object o) { return text(o); }
   abstract String text(Object o);
+  public Object parseObject(String s, ParsePosition p) { throw new UnsupportedOperationException(); }
+  public Object parseObject(String s) throws ParseException { ParsePosition p = new ParsePosition(0); Object o = parseObject(s, p); if (p.index == 0) throw new ParseException("Format.parseObject(String) failed", p.errorIndex); return o; }
+  public Object clone() { try { return super.clone(); } catch (CloneNotSupportedException e) { throw new InternalError(e); } }
 }

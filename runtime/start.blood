@@ -87,7 +87,7 @@ pub const MAIN_BASE: u32 = CONTROL + 32 * 16
 pub const MAIN_STACK: u32 = 4000000
 pub const HEAP_START: u32 = (MAIN_BASE + MAIN_STACK + BLOCK - 1) / BLOCK * BLOCK
 
-pub fn boot(move mem: Vec<std.sync.Atomic<u32>>, words: u64, raw: u64, asserts: bool, logs: bool, stress: u32, count: bool, move options: Vec<str>, move env: Vec<u8>) -> VM {
+pub fn boot(move mem: Vec<std.sync.Atomic<u32>>, words: u64, raw: u64, asserts: bool, logs: bool, stress: u32, count: bool, move options: Vec<Vec<u8>>, move env: Vec<u8>) -> VM {
     let s: [u8] = STATIC_REFS
     let scan = Scan { at: 0 }
     let classes = readClasses()
@@ -123,7 +123,7 @@ pub fn boot(move mem: Vec<std.sync.Atomic<u32>>, words: u64, raw: u64, asserts: 
 const USAGE: str = "usage: stla [options] <tool> [arguments]\n\ntools: tlc sany pcal tla2tex repl fmt xml, or the name of a class with a main method, such as tlc2.TLC\noptions: -Dname=value -ea -Xmx<size> -cp <directories and jars>\n"
 
 /// Runs the program on the main thread, whose native stack may reach down to `low`.
-@overflow(wrap) pub fn launch(vm: VM, args: Vec<str>, low: u64) -> u8 needs { Os } {
+@overflow(wrap) pub fn launch(vm: VM, args: Vec<Vec<u8>>, low: u64) -> u8 needs { Os } {
     let th = Th { sp: MAIN_BASE, limit: MAIN_BASE + MAIN_STACK - 4 * SHADOW_RESERVE, low: low, id: 1, round: 0, cur: 0, end: 0, big: 0, bigEnd: 0, line: 0, lineEnd: 0, count: 0, gapAt: 0, gapEnd: 0, color: 0, spare: 0 }
     vm.setT(1, T_BASE, MAIN_BASE)
     vm.setT(1, T_STATE, RUNNING)
@@ -137,18 +137,24 @@ const USAGE: str = "usage: stla [options] <tool> [arguments]\n\ntools: tlc sany 
     0
 }
 
-fn launched(args: Vec<str>, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+/// An argument as text. The user's locale says which characters its bytes are.
+fn given(b: [u8], vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let v = newBytes(b, vm, mut th)?.keep(sf, vm)
+    leave(Host.text(v, 0, b.len().to_i32(), vm, mut th)?, sf, mut th)
+}
+fn launched(args: Vec<Vec<u8>>, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(2, vm)?
+    let _ = Native.on(vm, mut th)?
+    vm.setT(1, T_OBJ, Thread.first(vm, mut th)?.r)
     let a = Arr.new((args.len() - 1).to_i32(), C_Str, vm, mut th)?.keep(sf, vm)
     let i: u64 = 1
     while i < args.len() {
-        let s = newString(args[i], vm, mut th)?
+        let s = given(args[i], vm, mut th)?
         a.set((i - 1).to_i32(), s.r, 0, vm)?
         i += 1
     }
-    let _ = Native.on(vm, mut th)?
-    vm.setT(1, T_OBJ, Thread.first(vm, mut th)?.r)
-    let name = newString(args[0], vm, mut th)?.keep(sf + 1, vm)
+    let name = given(args[0], vm, mut th)?.keep(sf + 1, vm)
     Native.run(name, a, vm, mut th)?
     th.sp = sf
 }

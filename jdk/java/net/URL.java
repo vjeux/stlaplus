@@ -10,7 +10,7 @@ public final class URL implements Serializable {
     if (s == null) throw new MalformedURLException("Cannot invoke \"String.length()\" because \"spec\" is null");
     int i = s.indexOf(':');
     if (i <= 0) throw new MalformedURLException("no protocol: " + s);
-    protocol = s.substring(0, i).toLowerCase();
+    protocol = s.substring(0, i).toLowerCase(java.util.Locale.ROOT);
     if ("file jar http https ftp".indexOf(protocol) < 0) throw new MalformedURLException("unknown protocol: " + protocol);
     String r = s.substring(i + 1), h = "";
     int p = -1, k = r.indexOf('#');
@@ -54,7 +54,7 @@ public final class URL implements Serializable {
   /** Percent-encodes what may not stand in the path of a URL. */
   public static String quote(String s) {
     StringBuilder b = new StringBuilder();
-    for (byte x : s.getBytes()) { int c = x & 0xff; if (c > 32 && c < 127 && "\"%<>?#[]^`{|}\\".indexOf(c) < 0) b.append((char) c); else b.append('%').append(Character.toUpperCase(Character.forDigit(c >> 4, 16))).append(Character.toUpperCase(Character.forDigit(c & 15, 16))); }
+    for (byte x : s.getBytes(java.nio.charset.StandardCharsets.UTF_8)) { int c = x & 0xff; if (c > 32 && c < 127 && "\"%<>?#[]^`{|}\\".indexOf(c) < 0) b.append((char) c); else b.append('%').append(Character.toUpperCase(Character.forDigit(c >> 4, 16))).append(Character.toUpperCase(Character.forDigit(c & 15, 16))); }
     return b.toString();
   }
   private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = o.putFields(); f.put("hashCode", -1); f.put("port", port); f.put("authority", (Object) (host.isEmpty() ? null : host + (port < 0 ? "" : ":" + port))); f.put("file", (Object) file); f.put("host", (Object) host); f.put("protocol", (Object) protocol); f.put("ref", (Object) ref); o.writeFields(); }

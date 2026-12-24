@@ -58,6 +58,8 @@ final class Body extends Emit {
   @Override void declareLocal(Symbol s) {
     String n = Build.local(s.name.toString());
     if (n.matches("(tt|ee|rr|ff|mm|go)[0-9]*|sf|jmp|t[0-9]+")) n += "_";
+    // The compiler has a variable for `i` in `i++` if that is an object, and gives it another name each time.
+    if (s.name.toString().matches("\\$-?[0-9]+")) n = "old" + (++ids);
     names.put(s, n);
     defSeq.put(s, gcSeq);
     if (frame && m.slotted.contains(s)) slotOf.put(s, slot());

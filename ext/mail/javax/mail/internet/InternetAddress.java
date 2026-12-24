@@ -29,5 +29,5 @@ public class InternetAddress extends javax.mail.Address {
     return (plain ? personal : "\"" + personal.replace("\\", "\\\\").replace("\"", "\\\"") + "\"") + " <" + address + ">";
   }
   public boolean equals(Object o) { return o instanceof InternetAddress && address.equalsIgnoreCase(((InternetAddress) o).address); }
-  public int hashCode() { return address.toLowerCase().hashCode(); }
+  public int hashCode() { return address.toLowerCase(java.util.Locale.ENGLISH).hashCode(); }
 }

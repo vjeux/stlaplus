@@ -20,7 +20,7 @@ public class Base64 {
       }
       return s.toString();
     }
-    public byte[] encode(byte[] b) { return encodeToString(b).getBytes(); }
+    public byte[] encode(byte[] b) { return encodeToString(b).getBytes(java.nio.charset.StandardCharsets.ISO_8859_1); }
   }
   public static class Decoder {
     private final boolean loose;
@@ -41,6 +41,6 @@ public class Base64 {
       if (k == 3) r[n++] = (byte) (v >> 2);
       return Arrays.copyOf(r, n);
     }
-    public byte[] decode(byte[] b) { return decode(new String(b)); }
+    public byte[] decode(byte[] b) { return decode(new String(b, java.nio.charset.StandardCharsets.ISO_8859_1)); }
   }
 }
