@@ -55,6 +55,17 @@ The port of the tools is only right if Java's own rules arrive.
 - The other programs in `lang/` look at one thing each, for example `Charsets.java` at damaged UTF-8, `FileOps.java` at files, `Order.java` at the order in which operands are evaluated. Compile one, run it with `java` and with `./stla -cp CLASSES NAME`, and compare what they print.
 - `memory.c` tests `runtime/native/memory.c`.
 
+## Memory
+
+```
+blood test --release runtime/gc_tests.blood                    # the collector itself, on a heap of a few blocks
+cd tests/model && blood test --release --skip-tag huge          # its rules as a model, for every order in which threads can act
+```
+
+- `runtime/gc_tests.blood` runs all 59,049 programs of five steps (take memory of six sizes, drop something, collect), and long random ones with one to eight threads. After each step the objects in use must be whole, new memory must be clean, and if there is no memory, a plain list of what is in use must say so too.
+- `tests/model` has the steps in which threads take memory and stop for a collection, one access to shared memory at a time. Blood's model checker goes through all states: no memory is given out twice, no thread runs during a collection, none goes on with what it knew before. Nine mistakes that are put in on purpose are found.
+- `-Xstress=200` makes any run of the tools collect after every 200 objects and overwrites what is free.
+
 ## Languages and encodings
 
 These programs print what depends on the user's settings. Run each with `java` and with `./stla -cp CLASSES NAME`, and compare all bytes.

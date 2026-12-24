@@ -53,8 +53,8 @@ java @translator/java.txt -cp /tmp/translator stla.Main @translator/tools.txt
 `tests/compare` runs the Java tools and the port on the same input and compares everything they print, their exit codes, and every file they write, apart from times, process numbers and names of temporary directories. State of 2026-12-24:
 
 - Parser: 1,162 of 1,162 files are the same. XML exporter, TLATeX with its `.dvi` files, and formatter: 1,162 of 1,162 each. PlusCal translator: 148 of 148.
-- Model checker on [tlaplus/Examples](https://github.com/tlaplus/Examples): 166 of 166 models are the same. Another 28 were left out because Java needs more than a minute for them.
-- Model checker on the test models of tlaplus: 430 of 431. The other one is a race in TLC itself.
+- Model checker on [tlaplus/Examples](https://github.com/tlaplus/Examples): 167 of 167 models are the same. Another 27 were left out because Java needs more than a minute for them.
+- Model checker on the test models of tlaplus: 431 of 431, with one worker. With several, TLC itself prints other traces and depths from run to run.
 - Small specifications and command lines for as many error messages as possible, among them damaged checkpoints and wrong Java overrides: 532 and 309, all the same apart from what is random in Java too.
 - Inputs with mistakes, where the texts of errors have to be the same: about 4,800 copies of modules with one to three small mistakes in each, and the 384 modules in the tests of tlaplus, which have at least one for each error of the parser. All tools say the same about all of them.
 - Random specifications in the model checker: 5,499 of 5,499. Random expressions in its evaluator, with how each value is printed, compared and fingerprinted: more than 200,000, all the same.
@@ -65,13 +65,15 @@ java @translator/java.txt -cp /tmp/translator stla.Main @translator/tools.txt
 - Serialization: about 100 kinds of objects give the same bytes.
 - Languages and encodings: a program that prints everything that depends on them (numbers, dates, small and capital letters, names of files, messages of the system) says the same, byte for byte, in all 885 locales of the C library. Of 20,000 random combinations of properties such as `user.language` and `stdout.encoding` one differs: dates of `zh_SG` together with the formats of another region (`u-rg`). All 173 character sets of Java read every sequence of up to three bytes and write every character as they do there.
 
+**A limit on the depth and several workers.** If a specification limits the search with `TLCGet("level")`, TLC can miss states within the limit, and so an error, when more than one worker runs ([tlaplus#1569](https://github.com/tlaplus/tlaplus/issues/1569)). The port follows TLC in this. Use `-workers 1` for such specifications.
+
 ## The proof manager and its provers
 
 Each is a program of its own, translated from its original sources in the same way:
 
 - [`ocaml/`](ocaml/README.md): tlapm, its translator for temporal logic, and Zenon.
 - [`cpp/`](cpp/README.md): Z3 and LS4.
-- [`sml/`](sml): the part of Isabelle that the TLA+ theory needs, with the theory itself. **Do not rely on what it proves yet:** about 45 checks of the original are missing in this version, some of them in its kernel, so it can accept a proof that Isabelle refuses. This was found on 2026-12-24 and is being fixed.
+- [`sml/`](sml): the part of Isabelle that the TLA+ theory needs, with the theory itself. Versions before commit `1f44ff01` lacked 46 checks of the original and could accept a proof that Isabelle refuses. They are back, and [its page](sml/README.md#whether-something-got-lost) says how the rest was searched for more of this kind. It is a translation that was compared with the original, not a verified program: for a result that matters, let Isabelle check it, too.
 
 They have been compared with the originals one by one, and all together: with only ported programs, tlapm proves the same obligations as the original installation in 577 of 579 modules. In the other two, 5 of 6,217 obligations reached a time limit that tlapm gives Z3. Z3 has become quicker since, and one of them is still close to its limit: the original needs 4.2 to 4.5 of the 5 seconds, the port 4.8 to 5.1 on a busy machine. Their pages say how, and what is open.
 

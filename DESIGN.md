@@ -36,6 +36,8 @@ Java explains them: `Cannot invoke "Object.hashCode()" because "<local4>" is nul
 - `StackOverflowError` comes when that stack or the native one is full.
 - `-Xstress=N` collects at every Nth allocation and overwrites what it frees. That finds references the collector does not know.
 
+How threads take blocks from each other and stop for a collection is checked by a model, and the collector itself by programs on a small heap: `tests/README.md`, under Memory.
+
 ## The compiler for specifications
 
 `spec/` is not a part of the original. With `-Dstla.compile=true` it turns the next-state relation into machine code for x86-64 while TLC runs (`Compiler`, `Code`, `Mach`). It is off unless you ask for it.
