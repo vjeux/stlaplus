@@ -161,6 +161,8 @@ let rec pattern ~all env ty d : string * (string * ty) list =
     | Three (a, b, c) -> let l, vs = several [ a; b; c ] in spf "(%s)" (String.concat ", " l), vs
     | Unit -> "()", []
     | Ref t -> let q, vs = p t in spf "{ contents = %s }" q, vs
+    (* The translator does not take a lazy pattern in one of several alternatives. *)
+    | Lazy _ when !closed -> wild ()
     | Lazy t -> let q, vs = p t in spf "(lazy %s)" q, vs
     | Rec i ->
         let fs = List.filter (fun _ -> chance 60) (List.nth !records i) in
