@@ -1,0 +1,87 @@
+namespace stla
+
+// Translated from stla/spec/Bits.java
+
+// Records of bits, all of the same length, one behind the other.
+// class stla.spec.Bits
+@derive(Copy, Eq) pub struct Bits { pub r: u32 }
+pub const Bits.null: Bits = Bits { r: 0 }
+@inline(always) pub fn Bits.nn(this: Bits, site: u64) -> Bits fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Bits.keep(this: Bits, at: u32, vm: VM) -> Bits { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Bits.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Bits }
+@inline(always) pub fn Bits.cast(o: u32, vm: VM) -> Bits fails { Ex } { if o != 0 && !Bits.is(o, vm) { fail badCast(o, C_Bits, vm) }; Bits { r: o } }
+pub const Bits.BITS: i32 = 13
+pub const Bits.PART: i32 = 8192
+@inline(always) pub fn Bits.parts_(this: Bits, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Bits.parts_set(this: Bits, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Bits.used_(this: Bits, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Bits.used_set(this: Bits, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Bits.each_(this: Bits, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Bits.each_set(this: Bits, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn Bits.init(this: Bits, each: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.parts_set(Arr.new(16, 2, vm, mut th)?, vm)
+    this.each_set(each, vm)
+    return ()
+}
+pub fn Bits.new(a0: i32, vm: VM, mut th: Th) -> Bits needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = Bits { r: alloc(C_Bits, 4, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, vm, mut th)?
+    published()
+    return leave(this, sf, mut th)
+}
+
+/// Words that are needed so that there are `n` records.
+@inline(always) @overflow(wrap) pub fn Bits.needs_(this: Bits, n: i64, vm: VM) -> i64 {
+    let k: i64 = ((((n * this.each_(vm).to_i64()) + 63i64) >> 6i64) + 1i64) - (this.used_(vm).to_i64() << Bits.BITS.to_i64())
+    return if k <= 0i64 { 0i64 } else { (((k + Bits.PART.to_i64()) - 1i64) >> Bits.BITS.to_i64()) * 8194i64 }
+}
+
+@overflow(wrap)
+pub fn Bits.room(this: Bits, n: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let k: i64 = (((n * this.each_(vm).to_i64()) + 63i64) >> 6i64) + 1i64
+    while (this.used_(vm).to_i64() << Bits.BITS.to_i64()) < k {
+        if this.used_(vm) == this.parts_(vm).len(0xd3c4331, vm)? {
+            this.parts_set(Arr.cast(Arrays.copyOf_Objects_int(this.parts_(vm).keep(sf, vm), this.used_(vm) * 2, vm, mut th)?.r, 2, vm)?, vm)
+        }
+        let p: LongArr = LongArr.new(Bits.PART, vm, mut th)?
+        this.parts_(vm).set({ let t1: i32 = this.used_(vm); this.used_set(t1 + 1, vm); t1 }, p.r, 2, 0xeb166a4, vm)?
+    }
+    th.sp = sf; return ()
+}
+
+/// `n` bits, at most 64, from place `at` of a record on.
+@overflow(wrap)
+pub fn Bits.get(this: Bits, record: i32, at: i32, n: i32, vm: VM) -> i64 fails { Ex } {
+    if n == 0 {
+        return 0i64
+    }
+    let b: i64 = (record.to_i64() * this.each_(vm).to_i64()) + at.to_i64()
+    let w: i64 = b >> 6i64
+    let s: i32 = b.to_i32() & 63
+    let x: i64 = (LongArr { r: this.parts_(vm).at((w >> Bits.BITS.to_i64()).to_i32(), 0x79cb9eb, vm)? }.at(w.to_i32() & 8191, 0x76c4970, vm)?.to_u64() >> s.to_i64().to_u64()).to_i64()
+    if (s + n) > 64 {
+        w = w + 1i64
+        x = x | (LongArr { r: this.parts_(vm).at((w >> Bits.BITS.to_i64()).to_i32(), 0x79cb9eb, vm)? }.at(w.to_i32() & 8191, 0x76c4970, vm)? << (64 - s).to_i64())
+    }
+    return if n == 64 { x } else { x & ((1i64 << n.to_i64()) - 1i64) }
+}
+
+/// Sets the bits that are 1 in `x`.
+@overflow(wrap)
+pub fn Bits.set(this: Bits, record: i32, at: i32, n: i32, x: i64, vm: VM) fails { Ex } {
+    if x == 0i64 {
+        return ()
+    }
+    let b: i64 = (record.to_i64() * this.each_(vm).to_i64()) + at.to_i64()
+    let w: i64 = b >> 6i64
+    let s: i32 = b.to_i32() & 63
+    let t1: LongArr = LongArr { r: this.parts_(vm).at((w >> Bits.BITS.to_i64()).to_i32(), 0x79cb9eb, vm)? }; let t2: i32 = w.to_i32() & 8191; t1.set(t2, t1.at(t2, 0x76c4970, vm)? | (x << s.to_i64()), 0x65c3617, vm)?
+    if (s + n) > 64 {
+        w = w + 1i64
+        let t3: LongArr = LongArr { r: this.parts_(vm).at((w >> Bits.BITS.to_i64()).to_i32(), 0x79cb9eb, vm)? }; let t4: i32 = w.to_i32() & 8191; t3.set(t4, t3.at(t4, 0x76c4970, vm)? | (x.to_u64() >> (64 - s).to_i64().to_u64()).to_i64(), 0x65c3617, vm)?
+    }
+    return ()
+}

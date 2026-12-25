@@ -1,0 +1,119 @@
+namespace stla
+
+// Translated from stla/spec/Numbers.java
+
+// Numbers for fingerprints, in the order in which they come.
+// class stla.spec.Numbers
+@derive(Copy, Eq) pub struct Numbers { pub r: u32 }
+pub const Numbers.null: Numbers = Numbers { r: 0 }
+@inline(always) pub fn Numbers.nn(this: Numbers, site: u64) -> Numbers fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Numbers.keep(this: Numbers, at: u32, vm: VM) -> Numbers { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Numbers.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Numbers }
+@inline(always) pub fn Numbers.cast(o: u32, vm: VM) -> Numbers fails { Ex } { if o != 0 && !Numbers.is(o, vm) { fail badCast(o, C_Numbers, vm) }; Numbers { r: o } }
+pub const Numbers.BITS: i32 = 14
+pub const Numbers.PART: i32 = 16384
+@inline(always) pub fn Numbers.parts_(this: Numbers, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Numbers.parts_set(this: Numbers, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Numbers.used_(this: Numbers, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Numbers.used_set(this: Numbers, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Numbers.size_(this: Numbers, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Numbers.size_set(this: Numbers, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Numbers.table_(this: Numbers, vm: VM) -> IntArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; IntArr { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Numbers.table_set(this: Numbers, v: IntArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn Numbers.init(this: Numbers, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.parts_set(Arr.new(16, 2, vm, mut th)?, vm)
+    this.table_set(IntArr.new(1024, vm, mut th)?, vm)
+    return ()
+}
+pub fn Numbers.new(vm: VM, mut th: Th) -> Numbers needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = Numbers { r: alloc(C_Numbers, 5, vm, mut th)? }.keep(sf, vm)
+    this.init(vm, mut th)?
+    published()
+    return leave(this, sf, mut th)
+}
+
+@inline(always) pub fn Numbers.size(this: Numbers, vm: VM) -> i32 {
+    return this.size_(vm)
+}
+
+@inline(always) @overflow(wrap) pub fn Numbers.get(this: Numbers, k: i32, vm: VM) -> i64 fails { Ex } {
+    return LongArr { r: this.parts_(vm).at(k >> Numbers.BITS, 0x79cb9eb, vm)? }.at(k & 16383, 0x76c4970, vm)?
+}
+
+@overflow(wrap)
+pub fn Numbers.all_(this: Numbers, vm: VM, mut th: Th) -> LongArr needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let r: LongArr = LongArr.new(this.size_(vm), vm, mut th)?.keep(sf, vm)
+    {
+        let i: i32 = 0
+        while i < this.size_(vm) {
+            System.arraycopy(Object { r: LongArr { r: this.parts_(vm).at(i >> Numbers.BITS, 0x79cb9eb, vm)? }.r }.keep(sf + 1, vm), 0, Object { r: r.r }, i, Math.min_int_int(Numbers.PART, this.size_(vm) - i), System.on(vm, mut th)?, mut th)?
+            i = i + Numbers.PART
+        }
+    }
+    return leave(r, sf, mut th)
+}
+
+/// Words of 64 bits that one more number can need.
+@inline(always) @overflow(wrap) pub fn Numbers.needs_(this: Numbers, vm: VM) -> i64 fails { Ex } {
+    return ((if this.size_(vm) == (this.used_(vm) << Numbers.BITS) { 16386i32 } else { 0 }) + (if (this.size_(vm).to_i64() * 2i64) >= this.table_(vm).len(0x3f49f05, vm)?.to_i64() { this.table_(vm).len(0x3f49f05, vm)? } else { 0 })).to_i64()
+}
+
+/// The number of a fingerprint, or -1.
+@overflow(wrap)
+pub fn Numbers.find(this: Numbers, fp: i64, vm: VM) -> i32 fails { Ex } {
+    let m: i32 = this.table_(vm).len(0x3f49f05, vm)? - 1
+    let q: i32 = ((fp * (-7046029254386353131i64)).to_u64() >> 33i64.to_u64()).to_i64().to_i32() & m
+    let x: i32 = 0
+    while (({ x = this.table_(vm).at(q, 0xd52381e, vm)?; x }) != 0) {
+        if Numbers.get(this, x - 1, vm)? == fp {
+            return x - 1
+        }
+        q = (q + 1) & m
+    }
+    return -1
+}
+
+@overflow(wrap)
+pub fn Numbers.add(this: Numbers, fp: i64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if this.size_(vm) == (this.used_(vm) << Numbers.BITS) {
+        if this.used_(vm) == this.parts_(vm).len(0xd3c4331, vm)? {
+            this.parts_set(Arr.cast(Arrays.copyOf_Objects_int(this.parts_(vm).keep(sf, vm), this.used_(vm) * 2, vm, mut th)?.r, 2, vm)?, vm)
+        }
+        let p: LongArr = LongArr.new(Numbers.PART, vm, mut th)?
+        this.parts_(vm).set({ let t1: i32 = this.used_(vm); this.used_set(t1 + 1, vm); t1 }, p.r, 2, 0xeb166a4, vm)?
+    }
+    if (this.size_(vm).to_i64() * 2i64) >= this.table_(vm).len(0x3f49f05, vm)?.to_i64() {
+        let t: IntArr = IntArr.new(this.table_(vm).len(0x3f49f05, vm)? * 2, vm, mut th)?
+        {
+            let arr_: IntArr = this.table_(vm)
+            let len_: i32 = arr_.len(0x9ce7d5e, vm)?
+            let i_: i32 = 0
+            while i_ < len_ {
+                let x: i32 = arr_.at(i_, 0x374d05f, vm)?
+                if x != 0 {
+                    Numbers.put(t, Numbers.get(this, x - 1, vm)?, x, vm)?
+                }
+                i_ = i_ + 1
+            }
+        }
+        this.table_set(t, vm)
+    }
+    LongArr { r: this.parts_(vm).at(this.size_(vm) >> Numbers.BITS, 0x79cb9eb, vm)? }.set(this.size_(vm) & 16383, fp, 0x65c3617, vm)?
+    Numbers.put(this.table_(vm), fp, { let t2: i32 = this.size_(vm) + 1; this.size_set(t2, vm); t2 }, vm)?
+    return leave(this.size_(vm) - 1, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn Numbers.put(t: IntArr, fp: i64, x: i32, vm: VM) fails { Ex } {
+    let m: i32 = t.len(0x351c49d, vm)? - 1
+    let q: i32 = ((fp * (-7046029254386353131i64)).to_u64() >> 33i64.to_u64()).to_i64().to_i32() & m
+    while t.at(q, 0x2b9da30, vm)? != 0 {
+        q = (q + 1) & m
+    }
+    t.set(q, x, 0xda91469, vm)?
+    return ()
+}
