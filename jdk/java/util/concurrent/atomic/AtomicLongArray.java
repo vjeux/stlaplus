@@ -9,7 +9,7 @@ public class AtomicLongArray implements java.io.Serializable {
   public AtomicLongArray(int n) { array = new long[n]; }
   public AtomicLongArray(long[] a) { array = a.clone(); }
   /** The word of an element. */
-  private int at(int i) { java.util.Objects.checkIndex(i, array.length); return 2 + 2 * i; }
+  private int at(int i) { if (i < 0 || i >= array.length) throw new ArrayIndexOutOfBoundsException("Index " + i + " out of bounds for length " + array.length); return 2 + 2 * i; }
   public final int length() { return array.length; }
   public final long get(int i) { return Raw.getLongV(array, at(i)); }
   public final void set(int i, long v) { Raw.putLongV(array, at(i), v); }

@@ -9,7 +9,7 @@ public class AtomicReferenceArray<E> implements java.io.Serializable {
   public AtomicReferenceArray(int n) { array = new Object[n]; }
   public AtomicReferenceArray(E[] a) { array = Arrays.copyOf(a, a.length, Object[].class); }
   /** The word of an element. */
-  private int at(int i) { java.util.Objects.checkIndex(i, array.length); return 3 + i; }
+  private int at(int i) { if (i < 0 || i >= array.length) throw new ArrayIndexOutOfBoundsException("Index " + i + " out of bounds for length " + array.length); return 3 + i; }
   public final int length() { return array.length; }
   @SuppressWarnings("unchecked") public final E get(int i) { return (E) Raw.getObjectV(array, at(i)); }
   public final void set(int i, E newValue) { Raw.putObjectV(array, at(i), newValue); }

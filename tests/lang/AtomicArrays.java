@@ -1,0 +1,3 @@
+import java.util.concurrent.atomic.*;
+public class AtomicArrays { interface R { void run(); } static void t(R r) { try { r.run(); System.out.println("nothing"); } catch (Throwable e) { System.out.println(e); } }
+  public static void main(String[] a) { AtomicIntegerArray i = new AtomicIntegerArray(3); AtomicLongArray l = new AtomicLongArray(2); AtomicReferenceArray<String> r = new AtomicReferenceArray<>(1); for (int k : new int[] {-1, 1, 3, 2, Integer.MIN_VALUE, Integer.MAX_VALUE}) { t(() -> i.get(k)); t(() -> i.set(k, 1)); t(() -> i.incrementAndGet(k)); t(() -> i.compareAndSet(k, 0, 1)); t(() -> l.get(k)); t(() -> l.addAndGet(k, 2)); t(() -> r.get(k)); t(() -> r.set(k, "x")); t(() -> r.getAndSet(k, "y")); } } }
