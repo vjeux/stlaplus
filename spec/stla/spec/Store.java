@@ -54,6 +54,8 @@ final class Store {
 
   long distinct() { return (old != null ? old.size() + size - roots : size) - ghosts + (fresh != null ? 1 : 0); }
   long open() { return Math.max(0, size - head - (ghosts - behind)); }
+  /** Whether it had to end for want of memory. */
+  boolean full;
   /** False as soon as everything was handed over. */
   boolean used() { return trace.store == this; }
 
@@ -78,7 +80,8 @@ final class Store {
     size = k + 1;
   }
   /** Makes room for `n` more rows; false if there is none. */
-  private boolean room(int n) {
+  private boolean room(int n) { return !(full |= !space(n)); }
+  private boolean space(int n) {
     if ((long) size + n > 1 << 30) return false;
     try {
       while ((long) parts << BITS < (long) size + n) {
@@ -275,7 +278,7 @@ final class Store {
 
   /** Gives all rows a layout in which `w` has a place. The code comes later: what it has written stays as it is. */
   private boolean widen(long[] w) {
-    Pack p = pack.with(w, 1), q = pack; long need = (long) parts * PART * (p.width - q.width) + table.length; if (left < need) return false;
+    Pack p = pack.with(w, 1), q = pack; long need = (long) parts * PART * (p.width - q.width) + table.length; if (left < need) { full = true; return false; }
     try {
       long[][] a = new long[rows.length][]; for (int i = 0; i < parts; i++) a[i] = new long[PART * p.width];
       long[] t = new long[table.length], u = new long[engine.words + 1];
@@ -295,7 +298,7 @@ final class Store {
     for (int i = 0; i < to.length; i++) if (!to[i].write(Engine.value(s, i), w, at, engine.kept)) return false;
     seen.add(w, 1);
     for (int k = 0; k < size; k++) { q.unpack(rows[k >> BITS], (k & PART - 1) * q.width, u, 1); if (!f.of(u, 1, w, 1)) return false; seen.add(w, 1); }
-    Pack p = Pack.of(to, seen); long need = (long) parts * PART * (p.width - q.width) + table.length; if (left < need) return false;
+    Pack p = Pack.of(to, seen); long need = (long) parts * PART * (p.width - q.width) + table.length; if (left < need) { full = true; return false; }
     try {
       long[][] a = new long[rows.length][]; for (int i = 0; i < parts; i++) a[i] = new long[PART * p.width];
       long[] t = new long[table.length];
@@ -319,15 +322,16 @@ final class Store {
     if (!e.ready()) throw new IllegalStateException("no code for these forms");
     for (Shape x : e.shapes) if (x.holds()) return null;
     long all = q.tlc.size(); if (q.wanted || all == 0 || all > 1 << 28) return null;
-    Store t = new Store(r, e, h, s, q, f, Runtime.getRuntime().maxMemory() / 4);
+    long most = Runtime.getRuntime().maxMemory() / 4; if (s.tlc.size() * 4 > most / 8) { r.full = true; return null; } // each state takes four words at least
+    Store t = new Store(r, e, h, s, q, f, most);
     int n = e.words + 1; List<long[]> w = new ArrayList<>(); Pack.Seen seen = new Pack.Seen(e.words); // the words of the states, and their levels in front of them
     if (done != null && done.size() + all == s.tlc.size()) for (TLCState x : done) { long[] a = e.read(x); if (a == null) break; a[0] = x.getLevel(); w.add(a); seen.add(a, 1); }
     int first = w.size();
     if (done == null || first + all != s.tlc.size()) { // some are only known by their fingerprints
       w.clear(); first = 0; h.flush(); t.old = new Table(t.left); TLCTrace.Enumerator known = f.elements();
-      try { long k = 0; while (known.nextPos() != -1) { long fp = known.nextFP(); k++; if (!t.old.room(1) || !t.old.add(fp)) return null; } if (k != s.tlc.size()) return null; } finally { known.close(); }
+      try { long k = 0; while (known.nextPos() != -1) { long fp = known.nextFP(); k++; if (!t.old.room(1)) { r.full = true; return null; } if (!t.old.add(fp)) return null; } if (k != s.tlc.size()) return null; } finally { known.close(); }
     }
-    if (all * n > t.left) return null;
+    if (all * n > t.left) { r.full = true; return null; }
     t.rootAt = new long[first + (int) all]; t.rootBy = new int[first + (int) all];
     for (long i = 0; i < all; i++) {
       TLCState x = q.tlc.sDequeue();
@@ -342,7 +346,7 @@ final class Store {
     }
     t.pack = Pack.of(e.shapes, seen); if (NARROW > 0) { t.pack = t.pack.squeeze(new Random(NARROW)); for (long[] a : w) if (!t.pack.fits(a, 1)) t.pack = t.pack.with(a, 1); }
     t.width = t.pack.width;
-    if (!t.room(w.size())) { for (int k = first; k < w.size(); k++) { TLCState y = e.state(w.get(k), 0); y.uid = t.rootAt[k]; y.workerId = (short) t.rootBy[k]; q.tlc.sEnqueue(y); } return null; }
+    if (!t.room(w.size())) { r.full = true; for (int k = first; k < w.size(); k++) { TLCState y = e.state(w.get(k), 0); y.uid = t.rootAt[k]; y.workerId = (short) t.rootBy[k]; q.tlc.sEnqueue(y); } return null; }
     long[] row = new long[t.width];
     for (long[] a : w) { if (!t.pack.pack(a, 1, row, 0)) throw new IllegalStateException("a state without a place"); long k = t.pack.hash(row, 0); if (t.find(row, 0, k) >= 0) throw new IllegalStateException("a state that is there twice"); t.put(row, 0, k, -1, (int) a[0]); }
     if (Run.MACHINE == 2) { long[] x = t.prints(0); for (int i = 0; i < x.length; i++) if (e.state(w.get(i), 0).fingerPrint() != x[i] || !s.tlc.contains(x[i])) throw wrong("a state that TLC does not know\n" + e.state(w.get(i), 0)); }

@@ -87,7 +87,7 @@ final class Shape {
     if (v instanceof FcnRcdValue) {
       FcnRcdValue f = (FcnRcdValue) v; V2.sorted(f);
       if (f.intv != null) return form == V.INTERVAL && f.intv.size() == f.values.length && f.values.length == list.length && (list.length == 0 || f.intv.low == ((IntValue) list[0]).val) ? f.values : null;
-      return form == V.FUNCTION && (f.domain == list || f.domain.length > 0 && Shape.all(f.domain) && V2.same(f.domain, list)) ? f.values : null;
+      return form == V.FUNCTION && (f.domain == list || f.domain.length > 0 && V2.same(f.domain, list)) ? f.values : null;
     }
     return null;
   }
@@ -127,7 +127,8 @@ final class Shape {
       case SET: {
         if (!(v instanceof SetEnumValue)) return false;
         Value[] e = elements((SetEnumValue) v); long bits = 0; int j = 0;
-        for (Value x : e) { for (Value y : list) if (!fits(x, y)) return false; while (j < list.length && !list[j].equals(x)) j++; if (j == list.length) return false; bits |= 1L << j; }
+        // All members of the list can be compared with each other. So can `x` as soon as it is one of them: equal values have the same form.
+        for (Value x : e) { for (; ; j++) { if (j == list.length) return false; Value y = list[j]; if (x == y) break; if (!fits(x, y)) return false; if (y.equals(x)) break; } bits |= 1L << j++; }
         r[at[0]++] = bits; return true;
       }
       default: { Value[] l = values(v); if (l == null) return false; for (int i = 0; i < parts.length; i++) if (!parts[i].write(l[i], r, at, kept)) return false; return true; }

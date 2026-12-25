@@ -117,6 +117,8 @@ final class Code {
     }
     return true;
   }
+  /** Whether every way through it ends with a question. */
+  static boolean always(List<Ins> l) { for (Ins i : l) if (i.op == ASK || i.op == IF && i.yes != null && i.no != null && always(i.yes) && always(i.no)) return true; return false; }
   static boolean asks(List<Ins> l) { for (Ins i : l) if (i.op == ASK || i.op == IF && (i.yes != null && asks(i.yes) || i.no != null && asks(i.no))) return true; return false; }
   static boolean simple(List<Ins> l) { for (Ins i : l) if (i.op >= MOVE) return false; return true; }
   String reason(List<Ins> l) { return reasons.get((int) l.get(l.size() - 1).k); }

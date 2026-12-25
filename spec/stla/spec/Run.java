@@ -19,6 +19,8 @@ public final class Run {
   private static final int FIRST = Integer.getInteger("stla.compile.after", 200);
   private final Engine engine; private final Action[] actions;
   private long seen, next = FIRST;
+  /** If the code would only ask, TLC does so many states before the next try with more forms. There are three tries. */
+  private long idle; private int useless;
   public long compiled, evaluated;
   private Run(Tool tool) { engine = new Engine(tool); actions = tool.getActions(); }
   /** Null if TLC shall do everything: also where it counts what it evaluates, or looks at each step. */
@@ -38,8 +40,10 @@ public final class Run {
   /** After leaving the store, TLC does so many states before the next try. */
   private static final int AGAIN = Integer.getInteger("stla.compile.again", 1000);
   private long enter; private int wait = AGAIN; private Store in;
+  /** There is no memory for all states, so there is no other try. */
+  boolean full;
   /** All states that TLC has done, as long as there are not many of them and it was TLC alone. */
-  private java.util.List<TLCState> done = new ArrayList<>();
+  private java.util.List<TLCState> done = new ArrayList<>(); private static final long MOST = Math.min(100000, Runtime.getRuntime().maxMemory() >> 14);
   /**
    * Between two states: goes on in the store if the code is ready. Afterwards the worker takes the next state from the queue as always: one
    * that TLC has to do itself, or none if all are done.
@@ -51,7 +55,7 @@ public final class Run {
       out();
     }
     if (in == null) {
-      if (!machine || !engine.ready() || seen < enter) return;
+      if (!machine || !engine.ready() || seen < enter || full) return;
       in = Store.enter(this, engine, w, (Store.Set) s, (Store.Queue) q, f, done);
       if (in == null) { out(); return; }
     }
@@ -59,7 +63,7 @@ public final class Run {
     if (f.store == null) out();
   }
   // What TLC takes back costs as much as all states so far, so there must not be many tries.
-  private void out() { if (in != null) done = null; in = null; enter = seen + wait; if (!Store.TEST && wait < 1 << 24) wait *= 4; }
+  private void out() { if (in != null) { done = null; full |= in.full; } in = null; enter = seen + wait; if (!Store.TEST && wait < 1 << 24) wait *= 4; }
   /** For `Worker`: whether the store is in use; whether it has a state; and that it writes down where a new state came from. */
   public boolean stored() { return in != null && in.used(); }
   public boolean seen(long fp, TLCState s) throws java.io.IOException { return in.seen(fp, s); }
@@ -121,13 +125,14 @@ public final class Run {
   public void next(Tool tool, INextStateFunctor to, TLCState s) {
     if (in != null && in.next(tool, plain, s)) return;
     if (stored()) throw new IllegalStateException("a state that is not from the store");
-    if (done != null) if (plain == null || done.size() >= 100000) done = null; else done.add(s);
+    if (done != null) if (plain == null || done.size() >= MOST) done = null; else done.add(s);
     if (++seen <= next) {
+      if (idle > 0) { idle--; tool.getNextStates(to, s); return; }
       engine.learn(s);
       tool.getNextStates(to, s); evaluated += actions.length;
       // Only after the next states are in the queue. While a worker holds a state, the others go on and may reach what lies behind it on
       // longer ways. Then TLCGet("level") is higher there, in TLC too: the longer a worker holds a state, the more often.
-      if (seen == next) { engine.compile(); machine = MACHINE > 0 && engine.machine(); }
+      if (seen == next) { engine.compile(); if (engine.helps()) { machine = MACHINE > 0 && engine.machine(); idle = 0; } else if (++useless > 2) { next = idle = Long.MAX_VALUE; done = null; } else { idle = 9 * seen; next = seen + idle + Math.min(seen, 1000); } }
       return;
     }
     if (machine && !engine.ready()) { engine.compile(); machine = engine.machine(); } // the store has taken other forms

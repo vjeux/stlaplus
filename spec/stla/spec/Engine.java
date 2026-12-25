@@ -24,6 +24,8 @@ public final class Engine {
     try { for (int i = 0; i < shapes.length; i++) if (!shapes[i].write((Value) s.lookup(n[i]), in, at, kept)) return null; } catch (Code.Ask e) { return null; }
     return in;
   }
+  /** Whether at least one action can do something. */
+  boolean helps() { for (Code c : codes) if (!Code.always(c.all)) return true; return false; }
   /** Whether there is machine code, made for the forms as they are now. */
   boolean ready() { return at != null && codes != null; }
   /** Turns the code of all actions into machine code. Answers false where that is not possible. */

@@ -20,7 +20,8 @@ final class V2 {
     if (v instanceof RecordValue) { RecordValue r = (RecordValue) v; sorted(r); Value[] d = new Value[r.names.length]; for (int i = 0; i < d.length; i++) d[i] = new StringValue(r.names[i]); return new V.Fcn(V.RECORD, d, known(r.values)); }
     if (v instanceof FcnRcdValue) {
       FcnRcdValue f = (FcnRcdValue) v; sorted(f);
-      if (f.intv != null) return f.intv.size() != f.values.length ? null : new V.Fcn(V.INTERVAL, numbers(f.intv.low, f.values.length), known(f.values));
+      // TLC puts functions over empty intervals in order by the lower bound, and nobody knows that from the row.
+      if (f.intv != null) return f.intv.size() != f.values.length || f.values.length == 0 ? null : new V.Fcn(V.INTERVAL, numbers(f.intv.low, f.values.length), known(f.values));
       return f.domain.length == 0 || !Shape.all(f.domain) ? null : new V.Fcn(V.FUNCTION, f.domain, known(f.values));
     }
     return null;
