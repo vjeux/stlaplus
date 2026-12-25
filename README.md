@@ -94,7 +94,7 @@ They have been compared with the originals one by one, and all together: with on
 - `-suppressMessages` and `-messagesAsErrors` with several codes in common: the message lists them in another order.
 - For your own Java classes: most of the Java library. 490 of the 1,268 public classes of its module `java.base` are there, with 4,588 of 12,629 public methods. Missing are, among others, `WeakReference`, `ForkJoinPool`, `MessageDigest`, `LocalDate` and most of `java.time`, parallel streams, most of `java.util.concurrent`, names of languages and countries, currencies, and `Collator`.
 - Regular expressions of your own, also in `CSVRead` of the CommunityModules: some wrong ones are accepted (`a**`), a few right ones are not (`\X`), and `\b`, `^` with MULTILINE and CASE_INSENSITIVE differ in rare cases. 1.5% of 120,000 random ones gave another result.
-- Speed: it starts faster than Java, but long runs of the model checker take 1.6 to 2.6 times as long (13 examples between 9 and 70 seconds in Java, one worker, built with the profile), and almost four times where most of the work is putting sets in order. Without the profile it was two to four times as long. The difference lies in evaluating expressions: Java's compiler does that four to six times as fast for the simplest ones.
+- Speed: it starts faster than Java, but long runs of the model checker take 1.2 to 1.7 times as long (six examples that take Java more than 17 seconds, one worker, built with the profile). The difference lies in evaluating expressions, where Java's compiler is faster.
 - The proof manager and its provers in the browser.
 - The Toolbox, which is an Eclipse application.
 
