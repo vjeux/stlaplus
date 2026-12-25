@@ -46,17 +46,12 @@ pub fn World.new(args: Vec<str>, env: Vec<str>) -> World needs { Os } {
     let blocks = (MEMORY / BLOCK).to_u64()
     // At most half of the memory of this machine.
     let memory = std.num.max<i64>(Os.sysconf(85), 1).to_u64() * 4096
-    // As stacks.c has it.
-    let limit = std.Vec.filled<u64>(2, 0)
-    let _ = Os.limits(9, mut limit)
-    let native: u64 = 1073741824
-    while native > 8388608 && native > limit[0] / 64 && limit[0] > 0 { native = native / 2 }
     let next: Vec<u32> = Vec.new()
     let next_at: Vec<u32> = Vec.new()
     for s in next_data() { let l = Lines { at: 0 }; while l.at < s.len() { next.push(l.number(s, 16)) } }
     for s in next_at_data() { let l = Lines { at: 0 }; while l.at < s.len() { next_at.push(l.number(s, 10)) } }
     let w = World {
-        mem: std.Vec.zeroed_atomic_u32(SPAN), ctl: std.Vec.zeroed_atomic_u32(CTL_WORDS), native: native
+        mem: std.Vec.zeroed_atomic_u32(SPAN), ctl: std.Vec.zeroed_atomic_u32(CTL_WORDS)
         threads: std.Vec.zeroed_atomic_u32((THREADS * T_WORDS).to_u64())
         limits: Vec.from_fn(THREADS.to_u64()) { i => Limit { at: std.sync.Atomic.new(0), pad: [0; 15] } }
         gates: Vec.from_fn((THREADS + 2).to_u64()) { i => std.sync.Semaphore.new(0) }
@@ -237,7 +232,6 @@ pub fn main() -> u8 needs { std.sys.Env } {
     let args = std.os.args()
     let env: Vec<str> = Vec.new()
     for e in std.os.environ_bytes() { let t = try { e.to_str()? } catch { std.Malformed { .. } => "" }; if t != "" { env.push(t) } }
-    let native = provide { std.os.Libc } { std.os.raise_stack_limit(1073741824) }
     provide { Os } {
         // What this program is for the ML code: the version of Poly/ML that it was translated from, with numbers of 32 bits.
         set_default(mut env, "ML_SYSTEM", "polyml-5.9.1")
@@ -254,11 +248,11 @@ pub fn main() -> u8 needs { std.sys.Env } {
         let w = World.new(args, env)
         provide { std.tasks.Tasks = std.tasks.PoolTasks } {
             scope {
-                let s = fork { starter(w) }
-                let code = thread_main(0, image_of(args), std.num.min<u64>(native, 1073741824), w)
-                // Other threads may still wait for something: they end with the process.
-                Os.exit(code)
-                s.join_ok()
+                // The first thread has a stack from stacks.c, too: the one of the process may be limited to 8 MB, and other memory
+                // may come soon below it. When it ends, others may still wait for something: they end with the process.
+                let first = fork { Os.exit(thread_main(0, image_of(args), w)) }
+                starter(w)
+                first.join_ok()
             }
         }
     }
