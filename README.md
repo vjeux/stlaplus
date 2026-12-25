@@ -81,6 +81,7 @@ They have been compared with the originals one by one, and all together: with on
 ## What is missing
 
 - HTTPS, line editing in the REPL, and stack traces.
+- Debugger: if the front end's connection is reset, not closed, the program hangs and no other front end can connect. Java waits for the next one. (The commit "The debugger waits for the next front end after a connection reset" says that this is fixed. It is not yet.)
 - Options of `java`: `-Xmx`, `-Xss`, `-cp`, `-D` and `-ea` work. Others that begin with `-X` are accepted without effect, also wrong ones, and options like `-server`, `-jar` or `@file` are taken for the name of the class.
 - `Class-Path` in the manifest of a jar: name such jars in `-cp`. So `CommunityModules.jar` is not found by itself beside the program.
 - Mail with the result (`-Dresult.mail.address`): the name server is only asked over TCP, and only the first one. Where it does not answer that way, no mail is sent and the exit code is 1. The mail itself has the same text and files, but another encoding.
