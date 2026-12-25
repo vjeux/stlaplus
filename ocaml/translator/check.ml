@@ -485,7 +485,7 @@ let pointless tree =
       (fun e ->
         Hashtbl.replace inside (number_of e) ();
         Hashtbl.replace said (Compiler.place_of e.exp_loc) ();
-        match e.exp_desc with Texp_constant (Const_string (s, _, _)) -> Hashtbl.replace said s () | Texp_assert (_, l) -> Hashtbl.replace said (Compiler.place_of l) () | _ -> ()) in
+        match e.exp_desc with Texp_constant (Const_string (s, _, _)) -> Hashtbl.replace said s () | Texp_assert (_, l) | Texp_function (_, Tfunction_cases { loc = l; _ }) -> Hashtbl.replace said (Compiler.place_of l) () | _ -> ()) in
   let useless (l : (value general_pattern * bool) list) =
     let whole = { Tast_mapper.default with env = (fun _ e -> Load.env e) } in
     redundant := [];
