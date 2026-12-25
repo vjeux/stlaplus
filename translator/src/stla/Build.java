@@ -489,7 +489,12 @@ void images() {
     for (Meth m : c.meths.values()) if (m.ctor && (lib ? (m.flags & (Flags.PUBLIC | Flags.PROTECTED)) != 0 : (m.flags & Flags.PRIVATE) == 0)) return true;
     return false;
   }
-  static boolean open(Meth m) { return !m.isStatic && !m.ctor && (m.cls.flat.startsWith("java.") ? (m.flags & (Flags.PUBLIC | Flags.PROTECTED)) != 0 : (m.flags & Flags.PRIVATE) == 0) && (m.flags & Flags.FINAL) == 0 && open(m.cls); }
+  /** Whether such a class can be anywhere below it. */
+  static boolean reached(Cls c) {
+    if (c.reached == null) { boolean r = open(c); for (Cls s : c.subs) r |= reached(s); c.reached = r; }
+    return c.reached;
+  }
+  static boolean open(Meth m) { return !m.isStatic && !m.ctor && (m.cls.flat.startsWith("java.") ? (m.flags & (Flags.PUBLIC | Flags.PROTECTED)) != 0 : (m.flags & Flags.PRIVATE) == 0) && (m.flags & Flags.FINAL) == 0 && reached(m.cls); }
 
   /** The bodies a call of this method can reach, or null if it can only be this one. */
   Dispatch dispatch(Meth k) {
@@ -505,12 +510,15 @@ void images() {
         w.allSubs(k.cls, subs);
         List<Cls> l = new ArrayList<>(subs);
         l.sort(Comparator.comparingInt(c -> c.id));
+        d.open = open(k);
         for (Cls s : l) {
-          if (s.abs || s.iface || s.missing) continue;
+          // Where a class from outside has no say, its objects count as those of the class above it, which can be abstract.
+          boolean above = !d.open && !s.iface && open(s);
+          d.outside |= above;
+          if (s.abs && !above || s.iface || s.missing) continue;
           Meth t = w.resolve(s, key);
           if (t != null) d.targets.computeIfAbsent(t, x -> new ArrayList<>()).add(s);
         }
-        d.open = open(k);
         if (d.open) d.fx = Model.VM | Model.TH | Model.IO | Model.THR | Model.GC;
         if (d.open || d.targets.size() != 1 || !d.targets.containsKey(k)) k.dispatch = d;
       }

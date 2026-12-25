@@ -4,12 +4,26 @@ import java.util.*;
 
 /** Texts with places for arguments: `{0}`, `{1,number,#.#}`, `{2,date,short}`, `{3,choice,0#no files|1#a file}`. */
 public class MessageFormat extends Format {
-  private final List<String> texts = new ArrayList<>(); // one more than there are places
-  private final List<Integer> places = new ArrayList<>();
-  private final List<Format> formats = new ArrayList<>();
+  private List<String> texts = new ArrayList<>(); // one more than there are places
+  private List<Integer> places = new ArrayList<>();
+  private List<Format> formats = new ArrayList<>();
   private Locale locale;
   public MessageFormat(String pattern) { this(pattern, Locale.getDefault(Locale.Category.FORMAT)); }
   public MessageFormat(String pattern, Locale l) { locale = l; applyPattern(pattern); }
+  public Object clone() {
+    MessageFormat f = (MessageFormat) super.clone();
+    f.texts = new ArrayList<>(texts);
+    f.places = new ArrayList<>(places);
+    f.formats = new ArrayList<>();
+    for (Format x : formats) f.formats.add(x == null ? null : (Format) x.clone());
+    return f;
+  }
+  public boolean equals(Object obj) {
+    if (obj == null || getClass() != obj.getClass()) return false;
+    MessageFormat f = (MessageFormat) obj;
+    return Objects.equals(locale, f.locale) && texts.equals(f.texts) && places.equals(f.places) && formats.equals(f.formats);
+  }
+  public int hashCode() { return String.join("", texts).hashCode(); }
   public void setLocale(Locale l) { locale = l; }
   public Locale getLocale() { return locale; }
   public static String format(String pattern, Object... arguments) { return new MessageFormat(pattern).text(arguments); }

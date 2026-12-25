@@ -22,8 +22,7 @@ public class ConcurrentSkipListMap<K, V> extends TreeMap<K, V> implements Concur
   public synchronized boolean remove(Object key, Object value) { if (key == null) throw new NullPointerException(); if (value == null || !value.equals(super.get(key))) return false; super.remove(key); return true; }
   public synchronized boolean replace(K key, V oldValue, V newValue) { if (key == null || oldValue == null || newValue == null) throw new NullPointerException(); if (!oldValue.equals(super.get(key))) return false; super.put(key, newValue); return true; }
   public synchronized V replace(K key, V value) { if (key == null || value == null) throw new NullPointerException(); return super.get(key) == null ? null : super.put(key, value); }
-  public synchronized Object clone() { return new ConcurrentSkipListMap<>(this, comparator()); }
-  private ConcurrentSkipListMap(Map<K, V> m, Comparator<? super K> c) { super(c, true); putAll(m); }
+  @SuppressWarnings("unchecked") public synchronized ConcurrentSkipListMap<K, V> clone() { return (ConcurrentSkipListMap<K, V>) super.clone(); }
   public synchronized void replaceAll(BiFunction<? super K, ? super V, ? extends V> function) { if (function == null) throw new NullPointerException(); for (Map.Entry<K, V> e : entrySet()) put(e.getKey(), Objects.requireNonNull(function.apply(e.getKey(), e.getValue()))); }
   public synchronized K firstKey() { return super.firstKey(); }
   public synchronized K lastKey() { return super.lastKey(); }

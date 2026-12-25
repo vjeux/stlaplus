@@ -21,7 +21,7 @@ public class ChoiceFormat extends NumberFormat {
       char c = newPattern.charAt(i);
       if (c == '\'') { if (i + 1 < newPattern.length() && newPattern.charAt(i + 1) == '\'') { b.append('\''); i++; } else quoted = !quoted; }
       else if (quoted) b.append(c);
-      else if ((c == '<' || c == '#' || c == '\u2264') && b == number) {
+      else if (c == '<' || c == '#' || c == '\u2264') {
         String s = number.toString();
         if (s.isEmpty()) throw new IllegalArgumentException("Each interval must contain a number before a format");
         limit = s.equals("\u221e") ? Double.POSITIVE_INFINITY : s.equals("-\u221e") ? Double.NEGATIVE_INFINITY : Double.parseDouble(s);
@@ -43,8 +43,8 @@ public class ChoiceFormat extends NumberFormat {
       if (i > 0) b.append('|');
       double less = previousDouble(limits[i]), a = Math.abs(Math.IEEEremainder(limits[i], 1.0)), c = Math.abs(Math.IEEEremainder(less, 1.0));
       String s;
-      if (a < c) { s = "" + limits[i]; b.append(Double.isInfinite(limits[i]) ? limits[i] > 0 ? "\u221e" : "-\u221e" : s.endsWith(".0") ? s.substring(0, s.length() - 2) : s).append('#'); }
-      else { s = "" + less; b.append(limits[i] == Double.POSITIVE_INFINITY ? "\u221e" : limits[i] == Double.NEGATIVE_INFINITY ? "-\u221e" : s.endsWith(".0") ? s.substring(0, s.length() - 2) : s).append('<'); }
+      if (a < c) { s = "" + limits[i]; b.append(Double.isInfinite(limits[i]) ? limits[i] > 0 ? "\u221e" : "-\u221e" : s).append('#'); }
+      else { s = "" + less; b.append(limits[i] == Double.POSITIVE_INFINITY ? "\u221e" : limits[i] == Double.NEGATIVE_INFINITY ? "-\u221e" : s).append('<'); }
       String t = texts[i];
       boolean q = t.indexOf('<') >= 0 || t.indexOf('#') >= 0 || t.indexOf('\u2264') >= 0 || t.indexOf('|') >= 0;
       b.append(q ? "'" : "").append(t.replace("'", "''")).append(q ? "'" : "");
@@ -65,5 +65,5 @@ public class ChoiceFormat extends NumberFormat {
   public static final double previousDouble(double d) { return Math.nextDown(d); }
   public boolean equals(Object obj) { return obj != null && getClass() == obj.getClass() && Arrays.equals(limits, ((ChoiceFormat) obj).limits) && Arrays.equals(texts, ((ChoiceFormat) obj).texts); }
   public int hashCode() { return limits.length == 0 ? 0 : limits.length ^ texts[texts.length - 1].hashCode(); }
-  public Object clone() { return new ChoiceFormat(limits, texts); }
+  public Object clone() { ChoiceFormat f = (ChoiceFormat) super.clone(); f.limits = limits.clone(); f.texts = texts.clone(); return f; }
 }

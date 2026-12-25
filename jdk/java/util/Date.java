@@ -11,7 +11,7 @@ public class Date implements java.io.Serializable, Cloneable, Comparable<Date> {
   public int compareTo(Date anotherDate) { return Long.compare(time, anotherDate.time); }
   public boolean equals(Object obj) { return obj instanceof Date && time == ((Date) obj).time; }
   public int hashCode() { return Long.hashCode(time); }
-  public Object clone() { return new Date(time); }
+  public Object clone() { try { return super.clone(); } catch (CloneNotSupportedException e) { throw new InternalError(e); } }
   public String toString() { TimeZone z = TimeZone.getDefault(); DateText t = new DateText(time, z); return t.format("EEE MMM dd HH:mm:ss zzz ", z, Locale.US) + t.year; }
   public java.time.Instant toInstant() { return java.time.Instant.ofEpochMilli(time); }
   private void writeObject(java.io.ObjectOutputStream s) throws java.io.IOException { s.defaultWriteObject(); s.writeLong(time); }

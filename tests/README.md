@@ -70,6 +70,10 @@ The port of the tools is only right if Java's own rules arrive.
 - The other programs in `lang/` look at one thing each, for example `Charsets.java` at damaged UTF-8, `FileOps.java` at files, `Order.java` at the order in which operands are evaluated. Compile one, run it with `java` and with `./stla -cp CLASSES NAME`, and compare what they print.
 - `lang/ClassPath.java`: jars that name other jars in their manifests. Its comment says how to run it.
 - `lang/Reset.java`: a connection that the other side breaks off.
+- Reflection, each with right and wrong objects, values and callers: `lang/Fields.java` reads and writes fields of all types, `lang/FinalFields.java` those that are final or belong to records, enums and interfaces, `lang/Invocations.java` calls methods and constructors with arguments of all types, `lang/Construction.java` makes objects where something is in the way and looks for methods, `lang/ArrayMethods.java` goes through `java.lang.reflect.Array`, and `lang/Access.java` asks who may use what.
+- `lang/Subclasses.java`: classes below those of the library, and which of their methods the library calls.
+- `lang/Clones.java`: what `clone()` gives for each class of the library, and for a class below it.
+- `lang/OwnLists.java`: lists that only say how to get at an element, and what the abstract classes above them make of that.
 - `memory.c` tests `runtime/native/memory.c`.
 - `lang/options/Lines.java` runs some 1,300 command lines with Java and with the port: options, files with options, variables, class paths, jars that are damaged or have odd manifests, sizes of memory, assertions, classes that cannot be started, and what happens when the memory is full.
 - `lang/Signals.java`: what a signal does, with and without handlers, and what is done at the end of a program that one ends.

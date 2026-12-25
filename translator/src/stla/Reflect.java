@@ -55,14 +55,14 @@ final class Reflect {
       for (Fld v : c.fields) {
         if (!priv && (v.decl.sym.flags() & Flags.PRIVATE) != 0 || Build.isAssertFlag(v)) continue;
         String as = annotations(v.decl.mods);
-        t.append("F ").append(field(c, v, priv || !as.equals("-"))).append(' ').append(v.jname).append(' ').append(v.decl.sym.flags() & 0xfff).append(" - ").append(v.ty).append(' ').append(as).append(' ').append(v.constant != null && v.isStatic ? -1 : v.off).append('\n');
+        t.append("F ").append(field(c, v)).append(' ').append(v.jname).append(' ').append(v.decl.sym.flags() & 0x5fff).append(" - ").append(v.ty).append(' ').append(as).append(' ').append(v.constant != null && v.isStatic ? -1 : v.off).append('\n');
       }
       for (Meth m : c.meths.values()) {
         if (only || m.absent || m.body == null && (m.flags & Flags.ABSTRACT) == 0 && !m.nat || m.decl == null || !priv && (m.flags & Flags.PRIVATE) != 0) continue;
         int n = m.ctor && c.abs ? -1 : method(c, m);
         // The same without choosing by class, for `super` in classes that the user brings; a constructor runs on an object that is there.
         int direct = m.ctor || Build.open(m) && !m.isAbstract() ? direct(c, m) : -1;
-        t.append(m.ctor ? "C " : "M ").append(n).append(' ').append(m.ctor ? "-" : m.jname).append(' ').append(m.flags & (m.isAbstract() ? 0xfff : 0xbff) | ((m.flags & Flags.VARARGS) != 0 ? 0x80 : 0) | ((m.flags & Flags.SYNTHETIC) != 0 ? 0x1000 : 0)).append(' ')
+        t.append(m.ctor ? "C " : "M ").append(n).append(' ').append(m.ctor ? "-" : m.jname).append(' ').append(m.flags & (m.isAbstract() ? 0xfff : 0xbff) | ((m.flags & Flags.VARARGS) != 0 ? 0x80 : 0) | ((m.flags & Flags.SYNTHETIC) != 0 ? 0x1000 : 0) | ((m.flags & Flags.BRIDGE) != 0 ? 0x40 : 0)).append(' ')
             .append(m.params.isEmpty() ? "-" : String.join(",", m.params)).append(' ').append(m.ret).append(' ').append(annotations(m.decl.mods)).append(' ').append(direct).append(' ').append(thrown(c, m)).append('\n');
       }
       if ((c.flags & Flags.ANNOTATION) != 0) defaults(c, t);
@@ -106,7 +106,7 @@ final class Reflect {
     int write = hook(c, "writeObject(Ljava.io.ObjectOutputStream;)V"), read = hook(c, "readObject(Ljava.io.ObjectInputStream;)V");
     t.append(write >= 0 ? 3 : 2).append(' ').append(write).append(' ').append(read).append(' ').append(hook(c, "writeReplace()Ljava.lang.Object;")).append(' ').append(hook(c, "readResolve()Ljava.lang.Object;"));
     Fld own = c.fieldByName.get("serialPersistentFields");
-    t.append(' ').append(own != null && own.isStatic ? field(c, own, false) : -1);
+    t.append(' ').append(own != null && own.isStatic ? field(c, own) : -1);
     Cls up = c.sup;
     while (up != null && up.isSubOf(w.classes.get("java.io.Serializable"))) up = up.sup;
     Meth start = up == null ? null : up.meths.get("<init>()V");
@@ -199,12 +199,19 @@ final class Reflect {
       t.append("E ").append(m.jname).append(' ').append(m.ret).append(' ').append(v).append('\n');
     }
   }
-  /** Reads a field, or writes it if there is an argument. That works for classes with private members in the table, and fields with annotations. */
-  private int field(Cls c, Fld v, boolean write) {
+  /** Reads a field, or writes it if there is an argument. That the object and the value are right was looked at before, see java.lang.reflect.Field. */
+  private int field(Cls c, Fld v) {
     return add(e -> {
-      if (write && !v.isStatic && v.constant == null) {
+      if (v.constant == null && !(v.isStatic && v.fin)) {
         e.fx |= Model.THR;
-        e.line("if args.r != 0 { " + self(e, c).s + "." + v.name + "set(" + e.adapt(wide("args.at(0, 0, vm)?", v.ty), v.ty).s + ", vm); return Object.null }");
+        Emit.X was = new Emit.X("", "Ljava.lang.Object;");
+        String first = v.isStatic ? e.init(c, was) : "vm", at = v.isStatic ? c.name : "o", keep = "";
+        if (Model.isRef(v.ty) && (v.fin || v.neverReassigned)) {
+          // The code of the program takes it that nothing else is ever written there, and does not hold what it reads.
+          was.s = "Object { r: " + at + "." + v.name + "(vm).r }";
+          keep = e.call(w.classes.get("java.lang.Reflection").meths.get("keep(Ljava.lang.Object;)V"), null, List.of(was), null).s + "; ";
+        }
+        e.line("if args.r != 0 { let " + (v.isStatic ? "_ = " + first : "o = " + self(e, c).s) + "; " + keep + at + "." + v.name + "set(" + e.adapt(wide("args.at(0, 0, vm)?", v.ty), v.ty).s + ", vm); return Object.null }");
       }
       if (v.constant != null && v.isStatic) return new Emit.X(c.name + "." + v.name, v.ty);
       if (v.isStatic) { Emit.X r = new Emit.X("", v.ty); r.s = c.name + "." + v.name + "(" + e.init(c, r) + ")"; return r; }

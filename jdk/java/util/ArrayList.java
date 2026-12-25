@@ -33,7 +33,14 @@ public class ArrayList<E> extends AbstractList<E> implements List<E>, RandomAcce
     else for (int i = n - 1; i >= 0; i--) if (o.equals(a[i])) return i;
     return -1;
   }
-  public Object clone() { return new ArrayList<>(this); }
+  /** Of the same class as this one, which can be one of a user. */
+  public Object clone() {
+    ArrayList<?> l;
+    try { l = (ArrayList<?>) super.clone(); } catch (CloneNotSupportedException e) { throw new InternalError(e); }
+    l.a = Arrays.copyOf(a, n);
+    l.modCount = 0;
+    return l;
+  }
   public Object[] toArray() { return Arrays.copyOf(a, n, Object[].class); }
   @SuppressWarnings("unchecked") public <T> T[] toArray(T[] t) {
     if (t.length < n) return (T[]) Arrays.copyOf(a, n, t.getClass());
@@ -104,6 +111,8 @@ public class ArrayList<E> extends AbstractList<E> implements List<E>, RandomAcce
     if (modCount != expected) throw new ConcurrentModificationException();
     modCount++;
   }
+  NoSuchElementException end(IndexOutOfBoundsException e) { return new NoSuchElementException(); }
+
   public Iterator<E> iterator() { return new Itr(); }
   private final class Itr implements Iterator<E> {
     private int at, last = -1, expected = modCount;

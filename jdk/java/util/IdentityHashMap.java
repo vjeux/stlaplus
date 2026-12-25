@@ -3,7 +3,8 @@ package java.util;
 /** Compares keys with ==. */
 public class IdentityHashMap<K, V> extends AbstractMap<K, V> implements java.io.Serializable, Cloneable {
   private static final class Key { final Object o; Key(Object o) { this.o = o; } public int hashCode() { return System.identityHashCode(o); } public boolean equals(Object x) { return x instanceof Key && ((Key) x).o == o; } }
-  private final HashMap<Key, V> m = new HashMap<>();
+  private HashMap<Key, V> m = new HashMap<>();
+  @SuppressWarnings("unchecked") public Object clone() { try { IdentityHashMap<K, V> c = (IdentityHashMap<K, V>) super.clone(); c.m = (HashMap<Key, V>) m.clone(); return c; } catch (CloneNotSupportedException e) { throw new InternalError(e); } }
   public IdentityHashMap() {}
   public IdentityHashMap(int n) {}
   public int size() { return m.size(); }

@@ -202,7 +202,7 @@ final class Out {
 
   String test(Cls c) {
     if (c.flat.equals("java.lang.Object")) return "o != 0";
-    String user = Build.open(c) ? "(k >= CLASS_COUNT && vm.isUser(k, C_" + c.name + "))" : null;
+    String user = Build.reached(c) ? "(k >= CLASS_COUNT && vm.isUser(k, C_" + c.name + "))" : null;
     if (!c.iface) return c.id == c.last ? user == null ? CLASS + " == C_" + c.name : "let k = " + CLASS + "; k == C_" + c.name + " || " + user : "let k = " + CLASS + "; " + (user == null ? "" : "(") + "k >= C_" + c.name + " && k <= " + c.last + (user == null ? "" : ") || " + user);
     Set<Cls> subs = new LinkedHashSet<>();
     w.allSubs(c, subs);
@@ -393,7 +393,7 @@ final class Out {
         else s.append("    if this.r == 0 { fail npe() }\n    ").append(arm(dflt, m, d.targets.get(dflt))).append("\n}\n");
         continue;
       }
-      s.append(user == null ? "    match vm.cls(this.r) {\n        0 => fail npe(),\n" : "    let k = vm.cls(this.r)\n    match k {\n        0 => fail npe(),\n");
+      s.append(d.outside ? "    let c = vm.cls(this.r)\n    let k = if c >= CLASS_COUNT { vm.above(c) } else { c }\n    match k {\n" : user != null ? "    let k = vm.cls(this.r)\n    match k {\n" : "    match vm.cls(this.r) {\n").append("        0 => fail npe(),\n");
       for (Map.Entry<Meth, List<Cls>> e : d.targets.entrySet()) {
         if (e.getKey() == dflt) continue;
         s.append("        ").append(e.getValue().stream().map(x -> "C_" + x.name).collect(Collectors.joining(" | "))).append(" => ").append(arm(e.getKey(), m, e.getValue())).append(",\n");

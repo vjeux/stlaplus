@@ -132,6 +132,8 @@ public class TimeZone implements Cloneable, java.io.Serializable {
   public final String getDisplayName(Locale locale) { return getDisplayName(false, LONG, locale); }
   public int getRawOffset() { return (normal() >= 0 ? normal() : rule != null ? rule.both ? Math.min(rule.winter, rule.summer) : rule.winter : offset[offset.length - 1]) * 1000; }
   public String getID() { return id; }
+  public void setID(String ID) { if (ID == null) throw new NullPointerException(); id = ID; }
+  public Object clone() { try { return super.clone(); } catch (CloneNotSupportedException e) { throw new InternalError(e); } }
   public final String getDisplayName() { return getDisplayName(false, LONG); }
 
   /** Three letters that Java knows beside the files. */
@@ -217,12 +219,13 @@ public class TimeZone implements Cloneable, java.io.Serializable {
   }
   /** The default is found when somebody asks for it first, and Java writes it into the property then. */
   public static synchronized TimeZone getDefault() {
-    if (dflt != null) return dflt;
+    if (dflt != null) return (TimeZone) dflt.clone();
     String told = System.getProperty("user.timezone"), id = told == null || told.isEmpty() ? system() : told;
     TimeZone z = id == null ? null : known(id);
     if (z == null) { z = now(told == null || told.isEmpty() ? id : system()); id = z.id; }
     System.setProperty("user.timezone", id);
-    return dflt = z;
+    dflt = z;
+    return (TimeZone) z.clone();
   }
   /** For one that Java does not know: only the hours that the machine is away from Greenwich now. */
   private static TimeZone now(String id) {
@@ -234,7 +237,7 @@ public class TimeZone implements Cloneable, java.io.Serializable {
     int m = z.getOffset(System.currentTimeMillis()) / 60000;
     return m == 0 ? gmt() : fixed(m * 60);
   }
-  public static synchronized void setDefault(TimeZone zone) { dflt = zone; }
+  public static synchronized void setDefault(TimeZone zone) { dflt = zone == null ? null : (TimeZone) zone.clone(); }
   public boolean equals(Object o) { return o instanceof TimeZone && id.equals(((TimeZone) o).id); }
   public int hashCode() { return id.hashCode(); }
 }

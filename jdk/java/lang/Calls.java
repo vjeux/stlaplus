@@ -62,7 +62,12 @@ final class Calls {
       try { r[base] = Class.forName((String) r[base], true, caller.owner.getClassLoader()); } catch (ClassNotFoundException e) { throw Reflection.<RuntimeException>sneak(e); }
       return;
     }
-    Interpreter.invoke(m, true, r, p, base);
+    if (m.asks) asking(m, true, caller.owner, r, p, base); else Interpreter.invoke(m, true, r, p, base);
+  }
+  static void asking(Meth m, boolean direct, Class<?> caller, Object[] r, long[] p, int base) {
+    Thread t = Thread.currentThread();
+    t.caller = caller;
+    try { Interpreter.invoke(m, direct, r, p, base); } finally { t.caller = null; }
   }
 
   static Object allocate(Class<?> c) {
@@ -117,7 +122,18 @@ final class Calls {
 
   // Members of classes that the user brings have numbers below -1.
   private static final List<Object> MEMBERS = new ArrayList<>();
-  static int number(Object member) { synchronized (MEMBERS) { MEMBERS.add(member); return -1 - MEMBERS.size(); } }
+  static int number(Object member) {
+    Meth m = member instanceof Meth ? (Meth) member : null;
+    Fld v = m == null ? (Fld) member : null;
+    synchronized (MEMBERS) {
+      int n = m != null ? m.number : v.number;
+      if (n != -1) return n;
+      MEMBERS.add(member);
+      n = -1 - MEMBERS.size();
+      if (m != null) m.number = n; else v.number = n;
+      return n;
+    }
+  }
   static Object reflect(int number, Object self, Object[] args) {
     Object x;
     synchronized (MEMBERS) { x = MEMBERS.get(-2 - number); }
@@ -148,12 +164,12 @@ final class Calls {
   }
   static List<Constructor<?>> constructors(UserClass c) {
     List<Constructor<?>> l = new ArrayList<>();
-    for (Meth m : c.meths) if (m.name.equals("<init>")) l.add(new Constructor<>(c.self, number(m), m.flags & 0xfff, c.parameters(m.desc)));
+    for (Meth m : c.meths) if (m.name.equals("<init>")) l.add(new Constructor<>(c.self, number(m), m.flags & 0x1fff, c.parameters(m.desc), c.file == null ? "-" : c.file.notes(m.notes), m.thrown));
     return l;
   }
   static Field[] fields(UserClass c) {
     List<Field> l = new ArrayList<>();
-    for (Fld v : c.fields) l.add(new Field(c.self, number(v), v.name, v.flags & 0xfff, c.type(v.type), c.file == null ? "-" : c.file.notes(v.notes)));
+    for (Fld v : c.fields) l.add(new Field(c.self, number(v), v.name, v.flags, c.type(v.type), c.file == null ? "-" : c.file.notes(v.notes)));
     return l.toArray(new Field[0]);
   }
   static Object[] enumConstants(UserClass c) { return (Object[]) call(c.own.get("values()[L" + c.name + ";"), true, new Object[0]); }

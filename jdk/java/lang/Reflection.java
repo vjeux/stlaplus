@@ -32,6 +32,79 @@ public final class Reflection {
     double d = from == 5 ? (Float) o : v;
     return to == 1 ? (Object) (short) v : to == 3 ? (Object) (int) v : to == 4 ? (Object) v : to == 5 ? (Object) (from == 5 ? (Float) o : (float) v) : (Object) d;
   }
+  /** The letter of a type, L for all references; of a value the one of the primitive type that it stands for, or 0. */
+  public static char letter(Class<?> c) { return c.isPrimitive() ? "IJBCSZDFV".charAt(c.id() - 16) : 'L'; }
+  public static char letter(Object o) { return o instanceof Integer ? 'I' : o instanceof Long ? 'J' : o instanceof Boolean ? 'Z' : o instanceof Character ? 'C' : o instanceof Double ? 'D' : o instanceof Float ? 'F' : o instanceof Byte ? 'B' : o instanceof Short ? 'S' : 0; }
+  private static Class<?> box(Class<?> t) { return t == int.class ? Integer.class : t == long.class ? Long.class : t == boolean.class ? Boolean.class : t == char.class ? Character.class : t == double.class ? Double.class : t == float.class ? Float.class : t == byte.class ? Byte.class : Short.class; }
+  /** Whether a value of one primitive type may stand where another one is wanted. */
+  public static boolean widens(char from, char to) { int a = "BSIJFD".indexOf(from), b = "BSIJFD".indexOf(to); return from == to || (from == 'C' ? b > 1 : a >= 0 && a < b); }
+  /** A value as one of a primitive type, or null if it cannot be one. */
+  public static Object as(Object o, char to) { char from = letter(o); return from == to ? o : from != 0 && widens(from, to) ? widen(o, "BSCIJFD".indexOf(to)) : null; }
+  /** The arguments of a call, each as its parameter wants it. Java looks at the numbers first. `why`: whether the exception has a cause. */
+  public static Object[] arguments(Class<?>[] types, Object[] args, boolean why) {
+    int n = args == null ? 0 : args.length;
+    if (n != types.length) throw new IllegalArgumentException("wrong number of arguments: " + n + " expected: " + types.length);
+    Object[] r = args;
+    for (int k = 2 * n - 1; k >= 0; k--) {
+      int i = k % n;
+      Class<?> t = types[i];
+      Object o = args[i], v = o;
+      boolean number = t.isPrimitive();
+      if (number != k >= n) continue;
+      if (number) {
+        if (o == null) throw new IllegalArgumentException(new NullPointerException("Cannot invoke \"java.lang.Number." + (t == boolean.class || t == char.class ? "int" : t.getName()) + "Value()\" because the return value of \"sun.invoke.util.ValueConversions.primitiveConversion(sun.invoke.util.Wrapper, Object, boolean)\" is null"));
+        v = as(o, letter(t));
+      } else if (o != null && !t.isInstance(o)) v = null;
+      if (v == null && o != null) {
+        ClassCastException e = null;
+        if (why) e = number && letter(o) == 0 && !(o instanceof Number) ? Calls.badCast(o, Number.class) : new ClassCastException("Cannot cast " + o.getClass().getName() + " to " + (number ? box(t) : t).getName());
+        throw new IllegalArgumentException("argument type mismatch", e);
+      }
+      if (v == o) continue;
+      if (r == args) r = Arrays.copyOf(args, n, Object[].class);
+      r[i] = v;
+    }
+    return r;
+  }
+  private static final List<Object> KEPT = new ArrayList<>();
+  /** What was in a field of the program that only reflection has written: somebody may still use it, and the collector does not see that. */
+  static void keep(Object o) { if (o != null) synchronized (KEPT) { KEPT.add(o); } }
+  /** Runs the static initializers of a class if nobody has. */
+  public static void begin(Class<?> c) { UserClass.start(c); }
+
+  // ---------------------------------------------------------------- who may use what
+
+  /** The class of the user whose code calls the method that asks, or null: the program itself may use everything. The first one to ask gets it. */
+  public static Class<?> caller() { Thread t = Thread.currentThread(); Class<?> c = t.caller; t.caller = null; return c; }
+  private static boolean open(Class<?> c) { return ((c.user != null ? c.user.access : c.getModifiers() | c.getModifiers() >> 2) & 1) != 0; }
+  /** Whether code of the class `by` may use a member of `owner`. `on`: the class of the object that it uses it on, or null. */
+  public static boolean allowed(Class<?> by, Class<?> owner, int mods, Class<?> on) {
+    if (by == owner) return true;
+    boolean near = by.getClassLoader() == owner.getClassLoader() && by.getPackageName().equals(owner.getPackageName());
+    if (!near && !open(owner)) return false;
+    if (Modifier.isPublic(mods)) return true;
+    if (Modifier.isPrivate(mods)) return near && by.user != null && owner.user != null && by.user.nest.equals(owner.user.nest);
+    return near || Modifier.isProtected(mods) && owner.isAssignableFrom(by) && (on == null || by.isAssignableFrom(on));
+  }
+  public static IllegalAccessException denied(Class<?> by, Class<?> owner, int mods) {
+    String m = Modifier.toString(mods), in = module(owner);
+    return new IllegalAccessException(by + " cannot access a member of " + owner + (in == null ? "" : " (in module " + in + ")") + " with " + (m.isEmpty() ? "package access" : "modifiers \"" + m + "\""));
+  }
+  /** What keeps `setAccessible` from working, or null. */
+  public static String closed(Class<?> by, Class<?> owner, int mods) {
+    String in = module(owner);
+    if (in == null || in.equals("jdk.unsupported") || open(owner) && (Modifier.isPublic(mods) || Modifier.isProtected(mods) && Modifier.isStatic(mods) && owner.isAssignableFrom(by))) return null;
+    return "module " + in + " does not \"opens " + owner.getPackageName() + "\" to unnamed module @" + Integer.toHexString(System.identityHashCode(by.getClassLoader()));
+  }
+  /** The module of a class of the Java library, null for all others. */
+  static String module(Class<?> c) {
+    if (c.user != null || c.isArray() || c.isPrimitive()) return null;
+    String p = c.getPackageName();
+    if (p.startsWith("sun.misc") || p.startsWith("sun.reflect")) return "jdk.unsupported";
+    if (!p.startsWith("java.") && !p.startsWith("javax.")) return null;
+    return p.startsWith("java.util.logging") ? "java.logging" : p.startsWith("java.rmi") ? "java.rmi" : p.startsWith("java.lang.management") || p.startsWith("javax.management") ? "java.management" : p.startsWith("java.net.http") ? "java.net.http" : p.startsWith("java.beans") || p.startsWith("java.awt") || p.startsWith("javax.swing") ? "java.desktop" : p.startsWith("javax.xml") || p.startsWith("org.w3c") ? "java.xml" : p.startsWith("java.util.prefs") ? "java.prefs" : p.startsWith("java.sql") ? "java.sql" : p.startsWith("javax.naming") ? "java.naming" : "java.base";
+  }
+
   /** Switches the assertions of one class off or on. */
   @Fx("vm") static native void quiet(int id, boolean off);
 
@@ -67,17 +140,41 @@ public final class Reflection {
     for (String[] m : members(c, "M")) l.add(new Method(c, Integer.parseInt(m[1]), m[2], Integer.parseInt(m[3]), types(m[4]), types(m[5])[0], m[6], m[8]));
     return l.toArray(new Method[0]);
   }
-  static Method method(Class<?> c, String name, Class<?>[] types) throws NoSuchMethodException {
-    for (Class<?> k = c; k != null; k = k.getSuperclass()) for (Method m : methods(k)) if (m.getName().equals(name) && Arrays.equals(m.getParameterTypes(), types)) return m;
-    throw new NoSuchMethodException(c.getName() + "." + name + list(types));
+  /** The public methods of a class with those that it inherits. Where two have the same name and types, the one further down counts. */
+  static Method[] publicMethods(Class<?> c) {
+    Map<String, Method> l = new LinkedHashMap<>();
+    for (Class<?> k = c; k != null; k = k.getSuperclass()) for (Method m : methods(k)) if (Modifier.isPublic(m.getModifiers())) l.putIfAbsent(m.getName() + list(m.getParameterTypes()) + m.getReturnType().getName(), m);
+    for (Class<?> i : c.allInterfaces()) for (Method m : methods(i)) if (Modifier.isPublic(m.getModifiers()) && !Modifier.isStatic(m.getModifiers())) {
+      String key = m.getName() + list(m.getParameterTypes()) + m.getReturnType().getName();
+      Method o = l.get(key);
+      if (o == null || o.getDeclaringClass().isInterface() && o.getDeclaringClass().isAssignableFrom(i)) l.put(key, m);
+    }
+    return l.values().toArray(new Method[0]);
   }
-  private static String list(Class<?>[] types) { StringJoiner j = new StringJoiner(", ", "(", ")"); for (Class<?> t : types) j.add(t.getName()); return j.toString(); }
-  @SuppressWarnings("unchecked") static <T> Constructor<T> constructor(Class<T> c, Class<?>[] types) throws NoSuchMethodException {
-    if (c.user != null) for (Constructor<?> k : Calls.constructors(c.user)) if (Arrays.equals(k.getParameterTypes(), types)) return (Constructor<T>) k;
-    for (String[] m : members(c, "C")) if (Arrays.equals(types(m[4]), types)) return new Constructor<>(c, Integer.parseInt(m[1]), Integer.parseInt(m[3]), types);
+  /** Of methods that only differ in the result, Java takes the one with the narrowest. */
+  static Method method(Class<?> c, Method[] all, String name, Class<?>[] types) throws NoSuchMethodException {
+    if (name == null) throw new NullPointerException();
+    if (types == null) types = new Class<?>[0];
+    Method best = null;
+    for (Method m : all) if (m.getName().equals(name) && Arrays.equals(m.getParameterTypes(), types) && (best == null || best.getReturnType() != m.getReturnType() && best.getReturnType().isAssignableFrom(m.getReturnType()))) best = m;
+    if (best == null) throw new NoSuchMethodException(c.getName() + "." + name + list(types));
+    return best;
+  }
+  private static String list(Class<?>[] types) { StringJoiner j = new StringJoiner(",", "(", ")"); for (Class<?> t : types) j.add(t == null ? "null" : t.getName()); return j.toString(); }
+  @SuppressWarnings("unchecked") static <T> Constructor<T> constructor(Class<T> c, Class<?>[] types, boolean open) throws NoSuchMethodException {
+    if (types == null) types = new Class<?>[0];
+    for (Constructor<?> k : constructors(c)) if (Arrays.equals(k.getParameterTypes(), types) && (!open || Modifier.isPublic(k.getModifiers()))) return (Constructor<T>) k;
     throw new NoSuchMethodException(c.getName() + ".<init>" + list(types));
   }
-  static Constructor<?>[] constructors(Class<?> c) { if (c.user != null) return Calls.constructors(c.user).toArray(new Constructor<?>[0]); List<Constructor<?>> l = new ArrayList<>(); for (String[] m : members(c, "C")) l.add(new Constructor<>(c, Integer.parseInt(m[1]), Integer.parseInt(m[3]), types(m[4]))); return l.toArray(new Constructor<?>[0]); }
+  static Constructor<?>[] constructors(Class<?> c) { if (c.user != null) return Calls.constructors(c.user).toArray(new Constructor<?>[0]); List<Constructor<?>> l = new ArrayList<>(); for (String[] m : members(c, "C")) l.add(new Constructor<>(c, Integer.parseInt(m[1]), Integer.parseInt(m[3]), types(m[4]), m[6], m[8])); return l.toArray(new Constructor<?>[0]); }
+  /** The public fields of a class, of its interfaces and of the classes above it, in the order in which Java looks for a name. */
+  static List<Field> publicFields(Class<?> c) {
+    List<Field> l = new ArrayList<>();
+    for (Field f : fields(c)) if (Modifier.isPublic(f.getModifiers())) l.add(f);
+    for (Class<?> i : c.getInterfaces()) if (!c.isArray()) for (Field f : publicFields(i)) if (!l.contains(f)) l.add(f);
+    if (c.getSuperclass() != null) for (Field f : publicFields(c.getSuperclass())) if (!l.contains(f)) l.add(f);
+    return l;
+  }
   static Field[] fields(Class<?> c) {
     if (c.user != null) return Calls.fields(c.user);
     List<Field> l = new ArrayList<>();

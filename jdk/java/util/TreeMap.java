@@ -198,7 +198,15 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
   public void forEach(java.util.function.BiConsumer<? super K, ? super V> action) { Objects.requireNonNull(action); int mc = modCount; for (Entry<K, V> e : entrySet()) { action.accept(e.getKey(), e.getValue()); if (!shared && mc != modCount) throw new ConcurrentModificationException(); } }
   public void replaceAll(java.util.function.BiFunction<? super K, ? super V, ? extends V> function) { Objects.requireNonNull(function); int mc = modCount; for (Entry<K, V> e : entrySet()) { e.setValue(function.apply(e.getKey(), e.getValue())); if (mc != modCount) throw new ConcurrentModificationException(); } }
   public void clear() { root = null; size = 0; modCount++; }
-  public Object clone() { TreeMap<K, V> m = new TreeMap<>(comparator, shared); m.build(size, entrySet().iterator()); return m; }
+  @SuppressWarnings("unchecked") public Object clone() {
+    TreeMap<K, V> m;
+    try { m = (TreeMap<K, V>) super.clone(); } catch (CloneNotSupportedException e) { throw new InternalError(e); }
+    m.root = m.spot = null;
+    m.turned = null;
+    m.modCount = 0;
+    m.build(size, entrySet().iterator());
+    return m;
+  }
 
   /** The nearest node below (or above) `k`, or `k` itself if `same`. */
   private Node<K, V> near(Object k, boolean below, boolean same) { if (shared) synchronized (this) { return nearest(k, below, same); } return nearest(k, below, same); }

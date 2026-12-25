@@ -94,14 +94,15 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
     loadFactor = load;
     threshold = sizeFor(Math.min(cap, 1 << 30));
   }
-  public HashMap(Map<? extends K, ? extends V> m) { loadFactor = 0.75f; fill(m); }
+  public HashMap(Map<? extends K, ? extends V> m) { loadFactor = 0.75f; fill(m, false); }
   public static <K, V> HashMap<K, V> newHashMap(int n) { return new HashMap<>(capacityFor(n)); }
   static int capacityFor(int n) { return (int) Math.ceil(n / 0.75); }
 
   static int hash(Object key) { int h; return key == null ? 0 : (h = key.hashCode()) ^ h >>> 16; }
   static int sizeFor(int cap) { int n = -1 >>> Integer.numberOfLeadingZeros(cap - 1); return n < 0 ? 1 : n >= 1 << 30 ? 1 << 30 : n + 1; }
 
-  final void fill(Map<? extends K, ? extends V> m) {
+  /** `full`: whether a new entry may push out the oldest one, see `added`. */
+  final void fill(Map<? extends K, ? extends V> m, boolean full) {
     int s = m.size();
     if (s <= 0) return;
     if (table == null) {
@@ -109,7 +110,7 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
       int t = want < 1 << 30 ? (int) want : 1 << 30;
       if (t > threshold) threshold = sizeFor(t);
     } else while (s > threshold && table.length < 1 << 30) resize();
-    for (Entry<? extends K, ? extends V> e : m.entrySet()) store(hash(e.getKey()), e.getKey(), e.getValue(), false);
+    for (Entry<? extends K, ? extends V> e : m.entrySet()) store(hash(e.getKey()), e.getKey(), e.getValue(), false, full);
   }
 
   public int size() { return size; }
@@ -124,10 +125,10 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
   public V get(Object key) { Node<K, V> e = find(key); if (e == null) return null; touched(e); return e.value; }
   public V getOrDefault(Object key, V defaultValue) { Node<K, V> e = find(key); if (e == null) return defaultValue; touched(e); return e.value; }
   public boolean containsKey(Object key) { return find(key) != null; }
-  public V put(K key, V value) { return store(hash(key), key, value, false); }
-  public V putIfAbsent(K key, V value) { return store(hash(key), key, value, true); }
+  public V put(K key, V value) { return store(hash(key), key, value, false, true); }
+  public V putIfAbsent(K key, V value) { return store(hash(key), key, value, true, true); }
 
-  final V store(int h, K k, V v, boolean keep) {
+  final V store(int h, K k, V v, boolean keep, boolean full) {
     Node<K, V>[] t = table;
     if (t == null) t = resize();
     int i = h & t.length - 1;
@@ -144,7 +145,7 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
     else { Node<K, V> x = make(h, k, v, null); if (last == null) t[i] = x; else last.next = x; if (n > 7) plant(i); }
     modCount++;
     if (++size > threshold) resize();
-    added();
+    if (full) added();
     return null;
   }
 
@@ -186,7 +187,7 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
     if (other > 0) grown(i);
   }
 
-  public void putAll(Map<? extends K, ? extends V> m) { fill(m); }
+  public void putAll(Map<? extends K, ? extends V> m) { fill(m, true); }
   public V remove(Object key) { Node<K, V> e = drop(hash(key), key, null, false); return e == null ? null : e.value; }
   public boolean remove(Object key, Object value) { return drop(hash(key), key, value, true) != null; }
   final Node<K, V> drop(int h, Object k, Object v, boolean match) { return drop(h, k, v, match, true); }
@@ -290,7 +291,15 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
   Iterator<K> keys() { return new Keys<>(entries()); }
   Iterator<V> vals() { return new Vals<>(entries()); }
 
-  public Object clone() { HashMap<K, V> m = new HashMap<>(16, loadFactor); m.threshold = 0; m.fill(this); return m; }
+  /** Of the same class as this one, which can be one of a user. */
+  @SuppressWarnings("unchecked") public Object clone() {
+    HashMap<K, V> m;
+    try { m = (HashMap<K, V>) super.clone(); } catch (CloneNotSupportedException e) { throw new InternalError(e); }
+    m.reset();
+    m.fill(this, false);
+    return m;
+  }
+  void reset() { table = null; size = modCount = threshold = 0; }
 
   static final class Walk<K, V> implements Iterator<Entry<K, V>> {
     private final HashMap<K, V> m;
@@ -373,6 +382,6 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
     if (n == 0) return;
     float want = n / loadFactor + 1f;
     threshold = want < 16 ? 16 : want >= 1 << 30 ? 1 << 30 : sizeFor((int) want);
-    for (; n > 0; n--) { K k = (K) s.readObject(); V v = (V) s.readObject(); store(hash(k), k, v, false); }
+    for (; n > 0; n--) { K k = (K) s.readObject(); V v = (V) s.readObject(); store(hash(k), k, v, false, false); }
   }
 }

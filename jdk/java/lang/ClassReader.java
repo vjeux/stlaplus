@@ -116,6 +116,7 @@ final class ClassReader {
       int next = u4() + pos;
       if (a.equals("RuntimeVisibleAnnotations")) cls.notes = Arrays.copyOfRange(file, pos, next);
       else if (a.equals("InnerClasses")) for (int i = u2(); i > 0; i--) { int c = u2(); u2(); u2(); int f = u2(); if (className(c).equals(cls.name)) cls.modifiers = f; }
+      else if (a.equals("NestHost")) cls.nest = className(u2());
       else if (a.equals("Signature")) cls.compares = compares(utf(u2()), "Ljava/lang/Comparable<L" + cls.name.replace('.', '/') + ";>;");
       else if (a.equals("BootstrapMethods")) {
         bootstraps = new Bootstrap[u2()];

@@ -75,6 +75,7 @@ public final class Class<T> implements java.io.Serializable {
   public boolean isPrimitive() { return !array && id < 32; }
   public boolean isInterface() { return !array && (flags(id) & 1) != 0; }
   public boolean isEnum() { return !array && (flags(id) & 4) != 0; }
+  public boolean isRecord() { return getSuperclass() == Record.class; }
   public int getModifiers() { return array ? getComponentType().getModifiers() & 7 | 0x410 : user != null ? user.modifiers : isPrimitive() ? 0x411 : flags(id) >> 16; }
   public Class<?> getComponentType() {
     if (!array) return null;
@@ -140,23 +141,27 @@ public final class Class<T> implements java.io.Serializable {
   public java.io.InputStream getResourceAsStream(String name) { return user != null ? user.loader.getResourceAsStream(path(name)) : Resources.open(path(name)); }
 
   @SuppressWarnings("unchecked") public T newInstance() throws InstantiationException, IllegalAccessException {
-    try { return getDeclaredConstructor().newInstance(); }
-    catch (NoSuchMethodException e) { throw new InstantiationException(getName()); }
+    Class<?> by = Reflection.caller();
+    try { Constructor<T> c = getDeclaredConstructor(); Thread.currentThread().caller = by; return c.newInstance(); }
+    catch (NoSuchMethodException e) { throw (InstantiationException) new InstantiationException(getName()).initCause(e); }
     catch (InvocationTargetException e) { throw Reflection.<RuntimeException>sneak(e.getCause()); }
   }
-  public Constructor<T> getDeclaredConstructor(Class<?>... parameterTypes) throws NoSuchMethodException { return Reflection.constructor(this, parameterTypes); }
-  public Constructor<T> getConstructor(Class<?>... parameterTypes) throws NoSuchMethodException { return Reflection.constructor(this, parameterTypes); }
+  public Constructor<T> getDeclaredConstructor(Class<?>... parameterTypes) throws NoSuchMethodException { return Reflection.constructor(this, parameterTypes, false); }
+  public Constructor<T> getConstructor(Class<?>... parameterTypes) throws NoSuchMethodException { return Reflection.constructor(this, parameterTypes, true); }
+  public Constructor<?>[] getConstructors() { java.util.List<Constructor<?>> l = new java.util.ArrayList<>(); for (Constructor<?> k : Reflection.constructors(this)) if (Modifier.isPublic(k.getModifiers())) l.add(k); return l.toArray(new Constructor<?>[0]); }
   public Method[] getDeclaredMethods() { return Reflection.methods(this); }
-  public Method[] getMethods() { return Reflection.methods(this); }
-  public Method getDeclaredMethod(String name, Class<?>... parameterTypes) throws NoSuchMethodException { return Reflection.method(this, name, parameterTypes); }
-  public Method getMethod(String name, Class<?>... parameterTypes) throws NoSuchMethodException { return Reflection.method(this, name, parameterTypes); }
+  public Method[] getMethods() { return Reflection.publicMethods(this); }
+  public Method getDeclaredMethod(String name, Class<?>... parameterTypes) throws NoSuchMethodException { return Reflection.method(this, Reflection.methods(this), name, parameterTypes); }
+  public Method getMethod(String name, Class<?>... parameterTypes) throws NoSuchMethodException { return Reflection.method(this, Reflection.publicMethods(this), name, parameterTypes); }
   public Field[] getDeclaredFields() { return Reflection.fields(this); }
-  public Field[] getFields() { return Reflection.fields(this); }
-  public Field getDeclaredField(String name) throws NoSuchFieldException {
-    for (Field f : Reflection.fields(this)) if (f.getName().equals(name)) return f;
+  public Field[] getFields() { return Reflection.publicFields(this).toArray(new Field[0]); }
+  private static Field field(java.util.List<Field> l, String name) throws NoSuchFieldException {
+    if (name == null) throw new NullPointerException();
+    for (Field f : l) if (f.getName().equals(name)) return f;
     throw new NoSuchFieldException(name);
   }
-  public Field getField(String name) throws NoSuchFieldException { return getDeclaredField(name); }
+  public Field getDeclaredField(String name) throws NoSuchFieldException { return field(java.util.Arrays.asList(Reflection.fields(this)), name); }
+  public Field getField(String name) throws NoSuchFieldException { return field(Reflection.publicFields(this), name); }
   @SuppressWarnings("unchecked") public <A extends java.lang.annotation.Annotation> A getAnnotation(Class<A> annotationClass) { for (java.lang.annotation.Annotation a : Reflection.annotationsOf(this)) if (annotationClass.isInstance(a)) return (A) a; return null; }
   public java.lang.annotation.Annotation[] getDeclaredAnnotations() { return Reflection.annotationsOf(this).toArray(new java.lang.annotation.Annotation[0]); }
   public boolean isAnnotationPresent(Class<? extends java.lang.annotation.Annotation> annotationClass) { return getAnnotation(annotationClass) != null; }

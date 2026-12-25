@@ -30,7 +30,9 @@ public class EnumMap<K extends Enum<K>, V> extends AbstractMap<K, V> implements 
   @SuppressWarnings("unchecked") @Override public V remove(Object k) { int i = at(k); if (i < 0) return null; Object old = vals[i]; vals[i] = null; there[i] = false; size--; return (V) old; }
   @Override public void putAll(Map<? extends K, ? extends V> m) { for (Map.Entry<? extends K, ? extends V> e : m.entrySet()) put(e.getKey(), e.getValue()); }
   @Override public void clear() { Arrays.fill(vals, null); Arrays.fill(there, false); size = 0; }
-  @Override public EnumMap<K, V> clone() { return new EnumMap<>(this); }
+  @SuppressWarnings("unchecked") @Override public EnumMap<K, V> clone() {
+    try { EnumMap<K, V> m = (EnumMap<K, V>) super.clone(); m.vals = vals.clone(); m.there = there.clone(); return m; } catch (CloneNotSupportedException e) { throw new InternalError(e); }
+  }
   @Override public Set<Map.Entry<K, V>> entrySet() {
     return new AbstractSet<Map.Entry<K, V>>() {
       @Override public int size() { return size; }

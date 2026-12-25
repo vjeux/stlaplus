@@ -7,6 +7,8 @@ public class Object {
   public boolean equals(Object obj) { return this == obj; }
   @Fx("gc io") protected native Object clone() throws CloneNotSupportedException;
   public String toString() { return getClass().getName() + "@" + Integer.toHexString(hashCode()); }
+  /** Nobody calls it here, except for classes of users that call the one of their superclass. */
+  @Deprecated protected void finalize() throws Throwable {}
   @Fx("vm th thr") public final native void notify();
   @Fx("vm th thr") public final native void notifyAll();
   @Fx("vm th thr gc") final native void wait0(long ms) throws InterruptedException;

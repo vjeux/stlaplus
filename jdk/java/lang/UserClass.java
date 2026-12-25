@@ -14,7 +14,7 @@ final class UserClass {
     Class<?> owner;
     String name, desc;     // desc: (Ljava.lang.String;I)V
     int flags, kind;
-    int number = -1, direct = -1; // of a compiled method: for a virtual call, and without choosing by class
+    int number = -1, direct = -1; // of a compiled method: for a virtual call, and without choosing by class; of others: see Calls.number
     String types;          // one letter for each parameter, L for all references
     char ret;
     int slots;             // places of the parameters, with the object
@@ -26,6 +26,7 @@ final class UserClass {
     byte[] standard;       // of an element of an annotation: its default
     String thrown = "-";
     Object site;           // of a lambda or proxy
+    boolean asks;          // it wants to know who calls: see Reflection.caller
     boolean isStatic() { return (flags & 8) != 0; }
     boolean isAbstract() { return (flags & 0x400) != 0; }
     boolean isPrivate() { return (flags & 2) != 0; }
@@ -50,7 +51,7 @@ final class UserClass {
     String name, type;
     int flags;
     int at = -1;           // word in the object, or in the heap for a static field; static fields of the user: index into `values` and `prims`
-    int number = -1;       // of a compiled field
+    int number = -1;       // of a compiled field; of others: see Calls.number
     Object constant;
     byte[] notes;
     UserClass user;        // null: the class is part of the program
@@ -89,7 +90,10 @@ final class UserClass {
   Object[] values = {};
   long[] prims = {};
 
-  UserClass(ClassLoader loader, String name) { this.loader = loader; this.name = name; }
+  /** The outermost class: those that it holds may use each other's private members. */
+  String nest;
+
+  UserClass(ClassLoader loader, String name) { this.loader = loader; this.name = nest = name; }
 
   void add(Meth m) { m.shape(); meths.add(m); own.put(m.name + m.desc, m); }
 
@@ -181,6 +185,7 @@ final class UserClass {
           m.desc = "(" + (x[4].equals("-") ? "" : x[4].replace(",", "")) + ")" + x[5];
           m.direct = Integer.parseInt(x[7]);
           m.shape();
+          m.asks = c.getPackageName().equals("java.lang.reflect") && (m.name.equals("invoke") || m.name.equals("newInstance") && c != java.lang.reflect.Array.class || m.name.endsWith("etAccessible") || m.name.equals("canAccess") || c == java.lang.reflect.Field.class && m.desc.startsWith("(Ljava.lang.Object;") && !m.name.equals("equals")) || c == Class.class && m.name.equals("newInstance");
           r.meths.put(m.name + m.desc, m);
         }
       }

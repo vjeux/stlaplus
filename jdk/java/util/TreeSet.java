@@ -36,7 +36,9 @@ public class TreeSet<E> extends AbstractSet<E> implements NavigableSet<E>, Clone
   public SortedSet<E> subSet(E fromElement, E toElement) { return subSet(fromElement, true, toElement, false); }
   public SortedSet<E> headSet(E toElement) { return headSet(toElement, false); }
   public SortedSet<E> tailSet(E fromElement) { return tailSet(fromElement, true); }
-  public Object clone() { return new TreeSet<>((SortedSet<E>) this); }
+  @SuppressWarnings("unchecked") public Object clone() {
+    try { TreeSet<E> s = (TreeSet<E>) super.clone(); s.m = new TreeMap<>((SortedMap<E, Object>) m); return s; } catch (CloneNotSupportedException e) { throw new InternalError(e); }
+  }
   private void writeObject(java.io.ObjectOutputStream s) throws java.io.IOException { s.defaultWriteObject(); s.writeObject(m.comparator()); s.writeInt(m.size()); for (E e : m.keySet()) s.writeObject(e); }
   @SuppressWarnings("unchecked") private void readObject(java.io.ObjectInputStream s) throws java.io.IOException, ClassNotFoundException { s.defaultReadObject(); m = new TreeMap<>((Comparator<? super E>) s.readObject()); for (int n = s.readInt(); n > 0; n--) add((E) s.readObject()); }
 }

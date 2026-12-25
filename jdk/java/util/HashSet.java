@@ -17,7 +17,12 @@ public class HashSet<E> extends AbstractSet<E> implements Set<E>, Cloneable, jav
   public boolean add(E e) { return map.put(e, PRESENT) == null; }
   public boolean remove(Object o) { return map.remove(o) == PRESENT; }
   public void clear() { map.clear(); }
-  @SuppressWarnings("unchecked") public Object clone() { return new HashSet<>((HashMap<E, Object>) map.clone()); }
+  @SuppressWarnings("unchecked") public Object clone() {
+    HashSet<E> s;
+    try { s = (HashSet<E>) super.clone(); } catch (CloneNotSupportedException e) { throw new InternalError(e); }
+    s.map = (HashMap<E, Object>) map.clone();
+    return s;
+  }
   private void writeObject(java.io.ObjectOutputStream s) throws java.io.IOException {
     s.defaultWriteObject();
     s.writeInt(map.table != null ? map.table.length : map.threshold > 0 ? map.threshold : 16);

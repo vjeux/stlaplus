@@ -46,6 +46,7 @@ public interface List<E> extends Collection<E> {
     public E get(int i) { return a[i]; }
     public int size() { return a.length; }
     public boolean contains(Object o) { return indexOf(Objects.requireNonNull(o)) >= 0; }
+    NoSuchElementException end(IndexOutOfBoundsException e) { return new NoSuchElementException(); }
     private static UnsupportedOperationException no() { return new UnsupportedOperationException(); }
     public boolean add(E e) { throw no(); }
     public boolean addAll(Collection<? extends E> c) { throw no(); }

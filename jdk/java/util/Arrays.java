@@ -268,7 +268,7 @@ public final class Arrays {
       if (i > 0) b.append(", ");
       Object e = a[i];
       b.append(e instanceof Object[] ? deepToString((Object[]) e) : e instanceof int[] ? toString((int[]) e) : e instanceof long[] ? toString((long[]) e) : e instanceof byte[] ? toString((byte[]) e)
-          : e instanceof char[] ? toString((char[]) e) : e instanceof boolean[] ? toString((boolean[]) e) : e instanceof double[] ? toString((double[]) e) : String.valueOf(e));
+          : e instanceof char[] ? toString((char[]) e) : e instanceof boolean[] ? toString((boolean[]) e) : e instanceof double[] ? toString((double[]) e) : e instanceof float[] ? toString((float[]) e) : e instanceof short[] ? toString((short[]) e) : String.valueOf(e));
     }
     return b.append(']').toString();
   }

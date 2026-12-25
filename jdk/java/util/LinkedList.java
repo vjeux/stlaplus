@@ -60,7 +60,14 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
   public E pollLast() { return last == null ? null : unlink(last); }
   public void push(E e) { addFirst(e); }
   public E pop() { return removeFirst(); }
-  public Object clone() { return new LinkedList<>(this); }
+  @SuppressWarnings("unchecked") public Object clone() {
+    LinkedList<E> l;
+    try { l = (LinkedList<E>) super.clone(); } catch (CloneNotSupportedException e) { throw new InternalError(e); }
+    l.first = l.last = null;
+    l.n = l.modCount = 0;
+    for (Node<E> x = first; x != null; x = x.next) l.add(x.item);
+    return l;
+  }
   public ListIterator<E> listIterator(int at) {
     if (at < 0 || at > n) throw new IndexOutOfBoundsException("Index: " + at + ", Size: " + n);
     return new ListIterator<E>() {

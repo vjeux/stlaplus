@@ -28,9 +28,11 @@ public abstract class AbstractList<E> extends AbstractCollection<E> implements L
   public Iterator<E> iterator() { return new Walk<>(this, 0); }
   public ListIterator<E> listIterator() { return listIterator(0); }
   public ListIterator<E> listIterator(int at) {
-    if (at < 0 || at > size()) throw new IndexOutOfBoundsException("Index: " + at);
+    if (at < 0 || at > size()) throw new IndexOutOfBoundsException("Index: " + at + ", Size: " + size());
     return new Walk<>(this, at);
   }
+  /** What an iterator says at the end. Lists that know their elements themselves say it without a cause. */
+  NoSuchElementException end(IndexOutOfBoundsException e) { return new NoSuchElementException(e.toString(), e); }
 
   static final class Walk<E> implements ListIterator<E> {
     private final AbstractList<E> l;
@@ -38,20 +40,15 @@ public abstract class AbstractList<E> extends AbstractCollection<E> implements L
     Walk(AbstractList<E> l, int at) { this.l = l; this.at = at; expected = l.modCount; }
     private void check() { if (l.modCount != expected) throw new ConcurrentModificationException(); }
     public boolean hasNext() { return at != l.size(); }
+    // The list itself says where it ends, and may do so later than its size.
     public E next() {
       check();
-      if (at >= l.size()) throw new NoSuchElementException();
-      E e = l.get(at);
-      last = at++;
-      return e;
+      try { E e = l.get(at); last = at++; return e; } catch (IndexOutOfBoundsException e) { check(); throw l.end(e); }
     }
     public boolean hasPrevious() { return at != 0; }
     public E previous() {
       check();
-      if (at <= 0) throw new NoSuchElementException();
-      E e = l.get(at - 1);
-      last = --at;
-      return e;
+      try { E e = l.get(at - 1); last = --at; return e; } catch (IndexOutOfBoundsException e) { check(); throw l.end(e); }
     }
     public int nextIndex() { return at; }
     public int previousIndex() { return at - 1; }
@@ -68,31 +65,64 @@ public abstract class AbstractList<E> extends AbstractCollection<E> implements L
   }
 
   public List<E> subList(int a, int b) {
+    int n = size();
     if (a < 0) throw new IndexOutOfBoundsException("fromIndex = " + a);
-    if (b > size()) throw new IndexOutOfBoundsException("toIndex = " + b);
+    if (b > n) throw new IndexOutOfBoundsException("toIndex = " + b);
     if (a > b) throw new IllegalArgumentException("fromIndex(" + a + ") > toIndex(" + b + ")");
-    return new Sub<>(this, a, b - a);
+    return this instanceof RandomAccess ? new RandomAccessSubList<>(this, null, a, b - a) : new SubList<>(this, null, a, b - a);
   }
-  static final class Sub<E> extends AbstractList<E> implements RandomAccess {
+  /** A part of a list. All calls go to the list itself, also from a part of a part; `up` is the part that this one is taken from. */
+  static class SubList<E> extends AbstractList<E> {
     private final AbstractList<E> l;
+    private final SubList<E> up;
     private final int off;
     private int n;
-    Sub(AbstractList<E> l, int off, int n) { this.l = l; this.off = off; this.n = n; modCount = l.modCount; }
-    private void check(int i, int n) { if (i < 0 || i >= n) throw new IndexOutOfBoundsException("Index " + i + " out of bounds for length " + n); }
+    SubList(AbstractList<E> l, SubList<E> up, int off, int n) { this.l = l; this.up = up; this.off = off; this.n = n; modCount = l.modCount; }
+    private void add(int i) { if (i < 0 || i > n) throw new IndexOutOfBoundsException("Index: " + i + ", Size: " + n); }
     private void same() { if (l.modCount != modCount) throw new ConcurrentModificationException(); }
+    private void grown(int by) { for (SubList<E> s = this; s != null; s = s.up) { s.n += by; s.modCount = l.modCount; } }
     public int size() { same(); return n; }
-    public E get(int i) { check(i, n); same(); return l.get(off + i); }
-    public E set(int i, E e) { check(i, n); same(); return l.set(off + i, e); }
-    public void add(int i, E e) { check(i, n + 1); same(); l.add(off + i, e); modCount = l.modCount; n++; }
-    public E remove(int i) { check(i, n); same(); E e = l.remove(off + i); modCount = l.modCount; n--; return e; }
-    protected void removeRange(int a, int b) { same(); l.removeRange(off + a, off + b); modCount = l.modCount; n -= b - a; }
+    public E get(int i) { Objects.checkIndex(i, n); same(); return l.get(off + i); }
+    public E set(int i, E e) { Objects.checkIndex(i, n); same(); return l.set(off + i, e); }
+    public void add(int i, E e) { add(i); same(); l.add(off + i, e); grown(1); }
+    public E remove(int i) { Objects.checkIndex(i, n); same(); E e = l.remove(off + i); grown(-1); return e; }
+    protected void removeRange(int a, int b) { same(); l.removeRange(off + a, off + b); grown(a - b); }
+    public boolean addAll(Collection<? extends E> c) { return addAll(n, c); }
+    public boolean addAll(int i, Collection<? extends E> c) { add(i); int k = c.size(); if (k == 0) return false; same(); l.addAll(off + i, c); grown(k); return true; }
+    public List<E> subList(int a, int b) {
+      if (a < 0) throw new IndexOutOfBoundsException("fromIndex = " + a);
+      if (b > n) throw new IndexOutOfBoundsException("toIndex = " + b);
+      if (a > b) throw new IllegalArgumentException("fromIndex(" + a + ") > toIndex(" + b + ")");
+      return part(a, b);
+    }
+    List<E> part(int a, int b) { return this instanceof RandomAccess ? new RandomAccessSubList<>(l, this, off + a, b - a) : new SubList<>(l, this, off + a, b - a); }
+    public Iterator<E> iterator() { return listIterator(); }
+    public ListIterator<E> listIterator(int at) {
+      same();
+      add(at);
+      ListIterator<E> i = l.listIterator(off + at);
+      return new ListIterator<E>() {
+        public boolean hasNext() { return nextIndex() < n; }
+        public E next() { if (hasNext()) return i.next(); throw new NoSuchElementException(); }
+        public boolean hasPrevious() { return previousIndex() >= 0; }
+        public E previous() { if (hasPrevious()) return i.previous(); throw new NoSuchElementException(); }
+        public int nextIndex() { return i.nextIndex() - off; }
+        public int previousIndex() { return i.previousIndex() - off; }
+        public void remove() { i.remove(); grown(-1); }
+        public void set(E e) { i.set(e); }
+        public void add(E e) { i.add(e); grown(1); }
+      };
+    }
+  }
+  static final class RandomAccessSubList<E> extends SubList<E> implements RandomAccess {
+    RandomAccessSubList(AbstractList<E> l, SubList<E> up, int off, int n) { super(l, up, off, n); }
   }
 
   public boolean equals(Object o) {
     if (o == this) return true;
     if (!(o instanceof List)) return false;
-    Iterator<E> i = iterator();
-    Iterator<?> k = ((List<?>) o).iterator();
+    ListIterator<E> i = listIterator();
+    ListIterator<?> k = ((List<?>) o).listIterator();
     while (i.hasNext() && k.hasNext()) { E a = i.next(); Object b = k.next(); if (!(a == null ? b == null : a.equals(b))) return false; }
     return !i.hasNext() && !k.hasNext();
   }

@@ -2,6 +2,7 @@ package java.lang;
 
 public final class Math {
   public static final double E = 2.718281828459045, PI = 3.141592653589793;
+  private Math() {}
 
   public static int abs(int v) { return v < 0 ? -v : v; }
   public static long abs(long v) { return v < 0 ? -v : v; }

@@ -13,14 +13,18 @@ pub const BitSet.null: BitSet = BitSet { r: 0 }
 @inline(always) pub fn BitSet.w_set(this: BitSet, v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) @overflow(wrap) pub fn BitSet.used_(this: BitSet, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
 @inline(always) @overflow(wrap) pub fn BitSet.used_set(this: BitSet, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn BitSet.asked_(this: BitSet, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn BitSet.asked_set(this: BitSet, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
 
+// the size is the one that somebody has asked for
 @inline(always) pub fn BitSet.init(this: BitSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     BitSet.init_int(this, 64, vm, mut th)?
+    this.asked_set(false, vm)
     return ()
 }
 pub fn BitSet.new(vm: VM, mut th: Th) -> BitSet needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let this = BitSet { r: alloc(C_BitSet, 3, vm, mut th)? }.keep(sf, vm)
+    let this = BitSet { r: alloc(C_BitSet, 4, vm, mut th)? }.keep(sf, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -33,11 +37,12 @@ pub fn BitSet.init_int(this: BitSet, n: i32, vm: VM, mut th: Th) needs { Os } fa
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; NegativeArraySizeException.new_Str(cat2(S_nbits_0, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
     }
     this.w_set(LongArr.new(((n - 1) >> 6) + 1, vm, mut th)?, vm)
+    this.asked_set(true, vm)
     th.sp = sf; return ()
 }
 pub fn BitSet.new_int(a0: i32, vm: VM, mut th: Th) -> BitSet needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let this = BitSet { r: alloc(C_BitSet, 3, vm, mut th)? }.keep(sf, vm)
+    let this = BitSet { r: alloc(C_BitSet, 4, vm, mut th)? }.keep(sf, vm)
     this.init_int(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -56,9 +61,18 @@ pub fn BitSet.room(this: BitSet, k: i32, vm: VM, mut th: Th) needs { Os } fails 
     let sf = th.enter(1, vm)?
     if k >= this.w_(vm).len(0x4eaaea1, vm)? {
         this.w_set(Arrays.copyOf_longs_int(this.w_(vm).keep(sf, vm), Math.max_int_int(2 * this.w_(vm).len(0x4eaaea1, vm)?, k + 1), vm, mut th)?, vm)
+        this.asked_set(false, vm)
     }
     if k >= this.used_(vm) {
         this.used_set(k + 1, vm)
+    }
+    th.sp = sf; return ()
+}
+
+pub fn BitSet.shrink(this: BitSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if !this.asked_(vm) && (this.used_(vm) != this.w_(vm).len(0x4eaaea1, vm)?) {
+        this.w_set(Arrays.copyOf_longs_int(this.w_(vm).keep(sf, vm), this.used_(vm), vm, mut th)?, vm)
     }
     th.sp = sf; return ()
 }
@@ -324,10 +338,21 @@ pub fn BitSet.equals(this: BitSet, obj: Object, vm: VM) -> bool fails { Ex } {
 
 pub fn BitSet.clone_(this: BitSet, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     let sf = th.enter(2, vm)?
-    let b: BitSet = BitSet.new_int(0, vm, mut th)?.keep(sf, vm)
-    let t1: BitSet = b; let t2: LongArr = LongArr.cast(Object { r: this.w_(vm).nn(0xb3e6530)?.keep(sf + 1, vm).clone_(vm, mut th)?.r }.r, vm)?; t1.nn(0xe6a4b57)?.w_set(t2, vm)
-    b.nn(0x12075a0)?.used_set(this.used_(vm), vm)
-    return leave(Object { r: b.r }, sf, mut th)
+    BitSet.shrink(this, vm, mut th)?
+    try {
+        let b: BitSet = BitSet.cast(Object.clone_(Object { r: this.r }, vm, mut th)?.r, vm)?.keep(sf, vm)
+        let t1: BitSet = b; let t2: LongArr = LongArr.cast(Object { r: this.w_(vm).nn(0xb3e6530)?.keep(sf + 1, vm).clone_(vm, mut th)?.r }.r, vm)?; t1.nn(0xe6a4b57)?.w_set(t2, vm)
+        return leave(Object { r: b.r }, sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 2
+        vm.drop(sf, sf + 2)
+        let xx2: Throwable = caught(ee1, sf, vm, mut th)
+        if CloneNotSupportedException.is(xx2.r, vm) {
+            let e: CloneNotSupportedException = CloneNotSupportedException { r: xx2.r }.keep(sf + 1, vm)
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; InternalError.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+        } else { fail ee1 }
+    } }
+    return Object.null
 }
 
 @overflow(wrap)
@@ -348,6 +373,7 @@ pub fn BitSet.toString(this: BitSet, vm: VM, mut th: Th) -> Str needs { Os } fai
 
 pub fn BitSet.writeObject(this: BitSet, s: ObjectOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(3, vm)?
+    BitSet.shrink(this, vm, mut th)?
     let f: ObjectOutputStream_PutField = ObjectOutputStream.putFields_v(s.nn(0x977b774)?, vm, mut th)?
     { let t1: ObjectOutputStream_PutField = f.keep(sf + 2, vm); let t2: Object = Object { r: Arrays.copyOf_longs_int(this.w_(vm).keep(sf, vm), this.used_(vm), vm, mut th)?.r }.keep(sf + 1, vm); ObjectOutputStream_PutField.put_Str_Object_v(t1.nn(0xadaf709)?, S_bits, t2, vm, mut th)? }
     ObjectOutputStream.writeFields_v(s.nn(0x42dda6b)?, vm, mut th)?

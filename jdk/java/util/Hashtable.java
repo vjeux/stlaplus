@@ -88,14 +88,15 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>, Clon
   }
   public synchronized void putAll(Map<? extends K, ? extends V> t) { for (Entry<? extends K, ? extends V> e : t.entrySet()) put(e.getKey(), e.getValue()); }
   public synchronized void clear() { modCount++; for (int i = 0; i < table.length; i++) table[i] = null; count = 0; }
-  public synchronized Object clone() {
-    Hashtable<K, V> t = new Hashtable<>(table.length, loadFactor);
+  @SuppressWarnings("unchecked") public synchronized Object clone() {
+    Hashtable<K, V> t;
+    try { t = (Hashtable<K, V>) super.clone(); } catch (CloneNotSupportedException e) { throw new InternalError(e); }
+    t.table = array(table.length);
+    t.modCount = 0;
     for (int i = 0; i < table.length; i++) {
       Node<K, V> last = null;
       for (Node<K, V> e = table[i]; e != null; e = e.next) { Node<K, V> n = new Node<>(e.hash, e.key, e.value, null); if (last == null) t.table[i] = n; else last.next = n; last = n; }
     }
-    t.count = count;
-    t.threshold = threshold;
     return t;
   }
 

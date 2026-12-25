@@ -36,6 +36,7 @@ final class Model {
     boolean eager; // initialized at startup
     boolean initUsed; // some code asks whether it was initialized
     int refsMissing;
+    Boolean reached; // see Build.reached
     Lambda lambda;
     final Set<String> used = new HashSet<>(); // names of functions in Blood
     @Override public String toString() { return flat; }
@@ -78,6 +79,7 @@ final class Model {
     final Map<Meth, List<Cls>> targets = new LinkedHashMap<>();
     int fx;
     boolean open; // classes that the user brings can override the method
+    boolean outside; // they cannot, but their objects can be asked for it
   }
 
   static final class Fld {

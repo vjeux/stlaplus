@@ -118,6 +118,7 @@ public final class Collections {
   static final class EmptyList<E> extends AbstractList<E> implements RandomAccess, java.io.Serializable {
     public int size() { return 0; }
     public E get(int i) { throw new IndexOutOfBoundsException("Index: " + i); }
+    NoSuchElementException end(IndexOutOfBoundsException e) { return new NoSuchElementException(); }
     private Object readResolve() { return EMPTY_LIST; }
   }
   static final class EmptySet<E> extends AbstractSet<E> implements java.io.Serializable {
@@ -135,6 +136,7 @@ public final class Collections {
     SingletonList(E e) { element = e; }
     public int size() { return 1; }
     public E get(int i) { if (i != 0) throw new IndexOutOfBoundsException("Index: " + i + ", Size: 1"); return element; }
+    NoSuchElementException end(IndexOutOfBoundsException e) { return new NoSuchElementException(); }
   }
   static final class SingletonSet<E> extends AbstractSet<E> implements java.io.Serializable {
     private final E element;

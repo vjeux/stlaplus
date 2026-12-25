@@ -25,11 +25,13 @@ public class Properties extends Hashtable<Object, Object> {
   public synchronized void putAll(Map<?, ?> t) { map.putAll(t); }
   public synchronized void clear() { map.clear(); }
   public synchronized String toString() { return map.toString(); }
+  public synchronized boolean equals(Object o) { return map.equals(o); }
+  public synchronized int hashCode() { return map.hashCode(); }
   public Set<Object> keySet() { return map.keySet(); }
   public Collection<Object> values() { return map.values(); }
   public Set<Map.Entry<Object, Object>> entrySet() { return map.entrySet(); }
   public Object getOrDefault(Object key, Object defaultValue) { return map.getOrDefault(key, defaultValue); }
-  public synchronized Object clone() { Properties p = new Properties(defaults); p.map.putAll(map); return p; }
+  public synchronized Object clone() { Properties p = (Properties) super.clone(); p.map = new ConcurrentHashMap<>(); p.map.putAll(map); return p; }
   public Set<String> stringPropertyNames() { Map<String, String> m = new HashMap<>(); names(m); return Collections.unmodifiableSet(m.keySet()); }
   private void names(Map<String, String> m) { if (defaults != null) defaults.names(m); for (Map.Entry<Object, Object> e : map.entrySet()) if (e.getKey() instanceof String && e.getValue() instanceof String) m.put((String) e.getKey(), (String) e.getValue()); }
   public Enumeration<?> propertyNames() { return Collections.enumeration(stringPropertyNames()); }

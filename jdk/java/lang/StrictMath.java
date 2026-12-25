@@ -11,6 +11,7 @@ package java.lang;
  */
 public final class StrictMath {
   public static final double E = Math.E, PI = Math.PI;
+  private StrictMath() {}
 
   // The upper and the lower half of a number, as whole numbers.
   private static int high(double x) { return (int) (Double.doubleToRawLongBits(x) >> 32); }

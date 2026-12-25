@@ -62,7 +62,9 @@ public class Vector<E> extends AbstractList<E> implements List<E>, RandomAccess,
   public synchronized void addElement(E obj) { modCount++; room(elementCount + 1); elementData[elementCount++] = obj; }
   public synchronized boolean removeElement(Object obj) { modCount++; int i = indexOf(obj); if (i < 0) return false; removeElementAt(i); return true; }
   public synchronized void removeAllElements() { modCount++; for (int i = 0; i < elementCount; i++) elementData[i] = null; elementCount = 0; }
-  public synchronized Object clone() { Vector<E> v = new Vector<>(elementCount, capacityIncrement); System.arraycopy(elementData, 0, v.elementData, 0, elementCount); v.elementCount = elementCount; return v; }
+  @SuppressWarnings("unchecked") public synchronized Object clone() {
+    try { Vector<E> v = (Vector<E>) super.clone(); v.elementData = Arrays.copyOf(elementData, elementCount); v.modCount = 0; return v; } catch (CloneNotSupportedException e) { throw new InternalError(e); }
+  }
   public synchronized Object[] toArray() { return Arrays.copyOf(elementData, elementCount, Object[].class); }
   public synchronized E get(int i) { if (i >= elementCount) throw new ArrayIndexOutOfBoundsException(i); return at(i); }
   public synchronized E set(int i, E element) { if (i >= elementCount) throw new ArrayIndexOutOfBoundsException(i); E old = at(i); elementData[i] = element; return old; }
@@ -85,6 +87,8 @@ public class Vector<E> extends AbstractList<E> implements List<E>, RandomAccess,
     for (int k = elementCount - (y - x); k < elementCount; k++) elementData[k] = null;
     elementCount -= y - x;
   }
+  NoSuchElementException end(IndexOutOfBoundsException e) { return new NoSuchElementException(); }
+  public synchronized ListIterator<E> listIterator(int at) { if (at < 0 || at > elementCount) throw new IndexOutOfBoundsException("Index: " + at); return super.listIterator(at); }
   public synchronized boolean equals(Object o) { return super.equals(o); }
   public synchronized int hashCode() { return super.hashCode(); }
   public synchronized String toString() { return super.toString(); }

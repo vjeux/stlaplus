@@ -20,6 +20,8 @@ public final class Raw {
   @Fx("vm") public static native void putIntV(Object o, int at, int v);
   @Fx("vm") public static native void putLongV(Object o, int at, long v);
   @Fx("vm") public static native void putObjectV(Object o, int at, Object v);
+  /** Of any array. */
+  @Fx("vm thr") public static native int length(Object a);
   @Fx("gc") public static native void enter(Object o);
   @Fx("gc") public static native void exit(Object o);
 }

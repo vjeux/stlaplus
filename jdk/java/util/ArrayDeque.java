@@ -44,7 +44,9 @@ public class ArrayDeque<E> extends AbstractCollection<E> implements Deque<E>, Cl
   public boolean remove(Object o) { return removeFirstOccurrence(o); }
   public boolean contains(Object o) { for (int i = 0; i < n; i++) if (a[slot(i)].equals(o)) return true; return false; }
   public void clear() { while (n > 0) pollFirst(); head = 0; }
-  public Object clone() { return new ArrayDeque<>(this); }
+  @SuppressWarnings("unchecked") public ArrayDeque<E> clone() {
+    try { ArrayDeque<E> d = (ArrayDeque<E>) super.clone(); d.a = a.clone(); return d; } catch (CloneNotSupportedException e) { throw new InternalError(e); }
+  }
   public Iterator<E> iterator() {
     return new Iterator<E>() {
       int i;

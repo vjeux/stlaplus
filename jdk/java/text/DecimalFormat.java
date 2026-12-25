@@ -7,7 +7,7 @@ import java.util.*;
 public class DecimalFormat extends NumberFormat {
   /** What stands before and after a number, first the ones for numbers that are not negative. In `affix`, `MARK` stands before a character that means a symbol of the locale; the texts are what this gives. */
   private static final char MARK = '\0';
-  private final String[] affix = new String[4], text = new String[4];
+  private String[] affix = new String[4], text = new String[4];
   private static final int BEFORE = 0, AFTER = 1, NEGATIVE = 2;
   private DecimalFormatSymbols symbols;
   private int multiplier = 1, size, exponent = -1; // `exponent` is the least number of its digits, or -1 if there is none
@@ -17,7 +17,7 @@ public class DecimalFormat extends NumberFormat {
   public DecimalFormat() { this(LocaleData.of(Locale.getDefault(Locale.Category.FORMAT)).pattern(0)); }
   public DecimalFormat(String pattern) { symbols = new DecimalFormatSymbols(); apply(pattern, false); }
   public DecimalFormat(String pattern, DecimalFormatSymbols s) { symbols = (DecimalFormatSymbols) s.clone(); apply(pattern, false); }
-  public Object clone() { DecimalFormat f = new DecimalFormat("0", symbols); System.arraycopy(affix, 0, f.affix, 0, 4); System.arraycopy(text, 0, f.text, 0, 4); f.multiplier = multiplier; f.size = size; f.exponent = exponent; f.always = always; f.exact = exact; f.mode = mode; f.minInt = minInt; f.maxInt = maxInt; f.minFrac = minFrac; f.maxFrac = maxFrac; f.grouping = grouping; f.wholeOnly = wholeOnly; return f; }
+  public Object clone() { DecimalFormat f = (DecimalFormat) super.clone(); f.symbols = (DecimalFormatSymbols) symbols.clone(); f.affix = affix.clone(); f.text = text.clone(); return f; }
 
   public void applyPattern(String pattern) { apply(pattern, false); }
   public void applyLocalizedPattern(String pattern) { apply(pattern, true); }

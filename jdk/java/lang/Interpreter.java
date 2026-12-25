@@ -193,7 +193,7 @@ final class Interpreter {
               sp -= t.slots;
               if (op == 184) { if (t.kind == UserClass.BYTECODE) UserClass.start(t.owner); Calls.byClass(t, m, r, p, sp); }
               else if (op == 183 && t.name.equals("<init>")) Calls.construct(t, r, p, sp);
-              else { if (r[sp] == null) throw k.nullAt(m, at); invoke(t, op == 183, r, p, sp); }
+              else { if (r[sp] == null) throw k.nullAt(m, at); if (t.asks) Calls.asking(t, op == 183, m.owner, r, p, sp); else invoke(t, op == 183, r, p, sp); }
               sp += t.ret == 'V' ? 0 : t.ret == 'J' || t.ret == 'D' ? 2 : 1;
               break;
             }
@@ -201,7 +201,7 @@ final class Interpreter {
             case 187: r[sp++] = Calls.allocate((Class<?>) k.constant(u2(c, pc))); pc += 2; break;
             case 188: r[sp - 1] = java.lang.reflect.Array.newInstance(Class.primitive("ZCFDBSIJ".charAt(c[pc] - 4) == 'I' ? 0 : "IJBCSZDF".indexOf("ZCFDBSIJ".charAt(c[pc] - 4))), (int) p[sp - 1]); pc++; break;
             case 189: r[sp - 1] = java.lang.reflect.Array.newInstance((Class<?>) k.constant(u2(c, pc)), (int) p[sp - 1]); pc += 2; break;
-            case 190: p[sp - 1] = java.lang.reflect.Array.getLength(r[sp - 1]); break;
+            case 190: p[sp - 1] = Raw.length(r[sp - 1]); break;
             case 191: { Throwable t = (Throwable) r[sp - 1]; if (t == null) throw k.nullAt(m, at); throw Reflection.<RuntimeException>sneak(t); }
             case 192: { Object o = r[sp - 1]; if (o != null) { Class<?> t = (Class<?>) k.constant(u2(c, pc)); if (!t.isInstance(o)) throw Calls.badCast(o, t); } pc += 2; break; }
             case 193: { Object o = r[sp - 1]; p[sp - 1] = o != null && ((Class<?>) k.constant(u2(c, pc))).isInstance(o) ? 1 : 0; pc += 2; break; }

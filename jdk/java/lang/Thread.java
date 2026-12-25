@@ -24,6 +24,7 @@ public class Thread implements Runnable {
   private ClassLoader loader;
   Map<ThreadLocal<?>, Object> locals;
   Held held;
+  Class<?> caller; // see Reflection.caller
 
   private static synchronized String nextName() { return "Thread-" + names++; }
   private static synchronized long nextId() { return ids++; }
