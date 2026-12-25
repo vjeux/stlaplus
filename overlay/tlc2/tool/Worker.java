@@ -79,7 +79,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		this.theFPSet = this.tlc.theFPSet;
 		this.allStateWriter = this.tlc.allStateWriter;
 		// Without temporal properties and a dump of the states, only tests that can be compiled look at a next state.
-		this.compiled = stla.spec.Run.of(this.tool, this.allStateWriter, this, !this.checkLiveness && this.allStateWriter.isNoop());
+		this.compiled = stla.spec.Run.of(this.tool, this.allStateWriter, this, !this.checkLiveness && this.allStateWriter.isNoop(), this.tlc.liveCheck);
 		this.outDegree = new FixedSizedBucketStatistics(this.getName(), 32); // maximum outdegree of 32 appears sufficient for now.
 		this.setName("TLCWorkerThread-" + String.format("%03d", id));
 
@@ -138,6 +138,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	            if (this.checkLiveness)
 	            {
 	            	try {
+	            		if (this.compiled == null || !this.compiled.lived()) // sTLA+: the store has a behavior graph of its own
 	            		doNextCheckLiveness(curState, setOfStates);
 					} catch (final Throwable e) {
 						this.tlc.doNextFailed(curState, null, e);
@@ -551,6 +552,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		this.statesGenerated++;
 		try {
 			this.writeState(curState, 0L, succState);
+			if (this.checkLiveness) { this.setOfStates.put(succState, tool); }
 			if (this.doNextCheckInvariants(curState, succState)) {
 				throw new InvariantViolatedException();
 			}
@@ -569,6 +571,17 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		this.outDegree.addSample(unseen);
 	}
 	public final boolean checksDeadlock() { return this.checkDeadlock; }
+	/** With temporal properties: how large the next set of next states will be, in units of {@link #INITIAL_CAPACITY}. */
+	public final int places() { return this.multiplier; }
+	public final void places(final int n) { this.multiplier = n; }
+	/** The next states of the present state that were found so far. If TLC has already put `last` into its own set, it belongs to them, too. */
+	public final void successors(final SetOfStates next, final TLCState last) {
+		if (last != null && this.setOfStates != null) {
+			for (int i = this.setOfStates.size(); i > 0; i--) { if (this.setOfStates.next() == last) { next.put(last.fingerPrint(), last, tool); } }
+			this.setOfStates.resetNext();
+		}
+		this.setOfStates = next;
+	}
 	/** What was written is in the file now, for those who read it. */
 	public final synchronized void flush() throws IOException { this.raf.flush(); }
 

@@ -22,6 +22,8 @@ final class Compiler implements ToolGlobals {
     Scope(SymbolNode name, Object value, Scope next) { this.name = name; this.value = value; this.next = next; }
     Scope cons(SymbolNode n, Object v) { return new Scope(n, v, this); }
     Object lookup(SymbolNode n) { for (Scope s = this; s != Empty; s = s.next) if (s.name == n) return s.value; return null; }
+    /** The same, but not beyond the innermost ENABLED, which stands in the list without a name. */
+    Object near(SymbolNode n) { for (Scope s = this; s != Empty && s.name != null; s = s.next) if (s.name == n) return s.value; return null; }
   }
   /** An argument or definition that TLC works out when it is needed. */
   /** `kept`: TLC has applied a function that is made here, and keeps it without a list of its values. */
@@ -281,6 +283,119 @@ final class Compiler implements ToolGlobals {
     code.when(k, () -> go(rest, now));
   }
 
+  // ---------------------------------------------------------------- ENABLED
+
+  /** The state in which ENABLED is asked for. */
+  private V[] here;
+  /** Places for the variables of instances in the next state: inside of ENABLED, x' is the x of the instance itself, whatever the instance puts in its place. TLC takes variables by their names there. */
+  private static final int MORE = 8; private final Map<UniqueString, Integer> more = new HashMap<>();
+  private int slot(SymbolNode n) { int i = n.getName().getVarLoc(); if (i >= 0) return i; Integer k = more.get(n.getName()); if (k == null) { if (more.size() == MORE) throw ask("many variables of instances"); more.put(n.getName(), k = more.size()); } return old.length + k; }
+  private V chosen(SymbolNode n, V[] s) { V v = s[slot(n)]; if (v == null) throw ask("a variable without a value"); return v; }
+  /**
+   * 1 if there is a next state for `pred` in the state `s0`, one in which `sub` has another value if that is not null. This follows the methods `enabled` of `Tool`: they
+   * go through the parts as those for next states do, but end with the first one that they find, also if some variables have no value.
+   */
+  int enabled(SemanticNode pred, SemanticNode sub, Scope c, V[] s0) {
+    if (s0 == null || s0.length != old.length) throw ask("ENABLED inside of ENABLED");
+    boolean t = test; V[] h = here; test = true; here = s0;
+    try { Scope b = new Scope(null, null, c); return can(pred, sub == null ? null : new Rest(sub, b, null, CHANGED), b, new V[old.length + MORE]); } finally { test = t; here = h; }
+  }
+  private int can(SemanticNode e, Rest rest, Scope c, V[] now) {
+    if (++deep > 400) throw ask("too deep");
+    try {
+      switch (e.getKind()) {
+        case ASTConstants.OpApplKind: return can((OpApplNode) e, rest, c, now);
+        case ASTConstants.LetInKind: return can(((LetInNode) e).getBody(), rest, lets((LetInNode) e, c), now);
+        case ASTConstants.SubstInKind: return can(((SubstInNode) e).getBody(), rest, subst(((SubstInNode) e).getSubsts(), c), now);
+        case ASTConstants.LabelKind: return can(((LabelNode) e).getBody(), rest, c, now);
+        default: throw ask("ENABLED of kind " + e.getKind());
+      }
+    } finally { deep--; }
+  }
+  private int can(Rest rest, V[] now) {
+    if (rest == null) return code.constant(1);
+    if (rest.kind == UNCHANGED) return keeps(rest.pred, rest.next, rest.scope, now);
+    if (rest.kind == CHANGED) { V a = eval(rest.pred, rest.scope, here, null), b = eval(rest.pred, rest.scope, now, null); return lazily(code.not(equal(a, b)), () -> can(rest.next, now), 0); }
+    return can(rest.pred, rest.next, rest.scope, now);
+  }
+  /** The first way that leads to a next state decides, so an error behind it does not come. */
+  private int ways(int n, java.util.function.IntFunction<Reg> way) { int r = code.constant(0); for (int i = 0; i < n; i++) r = lazily(code.not(r), way.apply(i), 1); return r; }
+  private int fork(int k, Reg yes, Reg no) { int a = lazily(k, yes, 0); return code.or(a, lazily(code.not(k), no, 0)); }
+  private V[] with(V[] now, int slot, V v) { V[] n = now.clone(); n[slot] = v; return n; }
+  private int can(OpApplNode e, Rest rest, Scope c, V[] now) {
+    ExprOrOpArgNode[] args = e.getArgs(); int op = BuiltInOPs.getOpCode(e.getOperator().getName());
+    if (op == 0) {
+      Object v = lookup(e.getOperator(), c);
+      if (v instanceof OpDefNode) {
+        OpDefNode d = (OpDefNode) v; op = BuiltInOPs.getOpCode(d.getName());
+        if (op == 0) { if (d.getInRecursive()) throw ask("a recursive operator"); return can(d.getBody(), rest, call(d, args, c), now); }
+      } else if (v instanceof Lazy) return can(((Lazy) v).expr, rest, ((Lazy) v).scope, now);
+      else return lazily(bool(eval(e, c, here, now)), () -> can(rest, now), 0);
+    }
+    switch (op) {
+      case OPCODE_cl: case OPCODE_land: { Rest r = rest; for (int i = args.length - 1; i > 0; i--) r = new Rest(args[i], c, r, PRED); return can(args[0], r, c, now); }
+      case OPCODE_dl: case OPCODE_lor: return ways(args.length, i -> () -> can(args[i], rest, c, now));
+      case OPCODE_be: { List<Scope> l = new ArrayList<>(); List<Integer> t = new ArrayList<>(); bounds(e, c, here, now, l, t); return ways(l.size(), i -> () -> lazily(t.get(i), () -> can(args[0], rest, l.get(i), now), 0)); }
+      case OPCODE_bf: { List<Scope> l = new ArrayList<>(); known(e, c, here, now, l::add); if (l.isEmpty()) return can(rest, now); Rest r = rest; for (int i = 1; i < l.size(); i++) r = new Rest(args[0], l.get(i), r, PRED); return can(args[0], r, l.get(0), now); }
+      case OPCODE_ite: return fork(bool(eval(args[0], c, here, now)), () -> can(args[1], rest, c, now), () -> can(args[2], rest, c, now));
+      case OPCODE_case: return canCase(args, 0, null, rest, c, now);
+      case OPCODE_implies: return fork(bool(eval(args[0], c, here, now)), () -> can(args[1], rest, c, now), () -> can(rest, now));
+      case OPCODE_aa: return can(args[0], new Rest(args[1], c, rest, CHANGED), c, now);
+      case OPCODE_sa: return ways(2, i -> () -> i == 0 ? can(args[0], rest, c, now) : keeps(args[1], rest, c, now));
+      case OPCODE_unchanged: return keeps(args[0], rest, c, now);
+      case OPCODE_nop: return can(args[0], rest, c, now);
+      case OPCODE_fa: if (level(args[0], c, 0) >= LevelConstants.ActionLevel) throw ask("a function with an action in it"); return lazily(bool(eval(e, c, here, now)), () -> can(rest, now), 0);
+      case OPCODE_eq: case OPCODE_in: case OPCODE_subseteq: {
+        int x = next(args[0], c);
+        if (x < 0) return lazily(bool(eval(e, c, here, now)), () -> can(rest, now), 0);
+        V v = eval(args[1], c, here, now);
+        if (now[x] != null) return lazily(op == OPCODE_eq ? equal(now[x], v) : op == OPCODE_in ? member(now[x], v) : subset(now[x], v), () -> can(rest, now), 0);
+        if (op == OPCODE_eq) return can(rest, with(now, x, v));
+        if (op == OPCODE_subseteq) { if (!(v instanceof V.Known)) throw ask("the subsets of a set that is not known"); v = known(new SubsetValue(((V.Known) v).v)); }
+        if (v instanceof V.Known || v instanceof V.Other) { if (!(value(v) instanceof Enumerable)) throw ask("a set that can't be listed"); List<Value> l = list(value(v), false); return ways(l.size(), i -> () -> can(rest, with(now, x, known(l.get(i))))); }
+        V.Set t = set(v); if (t == null) throw ask("a set that is not known");
+        return ways(t.list.length, i -> () -> lazily(code.op(Code.AND, code.op(Code.SHR, t.r, code.constant(i)), code.constant(1)), () -> can(rest, with(now, x, known(t.list[i]))), 0));
+      }
+      case OPCODE_cdot: case OPCODE_te: case OPCODE_tf: case OPCODE_uc: case OPCODE_ue: case OPCODE_uf: case OPCODE_sf: case OPCODE_wf: case OPCODE_box: case OPCODE_diamond: case OPCODE_leadto: case OPCODE_arrow: throw ask("operator " + op + " inside of ENABLED");
+      default: return lazily(bool(eval(e, c, here, now)), () -> can(rest, now), 0);
+    }
+  }
+  private int canCase(ExprOrOpArgNode[] args, int i, ExprOrOpArgNode other, Rest rest, Scope c, V[] now) {
+    if (i == args.length) { if (other == null) throw ask("CASE without a true condition"); return can(other, rest, c, now); }
+    ExprOrOpArgNode[] p = ((OpApplNode) args[i]).getArgs(); if (p[0] == null) return canCase(args, i + 1, p[1], rest, c, now);
+    return fork(bool(eval(p[0], c, here, now)), () -> can(p[1], rest, c, now), () -> canCase(args, i + 1, other, rest, c, now));
+  }
+  /** UNCHANGED e. TLC goes through a tuple from the first part to the last one and then back to the second. */
+  private int keeps(SemanticNode e, Rest rest, Scope c, V[] now) {
+    int x = named(e, c);
+    if (x >= 0) { V v = eval(e, c, here, now); if (now[x] == null) return can(rest, with(now, x, v)); code.need(equal(now[x], v), "a changed variable that is UNCHANGED"); return can(rest, now); }
+    if (e instanceof OpApplNode) {
+      OpApplNode a = (OpApplNode) e; ExprOrOpArgNode[] args = a.getArgs(); int op = BuiltInOPs.getOpCode(a.getOperator().getName());
+      if (op == OPCODE_tup) { if (args.length == 0) return can(rest, now); Rest r = rest; for (int i = 1; i < args.length; i++) r = new Rest(args[i], c, r, UNCHANGED); return keeps(args[0], r, c, now); }
+      if (op == 0 && args.length == 0) { Object v = lookup(a.getOperator(), c); if (v instanceof Lazy) return keeps(((Lazy) v).expr, rest, ((Lazy) v).scope, now); if (v instanceof OpDefNode) return keeps(((OpDefNode) v).getBody(), rest, c, now); return can(rest, now); }
+    }
+    return lazily(equal(eval(e, c, here, null), eval(e, c, now, null)), () -> can(rest, now), 0);
+  }
+  /** The place in the next state of the variable that x' names, or -1; and the one that x names. The variables of an instance are their own ones here. */
+  private int next(SemanticNode e, Scope c) {
+    if (e instanceof LabelNode) return next(((LabelNode) e).getBody(), c);
+    if (e instanceof LetInNode) return next(((LetInNode) e).getBody(), lets((LetInNode) e, c));
+    if (e instanceof SubstInNode) return next(((SubstInNode) e).getBody(), subst(((SubstInNode) e).getSubsts(), c));
+    if (!(e instanceof OpApplNode)) return -1;
+    OpApplNode a = (OpApplNode) e; SymbolNode n = a.getOperator(); if (BuiltInOPs.getOpCode(n.getName()) == OPCODE_prime) return named(a.getArgs()[0], c);
+    if (n.getArity() != 0) return -1;
+    Object v = n.getKind() == ASTConstants.VariableDeclKind ? c.near(n) : lookup(n, c);
+    return v instanceof Lazy ? next(((Lazy) v).expr, ((Lazy) v).scope) : v instanceof OpDefNode ? next(((OpDefNode) v).getBody(), c) : -1;
+  }
+  private int named(SemanticNode e, Scope c) {
+    if (e instanceof LabelNode) return named(((LabelNode) e).getBody(), c);
+    if (e instanceof LetInNode) return named(((LetInNode) e).getBody(), lets((LetInNode) e, c));
+    if (e instanceof SubstInNode) return named(((SubstInNode) e).getBody(), subst(((SubstInNode) e).getSubsts(), c));
+    if (!(e instanceof OpApplNode) || ((OpApplNode) e).getOperator().getArity() != 0) return -1;
+    SymbolNode n = ((OpApplNode) e).getOperator(); boolean x = n.getKind() == ASTConstants.VariableDeclKind; Object v = x ? c.near(n) : lookup(n, c);
+    return v instanceof Lazy ? named(((Lazy) v).expr, ((Lazy) v).scope) : v instanceof OpDefNode ? named(((OpDefNode) v).getBody(), c) : x && v == null ? slot(n) : -1;
+  }
+
   /** The level of an expression with everything that its names stand for, at least. */
   int level(SemanticNode e, Scope c, int d) {
     if (d > 50) throw ask("too deep");
@@ -311,6 +426,7 @@ final class Compiler implements ToolGlobals {
     SymbolNode n = e.getOperator();
     int op = BuiltInOPs.getOpCode(n.getName());
     if (op == 0) {
+      if (s0 != null && s0.length > old.length && n.getKind() == ASTConstants.VariableDeclKind && c.near(n) == null) return chosen(n, s0); // a variable with a prime inside of ENABLED
       Object v = lookup(n, c);
       if (v instanceof V) return (V) v;
       if (v instanceof Lazy) return lazy((Lazy) v, s0, s1);
@@ -361,6 +477,7 @@ final class Compiler implements ToolGlobals {
       case OPCODE_sa: { int a = bool(eval(args[0], c, s0, s1)); return new V.Bool(lazily(code.not(a), () -> same(args[1], c, s0, s1), 1)); }
       case OPCODE_aa: { int a = bool(eval(args[0], c, s0, s1)); return new V.Bool(lazily(a, () -> code.not(same(args[1], c, s0, s1)), 0)); }
       case OPCODE_unchanged: return new V.Bool(same(args[0], c, s0, s1));
+      case OPCODE_enabled: return new V.Bool(enabled(args[0], null, c, s0));
       default: throw ask("operator " + op);
     }
   }

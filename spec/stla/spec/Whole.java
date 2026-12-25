@@ -14,7 +14,10 @@ final class Whole {
   private final Pack pack; private final int inputs, rows; private final Code to;
   /** For the registers of the code that is copied: their number in the new one, 0 if there is none yet. */
   private int[] map;
-  private Whole(Pack p, int rows, int limit) { pack = p; this.rows = rows; inputs = p.bits.length * rows; to = new Code(p.width * rows + 1, limit); to.reasons.add("a value that is too large for its place"); to.reasons.add("a value that has no place in the row"); }
+  /** Behind the words of the states there may be some that are taken as they are. */
+  private final int more;
+  private Whole(Pack p, int rows, int limit) { this(p, rows, 0, limit); }
+  private Whole(Pack p, int rows, int more, int limit) { pack = p; this.rows = rows; this.more = more; inputs = p.bits.length * rows; to = new Code(p.width * rows + more + 1, limit); to.reasons.add("a value that is too large for its place"); to.reasons.add("a value that has no place in the row"); }
 
   /** For each EMIT the action that it belongs to. */
   final List<Integer> actions = new ArrayList<>(); private int action;
@@ -37,8 +40,9 @@ final class Whole {
   /** The registers that the code reads whatever happens. */
   private static void uses(List<Code.Ins> l, java.util.Set<Integer> r) { for (Code.Ins i : l) switch (i.op) { case Code.CONST: case Code.ASK: case Code.EMIT: break; case Code.IF: case Code.MOVE: case Code.RESULT: r.add(i.a); break; case Code.PICK: r.add(i.c); default: r.add(i.a); r.add(i.b); } }
   /** A test that has the words of one state or of two in its registers. */
-  static Code test(Code c, Pack pack, int rows) {
-    Whole w = new Whole(pack, rows, Engine.MOST); w.map = new int[c.regs]; w.base = w.to.reasons.size(); w.to.reasons.addAll(c.reasons);
+  static Code test(Code c, Pack pack, int rows) { return test(c, pack, rows, 0); }
+  static Code test(Code c, Pack pack, int rows, int more) {
+    Whole w = new Whole(pack, rows, more, Engine.MOST); w.map = new int[c.regs]; w.base = w.to.reasons.size(); w.to.reasons.addAll(c.reasons);
     w.copy(c.all); return w.done();
   }
   private Code done() { to.all.addAll(0, first); to.size += first.size(); Clean.drop(to); to.verify(to.inputs); return to; }
@@ -110,7 +114,7 @@ final class Whole {
       default: return -1;
     }
   }
-  private int reg(int r) { if (r <= inputs) { if (r == 0) throw new IllegalStateException("register 0"); return word(r - 1); } int n = map[r]; if (n == 0) throw new IllegalStateException("a register that nothing has written"); return n; }
+  private int reg(int r) { if (r <= inputs) { if (r == 0) throw new IllegalStateException("register 0"); return word(r - 1); } if (r <= inputs + more) return pack.width * rows + r - inputs; int n = map[r]; if (n == 0) throw new IllegalStateException("a register that nothing has written"); return n; }
 
   private void copy(List<Code.Ins> l) {
     for (Code.Ins i : l) switch (i.op) {

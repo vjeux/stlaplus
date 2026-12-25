@@ -27,16 +27,28 @@ public final class Run {
   public long compiled, evaluated;
   private Run(Tool tool) { engine = new Engine(tool); actions = tool.getActions(); if (!STORE || TLCGlobals.getNumWorkers() != 1) done = null; }
   /** Null if TLC shall do everything: also where it counts what it evaluates, or looks at each step. */
-  public static Run of(Tool tool, tlc2.util.IStateWriter all, Worker w, boolean plain) {
+  public static Run of(Tool tool, tlc2.util.IStateWriter all, Worker w, boolean plain, tlc2.tool.liveness.ILiveCheck live) {
     Run r = of(tool, all);
     // No symmetry and no view: then the fingerprint is that of the values of the variables, one after the other.
     if (r == null) return r;
     r.constrained = tool.getModelConstraints().length + tool.getActionConstraints().length > 0;
+    // With temporal properties, the store can have the states. Outside of it all of them are up to TLC, which needs them for its graph.
+    if (live instanceof Live && all.isNoop() && tool.getViewSpec() == null && !tool.hasSymmetry() && TLCState.Empty instanceof TLCStateMut && r.done != null) { r.live = (Live) live; r.host = w; r.alone = r.constrained; return r; }
     // Where the code does not make the fingerprints, TLC would look at the constraints of states that the code has made, with sorted values.
     if (!plain || tool.getViewSpec() != null || tool.hasSymmetry() || !(TLCState.Empty instanceof TLCStateMut)) return r.constrained ? null : r;
-    r.plain = w; r.implied = tool.getImpliedActions().length > 0; r.checked = tool.getInvariants().length > 0; r.tested = r.constrained || r.implied || r.checked;
+    r.plain = r.host = w; r.implied = tool.getImpliedActions().length > 0; r.checked = tool.getInvariants().length > 0; r.tested = r.constrained || r.implied || r.checked;
     return r;
   }
+  /** TLC's check of temporal properties. The store has a graph of its own, if it can do them at all. */
+  public static tlc2.tool.liveness.ILiveCheck live(tlc2.tool.liveness.LiveCheck c, ITool tool) { if (!ON || !STORE || LIVE.equals("false") || TLCGlobals.getNumWorkers() != 1 || c.getNumChecker() == 0 || !(tool instanceof Tool) || Boolean.getBoolean("tlc2.tool.liveness.statistics")) return c; Live l = new Live(c, (Tool) tool); return l.possible() ? l : c; }
+  /** `-Dstla.compile.live=false`: models with temporal properties do not get a store. */
+  private static final String LIVE = System.getProperty("stla.compile.live", "");
+  Live live; private Worker host;
+  /** With constraints and temporal properties, only the store may use the code: see `of`. */
+  private boolean alone;
+  /** `-Dstla.compile.count=FILE`: what the store has done, one line for each time that it ends. For tests, which want to know whether it did anything. */
+  private static final String COUNT = System.getProperty("stla.compile.count");
+  static void count(String s) { if (COUNT != null) try (java.io.FileWriter w = new java.io.FileWriter(COUNT, true)) { w.write(s + "\n"); } catch (java.io.IOException e) { } }
   /** TLC's set of fingerprints and its queue. With the compiler, the store can take their place for a while. */
   public static tlc2.tool.fp.FPSet set(tlc2.tool.fp.FPSet s) throws java.rmi.RemoteException { return ON && STORE && TLCGlobals.getNumWorkers() == 1 ? Store.Set.of(s) : s; }
   public static tlc2.tool.queue.IStateQueue queue(tlc2.tool.queue.IStateQueue q) { return ON && STORE && TLCGlobals.getNumWorkers() == 1 ? Store.Queue.of(q) : q; }
@@ -71,7 +83,7 @@ public final class Run {
    * that TLC has to do itself, or none if all are done.
    */
   public void store(Worker w, tlc2.tool.fp.FPSet s, tlc2.tool.queue.IStateQueue q, tlc2.tool.ConcurrentTLCTrace t) throws java.io.IOException {
-    if (plain == null || !(s instanceof Store.Set) || !(q instanceof Store.Queue) || !(t instanceof Store.Trace)) return;
+    if (host == null || !(s instanceof Store.Set) || !(q instanceof Store.Queue) || !(t instanceof Store.Trace)) return;
     Store.Trace f = (Store.Trace) t;
     if (in != null && f.store == null) { // it was left in the middle of a state
       out();
@@ -85,7 +97,9 @@ public final class Run {
     if (f.store == null) out();
   }
   // What TLC takes back costs as much as all states so far, so there must not be many tries.
-  private void out() { if (in != null) { done = null; full |= in.full; } in = null; enter = seen + wait; if (!Store.TEST && wait < 1 << 24) wait *= 4; }
+  private void out() { if (in != null) { done = null; full |= in.full || live != null; } in = null; enter = seen + wait; if (!Store.TEST && wait < 1 << 24) wait *= 4; }
+  /** For `Worker`: whether the store has put the present state into its behavior graph. */
+  public boolean lived() throws java.io.IOException { return stored() && live != null && in.lived(); }
   /** For `Worker`: whether the store is in use; whether it has a state; and that it writes down where a new state came from. */
   public boolean stored() { return in != null && in.used(); }
   public boolean seen(long fp, TLCState s) throws java.io.IOException { return in.seen(fp, s); }
@@ -162,9 +176,9 @@ public final class Run {
   private boolean off;
   private void stop() { off = full = true; machine = false; done = null; engine.drop(); }
   public void next(Tool tool, INextStateFunctor to, TLCState s) {
-    if (in != null && in.next(tool, plain, s)) return;
+    if (in != null && in.next(tool, host, s)) return;
     if (stored()) throw new IllegalStateException("a state that is not from the store");
-    if (done != null) if (plain == null) done = null; else keep(s);
+    if (done != null) if (host == null) done = null; else keep(s);
     if (off) { tool.getNextStates(to, s); return; }
     int parts = engine.parts(s); met += parts;
     if (++seen <= next) {
@@ -177,6 +191,7 @@ public final class Run {
       if (seen == next) try { engine.compile(); taught += engine.wrote(); if (engine.helps()) { machine = MACHINE > 0 && engine.machine(); idle = 0; } else if (++useless > 2) { next = idle = Long.MAX_VALUE; done = null; } else { idle = 9 * seen; next = seen + idle + Math.min(seen, 1000); } } catch (OutOfMemoryError e) { stop(); }
       return;
     }
+    if (alone) { tool.getNextStates(to, s); return; }
     if (machine && !engine.ready()) try { engine.compile(); machine = engine.machine(); } catch (OutOfMemoryError e) { stop(); tool.getNextStates(to, s); return; } // the store has taken other forms
     long[] in = machine ? engine.read(s, engine.regs) : engine.read(s);
     if (in == null) { // a value of another form: learn from some more states, then compile again
