@@ -73,9 +73,9 @@ pub fn Schedule.read_to_stdout_flush(a1: V, vm: VM, sp: u64) needs { Os } fails 
 // read_to_stdout : Unix.file_descr -> unit
 pub fn Schedule.read_to_stdout(fd: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
     try {
-        let r: i64 = Unix.read(fd.i(), temp_buf(vm), 0, vm.len(temp_buf(vm)), vm, sp)?
+        let r: i64 = Unix.read(fd.i(), temp_buf(vm), 0, vm.len(temp_buf(vm)), vm, sp)?.i()
         if r == 0 { fail raise(End_of_file) }
-        Stdlib.output(Stdlib.stdout(vm), temp_buf(vm), 0, r, vm, sp)?
+        let _ = Stdlib.output(Stdlib.stdout(vm), temp_buf(vm), 0, r, vm, sp)?
         read_to_stdout_flush(Stdlib.stdout(vm), vm, sp)?
     } catch {
         caught => {
@@ -139,19 +139,19 @@ pub fn Schedule.kill_process_close(a1: V, vm: VM, sp: u64) needs { Os } fails { 
     caml_unix_close(a1.i(), vm, sp)?
 }
 // kill_process : float -> result -> process -> bool
-@overflow(wrap) pub fn Schedule.kill_process(now: f64, reason: V, d: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Schedule.kill_process(now: f64, reason: V, d: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, reason)
     vm.root(sp + 1, d)
     if reason != V.con(Schedule.Finished) { System.kill_tree(vm.f(d, Schedule.pid).i(), vm, sp + 2) }
     kill_process_close(vm.f(d, Schedule.ofd), vm, sp + 2)?
     let t1 = vm.flt(now - vm.f(d, Schedule.start_time).fl(vm), sp + 2)
-    vm.apply2(vm.f(d, Schedule.dc), reason, t1, sp)?.b()
+    vm.apply2(vm.f(d, Schedule.dc), reason, t1, sp)?
 }
 
 // kill_and_start_next : float -> result -> process -> 'a list * (int * (unit -> computation) list) list
 @overflow(wrap) pub fn Schedule.kill_and_start_next(now: f64, reason: V, d: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, d)
-    let success = kill_process(now, reason, d, vm, sp + 1)?
+    let success = kill_process(now, reason, d, vm, sp + 1)?.b()
     if success { lit(155844, "[0]") } else {
         vm.tuple2(NIL, vm.cons(vm.tuple2(vm.f(d, Schedule.refid), vm.f(d, Schedule.rest), sp + 1), NIL, sp + 1), sp + 1)
     }
@@ -169,11 +169,11 @@ pub fn Schedule.run_spin_fun(d: V, now: f64, vm: VM, sp: u64) needs { Os } fails
     let _ = kill_process(now, V.con(Schedule.Stopped_kill), d, vm, sp)?
 }
 pub fn Schedule.run_spin_f(d: V, now: f64, kills: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
-    if List.mem(vm.f(d, Schedule.refid), kills, vm)? { kill_and_start_next(now, V.con(Schedule.Stopped_kill), d, vm, sp)? } else { vm.tuple2(vm.cons(d, NIL, sp), NIL, sp) }
+    if List.mem(vm.f(d, Schedule.refid), kills, vm)? { return kill_and_start_next(now, V.con(Schedule.Stopped_kill), d, vm, sp)? } else { vm.tuple2(vm.cons(d, NIL, sp), NIL, sp) }
 }
-@overflow(wrap) pub fn Schedule.run_spin_fun2(x: f64, y: V, vm: VM, sp: u64) -> f64 fails { Ex } {
+@overflow(wrap) pub fn Schedule.run_spin_fun2(x: f64, y: V, vm: VM, sp: u64) -> V fails { Ex } {
     vm.root(sp, y)
-    Stdlib.min(vm.flt(x, sp + 1), vm.f(y, Schedule.dl), vm)?.fl(vm)
+    Stdlib.min(vm.flt(x, sp + 1), vm.f(y, Schedule.dl), vm)?
 }
 pub fn Schedule.run_spin_fun3(x: V, vm: VM) -> V {
     vm.f(x, Schedule.ofd)
@@ -193,7 +193,7 @@ pub fn Schedule.run_spin_select(a1: V, a2: V, a3: V, a4: f64, vm: VM, sp: u64) -
         } catch {
             caught => {
                 let exn = V.of(caught)
-                if exn == End_of_file { kill_and_start_next(now, V.con(Schedule.Finished), d, vm, sp)? } else { fail raise(exn) }
+                if exn == End_of_file { return kill_and_start_next(now, V.con(Schedule.Finished), d, vm, sp)? } else { fail raise(exn) }
             }
         }
     } else { vm.tuple2(vm.cons(d, NIL, sp + 1), NIL, sp + 1) }
@@ -202,7 +202,7 @@ pub fn Schedule.run_spin_select(a1: V, a2: V, a3: V, a4: f64, vm: VM, sp: u64) -
     vm.root(sp, d)
     if now >= vm.f(d, Schedule.dl).fl(vm) {
         let x = vm.apply1(vm.f(d, Schedule.tc), V.int(0), sp + 1)?
-        if x.v == Schedule.Timeout { kill_and_start_next(now, V.con(Schedule.Stopped_timeout), d, vm, sp)? } else {
+        if x.v == Schedule.Timeout { return kill_and_start_next(now, V.con(Schedule.Stopped_timeout), d, vm, sp)? } else {
             let tc = vm.f(x, 0).keep(vm, sp + 1)
             let tmo: f64 = vm.f(x, 1).fl(vm)
             let t1 = vm.flt(tmo + vm.f(d, Schedule.start_time).fl(vm), sp + 2)
@@ -217,7 +217,7 @@ pub fn Schedule.run_spin_select(a1: V, a2: V, a3: V, a4: f64, vm: VM, sp: u64) -
         let now: f64 = run_spin_gettimeofday()
         // First check stdin for commands from the toolbox.
         // "stop" command
-        if Toolbox.is_stopped(vm, sp + 2)? || Interrupted.is_interrupted(vm) {
+        if Toolbox.is_stopped(vm, sp + 2)? || Interrupted.is_interrupted(vm).b() {
             let t1 = vm.flt(now, sp + 2).keep(vm, sp + 2)
             List.iter(vm.closure(458753, "run_spin_fun", [t1], sp + 3), running, vm, sp + 3)?
             fail raise(Stdlib.Exit)
@@ -284,7 +284,7 @@ pub fn Schedule.run(max_threads: i64, tl: V, vm: VM, sp: u64) needs { Os } fails
     } catch {
         caught => {
             let exn = V.of(caught)
-            if exn == Stdlib.Exit { System.harvest_zombies(vm, sp)? } else { fail raise(exn) }
+            if exn == Stdlib.Exit { return System.harvest_zombies(vm, sp)? } else { fail raise(exn) }
         }
     }
 }

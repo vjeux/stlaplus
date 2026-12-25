@@ -73,19 +73,19 @@ pub fn Waiters.add_waiter(t: V, cb: V, vm: VM, sp: u64) -> V {
 pub fn Waiters.await_internal_unlock(a1: V, vm: VM, sp: u64) fails { Ex } {
     caml_ml_mutex_unlock(a1, vm, sp)?
 }
-@overflow(wrap) pub fn Waiters.await_internal_cancel(ex: V, enqueue: V, resolved_waiter: V, finished: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Waiters.await_internal_cancel(ex: V, enqueue: V, resolved_waiter: V, finished: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, ex)
     vm.root(sp + 1, enqueue)
     if Atomic.compare_and_set(finished, V.int(0), V.int(1), vm) {
-        Hook.remove(vm.f(resolved_waiter, 0), vm, sp + 2)?
-        let _ = vm.apply1(enqueue, vm.new1(Stdlib.Error, ex, sp + 2), sp + 2)?
-    }
+        let _ = Hook.remove(vm.f(resolved_waiter, 0), vm, sp + 2)?
+        return vm.apply1(enqueue, vm.new1(Stdlib.Error, ex, sp + 2), sp)?
+    } else { V.int(0) }
 }
 pub fn Waiters.await_internal_unlock2(a1: V, vm: VM, sp: u64) fails { Ex } {
     caml_ml_mutex_unlock(a1, vm, sp)?
 }
 // await_internal : mutex:Mutex.t option -> 'a t -> Eio__core.Private.Fiber_context.t -> (('a, exn) result -> unit) -> unit
-@overflow(wrap) pub fn Waiters.await_internal(mutex: V, t: V, ctx: V, enqueue: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Waiters.await_internal(mutex: V, t: V, ctx: V, enqueue: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, mutex)
     vm.root(sp + 1, t)
     vm.root(sp + 2, ctx)
@@ -93,18 +93,22 @@ pub fn Waiters.await_internal_unlock2(a1: V, vm: VM, sp: u64) fails { Ex } {
     let x = Cancel.Fiber_context.get_error(ctx, vm, sp + 4)
     if x != NONE {
         let ex = vm.f(x, 0).keep(vm, sp + 4)
-        Option.iter(fun(208714, "eio.Waiters.await_internal_unlock"), mutex, vm, sp + 5)?
-        let _ = vm.apply1(enqueue, vm.new1(Stdlib.Error, ex, sp + 5), sp + 5)?
+        let _ = Option.iter(fun(208714, "eio.Waiters.await_internal_unlock"), mutex, vm, sp + 5)?
+        return vm.apply1(enqueue, vm.new1(Stdlib.Error, ex, sp + 5), sp)?
     } else {
         let resolved_waiter = vm.new_ref(V.con(Hook.Null), sp + 4).keep(vm, sp + 4)
         let finished = Atomic.make(V.int(0), vm, sp + 5).keep(vm, sp + 5)
         let cancel = vm.closure(815361, "await_internal_cancel", [enqueue, resolved_waiter, finished], sp + 6)
         Cancel.Fiber_context.set_cancel_fn(ctx, cancel, vm)
         let waiter = vm.tuple2(finished, enqueue, sp + 6)
-        if mutex == NONE { vm.set(resolved_waiter, 0, add_waiter(t, waiter, vm, sp + 6)) } else {
+        if mutex == NONE {
+            vm.set(resolved_waiter, 0, add_waiter(t, waiter, vm, sp + 6))
+            V.int(0)
+        } else {
             let mutex = vm.f(mutex, 0).keep(vm, sp + 6)
             vm.set(resolved_waiter, 0, add_waiter_protected(mutex, t, waiter, vm, sp + 7))
-            await_internal_unlock2(mutex, vm, sp)?
+            await_internal_unlock2(mutex, vm, sp + 7)?
+            V.int(0)
         }
     }
 }

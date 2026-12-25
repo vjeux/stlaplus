@@ -1900,7 +1900,7 @@ and prim_exp st cx loc env _path (p : Primitive.description) types result xs ori
   let cmp_text = function "%equal" -> "==", 1 | "%notequal" -> "!=", 1 | "%lessthan" -> "<", 2 | "%lessequal" -> "<=", 2 | "%greaterthan" -> ">", 2 | _ -> ">=", 2 in
   match name with
   | "%identity" | "%bytes_to_string" | "%bytes_of_string" | "%opaque" -> List.hd xs
-  | "%ignore" -> coerce U (List.hd xs)
+  | "%ignore" -> ignore_value (List.hd xs); coerce U (List.hd xs)
   | "%field0" | "%field1" -> (
       let i = if name = "%field0" then 0 else 1 in
       match xs with

@@ -652,6 +652,83 @@ let last_calls f =
   go f.body;
   List.rev !r
 
+(** A function that is not known gives a word. If calling one is the last thing that a function does, OCaml jumps. Here this needs a
+    function that gives the same word: with a result of another kind, or none, something is left to do after the call. The same then
+    holds for the functions that call this one as the last thing they do. Those in [keep] stay as they are. Gives the functions that were
+    changed. *)
+let words ~keep (fs : fn list) =
+  let unknown e = match e.d with Apply _ | Send _ -> true | Op (o, _) -> List.mem o.name [ "perform"; "runstack"; "resume"; "reperform" ] | _ -> false in
+  (* A call whose value comes out as it is, or would, if the function gave a word. *)
+  let last e =
+    match e.d with
+    | Conv a when a.r = V -> Some a
+    | Conv { d = Call _; _ } when e.r = V -> Some e
+    | Seq (a, { d = Unit; _ }) when a.r = V && not (Hashtbl.mem ignored a.n) -> Some a
+    | Call _ -> Some e
+    | _ when unknown e -> Some e
+    | _ -> None
+  in
+  let rec exists p e =
+    match last e, e.d with
+    | Some a, _ when p a -> true
+    | _, (Let (_, _, b) | Seq (_, b) | LetFun (_, b) | Try (_, _, b) | And (_, b) | Or (_, b)) -> exists p b
+    | _, Conv b when e.r = V -> exists p b
+    | _, If (_, a, b) -> exists p a || exists p b
+    | _, Cases l -> List.exists (exists_step p) l
+    | _ -> false
+  and exists_step p = function
+    | Done e -> exists p e
+    | When (_, l) | Attempt (_, _, _, l) -> List.exists (exists_step p) l
+    | Switch (_, arms, _) -> List.exists (fun (_, l) -> List.exists (exists_step p) l) arms
+    | Bind _ -> false
+  in
+  let changed = Hashtbl.create 1000 in
+  let callers = Hashtbl.create 10000 in
+  let todo = Queue.create () in
+  let change f = if f.ret <> V && not (Hashtbl.mem changed f.fid || Hashtbl.mem keep f.fid) then (Hashtbl.replace changed f.fid f; Queue.add f todo) in
+  List.iter
+    (fun f ->
+      if f.ret <> V then (if exists (fun a -> match a.d with Call (g, _) -> Hashtbl.add callers g.fid f; g.ret = V | _ -> unknown a) f.body then change f)
+      else ignore (exists (fun a -> (match a.d with Conv { d = Call (g, _); _ } when a.r = V -> change g | _ -> ()); false) f.body))
+    fs;
+  while not (Queue.is_empty todo) do List.iter change (Hashtbl.find_all callers (Queue.pop todo).fid) done;
+  Hashtbl.iter (fun _ f -> f.ret <- V) changed;
+  (* The calls of these functions give a word now. *)
+  let call e =
+    match e.d with
+    | Call (g, _) when g.ret = V && e.r <> V -> coerce e.r { e with r = V; ef = None }
+    | Conv { d = Conv ({ d = Call (g, _); _ } as a); _ } when e.r = V && g.ret = V -> a
+    | _ -> e in
+  if Hashtbl.length changed > 0 then List.iter (fun f -> f.body <- map call f.body) fs;
+  let rec word e =
+    let give d = { e with d; r = V; ef = None } in
+    let calls = exists (fun a -> match a.d with Call (g, _) -> g.ret = V | _ -> unknown a) in
+    match last e, e.d with
+    | Some ({ d = Conv { d = Call (g, l); _ }; _ } as a), _ when g.ret = V -> { a with d = Call (g, l); ef = None }
+    | Some a, _ when a.r = V -> a
+    | _, Let (v, a, b) -> give (Let (v, a, word b))
+    | _, Seq (a, b) -> give (Seq (a, word b))
+    | _, LetFun (l, b) -> give (LetFun (l, word b))
+    | _, If (c, a, b) -> give (If (c, word a, word b))
+    | _, Try (a, x, b) -> give (Try (coerce V a, x, word b))
+    | _, And (a, b) when calls b -> give (If (a, word b, mk V (Const (Cint 0))))
+    | _, Or (a, b) when calls b -> give (If (a, mk V (Const (Cint 1)), word b))
+    | _, Cases l -> give (Cases (List.map word_step l))
+    | _, Conv b when e.r = V && calls b -> word b
+    | _ -> coerce V e
+  and word_step = function
+    | Done e -> Done (word e)
+    | When (c, l) -> When (c, List.map word_step l)
+    | Switch (e, arms, k) -> Switch (e, List.map (fun (ls, l) -> ls, List.map word_step l) arms, k)
+    | Attempt (v, e, x, l) -> Attempt (v, e, x, List.map word_step l)
+    | Bind _ as b -> b
+  in
+  List.iter (fun f -> if f.ret = V then f.body <- word f.body) fs;
+  Hashtbl.fold (fun _ f l -> f :: l) changed []
+
+(** The number of the group that a function is in, see [circles]. *)
+let circle_of : (int, int) Hashtbl.t = Hashtbl.create 1000
+
 (** The groups of functions that call each other as the last thing they do. *)
 let circles (fs : fn list) =
   let index = Hashtbl.create 1000 and low = Hashtbl.create 1000 and on = Hashtbl.create 1000 in
@@ -672,7 +749,7 @@ let circles (fs : fn list) =
     if get low f = get index f then begin
       let rec pop acc = match !stack with g :: l -> stack := l; Hashtbl.remove on g.fid; if g == f then g :: acc else pop (g :: acc) | [] -> acc in
       let c = pop [] in
-      if List.length c > 1 then out := c :: !out
+      if List.length c > 1 then (List.iter (fun g -> Hashtbl.replace circle_of g.fid f.fid) c; out := c :: !out)
     end
   in
   List.iter (fun f -> if not (Hashtbl.mem index f.fid) then go f) fs;
@@ -681,7 +758,7 @@ let circles (fs : fn list) =
 (** What stands to the right of [&&] and [||] is also the last thing a function does. If the function calls itself there, or
     another one of its circle, the operator becomes an [if], so that this can be a jump. *)
 let jumps f =
-  let jump g = g == f || match f.group with Some c -> List.memq g c.members | None -> false in
+  let jump g = g == f || match Hashtbl.find_opt circle_of f.fid with Some k -> Hashtbl.find_opt circle_of g.fid = Some k | None -> false in
   let rec to_jump e =
     match e.d with
     | Call (g, _) -> jump g

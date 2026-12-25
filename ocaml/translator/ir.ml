@@ -182,6 +182,21 @@ let simple e =
 (** Is told about a constant whose value nobody needs, see [Check]. *)
 let dropped : (exp -> unit) ref = ref ignore
 
+(** What [ignore] throws away. The function goes on after it, also if nothing comes. *)
+let ignored : (int, unit) Hashtbl.t = Hashtbl.create 1000
+let rec ignore_value e =
+  match e.d with
+  | Let (_, _, b) | Seq (_, b) | LetFun (_, b) -> ignore_value b
+  | If (_, a, b) | Try (a, _, b) -> ignore_value a; ignore_value b
+  | Cases l -> List.iter ignore_step l
+  | Conv a -> ignore_value a
+  | _ -> Hashtbl.replace ignored e.n ()
+and ignore_step = function
+  | Done e -> ignore_value e
+  | When (_, l) | Attempt (_, _, _, l) -> List.iter ignore_step l
+  | Switch (_, arms, _) -> List.iter (fun (_, l) -> List.iter ignore_step l) arms
+  | Bind _ -> ()
+
 (** Changes how a value is held. *)
 let rec coerce r e =
   if e.r = r then e

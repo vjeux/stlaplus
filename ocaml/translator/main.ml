@@ -237,6 +237,11 @@ let main () =
   Analyze.guards_that_change ~refuse:Lower.refuse !Lower.asked_guards;
   Lower.stop_if_refused ();
   phase "effects";
+  (* What a program runs when it starts stays as it is: nothing takes its value. *)
+  let at_start = Hashtbl.create 1000 in
+  List.iter (fun u -> List.iter (fun (f : Ir.fn) -> Hashtbl.replace at_start f.fid ()) u.Program.start) us;
+  let l = Analyze.words ~keep:at_start live in
+  if !verbose then Printf.eprintf "%d functions give a word, so that a call at their end can be a jump\n" (List.length l);
   circles live;
   let l = Analyze.recursive live in
   (* They look at the stack, for which they need the system. *)

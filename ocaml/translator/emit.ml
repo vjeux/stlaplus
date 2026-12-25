@@ -551,6 +551,8 @@ and scoped c f =
 (** The end of a path through a block. *)
 and deliver c m r (s, _) =
   match m.exit with
+  (* Blood makes a jump of a call at the end of a function, but in a block inside of it only if it says so. *)
+  | Fall when m.leave && m.tail && c.ind > 1 && String.ends_with ~suffix:")?" (Check.plain s) -> line c ("return " ^ s)
   | Fall -> if s <> "" then line c s
   | Return -> if r = U then (if s <> "" then line c s; line c "return") else line c ("return " ^ s)
   | Break -> if r = U then (if s <> "" then line c s; line c "break") else line c ("break " ^ s)
@@ -588,6 +590,14 @@ and block c m r e =
       deliver c m r (Check.tag e @@ Printf.sprintf "vm.next(%d, \"%s\", [%s])" (place 0 (Option.get f.group).members) (last_part f.fname) (String.concat ", " (List.map fst texts)), 10)
   | _ when diverges e -> stmt c e
   | If _ | Cases _ | Try _ -> complex c "" m r e
+  | (Call _ | Op _) when r = U && e.r = U && m.tail && m.leave && (Analyze.eff e).fail ->
+      (* The same for a function without a result. *)
+      c.flush c e.loc;
+      let d = c.depth in
+      c.last <- Some e;
+      let s = value c U e in
+      c.depth <- d;
+      if String.ends_with ~suffix:")?" (Check.plain (fst s)) then (if m.exit = Fall && c.ind = 1 then line c (fst s) else line c ("return " ^ fst s)) else deliver c m r s
   | _ when r = U || e.r = U ->
       if m.tail then c.last <- Some (call_of e);
       stmt c e;

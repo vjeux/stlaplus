@@ -180,12 +180,12 @@ pub const Sync.Finished: u64 = 3
 pub const Sync.Cell.segment_order: i64 = 2
 
 // dump : Format.formatter -> 'a cell -> unit
-pub fn Sync.Cell.dump(f: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+pub fn Sync.Cell.dump(f: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     match vm.con(p) {
-        Sync.In_transition => { Format.pp_print_string(f, lit(213328, "In_transition"), vm, sp)? }
-        Sync.Slot => { Format.pp_print_string(f, lit(213334, "Slot"), vm, sp)? }
-        Sync.Item => { Format.pp_print_string(f, lit(213338, "Item"), vm, sp)? }
-        _ => { Format.pp_print_string(f, lit(213342, "Finished"), vm, sp)? } // eio.Sync.Finished
+        Sync.In_transition => { return Format.pp_print_string(f, lit(213328, "In_transition"), vm, sp)? }
+        Sync.Slot => { return Format.pp_print_string(f, lit(213334, "Slot"), vm, sp)? }
+        Sync.Item => { return Format.pp_print_string(f, lit(213338, "Item"), vm, sp)? }
+        _ => { return Format.pp_print_string(f, lit(213342, "Finished"), vm, sp)? } // eio.Sync.Finished
     }
 }
 
@@ -272,10 +272,10 @@ pub const Sync.Long: u64 = 2
 
 // Give [item] to consumer [kc]. [item]'s cell is now Finished.
 // exchange : 'a item -> (('a, [ `Closed ]) result -> bool) -> unit
-@overflow(wrap) pub fn Sync.exchange(item: V, kc: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sync.exchange(item: V, kc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, item)
     let t1 = if vm.apply1(kc, vm.f(item, Sync.v), sp + 1)?.b() { V.con(Sync.Sent) } else { V.con(Sync.Rejected) }
-    let _ = vm.apply1(vm.f(item, Sync.kp), t1, sp + 1)?
+    vm.apply1(vm.f(item, Sync.kp), t1, sp)?
 }
 
 // Add [value] to [cell].
@@ -286,7 +286,7 @@ pub const Sync.Long: u64 = 2
 // This is only used when our fiber is already suspended,
 // since we can't create [value] before we have the continuation.
 // add_to_cell : 'a Q.t -> 'a Cell.t -> 'a Cell.t Atomic.t -> unit
-@overflow(wrap) pub fn Sync.add_to_cell(queue: V, value: V, cell: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sync.add_to_cell(queue: V, value: V, cell: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, queue)
     vm.root(sp + 1, value)
     loop (cell: V = cell) {
@@ -297,13 +297,10 @@ pub const Sync.Long: u64 = 2
             let old = t
             let kc = if vm.con(t) == Sync.Slot && vm.con(value) == Sync.Item { vm.f(t, 0) } else { vm.f(value, 0) }
             // Cancelled - skip
-            if Atomic.compare_and_set(cell, old, V.con(Sync.Finished), vm) {
-                exchange(item, kc, vm, sp)?
-                return
-            } else { continue(cell) }
+            if Atomic.compare_and_set(cell, old, V.con(Sync.Finished), vm) { return exchange(item, kc, vm, sp)? } else { continue(cell) }
         }
         if t.v == Sync.In_transition {
-            if Atomic.compare_and_set(cell, V.con(Sync.In_transition), value, vm) { return } else { continue(cell) }
+            if Atomic.compare_and_set(cell, V.con(Sync.In_transition), value, vm) { return V.int(0) } else { continue(cell) }
         } else { fail raise(vm.tuple2(Assert_failure, lit(213362, "(\"lib_eio/sync.ml\", 286, 28)"), sp + 2)) }
     }
 }
@@ -333,13 +330,13 @@ pub const Sync.Long: u64 = 2
                         let request = vm.f(x, 0).keep(vm, sp + 4)
                         let t1 = vm.apply1(vm.f(Q_(vm), 7), vm.f(t, Sync.consumers), sp + 5)?.keep(vm, sp + 5)
                         let t2 = vm.new1(Sync.Item, request, sp + 6)
-                        add_to_cell(vm.f(t, Sync.consumers), t2, t1, vm, sp + 6)?
+                        let _ = add_to_cell(vm.f(t, Sync.consumers), t2, t1, vm, sp + 6)?
                     }
                     _ => {
                         let kc = vm.f(x, 0).keep(vm, sp + 4)
                         let t1 = vm.apply1(vm.f(Q_(vm), 7), vm.f(t, Sync.producers), sp + 5)?.keep(vm, sp + 5)
                         let t2 = vm.new1(Sync.Slot, kc, sp + 6)
-                        add_to_cell(vm.f(t, Sync.producers), t2, t1, vm, sp + 6)?
+                        let _ = add_to_cell(vm.f(t, Sync.producers), t2, t1, vm, sp + 6)?
                     } // eio.Sync.Slot
                 }
             }
@@ -352,7 +349,7 @@ pub const Sync.Long: u64 = 2
                     let request = if vm.con(old) == Sync.Slot && vm.con(t) == Sync.Item { vm.f(t, 0) } else { vm.f(old, 0) }
                     let kc = if vm.con(old) == Sync.Slot && vm.con(t) == Sync.Item { vm.f(old, 0) } else { vm.f(t, 0) }
                     Atomic.set(cell, V.con(Sync.Finished), vm)
-                    exchange(request, kc, vm, sp + 4)?
+                    let _ = exchange(request, kc, vm, sp + 4)?
                     false
                 } else { fail raise(vm.tuple2(Assert_failure, lit(213378, "(\"lib_eio/sync.ml\", 319, 17)"), sp + 4)) }
             }
@@ -369,11 +366,11 @@ pub fn Sync.cancel(t: V, p: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex 
         Sync.Finished => { false }
         Sync.Slot => {
             // The peer resumed us first
-            cancel_cancel2(fun(213386, "eio.Sync.Balance.incr_if_negative"), old, t, segment, cell, vm, sp)?
+            return cancel_cancel2(fun(213386, "eio.Sync.Balance.incr_if_negative"), old, t, segment, cell, vm, sp)?
         }
         Sync.Item => {
             // We are a consumer
-            cancel_cancel2(fun(213390, "eio.Sync.Balance.decr_if_positive"), old, t, segment, cell, vm, sp)?
+            return cancel_cancel2(fun(213390, "eio.Sync.Balance.decr_if_positive"), old, t, segment, cell, vm, sp)?
         }
         _ => {
             // We are a producer
@@ -392,17 +389,17 @@ pub fn Sync.cancel(t: V, p: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex 
 // we're already restarting but haven't got around to updating [request.cancel] yet; we'll
 // notice the new [`Cancelled] state when we do.
 // cancel_put : 'a item -> exn -> bool
-@overflow(wrap) pub fn Sync.cancel_put(request: V, ex: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sync.cancel_put(request: V, ex: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, request)
     let t1 = vm.tuple2(V.int(Q.Cancelled), ex, sp + 1)
     let x = Atomic.exchange(vm.f(request, Sync.item.cancel), t1, vm)
     match vm.variant(x) {
-        Q.Cancelled => { Stdlib.failwith(lit(213402, "Already cancelled!"), vm, sp)?.b() }
-        Q.Resuming => { false }
+        Q.Cancelled => { return Stdlib.failwith(lit(213402, "Already cancelled!"), vm, sp)? }
+        Q.Resuming => { V.int(0) }
         _ => {
             let cancel = vm.f(x, 1)
             // Cancellation fails for now, but we remember we wanted to cancel.
-            vm.apply1(cancel, V.int(0), sp)?.b()
+            return vm.apply1(cancel, V.int(0), sp)?
         } // Q.Suspended
     }
 }
@@ -443,14 +440,14 @@ pub fn Sync.cancel(t: V, p: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex 
     let x = Sync.Balance.fetch_and_add(vm.f(t, Sync.t.balance), 1, vm, sp + 4)
     if vm.con(x) == Stdlib.Error {
         let x = vm.f(x, 0)
-        vm.apply1(closed, V.int(0), sp)?
+        return vm.apply1(closed, V.int(0), sp)?
     } else {
         let old: i64 = vm.f(x, 0).i()
         if old < 0 {
             let cell = vm.apply1(vm.f(Q_(vm), 7), vm.f(t, Sync.consumers), sp + 4)?.keep(vm, sp + 4)
-            producer_resume_cell(t, success, vm.closure(845313, "producer_join_fun", [suspend], sp + 5), cell, vm, sp)?
+            return producer_resume_cell(t, success, vm.closure(845313, "producer_join_fun", [suspend], sp + 5), cell, vm, sp)?
         } else {
-            vm.apply1(suspend, vm.new1(Sync.Long, vm.apply1(vm.f(Q_(vm), 6), vm.f(t, Sync.producers), sp + 4)?, sp + 4), sp)?
+            return vm.apply1(suspend, vm.new1(Sync.Long, vm.apply1(vm.f(Q_(vm), 6), vm.f(t, Sync.producers), sp + 4)?, sp + 4), sp)?
         }
     }
 }
@@ -467,7 +464,7 @@ pub fn Sync.put_closed_err_init(vm: VM, sp: u64) {
 pub fn Sync.put_already_suspended_fun_aux_cancel_fn(t: V, loc: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
     cancel(t, loc, vm, sp)?
 }
-@overflow(wrap) pub fn Sync.put_already_suspended_fun_aux(t: V, request: V, loc: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sync.put_already_suspended_fun_aux(t: V, request: V, loc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, t)
     vm.root(sp + 1, request)
     vm.root(sp + 2, loc)
@@ -479,7 +476,7 @@ pub fn Sync.put_already_suspended_fun_aux_cancel_fn(t: V, loc: V, vm: VM, sp: u6
                 let cancel_fn = vm.closure(845825, "put_already_suspended_fun_aux_cancel_fn", [t, loc1], sp + 4)
                 // We might be suspended for a while. Update the cancel function with the new location.
                 let t1 = vm.tuple2(V.int(Q.Suspended), cancel_fn, sp + 4)
-                if !Atomic.compare_and_set(vm.f(request, Sync.item.cancel), prev, t1, vm) { continue() } else { return }
+                if !Atomic.compare_and_set(vm.f(request, Sync.item.cancel), prev, t1, vm) { continue() } else { return V.int(0) }
             }
         } else if vm.variant(prev) == Q.Cancelled {
             if vm.con(loc) == Sync.Long {
@@ -490,40 +487,39 @@ pub fn Sync.put_already_suspended_fun_aux_cancel_fn(t: V, loc: V, vm: VM, sp: u6
                 // (non-cancellable) resume. Deal with it now.
                 if cancel(t, loc, vm, sp + 5)? {
                     let t1 = vm.new1(Sync.Failed, ex, sp + 5)
-                    let _ = vm.apply1(vm.f(request, Sync.kp), t1, sp + 5)?
-                    return
-                } else { return }
+                    return vm.apply1(vm.f(request, Sync.kp), t1, sp)?
+                } else { return V.int(0) }
             }
         }
-        return
+        // else we got resumed first
+        // We can't cancel while in the process of resuming a cell on the [consumers] queue.
+        // We could set [cancel] to [`Resuming] here, but there's no need as trying to use the
+        // old cancel function will find the old cell is cancelled and set [request.cancel]
+        // to [`Cancelled]), as required.
+        return V.int(0)
     }
-    // else we got resumed first
-    // We can't cancel while in the process of resuming a cell on the [consumers] queue.
-    // We could set [cancel] to [`Resuming] here, but there's no need as trying to use the
-    // old cancel function will find the old cell is cancelled and set [request.cancel]
-    // to [`Cancelled]), as required.
 }
-@overflow(wrap) pub fn Sync.put_already_suspended_fun(loc: V, t: V, request: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sync.put_already_suspended_fun(loc: V, t: V, request: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, loc)
     vm.root(sp + 1, t)
     vm.root(sp + 2, request)
     let cell = (if vm.con(loc) == Sync.Short { vm.f(loc, 0) } else { vm.f(vm.f(loc, 0), 1) }).keep(vm, sp + 3)
     let t1 = vm.new1(Sync.Item, request, sp + 4)
-    add_to_cell(vm.f(t, Sync.consumers), t1, cell, vm, sp + 4)?
+    let _ = add_to_cell(vm.f(t, Sync.consumers), t1, cell, vm, sp + 4)?
     put_already_suspended_fun_aux(t, request, loc, vm, sp)?
 }
-@overflow(wrap) pub fn Sync.put_already_suspended_fun2(request: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sync.put_already_suspended_fun2(request: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, request)
     let t1 = vm.new1(Sync.Failed, put_closed_err(vm), sp + 1)
-    let _ = vm.apply1(vm.f(request, Sync.kp), t1, sp + 1)?
+    vm.apply1(vm.f(request, Sync.kp), t1, sp)?
 }
 // put_already_suspended : 'a t -> 'a item -> unit
-@overflow(wrap) pub fn Sync.put_already_suspended(t: V, request: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sync.put_already_suspended(t: V, request: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, t)
     vm.root(sp + 1, request)
     let t1 = vm.closure(846081, "put_already_suspended_fun2", [request], sp + 2).keep(vm, sp + 2)
     let t2 = vm.closure(845569, "put_already_suspended_fun", [t, request], sp + 3).keep(vm, sp + 3)
-    let _ = producer_join(t, vm.closure(988161, "exchange", [request], sp + 4), t2, t1, vm, sp + 4)?
+    producer_join(t, vm.closure(988161, "exchange", [request], sp + 4), t2, t1, vm, sp)?
 }
 
 // We tried to [put] and no slot was immediately available.
@@ -533,27 +529,27 @@ pub fn Sync.put_already_suspended_fun_aux_cancel_fn(t: V, loc: V, vm: VM, sp: u6
 pub fn Sync.put_suspend_fun_fun(t: V, loc: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
     cancel(t, loc, vm, sp)?
 }
-@overflow(wrap) pub fn Sync.put_suspend_fun_fun2(p: V, t: V, enqueue: V, item: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sync.put_suspend_fun_fun2(p: V, t: V, enqueue: V, item: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, enqueue)
     match vm.con(p) {
         Sync.Failed => {
             let e = vm.f(p, 0)
-            let _ = vm.apply1(enqueue, vm.new1(Stdlib.Error, e, sp + 1), sp + 1)?
+            return vm.apply1(enqueue, vm.new1(Stdlib.Error, e, sp + 1), sp)?
         }
-        Sync.Sent => { let _ = vm.apply1(enqueue, lit(213424, "(0)"), sp + 1)? }
+        Sync.Sent => { return vm.apply1(enqueue, lit(213424, "(0)"), sp)? }
         _ => {
             // Success!
-            put_already_suspended(t, item, vm, sp)?
+            return put_already_suspended(t, item, vm, sp)?
         } // eio.Sync.Rejected
     }
 }
-@overflow(wrap) pub fn Sync.put_suspend_fun_fun3(ex: V, enqueue: V, item: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sync.put_suspend_fun_fun3(ex: V, enqueue: V, item: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, ex)
     vm.root(sp + 1, enqueue)
-    if cancel_put(item, ex, vm, sp + 2)? { let _ = vm.apply1(enqueue, vm.new1(Stdlib.Error, ex, sp + 2), sp + 2)? }
+    if cancel_put(item, ex, vm, sp + 2)?.b() { return vm.apply1(enqueue, vm.new1(Stdlib.Error, ex, sp + 2), sp)? } else { V.int(0) }
     // else being resumed
 }
-@overflow(wrap) pub fn Sync.put_suspend_fun(ctx: V, enqueue: V, t: V, v: V, loc: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sync.put_suspend_fun(ctx: V, enqueue: V, t: V, v: V, loc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, ctx)
     vm.root(sp + 1, enqueue)
     vm.root(sp + 2, t)
@@ -572,39 +568,39 @@ pub fn Sync.put_suspend_fun_fun(t: V, loc: V, vm: VM, sp: u64) -> bool needs { O
     let cell = (if vm.con(loc) == Sync.Short { vm.f(loc, 0) } else { vm.f(vm.f(loc, 0), 1) }).keep(vm, sp + 7)
     // Consumer rejected value. Restart.
     let t3 = vm.new1(Sync.Item, item, sp + 8)
-    add_to_cell(vm.f(t, Sync.consumers), t3, cell, vm, sp + 8)?
+    let _ = add_to_cell(vm.f(t, Sync.consumers), t3, cell, vm, sp + 8)?
     // Set up the cancel handler in either case because we might change queues later:
     let x = Cancel.Fiber_context.get_error(ctx, vm, sp + 8)
     if x != NONE {
         let ex = vm.f(x, 0).keep(vm, sp + 8)
-        if cancel_put(item, ex, vm, sp + 9)? { let _ = vm.apply1(enqueue, vm.new1(Stdlib.Error, ex, sp + 9), sp + 9)? }
+        if cancel_put(item, ex, vm, sp + 9)?.b() { return vm.apply1(enqueue, vm.new1(Stdlib.Error, ex, sp + 9), sp)? } else { V.int(0) }
     } else {
         // else being resumed
         Cancel.Fiber_context.set_cancel_fn(ctx, vm.closure(846849, "put_suspend_fun_fun3", [enqueue, item], sp + 8), vm)
+        V.int(0)
     }
 }
 // put_suspend : 'a t -> 'a -> 'a loc -> unit
-@overflow(wrap) pub fn Sync.put_suspend(t: V, v: V, loc: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
-    vm.root(sp, UNIT)
-    let t1 = vm.closure(367874, "put_suspend_fun", [t, v, loc], sp + 1).keep(vm, sp + 1)
-    let _ = vm.apply1(vm.closure(977665, "enter_unchecked", [lit(213428, "Sync.put")], sp + 2), t1, sp + 2)?
+@overflow(wrap) pub fn Sync.put_suspend(t: V, v: V, loc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t1 = vm.closure(367874, "put_suspend_fun", [t, v, loc], sp).keep(vm, sp)
+    vm.apply1(vm.closure(977665, "enter_unchecked", [lit(213428, "Sync.put")], sp + 1), t1, sp)?
 }
 
-@overflow(wrap) pub fn Sync.put_fun(kc: V, t: V, v: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sync.put_fun(kc: V, t: V, v: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, kc)
     vm.root(sp + 1, t)
     vm.root(sp + 2, v)
-    if vm.apply1(kc, vm.new1(Stdlib.Ok, v, sp + 3), sp + 3)?.b() {} else { Sync.put(t, v, vm, sp)? }
+    if vm.apply1(kc, vm.new1(Stdlib.Ok, v, sp + 3), sp + 3)?.b() { V.int(0) } else { return Sync.put(t, v, vm, sp)? }
 }
 pub fn Sync.put_fun2(vm: VM) fails { Ex } {
     fail raise(put_closed_err(vm))
 }
 // put : 'a t -> 'a -> unit
-@overflow(wrap) pub fn Sync.put(t: V, v: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sync.put(t: V, v: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, t)
     vm.root(sp + 1, v)
     let t1 = vm.closure(988417, "put_suspend", [t, v], sp + 2).keep(vm, sp + 2)
-    let _ = producer_join(t, vm.closure(847105, "put_fun", [t, v], sp + 3), t1, fun(213434, "eio.Sync.put_fun2"), vm, sp + 3)?
+    producer_join(t, vm.closure(847105, "put_fun", [t, v], sp + 3), t1, fun(213434, "eio.Sync.put_fun2"), vm, sp)?
 }
 
 // Taking.
@@ -633,13 +629,13 @@ pub fn Sync.put_fun2(vm: VM) fails { Ex } {
     let _ = vm.apply1(enqueue, vm.new1(Stdlib.Ok, v, sp + 1), sp + 1)?
     true
 }
-@overflow(wrap) pub fn Sync.take_suspend_fun_fun(ex: V, t: V, enqueue: V, loc: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sync.take_suspend_fun_fun(ex: V, t: V, enqueue: V, loc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, ex)
     vm.root(sp + 1, enqueue)
-    if cancel(t, loc, vm, sp + 2)? { let _ = vm.apply1(enqueue, vm.new1(Stdlib.Error, ex, sp + 2), sp + 2)? }
+    if cancel(t, loc, vm, sp + 2)? { return vm.apply1(enqueue, vm.new1(Stdlib.Error, ex, sp + 2), sp)? } else { V.int(0) }
     // else being resumed
 }
-@overflow(wrap) pub fn Sync.take_suspend_fun(ctx: V, enqueue: V, t: V, loc: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sync.take_suspend_fun(ctx: V, enqueue: V, t: V, loc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, ctx)
     vm.root(sp + 1, enqueue)
     vm.root(sp + 2, t)
@@ -647,16 +643,17 @@ pub fn Sync.put_fun2(vm: VM) fails { Ex } {
     let cell = (if vm.con(loc) == Sync.Short { vm.f(loc, 0) } else { vm.f(vm.f(loc, 0), 1) }).keep(vm, sp + 4)
     let kc = vm.closure(847617, "take_suspend_fun_kc", [enqueue], sp + 5)
     let t1 = vm.new1(Sync.Slot, kc, sp + 5)
-    add_to_cell(vm.f(t, Sync.producers), t1, cell, vm, sp + 5)?
-    if vm.con(loc) == Sync.Short {} else {
+    let _ = add_to_cell(vm.f(t, Sync.producers), t1, cell, vm, sp + 5)?
+    if vm.con(loc) == Sync.Short { V.int(0) } else {
         let loc = vm.f(loc, 0).keep(vm, sp + 5)
         let x = Cancel.Fiber_context.get_error(ctx, vm, sp + 6)
         if x != NONE {
             let ex = vm.f(x, 0).keep(vm, sp + 6)
-            if cancel(t, loc, vm, sp + 7)? { let _ = vm.apply1(enqueue, vm.new1(Stdlib.Error, ex, sp + 7), sp + 7)? }
+            if cancel(t, loc, vm, sp + 7)? { return vm.apply1(enqueue, vm.new1(Stdlib.Error, ex, sp + 7), sp)? } else { V.int(0) }
         } else {
             // else being resumed
             Cancel.Fiber_context.set_cancel_fn(ctx, vm.closure(847873, "take_suspend_fun_fun", [t, enqueue, loc], sp + 6), vm)
+            V.int(0)
         }
     }
 }
@@ -686,9 +683,9 @@ pub fn Sync.put_fun2(vm: VM) fails { Ex } {
         let old: i64 = vm.f(e, 0).i()
         if old > 0 {
             let cell = vm.apply1(vm.f(Q_(vm), 7), vm.f(t, Sync.producers), sp + 1)?.keep(vm, sp + 1)
-            consumer_resume_cell(t, fun(213452, "eio.Sync.take_1_fun"), vm.closure(848385, "take_1_fun2", [t], sp + 2), cell, vm, sp)?
+            return consumer_resume_cell(t, fun(213452, "eio.Sync.take_1_fun"), vm.closure(848385, "take_1_fun2", [t], sp + 2), cell, vm, sp)?
         } else {
-            take_suspend(t, vm.new1(Sync.Long, vm.apply1(vm.f(Q_(vm), 6), vm.f(t, Sync.consumers), sp + 1)?, sp + 1), vm, sp)?
+            return take_suspend(t, vm.new1(Sync.Long, vm.apply1(vm.f(Q_(vm), 6), vm.f(t, Sync.consumers), sp + 1)?, sp + 1), vm, sp)?
         }
     }
 }

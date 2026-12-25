@@ -229,7 +229,7 @@ pub const SLACK: u64 = 8
 /// Blood wants to see a way out of every loop.
 @inline(always) pub fn endless() -> bool { false }
 /// Something that cannot happen in a program that OCaml's type checker accepted.
-@cold pub fn V.trap(what: str) -> V { assert what == "ok"; UNIT }
+@cold pub fn V.trap(what: [u8]) -> V { assert what == b"ok"; UNIT }
 /// A constant that lies at a fixed place. The text is for the reader.
 @inline(always) pub fn lit(v: u64, text: str) -> V { V { v: v } }
 /// A function that is a value and needs no variables from around it.
@@ -296,7 +296,7 @@ pub const SLACK: u64 = 8
 /// What a function gives when another call has to follow it.
 pub const NEXT: V = V { v: 0 }
 /// Says which function of a group comes next. Nothing may happen before it is called.
-@inline(always) pub fn VM.next(vm: VM, k: u64, name: str, l: [V]) -> V {
+@inline(always) pub fn VM.next(vm: VM, k: u64, name: [u8], l: [V]) -> V {
     vm.st(G_NEXT, k)
     let i: u64 = 0
     while i < l.len() { vm.st(G_NEXT + 1 + i, l[i].v); i += 1 }
@@ -393,21 +393,21 @@ pub const NEXT: V = V { v: 0 }
 }
 @inline(always) pub fn VM.new7(vm: VM, con: u64, a: V, b: V, c: V, d: V, e: V, f: V, g: V, sp: u64) -> V { vm.new(con, [a, b, c, d, e, f, g], sp) }
 @inline(always) pub fn VM.new8(vm: VM, con: u64, a: V, b: V, c: V, d: V, e: V, f: V, g: V, h: V, sp: u64) -> V { vm.new(con, [a, b, c, d, e, f, g, h], sp) }
-@overflow(wrap) pub fn VM.new(vm: VM, con: u64, l: [V], sp: u64) -> V {
-    let n = l.len()
+// A call that is the last thing a function does becomes a jump only if nothing before it got the address of something on the
+// native stack. So a list of values goes over the stack of roots into the functions that take one, and texts are bytes.
+
+@inline(always) @overflow(wrap) fn VM.lay(vm: VM, l: [V], sp: u64) { let i: u64 = 0; while i < l.len() { vm.root(sp + i, l[i]); i += 1 } }
+@inline(always) pub fn VM.new(vm: VM, con: u64, l: [V], sp: u64) -> V { vm.lay(l, sp); vm.new_of(con, l.len(), sp) }
+/// Its `n` fields are roots, from `sp` on.
+@overflow(wrap) pub fn VM.new_of(vm: VM, con: u64, n: u64, sp: u64) -> V {
     let p = vm.ld(G_CUR)
-    if p + n + 1 > vm.ld(G_END) {
-        let i: u64 = 0
-        while i < n { vm.root(sp + i, l[i]); i += 1 }
-        p = vm.alloc_slow(n, con >> 1, sp + n)
-    } else {
+    if p + n + 1 > vm.ld(G_END) { p = vm.alloc_slow(n, con >> 1, sp + n) } else {
         vm.st(G_CUR, p + n + 1)
         vm.st(p, (n << 10) | (con >> 1))
         p += 1
     }
-    let m = vm.row(p, n)
     let i: u64 = 0
-    while i < n { put(m, i, l[i].v); i += 1 }
+    while i < n { vm.st(p + i, vm.ld(sp + i)); i += 1 }
     V.block(p)
 }
 @inline(always) pub fn VM.tuple1(vm: VM, a: V, sp: u64) -> V { vm.new1(0, a, sp) }
@@ -422,46 +422,79 @@ pub const NEXT: V = V { v: 0 }
 @inline(always) pub fn VM.new_ref(vm: VM, a: V, sp: u64) -> V { vm.new1(0, a, sp) }
 @inline(always) pub fn VM.cons(vm: VM, a: V, b: V, sp: u64) -> V { vm.new2(0, a, b, sp) }
 /// `a :: b :: rest`
-@overflow(wrap) pub fn VM.list(vm: VM, l: [V], rest: V, sp: u64) -> V {
-    let n = l.len()
-    let i: u64 = 0
-    while i < n { vm.root(sp + 1 + i, l[i]); i += 1 }
+@inline(always) @overflow(wrap) pub fn VM.list(vm: VM, l: [V], rest: V, sp: u64) -> V { vm.lay(l, sp + 1); vm.list_of(l.len(), rest, sp) }
+@overflow(wrap) fn VM.list_of(vm: VM, n: u64, rest: V, sp: u64) -> V {
     let r = rest
-    while i > 0 { i -= 1; vm.root(sp, r); r = vm.cons(l[i], r, sp + 1 + n) }
+    let i = n
+    while i > 0 { i -= 1; vm.root(sp, r); r = vm.cons(V { v: vm.ld(sp + 1 + i) }, r, sp + 1 + n) }
     r
 }
 /// A closure with its variables. The first word has the number of the code and the number of arguments.
-@overflow(wrap) pub fn VM.closure(vm: VM, code: u64, name: str, l: [V], sp: u64) -> V {
+@inline(always) pub fn VM.closure(vm: VM, code: u64, name: [u8], l: [V], sp: u64) -> V {
     let n = l.len()
+    if n == 1 { return vm.closure1(code, l[0], sp) }
+    if n == 2 { return vm.closure2(code, l[0], l[1], sp) }
+    if n == 3 { return vm.closure3(code, l[0], l[1], l[2], sp) }
+    vm.lay(l, sp)
+    vm.closure_of(code, n, sp)
+}
+@overflow(wrap) fn VM.closure1(vm: VM, code: u64, a: V, sp: u64) -> V {
     let p = vm.ld(G_CUR)
-    if p + n + 2 > vm.ld(G_END) {
-        let i: u64 = 0
-        while i < n { vm.root(sp + i, l[i]); i += 1 }
-        p = vm.alloc_slow(n + 1, TAG_CLOSURE, sp + n)
-    } else {
+    if p + 3 > vm.ld(G_END) { vm.root(sp, a); return vm.closure_of(code, 1, sp) }
+    vm.st(G_CUR, p + 3)
+    let m = vm.row(p, 3)
+    put(m, 0, (2 << 10) | TAG_CLOSURE)
+    put(m, 1, (code << 1) | 1)
+    put(m, 2, a.v)
+    V.block(p + 1)
+}
+@overflow(wrap) fn VM.closure2(vm: VM, code: u64, a: V, b: V, sp: u64) -> V {
+    let p = vm.ld(G_CUR)
+    if p + 4 > vm.ld(G_END) { vm.root(sp, a); vm.root(sp + 1, b); return vm.closure_of(code, 2, sp) }
+    vm.st(G_CUR, p + 4)
+    let m = vm.row(p, 4)
+    put(m, 0, (3 << 10) | TAG_CLOSURE)
+    put(m, 1, (code << 1) | 1)
+    put(m, 2, a.v)
+    put(m, 3, b.v)
+    V.block(p + 1)
+}
+@overflow(wrap) fn VM.closure3(vm: VM, code: u64, a: V, b: V, c: V, sp: u64) -> V {
+    let p = vm.ld(G_CUR)
+    if p + 5 > vm.ld(G_END) { vm.root(sp, a); vm.root(sp + 1, b); vm.root(sp + 2, c); return vm.closure_of(code, 3, sp) }
+    vm.st(G_CUR, p + 5)
+    let m = vm.row(p, 5)
+    put(m, 0, (4 << 10) | TAG_CLOSURE)
+    put(m, 1, (code << 1) | 1)
+    put(m, 2, a.v)
+    put(m, 3, b.v)
+    put(m, 4, c.v)
+    V.block(p + 1)
+}
+/// Its `n` variables are roots, from `sp` on.
+@overflow(wrap) fn VM.closure_of(vm: VM, code: u64, n: u64, sp: u64) -> V {
+    let p = vm.ld(G_CUR)
+    if p + n + 2 > vm.ld(G_END) { p = vm.alloc_slow(n + 1, TAG_CLOSURE, sp + n) } else {
         vm.st(G_CUR, p + n + 2)
         vm.st(p, ((n + 1) << 10) | TAG_CLOSURE)
         p += 1
     }
     vm.st(p, (code << 1) | 1)
-    let m = vm.row(p + 1, n)
     let i: u64 = 0
-    while i < n { put(m, i, l[i].v); i += 1 }
+    while i < n { vm.st(p + 1 + i, vm.ld(sp + i)); i += 1 }
     V.block(p)
 }
 /// Fills in a variable of a closure that was not known when the closure was made.
 @inline(always) pub fn VM.patch(vm: VM, f: V, i: u64, x: V) { vm.set(f, i, x) }
 /// A function that got fewer arguments than it takes: number 0, how many are missing, the function and what it got.
-@overflow(wrap) pub fn VM.partial(vm: VM, f: V, l: [V], sp: u64) -> V {
-    let n = l.len()
-    let i: u64 = 0
-    while i < n { vm.root(sp + 1 + i, l[i]); i += 1 }
+@inline(always) @overflow(wrap) pub fn VM.partial(vm: VM, f: V, l: [V], sp: u64) -> V { vm.lay(l, sp + 1); vm.partial_of(f, l.len(), sp) }
+@overflow(wrap) fn VM.partial_of(vm: VM, f: V, n: u64, sp: u64) -> V {
     vm.root(sp, f)
     let p = vm.alloc(n + 2, TAG_CLOSURE, sp + 1 + n)
     vm.st(p, (((vm.info(f) & 255) - n) << 1) | 1)
     vm.st(p + 1, f.v)
-    i = 0
-    while i < n { vm.st(p + 2 + i, l[i].v); i += 1 }
+    let i: u64 = 0
+    while i < n { vm.st(p + 2 + i, vm.ld(sp + 1 + i)); i += 1 }
     V.block(p)
 }
 @overflow(wrap) pub fn VM.flt(vm: VM, f: f64, sp: u64) -> V { let p = vm.alloc(1, TAG_DOUBLE, sp); vm.st(p, f.to_bits()); V.block(p) }
@@ -471,9 +504,8 @@ pub fn VM.floats(vm: VM, l: [f64], sp: u64) -> V { let p = vm.alloc(l.len(), TAG
 @overflow(wrap) pub fn VM.array(vm: VM, l: [V], sp: u64) -> V {
     if !l[0].is_int() && vm.tag(l[0]) == TAG_DOUBLE {
         let i: u64 = 0
-        while i < l.len() { vm.root(sp + i, l[i]); i += 1 }
+        vm.lay(l, sp)
         let p = vm.alloc(l.len(), TAG_DOUBLE_ARRAY, sp + l.len())
-        i = 0
         while i < l.len() { vm.st(p + i, vm.ld(l[i].v >> 1)); i += 1 }
         return V.block(p)
     }
@@ -503,7 +535,7 @@ pub fn VM.floats(vm: VM, l: [f64], sp: u64) -> V { let p = vm.alloc(l.len(), TAG
 @overflow(wrap) pub fn VM.extension(vm: VM, name: V, sp: u64) -> V { vm.root(sp, name); let p = vm.alloc(2, TAG_OBJECT, sp + 1); vm.st(p, name.v); vm.st(p + 1, V.int(vm.fresh_id()).v); V.block(p) }
 /// Gives an exception at the toplevel its number.
 pub fn VM.define(vm: VM, x: V) { vm.seti(x, 1, V.int(vm.fresh_id())) }
-@cold pub fn VM.absent(vm: VM, name: str, l: [V]) -> V needs { Os } fails { Ex } { vm.fatal("this port has no $name") }
+@cold pub fn VM.absent(vm: VM, name: [u8], l: [V]) -> V needs { Os } fails { Ex } { let n = std.text.from_utf8_lossy(name); vm.fatal("this port has no $n") }
 
 // ---------------------------------------------------------------- arrays
 
@@ -693,8 +725,7 @@ pub fn VM.put64(vm: VM, x: V, i: i64, n: V) fails { Ex } { vm.set_raw(x, i, 8, n
     true
 }
 /// Whether a string is this text.
-@overflow(wrap) pub fn VM.is(vm: VM, a: V, s: str) -> bool {
-    let b: [u8] = s
+@overflow(wrap) pub fn VM.is(vm: VM, a: V, b: [u8]) -> bool {
     let n = b.len()
     if vm.bytes(a) != n { return false }
     let i: u64 = 0

@@ -45,12 +45,12 @@ pub const Broadcast.Cell.Empty: u64 = 5
 pub const Broadcast.Cell.segment_order: i64 = 2
 
 // dump : Format.formatter -> 'a t -> unit
-pub fn Broadcast.Cell.dump(f: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+pub fn Broadcast.Cell.dump(f: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     match vm.con(p) {
-        Broadcast.Cell.Request => { Format.pp_print_string(f, lit(204006, "Request"), vm, sp)? }
-        Broadcast.Cell.Empty => { Format.pp_print_string(f, lit(204010, "Empty"), vm, sp)? }
-        Broadcast.Cell.Resumed => { Format.pp_print_string(f, lit(204014, "Resumed"), vm, sp)? }
-        _ => { Format.pp_print_string(f, lit(204018, "Cancelled"), vm, sp)? } // eio.Broadcast.Cell.Cancelled
+        Broadcast.Cell.Request => { return Format.pp_print_string(f, lit(204006, "Request"), vm, sp)? }
+        Broadcast.Cell.Empty => { return Format.pp_print_string(f, lit(204010, "Empty"), vm, sp)? }
+        Broadcast.Cell.Resumed => { return Format.pp_print_string(f, lit(204014, "Resumed"), vm, sp)? }
+        _ => { return Format.pp_print_string(f, lit(204018, "Cancelled"), vm, sp)? } // eio.Broadcast.Cell.Cancelled
     }
 }
 
@@ -66,56 +66,54 @@ pub fn Broadcast.Cells_init(vm: VM, sp: u64) fails { Ex } {
 // type request = unit Cells.segment * cell Atomic.t
 
 // resume : cell Atomic.t -> unit
-@overflow(wrap) pub fn Broadcast.resume(cell: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
-    vm.root(sp, UNIT)
+pub fn Broadcast.resume(cell: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     loop (cell: V = cell) {
         let cur = Atomic.get(cell, vm)
         match vm.con(cur) {
             Broadcast.Cell.Request => {
                 let r = vm.f(cur, 0)
                 // The common case: we have a waiter for the value
-                if Atomic.compare_and_set(cell, cur, V.con(Broadcast.Cell.Resumed), vm) {
-                    let _ = vm.apply1(r, V.int(0), sp + 1)?
-                    return
-                } else { return }
+                if Atomic.compare_and_set(cell, cur, V.con(Broadcast.Cell.Resumed), vm) { return vm.apply1(r, V.int(0), sp)? } else { return V.int(0) }
             }
             Broadcast.Cell.Empty => {
                 // else it was cancelled at the same time; ignore
                 // The consumer has reserved this cell but not yet stored the request.
                 // We place Resumed there and it will handle it soon.
-                if Atomic.compare_and_set(cell, V.con(Broadcast.Cell.Empty), V.con(Broadcast.Cell.Resumed), vm) { return } else {
+                if Atomic.compare_and_set(cell, V.con(Broadcast.Cell.Empty), V.con(Broadcast.Cell.Resumed), vm) { return V.int(0) } else {
                     // The consumer will deal with it
                     continue(cell)
                 }
             }
-            Broadcast.Cell.Cancelled => { return }
-            _ => {
+            Broadcast.Cell.Cancelled => {
                 // The Request was added concurrently; use it
+                return V.int(0)
+            }
+            _ => {
                 // This state is unreachable because we (the provider) haven't set this yet
-                fail raise(vm.tuple2(Assert_failure, lit(204038, "(\"lib_eio/core/broadcast.ml\", 73, 4)"), sp + 1))
+                fail raise(vm.tuple2(Assert_failure, lit(204038, "(\"lib_eio/core/broadcast.ml\", 73, 4)"), sp))
             } // eio.Broadcast.Cell.Resumed
         }
     }
 }
 
 // cancel : 'a Cells.segment * cell Atomic.t -> bool
-@overflow(wrap) pub fn Broadcast.cancel(segment: V, cell: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Broadcast.cancel(segment: V, cell: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, UNIT)
     let old = Atomic.get(cell, vm)
     match vm.con(old) {
         Broadcast.Cell.Request => {
             if Atomic.compare_and_set(cell, old, V.con(Broadcast.Cell.Cancelled), vm) {
                 let _ = vm.apply1(vm.f(Cells(vm), 9), segment, sp + 1)?
-                true
-            } else { false }
+                V.int(1)
+            } else { V.int(0) }
         }
         Broadcast.Cell.Resumed => {
             // We got resumed first
-            false
+            V.int(0)
         }
         Broadcast.Cell.Cancelled => {
             // We got resumed first
-            Stdlib.invalid_arg(lit(204046, "Already cancelled!"), vm, sp)?.b()
+            return Stdlib.invalid_arg(lit(204046, "Already cancelled!"), vm, sp)?
         }
         _ => {
             // To call [cancel] the user needs a [request] value,
@@ -146,9 +144,8 @@ pub fn Broadcast.Cells_init(vm: VM, sp: u64) fails { Ex } {
 }
 
 // resume_all : unit Cells.t -> unit
-@overflow(wrap) pub fn Broadcast.resume_all(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
-    vm.root(sp, UNIT)
-    let _ = vm.apply2(vm.f(Cells(vm), 8), t, fun(204070, "eio.Broadcast.resume"), sp + 1)?
+pub fn Broadcast.resume_all(t: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(Cells(vm), 8), t, fun(204070, "eio.Broadcast.resume"), sp)?
 }
 
 pub fn Broadcast.create_init(vm: VM) {

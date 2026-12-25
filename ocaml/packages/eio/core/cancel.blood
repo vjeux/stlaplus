@@ -57,15 +57,15 @@ pub fn Cancel.is_on(t: V, vm: VM) -> bool {
 }
 
 // check : t -> unit
-pub fn Cancel.check(t: V, vm: VM, sp: u64) fails { Ex } {
+pub fn Cancel.check(t: V, vm: VM, sp: u64) -> V fails { Ex } {
     let state = vm.f(t, Cancel.state)
     match vm.con(state) {
-        Cancel.On => {}
+        Cancel.On => { V.int(0) }
         Cancel.Cancelling => {
             let ex = vm.f(state, 0)
             fail raise(vm.tuple2(Exn.Cancelled, ex, sp))
         }
-        _ => { let _ = Stdlib.invalid_arg(lit(201956, "Cancellation context finished!"), vm, sp)? } // eio.Cancel.Finished
+        _ => { return Stdlib.invalid_arg(lit(201956, "Cancellation context finished!"), vm, sp)? } // eio.Cancel.Finished
     }
 }
 
@@ -95,7 +95,7 @@ pub fn Cancel.is_finished(t: V, vm: VM) -> bool {
     let new_node = Lwt_dllist.add_r(fiber, vm.f(t, Cancel.fibers), vm, sp + 2).keep(vm, sp + 2)
     // Add to new context
     vm.set(fiber, Cancel.cancel_context, t)
-    Option.iter(fun(201966, "Lwt_dllist.remove"), vm.f(fiber, Cancel.cancel_node), vm, sp + 3)?
+    let _ = Option.iter(fun(201966, "Lwt_dllist.remove"), vm.f(fiber, Cancel.cancel_node), vm, sp + 3)?
     // Remove from old context
     vm.set(fiber, Cancel.cancel_node, vm.some(new_node, sp + 3))
 }
@@ -129,10 +129,10 @@ pub fn Cancel.activate_fun(t: V, parent: V, node: V, vm: VM, sp: u64) fails { Ex
 }
 
 // Runs [fn] with a fresh cancellation context.
-@overflow(wrap) pub fn Cancel.with_cc_cleanup(fiber: V, parent: V, deactivate: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Cancel.with_cc_cleanup(fiber: V, parent: V, deactivate: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, deactivate)
     move_fiber_to(parent, fiber, vm, sp + 1)?
-    let _ = vm.apply1(deactivate, V.int(0), sp + 1)?
+    vm.apply1(deactivate, V.int(0), sp)?
 }
 // with_cc : ctx:fiber_context -> parent:t -> protected:bool -> Eio_runtime_events.cc_ty -> (t -> 'a) -> 'a
 @overflow(wrap) pub fn Cancel.with_cc(fiber: V, parent: V, protected: bool, purpose: V, fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
@@ -140,7 +140,7 @@ pub fn Cancel.activate_fun(t: V, parent: V, node: V, vm: VM, sp: u64) fails { Ex
     vm.root(sp + 1, parent)
     vm.root(sp + 2, purpose)
     vm.root(sp + 3, fn_)
-    if !protected { check(parent, vm, sp + 4)? }
+    if !protected { let _ = check(parent, vm, sp + 4)? }
     let t = create(protected, purpose, vm, sp + 4)?.keep(vm, sp + 4)
     let deactivate = activate(t, parent, vm, sp + 5)?.keep(vm, sp + 5)
     move_fiber_to(t, fiber, vm, sp + 6)?
@@ -150,13 +150,13 @@ pub fn Cancel.activate_fun(t: V, parent: V, node: V, vm: VM, sp: u64) fails { Ex
         caught => {
             let exn = V.of(caught)
             let ex = exn.keep(vm, sp + 6)
-            with_cc_cleanup(fiber, parent, deactivate, vm, sp + 7)?
+            let _ = with_cc_cleanup(fiber, parent, deactivate, vm, sp + 7)?
             let _ = vm.apply1(Trace.exit_cc(vm), V.int(0), sp + 7)?
             fail raise(ex)
         }
     }
     vm.root(sp + 6, x)
-    with_cc_cleanup(fiber, parent, deactivate, vm, sp + 7)?
+    let _ = with_cc_cleanup(fiber, parent, deactivate, vm, sp + 7)?
     let _ = vm.apply1(Trace.exit_cc(vm), V.int(0), sp + 7)?
     x
 }
@@ -189,28 +189,26 @@ pub fn Cancel.cancel_internal_get_raw_backtrace(vm: VM) -> V {
     vm.root(sp + 2, acc_fibers)
     let state = vm.f(t, Cancel.state)
     match vm.con(state) {
-        Cancel.Finished => { Stdlib.invalid_arg(lit(201956, "Cancellation context finished!"), vm, sp)? }
+        Cancel.Finished => { return Stdlib.invalid_arg(lit(201956, "Cancellation context finished!"), vm, sp)? }
         Cancel.Cancelling => { acc_fibers }
         _ => {
             let bt = cancel_internal_get_raw_backtrace(vm)
             vm.set(t, Cancel.state, vm.new2(Cancel.Cancelling, ex, bt, sp + 3))
             Trace.error(vm.f(t, Cancel.id).i(), ex, vm, sp + 3)
             let acc_fibers = Lwt_dllist.fold_r(fun(202002, "List.cons"), vm.f(t, Cancel.fibers), acc_fibers, vm, sp + 3)?.keep(vm, sp + 3)
-            Lwt_dllist.fold_r(vm.closure(419842, "cancel_child", [ex], sp + 4), vm.f(t, Cancel.children), acc_fibers, vm, sp)?
+            return Lwt_dllist.fold_r(vm.closure(419842, "cancel_child", [ex], sp + 4), vm.f(t, Cancel.children), acc_fibers, vm, sp)?
         } // eio.Cancel.On
     }
 }
 
 // cancel_child : exn -> t -> fiber_context list -> fiber_context list
 pub fn Cancel.cancel_child(ex: V, t: V, acc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
-    if vm.f(t, Cancel.protected).b() { acc } else { cancel_internal(t, ex, acc, vm, sp)? }
+    if vm.f(t, Cancel.protected).b() { acc } else { return cancel_internal(t, ex, acc, vm, sp)? }
 }
 
 // check_our_domain : t -> unit
-pub fn Cancel.check_our_domain(t: V, vm: VM, sp: u64) fails { Ex } {
-    if Domain.self_() != vm.f(t, Cancel.domain).i() {
-        let _ = Stdlib.invalid_arg(lit(202006, "Cancellation context accessed from wrong domain!"), vm, sp)?
-    }
+pub fn Cancel.check_our_domain(t: V, vm: VM, sp: u64) -> V fails { Ex } {
+    if Domain.self_() != vm.f(t, Cancel.domain).i() { return Stdlib.invalid_arg(lit(202006, "Cancellation context accessed from wrong domain!"), vm, sp)? } else { V.int(0) }
 }
 
 pub fn Cancel.cancel_aux_ignore(a1: V) {
@@ -246,7 +244,7 @@ pub fn Cancel.cancel_aux_get_raw_backtrace(vm: VM) -> V {
 @overflow(wrap) pub fn Cancel.cancel(t: V, ex: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
     vm.root(sp, t)
     vm.root(sp + 1, ex)
-    check_our_domain(t, vm, sp + 2)?
+    let _ = check_our_domain(t, vm, sp + 2)?
     let fibers = cancel_internal(t, ex, NIL, vm, sp + 2)?.keep(vm, sp + 2)
     let cex = vm.tuple2(Exn.Cancelled, ex, sp + 3)
     if fibers != NIL {
@@ -265,7 +263,7 @@ pub fn Cancel.cancel_aux_get_raw_backtrace(vm: VM) -> V {
     vm.root(sp, t)
     vm.root(sp + 1, name)
     vm.root(sp + 2, fn_)
-    Option.iter(vm.closure(977409, "name", [vm.f(t, Cancel.id)], sp + 3), name, vm, sp + 3)?
+    let _ = Option.iter(vm.closure(977409, "name", [vm.f(t, Cancel.id)], sp + 3), name, vm, sp + 3)?
     vm.apply1(fn_, t, sp)?
 }
 // sub_checked : ?name:string -> Eio_runtime_events.cc_ty -> (t -> 'a) -> 'a
@@ -341,7 +339,7 @@ pub fn Cancel.Fiber_context.make_root(vm: VM, sp: u64) -> V needs { Os } fails {
 }
 
 // destroy : fiber_context -> unit
-@overflow(wrap) pub fn Cancel.Fiber_context.destroy(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Cancel.Fiber_context.destroy(t: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, t)
     let _ = vm.apply1(Trace.exit_fiber(vm), vm.f(t, Cancel.tid), sp + 1)?
     Option.iter(fun(201966, "Lwt_dllist.remove"), vm.f(t, Cancel.cancel_node), vm, sp)?

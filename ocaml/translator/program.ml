@@ -257,7 +257,7 @@ let apply_file () =
     p "    let g = vm.f(f, 1)\n    match vm.size(f) - 2 {\n";
     for m = 1 to top - n do
       let old = String.concat ", " (List.init m (fun i -> Printf.sprintf "vm.f(f, %d)" (i + 2))) in
-      p "        %d => vm.call%d(g, %s, %s, sp%s)?\n" m (m + n) old (xs 1 n) (if m + n <= 2 then ", vm.info(g)" else "")
+      p "        %d => return vm.call%d(g, %s, %s, sp%s)?\n" m (m + n) old (xs 1 n) (if m + n <= 2 then ", vm.info(g)" else "")
     done;
     p "        _ => V.trap(\"arguments of a closure\")\n    }\n}\n";
     List.iter (fun (c : closure) -> p "@inline(never) fn VM.c%d_%d%s { %s }\n" n (c.ccode / 256) head (entry c)) fs

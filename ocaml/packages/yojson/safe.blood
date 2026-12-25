@@ -17,7 +17,7 @@ namespace yojson
 // ]
 
 // hex_1 : int -> char
-@overflow(wrap) pub fn Safe.hex_1(n: i64, vm: VM, sp: u64) -> i64 fails { Ex } {
+@overflow(wrap) pub fn Safe.hex_1(n: i64, vm: VM, sp: u64) -> V fails { Ex } {
     Char.chr(if n < 10 { i63(n + 48) } else { i63(n + 87) }, vm, sp)?
 }
 
@@ -37,8 +37,8 @@ namespace yojson
     vm.root(sp + 1, ob)
     Buffer.add_substring(ob, src, vm.f(start, 0).i(), i63(stop - vm.f(start, 0).i()), vm, sp + 2)?
     Buffer.add_string(ob, lit(182942, "\\u00"), vm, sp + 2)?
-    Buffer.add_char(ob, hex_1(V.lsr(c, 4), vm, sp + 2)?, vm, sp + 2)?
-    Buffer.add_char(ob, hex_1(c & 15, vm, sp + 2)?, vm, sp + 2)?
+    Buffer.add_char(ob, hex_1(V.lsr(c, 4), vm, sp + 2)?.i(), vm, sp + 2)?
+    Buffer.add_char(ob, hex_1(c & 15, vm, sp + 2)?.i(), vm, sp + 2)?
     vm.seti(start, 0, V.int(i63(stop + 1)))
 }
 
@@ -133,7 +133,7 @@ pub fn Safe.write_bool(ob: V, x: bool, vm: VM, sp: u64) fails { Ex } {
 }
 
 // dec_1 : int -> char
-@overflow(wrap) pub fn Safe.dec_1(n: i64, vm: VM, sp: u64) -> i64 fails { Ex } {
+@overflow(wrap) pub fn Safe.dec_1(n: i64, vm: VM, sp: u64) -> V fails { Ex } {
     Char.chr(i63(n + 48), vm, sp)?
 }
 
@@ -144,17 +144,17 @@ pub fn Safe.write_bool(ob: V, x: bool, vm: VM, sp: u64) fails { Ex } {
     if x == 0 {} else {
         let d: i64 = V.rem(x, 10)?
         write_digits(s, V.div(x, 10)?, vm, sp + 1)?
-        Buffer.add_char(s, dec_1(Stdlib.abs(d), vm, sp + 1)?, vm, sp)?
+        return Buffer.add_char(s, dec_1(Stdlib.abs(d), vm, sp + 1)?.i(), vm, sp)?
     }
 }
 
 // write_int : Buffer.t -> int -> unit
 @overflow(wrap) pub fn Safe.write_int(ob: V, x: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
     vm.root(sp, ob)
-    if x > 0 { write_digits(ob, x, vm, sp)? } else if x < 0 {
+    if x > 0 { return write_digits(ob, x, vm, sp)? } else if x < 0 {
         Buffer.add_char(ob, '-', vm, sp + 1)?
-        write_digits(ob, x, vm, sp)?
-    } else { Buffer.add_char(ob, '0', vm, sp)? }
+        return write_digits(ob, x, vm, sp)?
+    } else { return Buffer.add_char(ob, '0', vm, sp)? }
 }
 
 // Ensure that the float is not printed as an int.
@@ -182,16 +182,12 @@ pub fn Safe.float_needs_period(s: V, vm: VM) -> bool fails { Ex } {
 }
 
 // write_float : Buffer.t -> float -> unit
-@overflow(wrap) pub fn Safe.write_float(ob: V, x: f64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Safe.write_float(ob: V, x: f64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, ob)
     let x1: i64 = caml_classify_float(x)
     let x1 = V.int(x1)
-    if x1.v == Stdlib.FP_nan {
-        let _ = Common.json_error(lit(183068, "NaN value not allowed in standard JSON"), vm, sp + 1)?
-        return
-    } else if x1.v == Stdlib.FP_infinite {
-        let _ = Common.json_error(if x > 0.0 { lit(183080, "Infinity value not allowed in standard JSON") } else { lit(183094, "-Infinity value not allowed in standard JSON") }, vm, sp + 1)?
-        return
+    if x1.v == Stdlib.FP_nan { return Common.json_error(lit(183068, "NaN value not allowed in standard JSON"), vm, sp)? } else if x1.v == Stdlib.FP_infinite {
+        return Common.json_error(if x > 0.0 { lit(183080, "Infinity value not allowed in standard JSON") } else { lit(183094, "-Infinity value not allowed in standard JSON") }, vm, sp)?
     }
     let t1 = vm.flt(x, sp + 1).keep(vm, sp + 1)
     let s1 = vm.apply1(Printf.sprintf(lit(183132, "(8((0, 3), 0, (16), 0), \"%.16g\")"), vm, sp + 2)?, t1, sp + 2)?.keep(vm, sp + 1)
@@ -201,7 +197,10 @@ pub fn Safe.float_needs_period(s: V, vm: VM) -> bool fails { Ex } {
     }
     vm.root(sp + 2, s)
     Buffer.add_string(ob, s, vm, sp + 3)?
-    if float_needs_period(s, vm)? { Buffer.add_string(ob, lit(183162, ".0"), vm, sp)? }
+    if float_needs_period(s, vm)? {
+        Buffer.add_string(ob, lit(183162, ".0"), vm, sp + 3)?
+        V.int(0)
+    } else { V.int(0) }
 }
 
 // iter2_aux : ('a -> 'b -> 'c) -> ('a -> 'd) -> 'a -> 'b list -> unit
@@ -229,7 +228,7 @@ pub fn Safe.float_needs_period(s: V, vm: VM) -> bool fails { Ex } {
         let y = vm.f(p, 0)
         let l = vm.f(p, 1).keep(vm, sp + 3)
         let _ = vm.apply2(f_elt, x, y, sp + 4)?
-        iter2_aux(f_elt, f_sep, x, l, vm, sp)?
+        return iter2_aux(f_elt, f_sep, x, l, vm, sp)?
     }
 }
 
@@ -239,41 +238,50 @@ pub fn Safe.f_sep(ob: V, vm: VM, sp: u64) fails { Ex } {
 }
 
 // write_json : Buffer.t -> t -> unit
-pub fn Safe.write_json(ob: V, x: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+pub fn Safe.write_json(ob: V, x: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     match vm.variant(x) {
-        Q.Null => { write_null(ob, vm, sp)? }
+        Q.Null => {
+            write_null(ob, vm, sp)?
+            V.int(0)
+        }
         Q.Bool => {
             let b = vm.f(x, 1).b()
             write_bool(ob, b, vm, sp)?
+            V.int(0)
         }
         Q.Int => {
             let i: i64 = vm.f(x, 1).i()
             write_int(ob, i, vm, sp)?
+            V.int(0)
         }
         Q.Intlit => {
             let s = vm.f(x, 1)
             Buffer.add_string(ob, s, vm, sp)?
+            V.int(0)
         }
         Q.Float => {
             let f: f64 = vm.f(x, 1).fl(vm)
-            write_float(ob, f, vm, sp)?
+            return write_float(ob, f, vm, sp)?
         }
         Q.String => {
             let s = vm.f(x, 1)
             write_string(ob, s, vm, sp)?
+            V.int(0)
         }
         Q.Assoc => {
             let l = vm.f(x, 1)
             write_assoc(ob, l, vm, sp)?
+            V.int(0)
         }
         _ => {
             let l = vm.f(x, 1)
             write_list(ob, l, vm, sp)?
+            V.int(0)
         } // Q.List
     }
 }
 
-@overflow(wrap) pub fn Safe.write_assoc_f_elt(ob: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Safe.write_assoc_f_elt(ob: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, ob)
     let s = vm.f(p, 0)
     let x = vm.f(p, 1).keep(vm, sp + 1)
@@ -304,7 +312,7 @@ pub fn Safe.write_json(ob: V, x: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
 @overflow(wrap) pub fn Safe.to_buffer(suf_opt: V, std_opt: V, ob: V, x: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
     vm.root(sp, ob)
     let suf = (if suf_opt == NONE { lit(183178, "") } else { vm.f(suf_opt, 0) }).keep(vm, sp + 1)
-    write_json(ob, x, vm, sp + 2)?
+    let _ = write_json(ob, x, vm, sp + 2)?
     Buffer.add_string(ob, suf, vm, sp)?
 }
 
@@ -527,18 +535,18 @@ pub fn Safe.read_json(v: V, lexbuf: V, vm: VM, sp: u64) -> V needs { Os } fails 
                     read_object_end(lexbuf, vm, sp + 3)?
                     let field_name = read_ident(v, lexbuf, vm, sp + 3)?.keep(vm, sp + 3)
                     read_space(v, lexbuf, vm, sp + 4)?
-                    read_colon(v, lexbuf, vm, sp + 4)?
+                    let _ = read_colon(v, lexbuf, vm, sp + 4)?
                     read_space(v, lexbuf, vm, sp + 4)?
                     let t1 = acc.keep(vm, sp + 4)
                     acc = vm.cons(vm.tuple2(field_name, read_json_finish(read_json(v, lexbuf, vm, sp + 5)?, vm, sp + 5)?, sp + 5), t1, sp + 5).keep(vm, sp + 2)
                     while true {
                         read_space(v, lexbuf, vm, sp + 4)?
-                        read_object_sep(v, lexbuf, vm, sp + 4)?
+                        let _ = read_object_sep(v, lexbuf, vm, sp + 4)?
                         read_space(v, lexbuf, vm, sp + 4)?
                         {
                             let field_name = read_ident(v, lexbuf, vm, sp + 4)?.keep(vm, sp + 4)
                             read_space(v, lexbuf, vm, sp + 5)?
-                            read_colon(v, lexbuf, vm, sp + 5)?
+                            let _ = read_colon(v, lexbuf, vm, sp + 5)?
                             read_space(v, lexbuf, vm, sp + 5)?
                             let t2 = acc.keep(vm, sp + 5)
                             acc = vm.cons(vm.tuple2(field_name, read_json_finish(read_json(v, lexbuf, vm, sp + 6)?, vm, sp + 6)?, sp + 6), t2, sp + 6).keep(vm, sp + 2)
@@ -561,7 +569,7 @@ pub fn Safe.read_json(v: V, lexbuf: V, vm: VM, sp: u64) -> V needs { Os } fails 
                     acc = vm.cons(read_json_finish(read_json(v, lexbuf, vm, sp + 4)?, vm, sp + 4)?, t1, sp + 4).keep(vm, sp + 2)
                     while true {
                         read_space(v, lexbuf, vm, sp + 3)?
-                        read_array_sep(v, lexbuf, vm, sp + 3)?
+                        let _ = read_array_sep(v, lexbuf, vm, sp + 3)?
                         read_space(v, lexbuf, vm, sp + 3)?
                         let t2 = acc.keep(vm, sp + 3)
                         acc = vm.cons(read_json_finish(read_json(v, lexbuf, vm, sp + 4)?, vm, sp + 4)?, t2, sp + 4).keep(vm, sp + 2)
@@ -576,7 +584,7 @@ pub fn Safe.read_json(v: V, lexbuf: V, vm: VM, sp: u64) -> V needs { Os } fails 
             }
             12 => { return vm.next(0, "read_json", [v, lexbuf]) }
             13 => {
-                finish_comment(v, lexbuf, vm, sp + 2)?
+                let _ = finish_comment_finish(finish_comment(v, lexbuf, vm, sp + 2)?, vm, sp + 2)?
                 return vm.next(0, "read_json", [v, lexbuf])
             }
             14 => {
@@ -618,7 +626,7 @@ pub fn Safe.finish_string(v: V, lexbuf: V, vm: VM, sp: u64) -> V needs { Os } fa
         match __ocaml_lex_state {
             0 => { return Buffer.contents(vm.f(v, Safe.buf_), vm, sp)? }
             1 => {
-                finish_escaped_char(v, lexbuf, vm, sp + 2)?
+                let _ = finish_escaped_char(v, lexbuf, vm, sp + 2)?
                 return vm.next(0, "finish_string", [v, lexbuf])
             }
             2 => {
@@ -645,12 +653,12 @@ pub fn Safe.finish_string_finish(x: V, vm: VM, sp: u64) -> V needs { Os } fails 
 }
 
 // finish_escaped_char : lexer_state -> Lexing.lexbuf -> unit
-pub fn Safe.finish_escaped_char(v: V, lexbuf: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+pub fn Safe.finish_escaped_char(v: V, lexbuf: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     __ocaml_lex_finish_escaped_char_rec(v, lexbuf, 66, vm, sp)?
 }
 
 // __ocaml_lex_finish_escaped_char_rec : lexer_state -> Lexing.lexbuf -> int -> unit
-@overflow(wrap) pub fn Safe.__ocaml_lex_finish_escaped_char_rec(v: V, lexbuf: V, __ocaml_lex_state: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Safe.__ocaml_lex_finish_escaped_char_rec(v: V, lexbuf: V, __ocaml_lex_state: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, v)
     vm.root(sp + 1, lexbuf)
     loop (__ocaml_lex_state: i64 = __ocaml_lex_state) {
@@ -658,28 +666,28 @@ pub fn Safe.finish_escaped_char(v: V, lexbuf: V, vm: VM, sp: u64) needs { Os } f
         match __ocaml_lex_state {
             0 => {
                 let c: i64 = Lexing.sub_lexeme_char(lexbuf, vm.f(lexbuf, Lexing.lex_start_pos).i(), vm)?
-                Buffer.add_char(vm.f(v, Safe.buf_), c, vm, sp)?
-                return
+                Buffer.add_char(vm.f(v, Safe.buf_), c, vm, sp + 2)?
+                return V.int(0)
             }
             1 => {
-                Buffer.add_char(vm.f(v, Safe.buf_), 8, vm, sp)?
-                return
+                Buffer.add_char(vm.f(v, Safe.buf_), 8, vm, sp + 2)?
+                return V.int(0)
             }
             2 => {
-                Buffer.add_char(vm.f(v, Safe.buf_), 12, vm, sp)?
-                return
+                Buffer.add_char(vm.f(v, Safe.buf_), 12, vm, sp + 2)?
+                return V.int(0)
             }
             3 => {
-                Buffer.add_char(vm.f(v, Safe.buf_), '\n', vm, sp)?
-                return
+                Buffer.add_char(vm.f(v, Safe.buf_), '\n', vm, sp + 2)?
+                return V.int(0)
             }
             4 => {
-                Buffer.add_char(vm.f(v, Safe.buf_), '\r', vm, sp)?
-                return
+                Buffer.add_char(vm.f(v, Safe.buf_), '\r', vm, sp + 2)?
+                return V.int(0)
             }
             5 => {
-                Buffer.add_char(vm.f(v, Safe.buf_), '\t', vm, sp)?
-                return
+                Buffer.add_char(vm.f(v, Safe.buf_), '\t', vm, sp + 2)?
+                return V.int(0)
             }
             6 => {
                 let a: i64 = Lexing.sub_lexeme_char(lexbuf, i63(vm.f(lexbuf, Lexing.lex_start_pos).i() + 1), vm)?
@@ -690,22 +698,13 @@ pub fn Safe.finish_escaped_char(v: V, lexbuf: V, vm: VM, sp: u64) needs { Os } f
                 let t2: i64 = V.lsl(hex(c, vm, sp + 2)?, 4)
                 let t3: i64 = V.lsl(hex(b, vm, sp + 2)?, 8)
                 let x: i64 = V.lsl(hex(a, vm, sp + 2)?, 12) | t3 | t2 | t1
-                if x >= 55296 && x <= 56319 {
-                    finish_surrogate_pair(v, x, lexbuf, vm, sp)?
-                    return
-                } else {
-                    Codec.utf8_of_code(vm.f(v, Safe.buf_), x, vm, sp)?
-                    return
+                if x >= 55296 && x <= 56319 { return finish_surrogate_pair(v, x, lexbuf, vm, sp)? } else {
+                    Codec.utf8_of_code(vm.f(v, Safe.buf_), x, vm, sp + 2)?
+                    return V.int(0)
                 }
             }
-            7 => {
-                let _ = long_error(lit(186734, "Invalid escape sequence"), v, lexbuf, vm, sp + 2)?
-                return
-            }
-            8 => {
-                let _ = custom_error(lit(186720, "Unexpected end of input"), v, lexbuf, vm, sp + 2)?
-                return
-            }
+            7 => { return long_error(lit(186734, "Invalid escape sequence"), v, lexbuf, vm, sp)? }
+            8 => { return custom_error(lit(186720, "Unexpected end of input"), v, lexbuf, vm, sp)? }
             _ => {}
         }
         let _ = vm.apply1(vm.f(lexbuf, Lexing.refill_buff), lexbuf, sp + 2)?
@@ -714,12 +713,12 @@ pub fn Safe.finish_escaped_char(v: V, lexbuf: V, vm: VM, sp: u64) needs { Os } f
 }
 
 // finish_surrogate_pair : lexer_state -> int -> Lexing.lexbuf -> unit
-pub fn Safe.finish_surrogate_pair(v: V, x: i64, lexbuf: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+pub fn Safe.finish_surrogate_pair(v: V, x: i64, lexbuf: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     __ocaml_lex_finish_surrogate_pair_rec(v, x, lexbuf, 80, vm, sp)?
 }
 
 // __ocaml_lex_finish_surrogate_pair_rec : lexer_state -> int -> Lexing.lexbuf -> int -> unit
-@overflow(wrap) pub fn Safe.__ocaml_lex_finish_surrogate_pair_rec(v: V, x: i64, lexbuf: V, __ocaml_lex_state: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Safe.__ocaml_lex_finish_surrogate_pair_rec(v: V, x: i64, lexbuf: V, __ocaml_lex_state: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, v)
     vm.root(sp + 1, lexbuf)
     loop (__ocaml_lex_state: i64 = __ocaml_lex_state) {
@@ -735,21 +734,16 @@ pub fn Safe.finish_surrogate_pair(v: V, x: i64, lexbuf: V, vm: VM, sp: u64) need
                 let t3: i64 = V.lsl(hex(b, vm, sp + 2)?, 8)
                 let y: i64 = V.lsl(hex(a, vm, sp + 2)?, 12) | t3 | t2 | t1
                 if y >= 56320 && y <= 57343 {
-                    Codec.utf8_of_surrogate_pair(vm.f(v, Safe.buf_), x, y, vm, sp)?
-                    return
+                    Codec.utf8_of_surrogate_pair(vm.f(v, Safe.buf_), x, y, vm, sp + 2)?
+                    return V.int(0)
                 } else {
-                    let _ = long_error(lit(186742, "Invalid low surrogate for code point beyond U+FFFF"), v, lexbuf, vm, sp + 2)?
-                    return
+                    return long_error(lit(186742, "Invalid low surrogate for code point beyond U+FFFF"), v, lexbuf, vm, sp)?
                 }
             }
             1 => {
-                let _ = long_error(lit(186758, "Missing escape sequence representing low surrogate for co..."), v, lexbuf, vm, sp + 2)?
-                return
+                return long_error(lit(186758, "Missing escape sequence representing low surrogate for co..."), v, lexbuf, vm, sp)?
             }
-            2 => {
-                let _ = custom_error(lit(186720, "Unexpected end of input"), v, lexbuf, vm, sp + 2)?
-                return
-            }
+            2 => { return custom_error(lit(186720, "Unexpected end of input"), v, lexbuf, vm, sp)? }
             _ => {}
         }
         let _ = vm.apply1(vm.f(lexbuf, Lexing.refill_buff), lexbuf, sp + 2)?
@@ -758,38 +752,39 @@ pub fn Safe.finish_surrogate_pair(v: V, x: i64, lexbuf: V, vm: VM, sp: u64) need
 }
 
 // finish_comment : lexer_state -> Lexing.lexbuf -> unit
-pub fn Safe.finish_comment(v: V, lexbuf: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
-    vm.deep(sp)?
-    vm.root(sp, UNIT)
-    __ocaml_lex_finish_comment_rec(v, lexbuf, 112, vm, sp)?
+pub fn Safe.finish_comment(v: V, lexbuf: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.next(1, "__ocaml_lex_finish_comment_rec", [v, lexbuf, V.int(112)])
 }
 
 // __ocaml_lex_finish_comment_rec : lexer_state -> Lexing.lexbuf -> int -> unit
-@overflow(wrap) pub fn Safe.__ocaml_lex_finish_comment_rec(v: V, lexbuf: V, __ocaml_lex_state: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
-    vm.deep(sp)?
+@overflow(wrap) pub fn Safe.__ocaml_lex_finish_comment_rec(v: V, lexbuf: V, __ocaml_lex_state: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, v)
     vm.root(sp + 1, lexbuf)
     loop (__ocaml_lex_state: i64 = __ocaml_lex_state) {
         let __ocaml_lex_state: i64 = Safe.Lexing.engine(__ocaml_lex_tables, __ocaml_lex_state, lexbuf, vm, sp + 2)?
         match __ocaml_lex_state {
-            0 => { return }
-            1 => {
-                let _ = long_error(lit(186780, "Unterminated comment"), v, lexbuf, vm, sp + 2)?
-                return
-            }
+            0 => { return V.int(0) }
+            1 => { return long_error(lit(186780, "Unterminated comment"), v, lexbuf, vm, sp)? }
             2 => {
                 newline(v, lexbuf, vm)
-                finish_comment(v, lexbuf, vm, sp)?
-                return
+                return vm.next(0, "finish_comment", [v, lexbuf])
             }
-            3 => {
-                finish_comment(v, lexbuf, vm, sp)?
-                return
-            }
+            3 => { return vm.next(0, "finish_comment", [v, lexbuf]) }
             _ => {}
         }
         let _ = vm.apply1(vm.f(lexbuf, Lexing.refill_buff), lexbuf, sp + 2)?
         continue(__ocaml_lex_state)
+    }
+}
+
+/// finish_comment and __ocaml_lex_finish_comment_rec call each other as the last thing they do, as often as it takes. OCaml jumps then. Here they say what comes next, and this does it.
+pub fn Safe.finish_comment_finish(x: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (x: V = x) {
+        if x != NEXT { return x }
+        continue(match vm.what_next() {
+            0 => finish_comment(vm.given(0), vm.given(1), vm, sp)?
+            _ => __ocaml_lex_finish_comment_rec(vm.given(0), vm.given(1), vm.given(2).i(), vm, sp)?
+        })
     }
 }
 
@@ -826,23 +821,17 @@ pub fn Safe.read_space(v: V, lexbuf: V, vm: VM, sp: u64) needs { Os } fails { Ex
         match __ocaml_lex_state {
             0 => {
                 newline(v, lexbuf, vm)
-                read_space(v, lexbuf, vm, sp)?
-                return
+                return read_space(v, lexbuf, vm, sp)?
             }
             1 => {
-                finish_comment(v, lexbuf, vm, sp + 2)?
-                read_space(v, lexbuf, vm, sp)?
-                return
+                let _ = finish_comment_finish(finish_comment(v, lexbuf, vm, sp + 2)?, vm, sp + 2)?
+                return read_space(v, lexbuf, vm, sp)?
             }
             2 => {
                 newline(v, lexbuf, vm)
-                read_space(v, lexbuf, vm, sp)?
-                return
+                return read_space(v, lexbuf, vm, sp)?
             }
-            3 => {
-                read_space(v, lexbuf, vm, sp)?
-                return
-            }
+            3 => { return read_space(v, lexbuf, vm, sp)? }
             4 => { return }
             _ => {}
         }
@@ -896,27 +885,21 @@ pub fn Safe.read_array_end(lexbuf: V, vm: VM, sp: u64) needs { Os } fails { Ex }
 }
 
 // read_array_sep : lexer_state -> Lexing.lexbuf -> unit
-pub fn Safe.read_array_sep(v: V, lexbuf: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+pub fn Safe.read_array_sep(v: V, lexbuf: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     __ocaml_lex_read_array_sep_rec(v, lexbuf, 244, vm, sp)?
 }
 
 // __ocaml_lex_read_array_sep_rec : lexer_state -> Lexing.lexbuf -> int -> unit
-@overflow(wrap) pub fn Safe.__ocaml_lex_read_array_sep_rec(v: V, lexbuf: V, __ocaml_lex_state: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Safe.__ocaml_lex_read_array_sep_rec(v: V, lexbuf: V, __ocaml_lex_state: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, v)
     vm.root(sp + 1, lexbuf)
     loop (__ocaml_lex_state: i64 = __ocaml_lex_state) {
         let __ocaml_lex_state: i64 = Safe.Lexing.engine(__ocaml_lex_tables, __ocaml_lex_state, lexbuf, vm, sp + 2)?
         match __ocaml_lex_state {
-            0 => { return }
+            0 => { return V.int(0) }
             1 => { fail raise(Common.End_of_array) }
-            2 => {
-                let _ = long_error(lit(186800, "Expected ',' or ']' but found"), v, lexbuf, vm, sp + 2)?
-                return
-            }
-            3 => {
-                let _ = custom_error(lit(186720, "Unexpected end of input"), v, lexbuf, vm, sp + 2)?
-                return
-            }
+            2 => { return long_error(lit(186800, "Expected ',' or ']' but found"), v, lexbuf, vm, sp)? }
+            3 => { return custom_error(lit(186720, "Unexpected end of input"), v, lexbuf, vm, sp)? }
             _ => {}
         }
         let _ = vm.apply1(vm.f(lexbuf, Lexing.refill_buff), lexbuf, sp + 2)?
@@ -941,27 +924,21 @@ pub fn Safe.read_object_end(lexbuf: V, vm: VM, sp: u64) needs { Os } fails { Ex 
 }
 
 // read_object_sep : lexer_state -> Lexing.lexbuf -> unit
-pub fn Safe.read_object_sep(v: V, lexbuf: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+pub fn Safe.read_object_sep(v: V, lexbuf: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     __ocaml_lex_read_object_sep_rec(v, lexbuf, 259, vm, sp)?
 }
 
 // __ocaml_lex_read_object_sep_rec : lexer_state -> Lexing.lexbuf -> int -> unit
-@overflow(wrap) pub fn Safe.__ocaml_lex_read_object_sep_rec(v: V, lexbuf: V, __ocaml_lex_state: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Safe.__ocaml_lex_read_object_sep_rec(v: V, lexbuf: V, __ocaml_lex_state: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, v)
     vm.root(sp + 1, lexbuf)
     loop (__ocaml_lex_state: i64 = __ocaml_lex_state) {
         let __ocaml_lex_state: i64 = Safe.Lexing.engine(__ocaml_lex_tables, __ocaml_lex_state, lexbuf, vm, sp + 2)?
         match __ocaml_lex_state {
-            0 => { return }
+            0 => { return V.int(0) }
             1 => { fail raise(Common.End_of_object) }
-            2 => {
-                let _ = long_error(lit(186810, "Expected ',' or '}' but found"), v, lexbuf, vm, sp + 2)?
-                return
-            }
-            3 => {
-                let _ = custom_error(lit(186720, "Unexpected end of input"), v, lexbuf, vm, sp + 2)?
-                return
-            }
+            2 => { return long_error(lit(186810, "Expected ',' or '}' but found"), v, lexbuf, vm, sp)? }
+            3 => { return custom_error(lit(186720, "Unexpected end of input"), v, lexbuf, vm, sp)? }
             _ => {}
         }
         let _ = vm.apply1(vm.f(lexbuf, Lexing.refill_buff), lexbuf, sp + 2)?
@@ -970,26 +947,20 @@ pub fn Safe.read_object_sep(v: V, lexbuf: V, vm: VM, sp: u64) needs { Os } fails
 }
 
 // read_colon : lexer_state -> Lexing.lexbuf -> unit
-pub fn Safe.read_colon(v: V, lexbuf: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+pub fn Safe.read_colon(v: V, lexbuf: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     __ocaml_lex_read_colon_rec(v, lexbuf, 264, vm, sp)?
 }
 
 // __ocaml_lex_read_colon_rec : lexer_state -> Lexing.lexbuf -> int -> unit
-@overflow(wrap) pub fn Safe.__ocaml_lex_read_colon_rec(v: V, lexbuf: V, __ocaml_lex_state: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Safe.__ocaml_lex_read_colon_rec(v: V, lexbuf: V, __ocaml_lex_state: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, v)
     vm.root(sp + 1, lexbuf)
     loop (__ocaml_lex_state: i64 = __ocaml_lex_state) {
         let __ocaml_lex_state: i64 = Safe.Lexing.engine(__ocaml_lex_tables, __ocaml_lex_state, lexbuf, vm, sp + 2)?
         match __ocaml_lex_state {
-            0 => { return }
-            1 => {
-                let _ = long_error(lit(186820, "Expected ':' but found"), v, lexbuf, vm, sp + 2)?
-                return
-            }
-            2 => {
-                let _ = custom_error(lit(186720, "Unexpected end of input"), v, lexbuf, vm, sp + 2)?
-                return
-            }
+            0 => { return V.int(0) }
+            1 => { return long_error(lit(186820, "Expected ':' but found"), v, lexbuf, vm, sp)? }
+            2 => { return custom_error(lit(186720, "Unexpected end of input"), v, lexbuf, vm, sp)? }
             _ => {}
         }
         let _ = vm.apply1(vm.f(lexbuf, Lexing.refill_buff), lexbuf, sp + 2)?
@@ -1001,11 +972,11 @@ pub fn Safe.do() {
 }
 
 // finish : lexer_state -> Lexing.lexbuf -> unit
-@overflow(wrap) pub fn Safe.finish(v: V, lexbuf: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Safe.finish(v: V, lexbuf: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, v)
     vm.root(sp + 1, lexbuf)
     read_space(v, lexbuf, vm, sp + 2)?
-    if !read_eof(lexbuf, vm, sp + 2)? { let _ = long_error(lit(186828, "Junk after end of JSON value:"), v, lexbuf, vm, sp + 2)? }
+    if !read_eof(lexbuf, vm, sp + 2)? { return long_error(lit(186828, "Junk after end of JSON value:"), v, lexbuf, vm, sp)? } else { V.int(0) }
 }
 
 // from_lexbuf : lexer_state -> ?stream:bool -> Lexing.lexbuf -> ([> `Assoc of (string * 'a) list | `Bool of bool | `Float of float | `Int of int | `Intlit of string | `List of 'a list | `Null | `String of string ] as 'a)
@@ -1016,7 +987,7 @@ pub fn Safe.do() {
     read_space(v, lexbuf, vm, sp + 2)?
     let x = if read_eof(lexbuf, vm, sp + 2)? { fail raise(Common.End_of_input) } else { read_json_finish(read_json(v, lexbuf, vm, sp + 2)?, vm, sp + 2)? }
     vm.root(sp + 2, x)
-    if !stream { finish(v, lexbuf, vm, sp + 3)? }
+    if !stream { let _ = finish(v, lexbuf, vm, sp + 3)? }
     x
 }
 
@@ -1032,7 +1003,7 @@ pub fn Safe.do() {
     } catch {
         caught => {
             let exn = V.of(caught)
-            if exn == Common.End_of_input { Common.json_error(lit(186838, "Blank input data"), vm, sp)? } else { fail raise(exn) }
+            if exn == Common.End_of_input { return Common.json_error(lit(186838, "Blank input data"), vm, sp)? } else { fail raise(exn) }
         }
     }
 }

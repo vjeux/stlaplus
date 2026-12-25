@@ -126,29 +126,29 @@ pub fn Sched.wakeup_fun(fd: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
     wakeup_fun_send(fd, vm, sp)?
 }
 // wakeup : t -> unit
-pub fn Sched.wakeup(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+pub fn Sched.wakeup(t: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     Atomic.set(vm.f(t, Sched.need_wakeup), V.int(0), vm)
     // [t] will check [run_q] after getting the event below
-    let _ = eio_unix.Rcfd.use(fun(217364, "eio_posix.Sched.wakeup_ignore"), vm.f(t, Sched.eventfd), fun(217368, "eio_posix.Sched.wakeup_fun"), vm, sp)?
+    eio_unix.Rcfd.use(fun(217364, "eio_posix.Sched.wakeup_ignore"), vm.f(t, Sched.eventfd), fun(217368, "eio_posix.Sched.wakeup_fun"), vm, sp)?
     // Domain has shut down (presumably after handling the event)
 }
 
 // Safe to call from anywhere (other systhreads, domains, signal handlers, GC finalizers)
 // enqueue_thread : t -> 'a Suspended.t -> 'a -> unit
-@overflow(wrap) pub fn Sched.enqueue_thread(t: V, k: V, x: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sched.enqueue_thread(t: V, k: V, x: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, t)
     let t1 = vm.new2(Sched.Thread, k, x, sp + 1)
     eio_utils.Lf_queue.push(vm.f(t, Sched.run_q), t1, vm, sp + 1)?
-    if Atomic.get(vm.f(t, Sched.need_wakeup), vm).b() { wakeup(t, vm, sp)? }
+    if Atomic.get(vm.f(t, Sched.need_wakeup), vm).b() { return wakeup(t, vm, sp)? } else { V.int(0) }
 }
 
 // Safe to call from anywhere (other systhreads, domains, signal handlers, GC finalizers)
 // enqueue_failed_thread : t -> 'a Suspended.t -> exn -> unit
-@overflow(wrap) pub fn Sched.enqueue_failed_thread(t: V, k: V, ex: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sched.enqueue_failed_thread(t: V, k: V, ex: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, t)
     let t1 = vm.new2(Sched.Failed_thread, k, ex, sp + 1)
     eio_utils.Lf_queue.push(vm.f(t, Sched.run_q), t1, vm, sp + 1)?
-    if Atomic.get(vm.f(t, Sched.need_wakeup), vm).b() { wakeup(t, vm, sp)? }
+    if Atomic.get(vm.f(t, Sched.need_wakeup), vm).b() { return wakeup(t, vm, sp)? } else { V.int(0) }
 }
 
 // Can only be called from our own domain, so no need to check for wakeup.
@@ -183,7 +183,7 @@ pub fn Sched.wakeup(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
         let buf_ = caml_create_bytes(8i64, vm, sp + 1)?
         // Read up to 8 events at a time
         let got: i64 = try {
-            Unix.read(vm.f(t, Sched.eventfd_r).i(), buf_, 0, vm.len(buf_), vm, sp + 1)?
+            Unix.read(vm.f(t, Sched.eventfd_r).i(), buf_, 0, vm.len(buf_), vm, sp + 1)?.i()
         } catch {
             caught => {
                 let exn = V.of(caught)
@@ -233,7 +233,7 @@ pub fn Sched.wakeup(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
         // Try to find the new maxi, go back on index until we find the next
         // used slot, -1 means none in use.
         if fdi == vm.f(t, Sched.poll_maxi).i() { update_lower_maxi(i63(fdi - 1), t, vm, sp + 2)? }
-        Hashtbl.remove(vm.f(t, Sched.fd_map), fd, vm, sp)?
+        return Hashtbl.remove(vm.f(t, Sched.fd_map), fd, vm, sp)?
     } else {
         iomux.Poll.set_index(vm.f(t, Sched.poll), fdi, fd, flags.i(), vm, sp + 2)?
         if fdi > vm.f(t, Sched.poll_maxi).i() { vm.seti(t, Sched.poll_maxi, V.int(fdi)) }
@@ -241,7 +241,7 @@ pub fn Sched.wakeup(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
 }
 
 // resume : t -> unit Suspended.t Lwt_dllist.node -> unit
-@overflow(wrap) pub fn Sched.resume(t: V, node: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sched.resume(t: V, node: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.seti(t, Sched.active_ops, V.int(i63(vm.f(t, Sched.active_ops).i() - 1)))
     let k = Lwt_dllist.get(node, vm)
     eio.Cancel.Fiber_context.clear_cancel_fn(vm.f(k, eio_utils.Suspended.fiber), vm)
@@ -249,7 +249,7 @@ pub fn Sched.wakeup(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
 }
 
 // resume_failed : t -> exn -> unit Suspended.t Lwt_dllist.node -> unit
-@overflow(wrap) pub fn Sched.resume_failed(t: V, ex: V, node: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sched.resume_failed(t: V, ex: V, node: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.seti(t, Sched.active_ops, V.int(i63(vm.f(t, Sched.active_ops).i() - 1)))
     let k = Lwt_dllist.get(node, vm)
     eio.Cancel.Fiber_context.clear_cancel_fn(vm.f(k, eio_utils.Suspended.fiber), vm)
@@ -262,16 +262,16 @@ pub fn Sched.wakeup(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
     vm.root(sp, t)
     vm.root(sp + 1, fd)
     vm.root(sp + 2, revents)
-    if fd == vm.f(t, Sched.eventfd_r) { clear_event_fd(t, vm, sp)? } else if fd == vm.f(t, Sched.signal_r) {
+    if fd == vm.f(t, Sched.eventfd_r) { return clear_event_fd(t, vm, sp)? } else if fd == vm.f(t, Sched.signal_r) {
         // The scheduler will now look at the run queue again and notice any new items.
-        eio_unix.Private.Signal_fd.ack(vm.f(t, Sched.signal_r), vm, sp)?
+        return eio_unix.Private.Signal_fd.ack(vm.f(t, Sched.signal_r), vm, sp)?
     } else if iomux.Poll.Flags.mem(revents.i(), iomux.Config.pollnval) {
         let waiters = Hashtbl.find(vm.f(t, Sched.fd_map), fd, vm, sp + 3)?.keep(vm, sp + 3)
         let pending = Lwt_dllist.create(vm, sp + 4).keep(vm, sp + 4)
         Lwt_dllist.transfer_l(vm.f(waiters, Sched.write), pending, vm)
         Lwt_dllist.transfer_l(vm.f(waiters, Sched.read), pending, vm)
         update(t, waiters, fd, vm, sp + 5)?
-        Lwt_dllist.iter_node_r(vm.closure(992769, "resume_failed", [t, Unpollable], sp + 5), pending, vm, sp)?
+        return Lwt_dllist.iter_node_r(vm.closure(992769, "resume_failed", [t, Unpollable], sp + 5), pending, vm, sp)?
     } else {
         let waiters = Hashtbl.find(vm.f(t, Sched.fd_map), fd, vm, sp + 3)?.keep(vm, sp + 3)
         let pending = Lwt_dllist.create(vm, sp + 4).keep(vm, sp + 4)
@@ -279,7 +279,7 @@ pub fn Sched.wakeup(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
         if iomux.Poll.Flags.mem(revents.i(), iomux.Poll.Flags.op_plus(iomux.Poll.Flags.op_plus(iomux.Config.pollin, iomux.Config.pollhup), iomux.Config.pollerr)) { Lwt_dllist.transfer_l(vm.f(waiters, Sched.read), pending, vm) }
         // If pending has things, it means we modified the waiters, refresh our view
         if !Lwt_dllist.is_empty(pending, vm) { update(t, waiters, fd, vm, sp + 5)? }
-        Lwt_dllist.iter_node_r(vm.closure(993025, "resume", [t], sp + 5), pending, vm, sp)?
+        return Lwt_dllist.iter_node_r(vm.closure(993025, "resume", [t], sp + 5), pending, vm, sp)?
     }
 }
 
@@ -337,7 +337,7 @@ pub fn Sched.wakeup(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
                         } else { V.con(iomux.Poll.ppoll_timeout.Infinite) }
                         if timeout == V.con(iomux.Poll.ppoll_timeout.Infinite) && (vm.f(t, Sched.active_ops).i() == 0 && eio_utils.Lf_queue.is_empty(vm.f(t, Sched.run_q), vm)?) {
                             // Nothing further can happen at this point.
-                            eio_utils.Lf_queue.close(vm.f(t, Sched.run_q), vm, sp + 2)?
+                            let _ = eio_utils.Lf_queue.close(vm.f(t, Sched.run_q), vm, sp + 2)?
                             // Just to catch bugs if something tries to enqueue later
                             return V.int(Q.Exit_scheduler)
                         } else {
@@ -444,7 +444,7 @@ pub fn Sched.with_sched_get_raw_backtrace(vm: VM) -> V {
     x
 }
 
-@overflow(wrap) pub fn Sched.await_readable_fun(ex: V, t: V, k: V, fd: V, waiters: V, node: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sched.await_readable_fun(ex: V, t: V, k: V, fd: V, waiters: V, node: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, ex)
     vm.root(sp + 1, t)
     vm.root(sp + 2, k)
@@ -461,7 +461,7 @@ pub fn Sched.with_sched_get_raw_backtrace(vm: VM) -> V {
     let x = eio.Cancel.Fiber_context.get_error(vm.f(k, eio_utils.Suspended.fiber), vm, sp + 3)
     if x != NONE {
         let e = vm.f(x, 0)
-        eio_utils.Suspended.discontinue(k, e, vm, sp)?
+        return eio_utils.Suspended.discontinue(k, e, vm, sp)?
     } else {
         vm.seti(t, Sched.active_ops, V.int(i63(vm.f(t, Sched.active_ops).i() + 1)))
         let waiters = get_waiters(t, fd, vm, sp + 3)?.keep(vm, sp + 3)
@@ -470,11 +470,11 @@ pub fn Sched.with_sched_get_raw_backtrace(vm: VM) -> V {
         if was_empty { update(t, waiters, fd, vm, sp + 5)? }
         let t1 = vm.closure(877825, "await_readable_fun", [t, k, fd, waiters, node], sp + 5)
         eio.Cancel.Fiber_context.set_cancel_fn(vm.f(k, eio_utils.Suspended.fiber), t1, vm)
-        next(t, vm, sp)?
+        return next(t, vm, sp)?
     }
 }
 
-@overflow(wrap) pub fn Sched.await_writable_fun(ex: V, t: V, k: V, fd: V, waiters: V, node: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sched.await_writable_fun(ex: V, t: V, k: V, fd: V, waiters: V, node: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, ex)
     vm.root(sp + 1, t)
     vm.root(sp + 2, k)
@@ -491,7 +491,7 @@ pub fn Sched.with_sched_get_raw_backtrace(vm: VM) -> V {
     let x = eio.Cancel.Fiber_context.get_error(vm.f(k, eio_utils.Suspended.fiber), vm, sp + 3)
     if x != NONE {
         let e = vm.f(x, 0)
-        eio_utils.Suspended.discontinue(k, e, vm, sp)?
+        return eio_utils.Suspended.discontinue(k, e, vm, sp)?
     } else {
         vm.seti(t, Sched.active_ops, V.int(i63(vm.f(t, Sched.active_ops).i() + 1)))
         let waiters = get_waiters(t, fd, vm, sp + 3)?.keep(vm, sp + 3)
@@ -500,22 +500,22 @@ pub fn Sched.with_sched_get_raw_backtrace(vm: VM) -> V {
         if was_empty { update(t, waiters, fd, vm, sp + 5)? }
         let t1 = vm.closure(878081, "await_writable_fun", [t, k, fd, waiters, node], sp + 5)
         eio.Cancel.Fiber_context.set_cancel_fn(vm.f(k, eio_utils.Suspended.fiber), t1, vm)
-        next(t, vm, sp)?
+        return next(t, vm, sp)?
     }
 }
 
 // get_enqueue : t -> 'a Suspended.t -> ('a, exn) result -> unit
-pub fn Sched.get_enqueue(t: V, k: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+pub fn Sched.get_enqueue(t: V, k: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     if vm.con(p) == Stdlib.Ok {
         let v = vm.f(p, 0)
-        enqueue_thread(t, k, v, vm, sp)?
+        return enqueue_thread(t, k, v, vm, sp)?
     } else {
         let ex = vm.f(p, 0)
-        enqueue_failed_thread(t, k, ex, vm, sp)?
+        return enqueue_failed_thread(t, k, ex, vm, sp)?
     }
 }
 
-@overflow(wrap) pub fn Sched.await_timeout_fun(ex: V, t: V, k: V, node: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sched.await_timeout_fun(ex: V, t: V, k: V, node: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, ex)
     vm.root(sp + 1, t)
     vm.root(sp + 2, k)
@@ -530,13 +530,13 @@ pub fn Sched.get_enqueue(t: V, k: V, p: V, vm: VM, sp: u64) needs { Os } fails {
     let x = eio.Cancel.Fiber_context.get_error(vm.f(k, eio_utils.Suspended.fiber), vm, sp + 3)
     if x != NONE {
         let e = vm.f(x, 0)
-        eio_utils.Suspended.discontinue(k, e, vm, sp)?
+        return eio_utils.Suspended.discontinue(k, e, vm, sp)?
     } else {
         let t1 = vm.new1(eio_utils.Zzz.Fiber, k, sp + 3)
         let node = eio_utils.Zzz.add(vm.f(t, Sched.sleep_q), time, t1, vm, sp + 3)?
         let t2 = vm.closure(878337, "await_timeout_fun", [t, k, node], sp + 3)
         eio.Cancel.Fiber_context.set_cancel_fn(vm.f(k, eio_utils.Suspended.fiber), t2, vm)
-        next(t, vm, sp)?
+        return next(t, vm, sp)?
     }
 }
 
@@ -571,7 +571,7 @@ pub fn Sched.enter(op: V, fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex 
 
 @overflow(wrap) pub fn Sched.run_fork__fun(t: V, fiber: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, t)
-    eio.Cancel.Fiber_context.destroy(fiber, vm, sp + 1)?
+    let _ = eio.Cancel.Fiber_context.destroy(fiber, vm, sp + 1)?
     next(t, vm, sp)?
 }
 pub fn Sched.run_fork__fun2_get_raw_backtrace(vm: VM) -> V {
@@ -579,11 +579,11 @@ pub fn Sched.run_fork__fun2_get_raw_backtrace(vm: VM) -> V {
 }
 @overflow(wrap) pub fn Sched.run_fork__fun2(ex: V, fiber: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, ex)
-    eio.Cancel.Fiber_context.destroy(fiber, vm, sp + 1)?
+    let _ = eio.Cancel.Fiber_context.destroy(fiber, vm, sp + 1)?
     let _ = run_fork__fun2_get_raw_backtrace(vm)
     fail raise(ex)
 }
-@overflow(wrap) pub fn Sched.run_fork__fun3_fun_enqueue(x: V, t: V, k: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sched.run_fork__fun3_fun_enqueue(x: V, t: V, k: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, t)
     vm.root(sp + 1, k)
     enqueue_thread(t, k, vm.tuple2(x, vm.f(t, Sched.thread_pool), sp + 2), vm, sp)?
@@ -594,7 +594,7 @@ pub fn Sched.run_fork__fun2_get_raw_backtrace(vm: VM) -> V {
     vm.root(sp + 2, fn_)
     let k = vm.tuple2(fiber, k, sp + 3)
     let enqueue = vm.closure(879617, "run_fork__fun3_fun_enqueue", [t, k], sp + 3)
-    eio_unix.Thread_pool.submit(vm.f(t, Sched.thread_pool), fiber, enqueue, fn_, vm, sp + 3)?
+    let _ = eio_unix.Thread_pool.submit(vm.f(t, Sched.thread_pool), fiber, enqueue, fn_, vm, sp + 3)?
     next(t, vm, sp)?
 }
 @overflow(wrap) pub fn Sched.run_fork__fun3_fun2(k: V, t: V, fiber: V, fd: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
@@ -636,8 +636,8 @@ pub fn Sched.run_fork__fun3_fun6(k: V, fiber: V, vm: VM, sp: u64) -> V needs { O
     let x = eio.Cancel.Fiber_context.get_error(fiber, vm, sp + 4)
     if x != NONE {
         let e = vm.f(x, 0)
-        Effect.Deep.discontinue(k, e, vm, sp)?
-    } else { vm.apply2(fn_, t, vm.tuple2(fiber, k, sp + 4), sp)? }
+        return Effect.Deep.discontinue(k, e, vm, sp)?
+    } else { return vm.apply2(fn_, t, vm.tuple2(fiber, k, sp + 4), sp)? }
 }
 pub fn Sched.run_fork__fun3(e: V, extra_effects: V, t: V, fiber: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     if vm.f(e, 0) == Enter {
@@ -665,7 +665,7 @@ pub fn Sched.run_fork__fun3(e: V, extra_effects: V, t: V, fiber: V, vm: VM, sp: 
     if vm.f(e, 0) == eio_unix.Thread_pool.Run_in_systhread {
         let fn_ = vm.f(e, 1)
         vm.some(vm.closure(879361, "run_fork__fun3_fun", [t, fiber, fn_], sp), sp)
-    } else { vm.apply1(vm.f(extra_effects, Effect.Deep.effect_handler.effc), e, sp)? }
+    } else { return vm.apply1(vm.f(extra_effects, Effect.Deep.effect_handler.effc), e, sp)? }
 }
 @overflow(wrap) pub fn Sched.run_fork_(fiber: V, fn_: V, extra_effects: V, t: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, fiber)
@@ -681,10 +681,10 @@ pub fn Sched.run_fork__fun3(e: V, extra_effects: V, t: V, fiber: V, vm: VM, sp: 
     vm.root(sp, result)
     vm.set(result, 0, vm.some(with_op(t, main_, x, vm, sp + 1)?, sp + 1))
 }
-@overflow(wrap) pub fn Sched.run_fun_fun(t: V, main_: V, x: V, result: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sched.run_fun_fun(t: V, main_: V, x: V, result: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, t)
     let t1 = vm.closure(881921, "run_fun_fun_fun", [t, main_, x, result], sp + 1).keep(vm, sp + 1)
-    let _ = vm.apply1(vm.closure(993537, "run", [vm.f(t, Sched.thread_pool)], sp + 2), t1, sp + 2)?
+    vm.apply1(vm.closure(993537, "run", [vm.f(t, Sched.thread_pool)], sp + 2), t1, sp)?
 }
 @overflow(wrap) pub fn Sched.run_fun(extra_effects: V, t: V, main_: V, x: V, result: V, new_fiber: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, extra_effects)
@@ -708,7 +708,7 @@ pub fn Sched.run_fork__fun3(e: V, extra_effects: V, t: V, fiber: V, vm: VM, sp: 
     if x != NONE {
         let x = vm.f(x, 0)
         x
-    } else { Stdlib.failwith(lit(217434, "BUG in scheduler: deadlock detected"), vm, sp)? }
+    } else { return Stdlib.failwith(lit(217434, "BUG in scheduler: deadlock detected"), vm, sp)? }
 }
 
 // What runs when the program starts, in order.

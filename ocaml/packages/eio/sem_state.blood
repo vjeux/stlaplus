@@ -71,11 +71,11 @@ pub const Sem_state.Cell.Finished: u64 = 3
 pub const Sem_state.Cell.segment_order: i64 = 2
 
 // dump : Format.formatter -> 'a t -> unit
-pub fn Sem_state.Cell.dump(f: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+pub fn Sem_state.Cell.dump(f: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     match vm.con(p) {
-        Sem_state.Cell.Request => { Format.pp_print_string(f, lit(213558, "Request"), vm, sp)? }
-        Sem_state.Cell.Finished => { Format.pp_print_string(f, lit(213562, "Finished"), vm, sp)? }
-        _ => { Format.pp_print_string(f, lit(213568, "In_transition"), vm, sp)? } // eio.Sem_state.Cell.In_transition
+        Sem_state.Cell.Request => { return Format.pp_print_string(f, lit(213558, "Request"), vm, sp)? }
+        Sem_state.Cell.Finished => { return Format.pp_print_string(f, lit(213562, "Finished"), vm, sp)? }
+        _ => { return Format.pp_print_string(f, lit(213568, "In_transition"), vm, sp)? } // eio.Sem_state.Cell.In_transition
     }
 }
 
@@ -97,7 +97,7 @@ pub const Sem_state.cells: u64 = 1
 
 // Wake one waiter (and give it the resource being released).
 // resume : t -> unit
-@overflow(wrap) pub fn Sem_state.resume(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sem_state.resume(t: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     loop (t: V = t) {
         vm.root(sp, t)
         let cell = vm.apply1(vm.f(Cells(vm), 7), vm.f(t, Sem_state.cells), sp + 1)?
@@ -107,19 +107,20 @@ pub const Sem_state.cells: u64 = 1
                 let r = vm.f(x, 0)
                 // The common case: there was a waiter for the value.
                 // We pass ownership of the resource to it.
-                let _ = vm.apply1(r, V.int(0), sp + 1)?
-                return
+                return vm.apply1(r, V.int(0), sp)?
             }
             Sem_state.Cell.Finished => {
                 // The waiter has finished cancelling. Ignore it and resume the next one.
                 continue(t)
             }
-            _ => { return } // eio.Sem_state.Cell.In_transition
+            _ => {
+                // The consumer is in the middle of doing something and will soon try to
+                // CAS to a new state. It will see that we got there first and handle the
+                // resume when it's done.
+                return V.int(0)
+            } // eio.Sem_state.Cell.In_transition
         }
     }
-    // The consumer is in the middle of doing something and will soon try to
-    // CAS to a new state. It will see that we got there first and handle the
-    // resume when it's done.
 }
 
 // [true] on success, or [false] if we need to suspend.
@@ -156,15 +157,15 @@ pub fn Sem_state.acquire(t: V, vm: VM) -> bool {
 }
 
 // release : t -> unit
-pub fn Sem_state.release(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+pub fn Sem_state.release(t: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     let s: i64 = Atomic.fetch_and_add(vm.f(t, Sem_state.state), 1, vm)
-    if s < 0 { resume(t, vm, sp)? }
+    if s < 0 { return resume(t, vm, sp)? } else { V.int(0) }
     // We incremented from a negative value.
     // We are therefore responsible for waking one waiter.
 }
 
 // cancel : t * 'a Cells.segment * cell Atomic.t -> bool
-@overflow(wrap) pub fn Sem_state.cancel(t: V, segment: V, cell: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sem_state.cancel(t: V, segment: V, cell: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, UNIT)
     let old = Atomic.get(cell, vm)
     match vm.con(old) {
@@ -179,7 +180,7 @@ pub fn Sem_state.release(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
                         // This is the only case we need to tell the segment because in all
                         // other cases the resumer has already reached this segment so
                         // freeing it is pointless.
-                        resume(t, vm, sp + 1)?
+                        let _ = resume(t, vm, sp + 1)?
                     }
                 }
                 // [release] got called at the same time and it also needed to resume one waiter.
@@ -191,16 +192,16 @@ pub fn Sem_state.release(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
                 // wake someone by resuming ourself with a cancellation.
                 // The resource returns to the free pool. We know the resumer has already finished with it
                 // even if it hasn't updated the cell state yet.
-                true
-            } else { false }
+                V.int(1)
+            } else { V.int(0) }
         }
         Sem_state.Cell.Finished => {
             // We got resumed first
-            false
+            V.int(0)
         }
         _ => {
             // We got resumed first
-            Stdlib.invalid_arg(lit(213594, "Already cancelling!"), vm, sp)?.b()
+            return Stdlib.invalid_arg(lit(213594, "Already cancelling!"), vm, sp)?
         } // eio.Sem_state.Cell.In_transition
     }
 }
