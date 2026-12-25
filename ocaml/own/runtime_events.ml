@@ -21,8 +21,12 @@ module User = struct
   let tag t = t.tag
 end
 
+module Timestamp = struct
+  type t = int64
+end
+
 module Callbacks = struct
   type t = unit
 
-  let add_user_event (_ : 'a Type.t) (_ : int -> int64 -> 'a User.t -> 'a -> unit) (t : t) = t
+  let add_user_event (_ : 'a Type.t) (_ : int -> Timestamp.t -> 'a User.t -> 'a -> unit) (t : t) = t
 end

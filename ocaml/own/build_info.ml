@@ -2,8 +2,10 @@
 
 module V1 = struct
   module Version = struct
-    let to_string (x : string) = x
+    type t = string
+
+    let to_string (x : t) = x
   end
 
-  let version () : string option = None
+  let version () : Version.t option = None
 end

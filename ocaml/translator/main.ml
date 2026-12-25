@@ -9,7 +9,8 @@
                            They get the namespace SPACE, - for none, and the text says where they come from
      program NAME DIR      the units that follow belong to this program and go to this directory
      unit FILE.cmt [SOURCE]
-     instead NAME FILE.ml  this source of our own stands for the unit NAME, wherever it comes from
+     instead NAME FILE.ml FUNCTION…  this source of our own stands for the unit NAME, wherever it comes from. What is in both must have the
+                           same type; the FUNCTIONs only need the same parameters
      leave_out NAME        calls of functions of this unit at the toplevel are not translated
      shift_by_63 FILE:LINE a shift by 63 that may stay, see [Lower.prim_exp]
      any_cases             matches that may not do the same as OCaml's are taken too, see [Lower.any_cases] *)
@@ -51,7 +52,7 @@ let find_source cmt_file (c : Cmt_format.cmt_infos) =
       List.find_opt Sys.file_exists (here :: there :: List.map (fun r -> Filename.concat r s) !roots)
 
 (** Units that a source of our own stands for. *)
-let own : (string, string) Hashtbl.t = Hashtbl.create 10
+let own : (string, string * string list) Hashtbl.t = Hashtbl.create 10
 
 (** Does a library without a namespace have a module of this name? Then no other one can have it. *)
 let is_root short =
@@ -77,11 +78,11 @@ let rec make_source ~library ~space ~dir ?source ?origin ?(about = "") file =
     origin = (match origin with Some o -> o | None -> shown) ^ (if about = "" then "" else " " ^ about);
   }
 
-and own_source ~library ~space ~dir uname file =
+and own_source ~library ~space ~dir uname (file, others) =
   let short = Names.short_unit uname in
   Hashtbl.replace shorts (space ^ "." ^ short) uname;
   let text = Load.read_file file in
-  let tree = Check.numbered (Load.typed file uname) in
+  let tree = Check.numbered (Load.typed file uname others) in
   let comments = Load.comments_of (Filename.basename file) text in
   { Load.uname; space; short; library; tree; text; comments; taken = Array.make (Array.length comments) false;
     imports = []; out = Filename.concat dir (String.uncapitalize_ascii short ^ ".blood"); origin = Filename.basename (Filename.dirname file) ^ "/" ^ Filename.basename file ^ ", which stands for a module of the original" }
@@ -143,7 +144,7 @@ let instruction l =
       let u = add_unit (make_source ~library:false ~space:!program ~dir:!program_dir ?source:(match rest with s :: _ -> Some s | [] -> None) ?origin:(match rest with _ :: o :: _ -> Some o | _ -> None) f) in
       let l = List.assoc !program !programs in
       l := !l @ [ u ]
-  | "instead" :: n :: f :: _ -> Hashtbl.replace own n f
+  | "instead" :: n :: f :: others -> Hashtbl.replace own n (f, others)
   | "effects" :: _ -> with_effects := !program :: !with_effects
   | "circle" :: ns -> in_circles := !in_circles @ ns
   | "shift_by_63" :: place :: _ -> Hashtbl.replace Lower.known_shifts place ()
