@@ -1981,7 +1981,7 @@ and prim_exp st cx loc env _path (p : Primitive.description) types result xs ori
         | "%loc_LINE" -> Cint line
         | "%loc_POS" -> Cblock (0, [ Cstr file; Cint line; Cint char; Cint last ])
         | "%loc_MODULE" -> Cstr st.src.Load.uname
-        | _ -> Cstr (match st.src.Load.tree with Cmt_format.Implementation t -> Compiler.function_name st.src.Load.uname t loc | _ -> assert false)
+        | _ -> Cstr (match st.src.Load.tree with Cmt_format.Implementation t -> Compiler.function_name ~imports:st.src.Load.imports st.src.Load.uname t loc | _ -> assert false)
       in
       if xs = [] then mk ~loc V (Const c) else block 0 (mk V (Const c) :: xs)
   | "%big_endian" | "%ostype_win32" | "%ostype_cygwin" -> after (mk ~loc B (Bool false))

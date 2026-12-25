@@ -455,20 +455,21 @@ let what_stand_in = function
 
 (** Compares a unit with the code that OCaml's compiler makes of all of it: the blocks that stand for recursive values, how many and of
     which size, and the texts, among them the names of exceptions, functions and places. This knows nothing of the rules in [Lower]. *)
-let compare_code name tree ~literals ~exceptions bodies =
-  let code = Compiler.code name tree in
-  let own = ref [] and there = Hashtbl.create 100 in
+let compare_code ~imports name tree ~literals ~exceptions bodies =
+  let code = Compiler.code ~imports name tree in
+  let classes, labels = Compiler.objects tree in
+  let own = Hashtbl.create 10 and there = Hashtbl.create 100 in
   List.iter (fun s -> Hashtbl.replace there s ()) exceptions;
   let rec text = function Cstr s -> Hashtbl.replace there s () | Cblock (_, l) -> List.iter text l | _ -> () in
   let rec node e =
-    (match e.d with StandIn s -> own := what_stand_in s :: !own | Const c -> text c | Named (_, x) -> look x | Op ({ name = "is"; text; _ }, _) -> Hashtbl.replace there (Hashtbl.find literals text) () | _ -> ());
+    (match e.d with StandIn s -> Hashtbl.replace own e.n (what_stand_in s) | Const c -> text c | Named (_, x) -> look x | Op ({ name = "is"; text; _ }, _) -> Hashtbl.replace there (Hashtbl.find literals text) () | _ -> ());
     e
   and look e = ignore (map node e) in
   List.iter look bodies;
-  let own = List.sort compare !own and theirs = Compiler.stand_ins code in
+  let own = List.sort compare (Hashtbl.fold (fun _ s l -> s :: l) own []) and theirs = Compiler.stand_ins ~classes code in
   stand_ins := !stand_ins + List.length theirs;
   if own <> theirs then complain "%s: OCaml makes blocks for these recursive values: %s; here they are: %s" name (String.concat ", " theirs) (String.concat ", " own);
-  Hashtbl.iter (fun s () -> incr texts; if not (Hashtbl.mem there s) then complain "%s: the text %S is in OCaml's code, but not here" name s) (Compiler.texts code)
+  Hashtbl.iter (fun s () -> incr texts; if not (Hashtbl.mem there s || Hashtbl.mem labels s) then complain "%s: the text %S is in OCaml's code, but not here" name s) (Compiler.texts code)
 
 (* ---------------------------------------------------------------- the order *)
 
@@ -734,6 +735,7 @@ let finish ~verbose =
     Printf.eprintf "%d expressions and patterns; of %d nodes of the inner tree %d arrived, %d are in functions that nobody uses" !numbers (Hashtbl.length all) !arrived !unused;
     Hashtbl.iter (fun why n -> Printf.eprintf ", %d %s" n why) excuses;
     prerr_newline ();
+    Printf.eprintf "  OCaml's own code has %d blocks that stand for recursive values and %d texts, counted by unit: all are here\n" !stand_ins !texts;
     prerr_endline ("  the same in what is left out: " ^ String.concat ", " (List.sort compare (Hashtbl.fold (fun what n l -> Printf.sprintf "%s: %d" what n :: l) left_counts [])));
     prerr_endline ("  found again at their places: " ^ String.concat ", " (List.sort compare (Hashtbl.fold (fun what n l -> Printf.sprintf "%s: %d" what n :: l) counts [])))
   end;

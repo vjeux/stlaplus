@@ -219,6 +219,8 @@ let apply_file () =
     p "%s    vm.other%d(f, %s, sp)?\n}\n" call_it n (xs 1 n);
     p "/// The same for a function that takes more arguments, or fewer.\n";
     p "@overflow(wrap) fn VM.other%d%s {\n" n head;
+    (* The type checker does not let this happen, and a mistake in the translation would go on without a sound. *)
+    p "    if f.is_int() || vm.tag(f) != TAG_CLOSURE { return V.trap(\"a call of something that is no function\") }\n";
     if n > 1 then begin
       p "    let takes = vm.info(f) & 255\n";
       p "    if takes > %d { return vm.partial(f, [%s], sp) }\n" n (xs 1 n);

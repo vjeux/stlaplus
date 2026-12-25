@@ -214,7 +214,7 @@ let main () =
           let own = Program.functions u @ List.concat_map (fun (e : entry) -> e.fns) u.Program.entries in
           let fixed = List.filter_map (fun (e : entry) -> match e.item with Constant (_, x) | Global (_, x) | Effect (_, x) -> Some x | _ -> None) u.Program.entries in
           let exceptions = List.filter_map (fun (e : entry) -> match e.item with Exn d -> Some d.Ir.xtext | _ -> None) u.Program.entries in
-          Check.compare_code u.Program.src.Load.uname t ~literals:Probe.literals ~exceptions (List.map (fun (f : Ir.fn) -> f.body) own @ fixed)
+          Check.compare_code ~imports:u.Program.src.Load.imports u.Program.src.Load.uname t ~literals:Probe.literals ~exceptions (List.map (fun (f : Ir.fn) -> f.body) own @ fixed)
       | _ -> ())
     us;
   Analyze.clean_all every;

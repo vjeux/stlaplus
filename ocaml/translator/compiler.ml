@@ -81,15 +81,27 @@ let structure_items (sub : Tast_mapper.mapper) (s : Typedtree.structure) =
     match i.str_desc with Tstr_eval (e, _) -> not (calls e) | Tstr_value (_, l) -> not (List.for_all (fun (b : Typedtree.value_binding) -> calls b.vb_expr) l) | _ -> true in
   Tast_mapper.default.structure sub { s with str_items = List.filter stays s.str_items }
 
+(** The compiler names an exception after the main module of the library, `Eio.Fs.E`, if it has that one. When most libraries were
+    built it was not there yet, and the name is `Eio__Fs.E`. The file with the typed tree says which modules the compiler had read. *)
+let structure_item ~imports name (sub : Tast_mapper.mapper) (i : Typedtree.structure_item) =
+  let new_ (c : Typedtree.extension_constructor) = match c.ext_kind with Text_decl _ -> true | Text_rebind _ -> false in
+  let rec main n = if n + 1 >= String.length name then name else if name.[n] = '_' && name.[n + 1] = '_' then String.sub name 0 n else main (n + 1) in
+  let main = main 0 in
+  let i' = Tast_mapper.default.structure_item sub i in
+  match i.str_desc with
+  | (Tstr_exception { tyexn_constructor = c; _ } | Tstr_typext { tyext_constructors = [ c ]; _ }) when new_ c && not (List.mem main imports) -> { i' with str_env = Env.empty }
+  | Tstr_typext { tyext_constructors = l; _ } when List.for_all new_ l && not (List.mem main imports) -> { i' with str_env = Env.empty }
+  | _ -> i'
+
 (** The code of a unit, before the compiler makes it better. *)
-let code name (t : Typedtree.structure) =
+let code ~imports name (t : Typedtree.structure) =
   match Hashtbl.find_opt codes name with
   | Some c -> c
   | None ->
       let old = !Location.warning_reporter in
       Location.warning_reporter := (fun _ _ -> None);
       Load.at name;
-      let it = { whole with expr; structure = structure_items } in
+      let it = { whole with expr; structure = structure_items; structure_item = structure_item ~imports name } in
       let c = try (Translmod.transl_store_implementation name (it.structure it t, Tcoerce_none)).code with Misc.Fatal_error -> failwith (name ^ ": OCaml's compiler cannot make code of it") in
       Load.at "Nothing";
       Location.warning_reporter := old;
@@ -99,28 +111,59 @@ let code name (t : Typedtree.structure) =
 let rec iter f c = f c; iter_head_constructor (iter f) c
 
 (** The name that OCaml gives the function around this place. *)
-let function_name name t (loc : Location.t) =
+let function_name ~imports name t (loc : Location.t) =
   let found = ref [] in
   iter
     (function
       | Lprim (Pccall { prim_name; _ }, _, (Loc_known { loc = l; _ } as at)) when prim_name = asks_name && l.loc_start = loc.loc_start && l.loc_end = loc.loc_end ->
           found := Debuginfo.Scoped_location.string_of_scoped_location at :: !found
       | _ -> ())
-    (code name t);
+    (code ~imports name t);
   match List.sort_uniq compare !found with [ s ] -> s | _ -> failwith (Printf.sprintf "%s: the name of the function at %d" name loc.loc_start.pos_lnum)
 
-(** The blocks that stand for recursive values in a unit, by kind, and all texts in it. *)
-let stand_ins c =
-  let l = ref [] in
+(** The names of classes, and of methods and variables of objects. OCaml keeps them as texts and has blocks for classes, the port makes
+    tables of numbers and functions out of both. *)
+let objects (t : Typedtree.structure) =
+  let classes = ref [] and labels = Hashtbl.create 100 in
+  let add s = Hashtbl.replace labels s () in
+  let open Tast_iterator in
+  let class_field sub (f : Typedtree.class_field) =
+    (match f.cf_desc with
+    | Tcf_method (n, _, _) | Tcf_val (n, _, _, _, _) -> add n.txt
+    | Tcf_inherit (_, _, _, vars, methods) -> List.iter (fun (s, _) -> add s) (vars @ methods)
+    | _ -> ());
+    default_iterator.class_field sub f
+  and class_declaration sub (c : Typedtree.class_declaration) = classes := c.ci_id_class :: !classes; default_iterator.class_declaration sub c
+  and expr sub (e : Typedtree.expression) = (match e.exp_desc with Texp_send (_, Tmeth_name s) -> add s | Texp_object _ -> add "" | _ -> ()); default_iterator.expr sub e in
+  let it = { default_iterator with class_field; class_declaration; expr } in
+  it.structure it t;
+  if !classes <> [] then add "";
+  !classes, labels
+
+(** The blocks that stand for recursive values in a unit, by kind. Not counted are those of classes, and those of functions for which
+    the source has nothing to compute: when there is an object in a function, OCaml keeps the tables of its class outside of it. *)
+let stand_ins ~classes c =
+  let l = ref [] and kept = Hashtbl.create 10 in
+  let rec only_tables ~some = function
+    | Llet (_, _, id, _, rest) when String.ends_with ~suffix:"_tables" (Ident.name id) -> only_tables ~some:true rest
+    | Lprim (Pmakeblock _, _, _) -> some
+    | _ -> false
+  in
   iter
     (function
-      | Llet (_, _, id, Lprim (Pccall { prim_name; _ }, args, _), _) when is_stand_in prim_name ->
-          let n = match args with [ Lconst (Const_int n) ] -> n | _ -> failwith "size of a stand-in" in
+      | Lprim (Pccall { prim_name; _ }, [ Lvar id; def ], _) when String.starts_with ~prefix:"caml_update_dummy" prim_name && only_tables ~some:false def -> Hashtbl.replace kept (Ident.unique_name id) ()
+      | _ -> ())
+    c;
+  iter
+    (function
+      | Llet (_, _, id, Lprim (Pccall { prim_name; _ }, args, _), _) when is_stand_in prim_name && not (List.exists (Ident.same id) classes || Hashtbl.mem kept (Ident.unique_name id)) ->
+          let n = match args with [ Lconst (Const_int n) ] -> n | _ -> 1 in
           l := (if Ident.name id = "letrec_function_context" then "a function" else if prim_name = "caml_alloc_dummy_lazy" then "a lazy value" else Printf.sprintf "%d %s" n (if prim_name = "caml_alloc_dummy_float" then "numbers" else "fields")) :: !l
       | _ -> ())
     c;
   List.sort compare !l
 
+(** All texts in the code. *)
 let texts c =
   let l = Hashtbl.create 100 in
   let rec constant = function Const_immstring s -> Hashtbl.replace l s () | Const_block (_, k) -> List.iter constant k | _ -> () in
