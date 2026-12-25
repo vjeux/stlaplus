@@ -65,7 +65,7 @@ comparisons were made with Blood 0.0.22.
 | small programs | `tests/programs`, written for the parts of OCaml that these programs use: order of evaluation, recursive values, numbers, times, signals, exceptions, a full stack | all |
 | | programs made at random | see below |
 
-Two more sets of options depend on time, and there the two programs do not always do the same. Each was run five times:
+Two more sets of options depend on time, and there the two programs do not always do the same:
 
 - With 8 provers at once (`--threads 8`) the order of the messages depends on which one ends first. When the original is compared with
   itself, 1 to 3 of the 97 modules differ, and with the port 4 or 5.
@@ -84,9 +84,24 @@ again are those with all other provers asked first, with real provers, the chang
 inputs and with ordinary tables, and the tests of tla-ts. The Blood files of Zenon and `ptl_to_trp` are the same as before except for the
 numbers of their constants.
 
-Still running when this was written: programs made at random with recursive values (5 sets are through, with 23,630 lines, and all of them
-are the same), the older random programs (the translator of now writes the same Blood text for the 8 sets that were looked at), and
-tlapm's own tests.
+Programs made at random with recursive values: 6 sets are through, with 27,788 lines, and all of them are the same. A seventh set was
+stopped by the check of places in the source and has to be looked at. For 28 of the 50 older sets the translator of now writes the
+same Blood text as before; the others are not looked at yet. All of tlapm's own inline tests pass, translated with this version.
+
+**The collector** that marks in steps came last, on 25 December 2026. What is said above was compared with the collector before it,
+which stopped the program to mark everything. With the new one these are the same as with the original: the 579 modules, the 97
+modules with `--stretch 0.01`, and the 14 small programs, those also while it marks all the time and with a collection at every
+allocation. In 97 modules it marked all the time and searched everything again before each of 680 times when it gave memory back;
+nothing was missing. 28 mistakes were put into it, one at a time: `tests/programs/marking.ml` finds 27 of them, and the last one since
+it writes more weak pointers at once. Open points:
+
+- The sessions of the language server, Zenon, the sets of options, the damaged inputs, the provers that never answer and the random
+  programs were not run with it yet, or are still running. In Zenon the names in a proof depend on when the collector runs, so more
+  or fewer than 65 of its 521 proofs may differ in them.
+- One mistake of this collector was found only after the first of these tests had passed: it took numbers for references in a
+  recursive value whose block it had noted before the numbers were there. `tests/programs/recursive.ml` found it.
+- The model does not have everything: what it leaves out is said at the head of `tests/model/marking_tests.blood`.
+- It needs more memory than before, see under Speed.
 
 **What stood beside the port.** For `tlapm`, `tlapm_lsp`, `zenon` and `ptl_to_trp`: the original programs, built with OCaml
 5.5.2. In the runs with recorded answers both programs get the same answers, which come from the original provers: Z3, Zenon,
@@ -345,7 +360,8 @@ The time for a whole module did not change: `VoteProof` took 32.9, 31.8 and 32.3
 33.2 and 32.7 with the one before. But it needs more memory: 1.27 GB for `VoteProof` where it was 1.08 before, and the original has
 0.93, and 5.8 GB for `BPConProof`.
 
-The last line is the start of the program, which takes about 2 milliseconds longer. The four programs are one file of 11.3 MB; the original ones have 15.7 MB for `tlapm` alone.
+The last line is the start of the program, which takes about 2 milliseconds longer. The four programs are one file of 11.5 MB; the
+original ones have 15.7 MB for `tlapm` alone.
 
 ## Reading the translation
 
