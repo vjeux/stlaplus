@@ -11,7 +11,7 @@ node web/build.mjs --serve
 This makes the page in `out/web` and shows it at <http://localhost:8000/>. You need Blood 0.0.22, Clang with `wasm-ld`, and Node
 (tested with versions 22 and 24). The program is the same as the native one, all of the TLA+ tools: 46 MB, of which 10 MB are loaded (gzip).
 
-**This build does not work at the moment (25 December 2026).** With the sources of 118514c3 the compiler ran for 25 minutes and then ended without a message and without a program. On 24 December it took less than three minutes. The cause is not known yet. The page online is that build of 24 December.
+**This build does not work at the moment (25 December 2026).** The sources up to 37fb26f4 build in about four minutes. With those of 118514c3 the compiler was still busy after 25 minutes. Then the system ended it for lack of memory, because other large programs ran beside it, so it is not known whether it would have finished. What changed between these two versions and makes it slow is not known yet either. The page online is a build of 24 December.
 
 ## Use it in a page of your own
 
