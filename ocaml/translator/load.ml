@@ -37,6 +37,9 @@ let set_path dirs =
 
 let read_file f = In_channel.with_open_bin f In_channel.input_all
 
+(** The unit that the compiler is at: it does not find a module with the name of that one, and remembers that it did not. *)
+let at name = Env.set_current_unit (Unit_info.make ~check_modname:false ~source_file:(name ^ ".ml") Unit_info.Impl name)
+
 (** Types a source file of our own, which stands for a unit of the original. *)
 let typed file uname =
   let b = Lexing.from_string (read_file file) in
@@ -47,7 +50,7 @@ let typed file uname =
   let info = Unit_info.make ~check_modname:false ~source_file:file Unit_info.Impl (Filename.concat (Filename.dirname file) (String.uncapitalize_ascii uname)) in
   Env.set_current_unit info;
   match Typemod.type_implementation info (Typemod.initial_env ~loc:Location.none ~initially_opened_module:(Some "Stdlib") ~open_implicit_modules:[]) ast with
-  | t -> Implementation t.structure
+  | t -> at "Nothing"; Implementation t.structure
   | exception e -> Location.report_exception Format.err_formatter e; failwith (file ^ " cannot be typed")
 
 (** The comments of a source file. The compiler does not keep them if a preprocessor ran. *)

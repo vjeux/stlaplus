@@ -88,8 +88,10 @@ let code name (t : Typedtree.structure) =
   | None ->
       let old = !Location.warning_reporter in
       Location.warning_reporter := (fun _ _ -> None);
+      Load.at name;
       let it = { whole with expr; structure = structure_items } in
-      let c = try (Translmod.transl_store_implementation name (it.structure it t, Tcoerce_none)).code with e -> prerr_endline ("unit " ^ name); raise e in
+      let c = try (Translmod.transl_store_implementation name (it.structure it t, Tcoerce_none)).code with Misc.Fatal_error -> failwith (name ^ ": OCaml's compiler cannot make code of it") in
+      Load.at "Nothing";
       Location.warning_reporter := old;
       Hashtbl.replace codes name c;
       c

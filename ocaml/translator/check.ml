@@ -455,12 +455,13 @@ let what_stand_in = function
 
 (** Compares a unit with the code that OCaml's compiler makes of all of it: the blocks that stand for recursive values, how many and of
     which size, and the texts, among them the names of exceptions, functions and places. This knows nothing of the rules in [Lower]. *)
-let compare_code name tree bodies =
+let compare_code name tree ~literals ~exceptions bodies =
   let code = Compiler.code name tree in
   let own = ref [] and there = Hashtbl.create 100 in
+  List.iter (fun s -> Hashtbl.replace there s ()) exceptions;
   let rec text = function Cstr s -> Hashtbl.replace there s () | Cblock (_, l) -> List.iter text l | _ -> () in
   let rec node e =
-    (match e.d with StandIn s -> own := what_stand_in s :: !own | Const c -> text c | Named (_, x) -> look x | _ -> ());
+    (match e.d with StandIn s -> own := what_stand_in s :: !own | Const c -> text c | Named (_, x) -> look x | Op ({ name = "is"; text; _ }, _) -> Hashtbl.replace there (Hashtbl.find literals text) () | _ -> ());
     e
   and look e = ignore (map node e) in
   List.iter look bodies;
