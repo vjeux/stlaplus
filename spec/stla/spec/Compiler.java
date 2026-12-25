@@ -853,7 +853,7 @@ final class Compiler implements ToolGlobals {
     String name = i < 0 || j < 0 ? "" : n.substring(n.lastIndexOf(' ', j) + 1, j).substring("tlc2.module.".length());
     boolean pure = name.startsWith("Naturals.") || name.startsWith("Integers.") || name.startsWith("Sequences.") || name.equals("FiniteSets.Cardinality") || name.equals("TLC.Assert") || name.equals("TLC.MakeFcn") || name.equals("TLC.CombineFcn");
     if (!pure) throw ask("the method " + (name.isEmpty() ? "of a user" : name));
-    if (all && !name.equals("Sequences.Seq")) { Value[] v = new Value[a.length]; for (int k = 0; k < v.length; k++) v[k] = ((V.Known) a[k]).v; try { Value r = m.eval(v, EvalControl.Clear); r.deepNormalize(); return known(r); } catch (RuntimeException e) { throw ask("a constant that can't be worked out"); } }
+    if (all && !name.equals("Sequences.Seq")) { Value[] v = new Value[a.length]; for (int k = 0; k < v.length; k++) v[k] = ((V.Known) a[k]).v; if (QuietTool.makes(m, v)) throw ask("a new string"); try { Value r = m.eval(v, EvalControl.Clear); r.deepNormalize(); return known(r); } catch (RuntimeException e) { throw ask("a constant that can't be worked out"); } }
     return method(name.substring(name.indexOf('.') + 1), name, a);
   }
   private V method(String op, String name, V[] a) {

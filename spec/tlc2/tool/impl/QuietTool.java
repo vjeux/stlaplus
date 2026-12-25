@@ -35,8 +35,10 @@ public final class QuietTool extends Tool {
     if (i < 0 || j < 0) return false;
     s = s.substring(s.lastIndexOf(' ', j) + 1, j);
     return s.startsWith("tlc2.module.Naturals.") || s.startsWith("tlc2.module.Integers.") || s.startsWith("tlc2.module.Sequences.") || s.startsWith("tlc2.module.FiniteSets.")
-        || s.equals("tlc2.module.TLC.Assert") || s.equals("tlc2.module.TLC.MakeFcn") || s.equals("tlc2.module.TLC.CombineFcn") || s.equals("tlc2.module.TLC.SortSeq") || s.equals("tlc2.module.TLC.Permutations") || s.equals("tlc2.module.TLC.ToString");
+        || s.equals("tlc2.module.TLC.Assert") || s.equals("tlc2.module.TLC.MakeFcn") || s.equals("tlc2.module.TLC.CombineFcn") || s.equals("tlc2.module.TLC.SortSeq") || s.equals("tlc2.module.TLC.Permutations");
   }
+  /** TLC has strings in the order in which they were made. So who works something out ahead of time must not make a new one. */
+  public static boolean makes(Object v, Value[] args) { if (args.length > 0 && args[0] instanceof tlc2.value.impl.StringValue) { String s = v.toString(); return s.contains("tlc2.module.Sequences.") && !s.contains("tlc2.module.Sequences.Len("); } return false; }
 
   @Override public Value eval(SemanticNode expr, Context c, TLCState s0, TLCState s1, int control, CostModel cm) {
     if (--left < 0) throw new Stop();
@@ -48,6 +50,7 @@ public final class QuietTool extends Tool {
     if (op == 0) {
       Object v = lookup(n, c, s0, false);
       if (v instanceof tlc2.value.impl.OpValue && !pure(v)) throw new Stop();
+      if (v instanceof MethodValue && v.toString().contains("tlc2.module.Sequences.")) { ExprOrOpArgNode[] a = expr.getArgs(); if (a.length > 0) { Value x = eval(a[0], c, s0, s1, control, cm); if (makes(v, new Value[] {x})) throw new Stop(); } }
       if (v instanceof OpDefNode) op = BuiltInOPs.getOpCode(((OpDefNode) v).getName());
     }
     if (op == OPCODE_enabled || op == OPCODE_cdot || op == OPCODE_prime) throw new Stop();

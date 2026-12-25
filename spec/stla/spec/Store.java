@@ -187,6 +187,8 @@ final class Store {
 
   // What TLC does itself at the moment: a state and its row. `given`: it still has to take it from the queue. `alone`: it does all of it. Else it
   // goes on in `out` at `place`, up to `last`.
+  /** The place in the file of a state that will be written when somebody needs the file. TLC must not take it for one that nobody writes. */
+  private static final long LATER = 0;
   private TLCState mine; private int mineRow, mineLevel, place, last; private boolean given, alone;
   /** The last new state that TLC has found, as long as it is not in the queue. */
   private TLCState fresh; private long[] freshRow = new long[0]; private long freshHash;
@@ -215,7 +217,7 @@ final class Store {
       head = me + 1; generated = unseen = 0;
       while (p < end && l[p] >= 0 && one(l, p + 1, l, p + 1, l[p + n + 1], me, level) == 0) p += n + 2;
       if (p < end || alone || generated == 0 && host.checksDeadlock()) {
-        long at = me < roots ? rootAt[me] : TLCState.INIT_UID; int by = me < roots ? rootBy[me] : host.myGetId();
+        long at = me < roots ? rootAt[me] : LATER; int by = me < roots ? rootBy[me] : host.myGetId();
         mine = state(me, at, by); mineRow = me; mineLevel = level; place = p; last = end; given = true; return;
       }
       host.done(generated, unseen, unseen > 0 ? level + 1 : 0);
@@ -244,7 +246,7 @@ final class Store {
       if (k == 0) to.some(generated, unseen, mineLevel + 1);
       else {
         q.unpack(l, p + 1, w, 1); TLCState t = engine.next(s, a[i], w);
-        if (k == 1) to.addElement(s, a[i], t); else { fresh = t; freshRow = Arrays.copyOfRange(r, o, o + width); freshHash = h; to.finish(s, a[i], t); }
+        if (k == 1) to.addElement(s, a[i], t); else { fresh = t; fresh.uid = LATER; freshRow = Arrays.copyOfRange(r, o, o + width); freshHash = h; to.finish(s, a[i], t); }
       }
     }
     if (rest != null) { List<TLCState> n = rest; place = end; for (int j = 0; j < n.size(); j++) if (n.get(j) == null) tool.getNextStates(to, s, a[restOf.get(j)]); else to.addElement(s, a[restOf.get(j)], n.get(j)); rest = null; }
@@ -262,7 +264,7 @@ final class Store {
     long[] r = new long[width]; pack.pack(w, 1, r, 0); long h = pack.hash(r, 0);
     if (find(r, 0, h) >= 0) return true;
     if (old != null && old.contains(fp)) { put(r, 0, h, -2, mineLevel + 1); return true; }
-    fresh = s; freshRow = r; freshHash = h; return false;
+    fresh = s; freshRow = r; freshHash = h; fresh.uid = LATER; return false;
   }
   /** TLC would write into its file now that `s` comes from the state that it does. */
   void wrote(TLCState s) throws IOException {

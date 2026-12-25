@@ -14,6 +14,16 @@ final class Shape {
 
   /** 1 numbers, 2 strings, 3 untyped model values, 0 anything else. */
   static int atom(Value v) { return v instanceof IntValue ? 1 : v instanceof StringValue ? 2 : v instanceof ModelValue && ((ModelValue) v).type == 0 ? 3 : 0; }
+  /** TLC's fingerprint takes the low eight bits of each character. So two states that differ only in the others are one state for TLC, and here they would be two. */
+  static boolean wide(Value v) {
+    if (v instanceof StringValue) return wide(((StringValue) v).val.toString());
+    if (v instanceof TupleValue) return wide(((TupleValue) v).elems);
+    if (v instanceof RecordValue) { for (util.UniqueString s : ((RecordValue) v).names) if (wide(s.toString())) return true; return wide(((RecordValue) v).values); }
+    if (v instanceof FcnRcdValue) return ((FcnRcdValue) v).domain != null && wide(((FcnRcdValue) v).domain) || wide(((FcnRcdValue) v).values);
+    return v instanceof SetEnumValue && wide(((SetEnumValue) v).elems.toArray());
+  }
+  private static boolean wide(Value[] l) { for (Value v : l) if (wide(v)) return true; return false; }
+  private static boolean wide(String s) { for (int i = 0; i < s.length(); i++) if (s.charAt(i) > 255) return true; return false; }
   /** Whether TLC can compare two values without an error, whatever is in them. They are sorted already. */
   static boolean fits(Value a, Value b) {
     int k = atom(a);
