@@ -150,29 +150,45 @@ public class TimeZone implements Cloneable, java.io.Serializable {
         z = new TimeZone(id, p[0], p[1]);
         int f = "EST MST HST ".indexOf(id + " "); // these are places in newer files
         if (f >= 0 && id.length() == 3) { z.offset[0] = (f == 0 ? -5 : f == 4 ? -7 : -10) * 3600; return z; }
-        return z.read(file(FILES + file)) || p[0].equals("UTC") || p[0].equals("GMT") && p[1].equals("GMT") ? z : null;
+        z.rule = old(id);
+        return z.rule != null || z.read(file(FILES + file)) || p[0].equals("UTC") || p[0].equals("GMT") && p[1].equals("GMT") ? z : null;
       }
     } catch (IOException e) { }
     return null;
   }
-  private static TimeZone fixed(int seconds) {
-    int m = Math.abs(seconds) / 60;
-    String s = m == 0 ? "GMT" : "GMT" + (seconds < 0 ? "-" : "+") + DateText.two(m / 60) + ":" + DateText.two(m % 60);
+  private static TimeZone fixed(int seconds) { return fixed(seconds, seconds < 0); }
+  private static TimeZone fixed(int seconds, boolean minus) {
+    int a = Math.abs(seconds);
+    String s = "GMT" + (minus ? "-" : "+") + DateText.two(a / 3600) + ":" + DateText.two(a / 60 % 60) + (a % 60 == 0 ? "" : ":" + DateText.two(a % 60));
     TimeZone z = new TimeZone(s, s, s);
     z.offset[0] = seconds;
     return z;
   }
-  /** `GMT+3`, `GMT-0330`, `GMT+03:30`. */
+  private static TimeZone gmt() { TimeZone z = new TimeZone("GMT", "GMT", "GMT"); return z; }
+  /** `GMT+3`, `GMT-0330`, `GMT+03:30`, `GMT+3:30:15`. */
   private static TimeZone custom(String s) {
-    int n = s.length(), k = 5, h, m = 0;
+    int n = s.length(), part = 0, all = 0, digits = 0, dots = 0;
     if (n < 5 || !s.startsWith("GMT") || s.charAt(3) != '+' && s.charAt(3) != '-') return null;
-    for (int i = 4; i < n; i++) if (!(s.charAt(i) >= '0' && s.charAt(i) <= '9' || s.charAt(i) == ':' && i == n - 3 && i <= 6 && i > 4)) return null;
-    String d = s.substring(4).replace(":", "");
-    if (d.length() > 4) return null;
-    if (d.length() <= 2) h = Integer.parseInt(d); else { h = Integer.parseInt(d) / 100; m = Integer.parseInt(d) % 100; }
-    return h > 23 || m > 59 ? null : fixed((s.charAt(3) == '-' ? -60 : 60) * (h * 60 + m));
+    for (int i = 4; i < n; i++) {
+      char c = s.charAt(i);
+      if (c == ':') { if (digits == 0 || digits > 2 || dots == 2 || part >= (dots == 0 ? 24 : 60)) return null; all = all * 60 + part; dots++; part = digits = 0; }
+      else if (c >= '0' && c <= '9') { part = part * 10 + c - '0'; if (++digits > 4) return null; } else return null;
+    }
+    if (dots == 0) {
+      all = digits > 2 ? part / 100 * 3600 + part % 100 * 60 : part * 3600;
+      if (digits > 2 ? part / 100 > 23 || part % 100 > 59 : part > 23) return null;
+    } else { if (digits != 2 || part > 59) return null; all = dots == 1 ? all * 3600 + part * 60 : all * 60 + part; }
+    boolean minus = s.charAt(3) == '-';
+    return fixed(minus ? -all : all, minus);
   }
-  public static TimeZone getTimeZone(String id) { TimeZone z = known(id); return z != null ? z : fixed(0); }
+  /** Names of System V, which Java still knows but whose files are gone: the hours, and the letters of the summer in those that have one. */
+  private static final String OLD = " AST4ADT CST6CDT EST5EDT MST7MDT PST8PDT YST9YDT AST4 CST6 EST5 HST10 MST7 PST8 YST9 ";
+  private static Rule old(String id) {
+    if (!id.startsWith("SystemV/") || !OLD.contains(" " + id.substring(8) + " ")) return null;
+    String s = id.substring(8);
+    return Rule.of(s.length() > 5 ? s + ",M4.5.0,M10.5.0" : s);
+  }
+  public static TimeZone getTimeZone(String id) { TimeZone z = known(id); return z != null ? z : gmt(); }
 
   /** The zone of the system: from TZ, or from where /etc/localtime leads. */
   private static String system() {
@@ -199,20 +215,24 @@ public class TimeZone implements Cloneable, java.io.Serializable {
     }
     return null;
   }
+  /** The default is found when somebody asks for it first, and Java writes it into the property then. */
   public static synchronized TimeZone getDefault() {
     if (dflt != null) return dflt;
-    String id = System.getProperty("user.timezone");
-    boolean told = id != null && !id.isEmpty();
-    if (!told) id = system();
+    String told = System.getProperty("user.timezone"), id = told == null || told.isEmpty() ? system() : told;
     TimeZone z = id == null ? null : known(id);
-    if (z == null && !told) {
-      // One that Java does not know: only the hours that it is away from Greenwich now.
-      z = fixed(0);
-      Rule r = id == null ? null : Rule.of(id);
-      if (r != null) z.rule = r; else z.read(file(id == null ? "/etc/localtime" : id.startsWith("/") ? id : FILES + id));
-      z = fixed(z.getOffset(System.currentTimeMillis()) / 1000);
-    }
-    return dflt = z == null ? fixed(0) : z;
+    if (z == null) { z = now(told == null || told.isEmpty() ? id : system()); id = z.id; }
+    System.setProperty("user.timezone", id);
+    return dflt = z;
+  }
+  /** For one that Java does not know: only the hours that the machine is away from Greenwich now. */
+  private static TimeZone now(String id) {
+    TimeZone z = gmt();
+    String tz = System.getenv("TZ");
+    if (tz != null && tz.isEmpty()) return z;
+    Rule r = id == null ? null : Rule.of(id);
+    if (r != null) z.rule = r; else z.read(file(id == null ? "/etc/localtime" : id.startsWith("/") ? id : FILES + id));
+    int m = z.getOffset(System.currentTimeMillis()) / 60000;
+    return m == 0 ? gmt() : fixed(m * 60);
   }
   public static synchronized void setDefault(TimeZone z) { dflt = z; }
   public boolean equals(Object o) { return o instanceof TimeZone && id.equals(((TimeZone) o).id); }

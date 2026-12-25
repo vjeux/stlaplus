@@ -14,6 +14,7 @@ public class LinkedHashMap<K, V> extends HashMap<K, V> implements Map<K, V> {
   public LinkedHashMap(int cap, float load, boolean access) { super(cap, load); accessOrder = access; }
   public LinkedHashMap(Map<? extends K, ? extends V> m) { accessOrder = false; fill(m); }
 
+  boolean trees() { return false; }
   private void link(Linked<K, V> e) { e.before = tail; e.after = null; if (tail == null) head = e; else tail.after = e; tail = e; }
   private void unlink(Linked<K, V> e) {
     if (e.before == null) head = e.after; else e.before.after = e.after;

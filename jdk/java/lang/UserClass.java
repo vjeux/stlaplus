@@ -157,6 +157,8 @@ final class UserClass {
 
   // ---------------------------------------------------------------- members of all classes
 
+  boolean compares; // it implements Comparable with itself
+
   /** What the translator wrote down about a class that is part of the program. */
   static final class Compiled { final Map<String, Meth> meths = new LinkedHashMap<>(); final Map<String, Fld> fields = new LinkedHashMap<>(); }
   private static final Map<Class<?>, Compiled> COMPILED_CLASSES = new HashMap<>();

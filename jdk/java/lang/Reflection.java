@@ -14,6 +14,8 @@ public final class Reflection {
   @Fx("gc io") static native boolean main(int id, String[] args);
   /** Whether it has one. */
   @Fx("") static native boolean runs(int id);
+  /** Whether a class C says that it implements Comparable&lt;C&gt;. */
+  @Fx("") static native boolean compares(int id);
   @Fx("gc io") static native Object[] enumConstants(int id);
   @Fx("gc") private static native String describe(int id);
   @Fx("gc io") private static native Object call(int member, Object self, Object[] args);

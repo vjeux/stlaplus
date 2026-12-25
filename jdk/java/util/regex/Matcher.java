@@ -20,7 +20,7 @@ public final class Matcher implements MatchResult {
 
   public Pattern pattern() { return pattern; }
   public String toString() { return "java.util.regex.Matcher[pattern=" + pattern + " region=" + from + "," + to + " lastmatch=" + (first >= 0 && group() != null ? group() : "") + "]"; }
-  public Matcher usePattern(Pattern p) { pattern = p; room(); first = -1; return this; }
+  public Matcher usePattern(Pattern p) { if (p == null) throw new IllegalArgumentException("Pattern cannot be null"); pattern = p; room(); first = -1; return this; }
   public Matcher reset() { first = -1; last = 0; oldEnd = -1; appended = 0; from = 0; to = text.length(); Arrays.fill(g, -1); return this; }
   public Matcher reset(CharSequence s) { text = s; return reset(); }
   public Matcher region(int a, int b) { if (a < 0 || a > text.length()) throw new IndexOutOfBoundsException("start"); if (b < 0 || b > text.length()) throw new IndexOutOfBoundsException("end"); if (a > b) throw new IndexOutOfBoundsException("start > end"); reset(); from = a; to = b; return this; }
@@ -64,7 +64,7 @@ public final class Matcher implements MatchResult {
   public String group() { return group(0); }
   public String group(int i) { check(i); return g[2 * i] < 0 ? null : text.subSequence(g[2 * i], g[2 * i + 1]).toString(); }
   private int named(String n) { Integer i = pattern.names.get(n); if (i == null) throw new IllegalArgumentException("No group with name <" + n + ">"); return i; }
-  public String group(String n) { check(); return group(named(n)); }
+  public String group(String n) { Objects.requireNonNull(n, "Group name"); check(); return group(named(n)); }
   public int start(String n) { return start(named(n)); }
   public int end(String n) { return end(named(n)); }
   public MatchResult toMatchResult() { Matcher m = new Matcher(pattern, text.toString()); m.first = first; m.last = last; m.g = g.clone(); return m; }

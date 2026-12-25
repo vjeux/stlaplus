@@ -17,10 +17,10 @@ public final class Optional<T> {
   public boolean isEmpty() { return value == null; }
   public void ifPresent(Consumer<? super T> f) { if (value != null) f.accept(value); }
   public void ifPresentOrElse(Consumer<? super T> f, Runnable r) { if (value != null) f.accept(value); else r.run(); }
-  public Optional<T> filter(Predicate<? super T> f) { return value == null || f.test(value) ? this : empty(); }
-  public <U> Optional<U> map(Function<? super T, ? extends U> f) { return value == null ? empty() : ofNullable(f.apply(value)); }
-  @SuppressWarnings("unchecked") public <U> Optional<U> flatMap(Function<? super T, ? extends Optional<? extends U>> f) { return value == null ? empty() : (Optional<U>) Objects.requireNonNull(f.apply(value)); }
-  @SuppressWarnings("unchecked") public Optional<T> or(Supplier<? extends Optional<? extends T>> f) { return value != null ? this : (Optional<T>) f.get(); }
+  public Optional<T> filter(Predicate<? super T> f) { Objects.requireNonNull(f); return value == null || f.test(value) ? this : empty(); }
+  public <U> Optional<U> map(Function<? super T, ? extends U> f) { Objects.requireNonNull(f); return value == null ? empty() : ofNullable(f.apply(value)); }
+  @SuppressWarnings("unchecked") public <U> Optional<U> flatMap(Function<? super T, ? extends Optional<? extends U>> f) { Objects.requireNonNull(f); return value == null ? empty() : (Optional<U>) Objects.requireNonNull(f.apply(value)); }
+  @SuppressWarnings("unchecked") public Optional<T> or(Supplier<? extends Optional<? extends T>> f) { Objects.requireNonNull(f); return value != null ? this : (Optional<T>) f.get(); }
   public Stream<T> stream() { return value == null ? Stream.empty() : Stream.of(value); }
   public T orElse(T d) { return value != null ? value : d; }
   public T orElseGet(Supplier<? extends T> f) { return value != null ? value : f.get(); }

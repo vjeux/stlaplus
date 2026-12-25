@@ -39,7 +39,7 @@ public final class System {
   private static Properties defaults() {
     Properties p = new Properties();
     String home = getenv("HOME"), user = getenv("USER");
-    String[] fixed = {"java.version", "21.0.13", "java.specification.version", "21", "java.vendor", "sTLA+", "java.vm.name", "Blood", "java.io.tmpdir", "/tmp", "java.class.path", "",
+    String[] fixed = {"java.version", "21.0.13", "java.specification.version", "21", "java.vendor", "sTLA+", "java.vm.name", "Blood", "sun.java.launcher", "SUN_STANDARD", "java.io.tmpdir", "/tmp", "java.class.path", "",
         "java.home", "", "os.name", "Linux", "os.arch", "amd64", "sun.arch.data.model", "64", "file.separator", "/", "path.separator", ":", "line.separator", "\n"};
     for (int i = 0; i < fixed.length; i += 2) p.setProperty(fixed[i], fixed[i + 1]);
     p.setProperty("os.version", release());

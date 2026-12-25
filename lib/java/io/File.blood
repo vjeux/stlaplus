@@ -13,11 +13,11 @@ pub const File.separatorChar: u16 = '/'
 pub const File.pathSeparatorChar: u16 = ':'
 pub const File.separator: Str = S__0c2f
 pub const File.pathSeparator: Str = S__d891
-@inline(always) pub fn File.AT_EXIT_(vm: VM) -> Set_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Set_java { r: m[19].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn File.AT_EXIT_set(v: Set_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[19].store(v.r, std.sync.Ordering.Relaxed) }
 pub const File.serialVersionUID: i64 = 301077366599181567i64
 @inline(always) pub fn File.path_(this: File, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn File.path_set(this: File, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn File.atExit_(vm: VM) -> Set_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Set_java { r: m[19].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn File.atExit_set(v: Set_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[19].store(v.r, std.sync.Ordering.Relaxed) }
 
 /// Drops repeated and trailing slashes.
 @overflow(wrap)
@@ -343,13 +343,18 @@ pub fn File.createNewFile(this: File, vm: VM, mut th: Th) -> bool needs { Os } f
     return (if File.isDirectory_v(this, vm, mut th)? { Sys.rmdir(File.zero(this.path_(vm), vm, mut th)?, vm) } else { Sys.unlink(File.zero(this.path_(vm), vm, mut th)?, vm) }) == 0
 }
 
+// null once they are being deleted
+/// Once the program is ending, nobody can add a file any more: other threads still run, and what they write would stay.
 pub fn File.deleteOnExit(this: File, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let mm1: Object = Object { r: File.AT_EXIT_(vm).r }.nn(0x83e84d8)?
+    let mm1: Object = Object { r: classOf(C_File).r }
     mm1.enter(vm, mut th)?
     try {
         {
-            let _ = Collection.add_v(Collection { r: File.AT_EXIT_(vm).r }.nn(0x9f6b44b)?, Object { r: this.path_(vm).r }, vm, mut th)?
+            if File.atExit_(vm).r == 0 {
+                fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_Shutdown_in_progress, vm, mut th)? }).r)
+            }
+            let _ = Collection.add_v(Collection { r: File.atExit_(vm).r }.keep(sf, vm).nn(0x57192d2)?, Object { r: this.path_(vm).r }, vm, mut th)?
         }
     } catch { ee3 => {
         th.sp = sf + 1
@@ -365,28 +370,30 @@ pub fn File.deleteOnExit(this: File, vm: VM, mut th: Th) needs { Os } fails { Ex
 /// Called when the program ends.
 pub fn File.deleteAtExit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(4, vm)?
-    let mm1: Object = Object { r: File.AT_EXIT_(vm).r }.nn(0x83e84d8)?
+    let l: List_java = List_java.null
+    let mm1: Object = Object { r: classOf(C_File).r }
     mm1.enter(vm, mut th)?
     try {
         {
-            let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_Collection(Collection { r: File.AT_EXIT_(vm).r }, vm, mut th)? }).r }.keep(sf, vm)
-            Collections.reverse(l, Collections.on(vm, mut th)?, mut th)?
-            {
-                let i_: Iterator = Iterable.iterator_v(Iterable { r: l.r }.nn(0x3a75514)?, vm, mut th)?.keep(sf + 1, vm)
-                while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
-                    let p: Str = Str.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?
-                    let _ = File.delete_v(File.new_Str(p.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
-                }
-            }
+            l = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_Collection(Collection { r: File.atExit_(vm).r }.keep(sf + 1, vm), vm, mut th)? }).r }.keep(sf, vm)
+            File.atExit_set(Set_java.null, vm)
         }
     } catch { ee3 => {
         th.sp = sf + 4
-        vm.drop(sf, sf + 4)
-        vm.st(sf, ee3.ref())
+        vm.drop(sf + 1, sf + 4)
+        vm.st(sf + 1, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
+    Collections.reverse(l, Collections.on(vm, mut th)?, mut th)?
+    {
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: l.r }.nn(0x3a75514)?, vm, mut th)?.keep(sf + 1, vm)
+        while Iterator.hasNext_v(i_.nn(0xee96087)?, vm, mut th)? {
+            let p: Str = Str.cast(Iterator.next_v(i_.nn(0x407091f)?, vm, mut th)?.r, vm)?
+            let _ = File.delete_v(File.new_Str(p.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+        }
+    }
     th.sp = sf; return ()
 }
 
@@ -563,7 +570,7 @@ pub fn File.createTempFile_Str_Str_File(a: Str, z: Str, dir: File, vm: VM, mut t
 
 // Static initializers
 pub fn File.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    File.AT_EXIT_set(Set_java { r: ({ let _ = HashSet.on(vm, mut th)?; LinkedHashSet.new(vm, mut th)? }).r }, vm)
+    File.atExit_set(Set_java { r: ({ let _ = HashSet.on(vm, mut th)?; LinkedHashSet.new(vm, mut th)? }).r }, vm)
     return ()
 }
 @inline(always) pub fn File.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(18) { return vm }; File.start(vm, mut th)?; vm }

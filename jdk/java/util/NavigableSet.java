@@ -9,4 +9,7 @@ public interface NavigableSet<E> extends SortedSet<E> {
   E pollLast();
   Iterator<E> descendingIterator();
   NavigableSet<E> descendingSet();
+  NavigableSet<E> subSet(E a, boolean ai, E b, boolean bi);
+  NavigableSet<E> headSet(E b, boolean bi);
+  NavigableSet<E> tailSet(E a, boolean ai);
 }

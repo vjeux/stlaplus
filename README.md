@@ -81,6 +81,7 @@ They have been compared with the originals one by one, and all together: with on
 ## What is missing
 
 - HTTPS and stack traces.
+- REPL: the editor that opens with Ctrl-X Ctrl-E.
 - Debugger: when a front end sends something that is no proper message, or goes away while an answer is on its way, the messages on the standard error stream differ from Java's. Replies to a failed request have no stack trace.
 - Recursion goes about four times as deep as in Java by default, so an operator that ends there with a `StackOverflowError` can work here. With `-Xss64m` it is 1.5 to 2.5 times as deep.
 - Memory: objects and the stacks of threads share 16 GiB of addresses, so `-Xmx` gives at most 15 GiB. With an `-Xss` of more than 16 MB it is less, down to 12 GiB from 64 MB on.
@@ -89,7 +90,7 @@ They have been compared with the originals one by one, and all together: with on
 - Mail with the result (`-Dresult.mail.address`): the name server is only asked over TCP, and only the first one. Where it does not answer that way, no mail is sent and the exit code is 1. The mail itself has the same text and files, but another encoding.
 - `-suppressMessages` and `-messagesAsErrors` with several codes in common: the message lists them in another order.
 - For your own Java classes: names of languages and countries (`Locale.getDisplayLanguage`), currencies, and sorting by the rules of a language (`Collator`).
-- Speed: it starts faster than Java, but long runs of the model checker take mostly two to four times as long. With 4 workers, the eight slowest of 64 models took 1.5 to 4.1 times as long. The difference lies in evaluating expressions: Java's compiler does that four to six times as fast for the simplest ones.
+- Speed: it starts faster than Java, but long runs of the model checker take mostly two to four times as long. With 4 workers, the eight slowest of 64 models took 1.5 to 4.1 times as long; with one worker, one of them took four times as long, 263 to 296 seconds instead of 62 to 93. The difference lies in evaluating expressions: Java's compiler does that four to six times as fast for the simplest ones.
 - The proof manager and its provers in the browser.
 - The Toolbox, which is an Eclipse application.
 

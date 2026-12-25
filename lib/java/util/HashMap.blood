@@ -4,12 +4,13 @@ namespace stla
 
 // A hash table whose iteration order is that of OpenJDK's HashMap: power-of-two tables, bins in order of
 // insertion, except that computeIfAbsent, compute and merge add at the front, and grow before they add.
+// A bin with more than eight entries gets a tree beside it. Its root is the first entry, and new ones come behind the one that they hang on.
 // class java.util.HashMap extends java.util.AbstractMap implements java.util.Map, java.lang.Cloneable, java.io.Serializable
 @derive(Copy, Eq) pub struct HashMap { pub r: u32 }
 pub const HashMap.null: HashMap = HashMap { r: 0 }
 @inline(always) pub fn HashMap.nn(this: HashMap, site: u64) -> HashMap fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
 @inline(always) pub fn HashMap.keep(this: HashMap, at: u32, vm: VM) -> HashMap { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn HashMap.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_HashMap && k <= 904) || (k >= CLASS_COUNT && vm.isUser(k, C_HashMap)) }
+@inline(always) pub fn HashMap.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_HashMap && k <= 906) || (k >= CLASS_COUNT && vm.isUser(k, C_HashMap)) }
 @inline(always) pub fn HashMap.cast(o: u32, vm: VM) -> HashMap fails { Ex } { if o != 0 && !HashMap.is(o, vm) { fail badCast(o, C_HashMap, vm) }; HashMap { r: o } }
 @inline(always) pub fn HashMap.table_(this: HashMap, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn HashMap.table_set(this: HashMap, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
@@ -21,6 +22,144 @@ pub const HashMap.null: HashMap = HashMap { r: 0 }
 @inline(always) @overflow(wrap) pub fn HashMap.threshold_set(this: HashMap, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 @inline(always) pub fn HashMap.loadFactor_(this: HashMap, vm: VM) -> f32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; std.f32.from_bits(m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed)) }
 @inline(always) pub fn HashMap.loadFactor_set(this: HashMap, v: f32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.to_bits(), std.sync.Ordering.Relaxed) }
+
+/// Whether bins get trees: they only change the order, so a map with an order of its own does without.
+@inline(always) pub fn HashMap.trees(this: HashMap) -> bool {
+    return true
+}
+
+/// The bin has become long. A small table grows instead.
+pub fn HashMap.plant(this: HashMap, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    if this.table_(vm).len(0x3f49f05, vm)? < 64 {
+        let _ = HashMap.resize(this, vm, mut th)?
+        th.sp = sf; return ()
+    }
+    if !HashMap.trees_v(this, vm)? {
+        th.sp = sf; return ()
+    }
+    let first: HashMap_Treed = HashMap_Treed.null.keep(sf, vm)
+    let last: HashMap_Treed = HashMap_Treed.null.keep(sf + 1, vm)
+    {
+        let e: HashMap_Node = HashMap_Node { r: this.table_(vm).at(i, 0xe5515be, vm)? }.keep(sf + 2, vm)
+        while e.r != 0 {
+            let t: HashMap_Treed = HashMap_Treed.new(e.nn(0xbcd6001)?.hash_(vm), e.nn(0xb9cfcd1)?.key_(vm), e.nn(0xc3a9eb2)?.value_(vm).keep(sf + 3, vm), HashMap_Node.null, vm, mut th)?
+            if last.r == 0 {
+                first = t.keep(sf, vm)
+            } else {
+                HashMap_Node { r: last.r }.nn(0xaaa8cdd)?.next_set(HashMap_Node { r: t.r }, vm)
+                t.nn(0xbeb377f)?.prev_set(last, vm)
+            }
+            last = t.keep(sf + 1, vm)
+            e = e.nn(0x865ba2e)?.next_(vm).keep(sf + 2, vm)
+        }
+    }
+    this.table_(vm).set(i, HashMap_Node { r: first.r }.r, 0x569c277, vm)?
+    HashMap.grown(this, i, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+/// Builds the tree of a bin from its entries, in their order.
+pub fn HashMap.grown(this: HashMap, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let root: Branch = Branch.null.keep(sf, vm)
+    {
+        let e: HashMap_Node = HashMap_Node { r: this.table_(vm).at(i, 0xe5515be, vm)? }.keep(sf + 1, vm)
+        while e.r != 0 {
+            let b: Branch = HashMap_Treed.cast(e.r, vm)?.nn(0xd8c9d3a)?.b_(vm)
+            let t3: Branch = b; let t4: Branch = { let t1: Branch = b; let t2: Branch = { b.nn(0x4664b08)?.right_set(Branch.null, vm); Branch.null }; t1.nn(0x3fb1f71)?.left_set(t2, vm); t2 }; t3.nn(0xc4a0114)?.up_set(t4, vm)
+            b.nn(0x595247b)?.red_set(false, vm)
+            if root.r == 0 {
+                root = b.keep(sf, vm)
+            } else {
+                let _ = Branch.add(root, b.keep(sf + 2, vm), vm, mut th)?
+                root = Branch.root(root.nn(0xb460a19)?, vm)?.keep(sf, vm)
+            }
+            e = e.nn(0x865ba2e)?.next_(vm).keep(sf + 1, vm)
+        }
+    }
+    HashMap.first(this, i, root, vm)?
+    th.sp = sf; return ()
+}
+
+pub fn HashMap.first(this: HashMap, i: i32, root: Branch, vm: VM) fails { Ex } {
+    let r: HashMap_Treed = HashMap_Treed.cast(root.nn(0x88654e6)?.node_(vm).r, vm)?
+    let f: HashMap_Treed = HashMap_Treed.cast(HashMap_Node { r: this.table_(vm).at(i, 0xe5515be, vm)? }.r, vm)?
+    let n: HashMap_Treed = HashMap_Treed.cast(HashMap_Node { r: r.r }.nn(0x2e21e18)?.next_(vm).r, vm)?
+    if r.r == f.r {
+        return ()
+    }
+    if n.r != 0 {
+        let t1: HashMap_Treed = n; let t2: HashMap_Treed = r.nn(0xe254164)?.prev_(vm); t1.nn(0x7144476)?.prev_set(t2, vm)
+    }
+    if r.nn(0xe254164)?.prev_(vm).r != 0 {
+        HashMap_Node { r: r.nn(0xe254164)?.prev_(vm).r }.nn(0xd42489f)?.next_set(HashMap_Node { r: n.r }, vm)
+    }
+    f.nn(0x0a055be)?.prev_set(r, vm)
+    HashMap_Node { r: r.r }.nn(0xf0b1885)?.next_set(HashMap_Node { r: f.r }, vm)
+    r.nn(0xa4e3bd1)?.prev_set(HashMap_Treed.null, vm)
+    this.table_(vm).set(i, HashMap_Node { r: r.r }.r, 0x569c277, vm)?
+    return ()
+}
+
+pub fn HashMap.hang(this: HashMap, i: i32, h: i32, k: Object, v: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let x: HashMap_Treed = HashMap_Treed.new(h, k, v, HashMap_Node.null, vm, mut th)?.keep(sf, vm)
+    let p: HashMap_Treed = HashMap_Treed.cast(Branch.add(Branch.root(HashMap_Treed.cast(HashMap_Node { r: this.table_(vm).at(i, 0xe5515be, vm)? }.r, vm)?.nn(0x6785115)?.b_(vm).nn(0xb9bac5c)?, vm)?.keep(sf + 1, vm), x.nn(0xcdff42d)?.b_(vm), vm, mut th)?.nn(0x69e15c7)?.node_(vm).r, vm)?
+    let n: HashMap_Treed = HashMap_Treed.cast(HashMap_Node { r: p.r }.nn(0x145226a)?.next_(vm).r, vm)?
+    HashMap_Node { r: x.r }.nn(0x3e20b8f)?.next_set(HashMap_Node { r: n.r }, vm)
+    x.nn(0xf252edb)?.prev_set(p, vm)
+    HashMap_Node { r: p.r }.nn(0xd6e1cd7)?.next_set(HashMap_Node { r: x.r }, vm)
+    if n.r != 0 {
+        n.nn(0x7144476)?.prev_set(x, vm)
+    }
+    HashMap.first(this, i, Branch.root(x.nn(0xcdff42d)?.b_(vm).nn(0x7face19)?, vm)?, vm)?
+    th.sp = sf; return ()
+}
+
+pub fn HashMap.cut(this: HashMap, i: i32, e: HashMap_Treed, move_: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let root: Branch = Branch.root(e.nn(0xd8c9d3a)?.b_(vm).nn(0x02164d9)?, vm)?.keep(sf, vm)
+    let n: HashMap_Treed = HashMap_Treed.cast(HashMap_Node { r: e.r }.nn(0x865ba2e)?.next_(vm).r, vm)?
+    if e.nn(0x3a8dd7a)?.prev_(vm).r == 0 {
+        this.table_(vm).set(i, HashMap_Node { r: n.r }.r, 0x569c277, vm)?
+    } else {
+        HashMap_Node { r: e.nn(0x3a8dd7a)?.prev_(vm).r }.nn(0xad8e1ab)?.next_set(HashMap_Node { r: n.r }, vm)
+    }
+    if n.r != 0 {
+        let t1: HashMap_Treed = n; let t2: HashMap_Treed = e.nn(0x3a8dd7a)?.prev_(vm); t1.nn(0x7144476)?.prev_set(t2, vm)
+    }
+    if (HashMap_Node { r: this.table_(vm).at(i, 0xe5515be, vm)? }.r == 0) {
+        th.sp = sf; return ()
+    }
+    if move_ && Branch.small(root.nn(0x8646290)?, vm)? {
+        this.table_(vm).keep(sf + 2, vm).set(i, HashMap.plain(HashMap_Node { r: this.table_(vm).at(i, 0xe5515be, vm)? }.keep(sf + 1, vm), vm, mut th)?.r, 0x569c277, vm)?
+        th.sp = sf; return ()
+    }
+    root = Branch.drop(e.nn(0xd8c9d3a)?.b_(vm).nn(0x1d1d583)?, vm)?.keep(sf, vm)
+    if move_ {
+        HashMap.first(this, i, root, vm)?
+    }
+    th.sp = sf; return ()
+}
+
+pub fn HashMap.plain(e: HashMap_Node, vm: VM, mut th: Th) -> HashMap_Node needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let e: HashMap_Node = e.keep(sf, vm)
+    let first: HashMap_Node = HashMap_Node.null.keep(sf + 1, vm)
+    let last: HashMap_Node = HashMap_Node.null.keep(sf + 2, vm)
+    while e.r != 0 {
+        let n: HashMap_Node = HashMap_Node.new(e.nn(0xbcd6001)?.hash_(vm), e.nn(0xb9cfcd1)?.key_(vm), e.nn(0xc3a9eb2)?.value_(vm).keep(sf + 3, vm), HashMap_Node.null, vm, mut th)?
+        if last.r == 0 {
+            first = n.keep(sf + 1, vm)
+        } else {
+            last.nn(0xaaa8cdd)?.next_set(n, vm)
+        }
+        last = n.keep(sf + 2, vm)
+        e = e.nn(0x865ba2e)?.next_(vm).keep(sf, vm)
+    }
+    return leave(first, sf, mut th)
+}
 
 @inline(always) pub fn HashMap.init(this: HashMap, vm: VM) {
     AbstractMap.init(AbstractMap { r: this.r })
@@ -196,12 +335,14 @@ pub fn HashMap.store(this: HashMap, h: i32, k: Object, v: Object, keep: bool, vm
     }
     let i: i32 = h & (t.len(0x351c49d, vm)? - 1)
     let last: HashMap_Node = HashMap_Node.null.keep(sf + 1, vm)
+    let n: i32 = 0
     {
         let e: HashMap_Node = HashMap_Node { r: t.at(i, 0x6418f34, vm)? }.keep(sf + 2, vm)
         while e.r != 0 {
             if ((e.nn(0xbcd6001)?.hash_(vm) != h) || ((e.nn(0xb9cfcd1)?.key_(vm).r != k.r) && ((k.r == 0) || !({ let t1: Object = k; let t2: Object = e.nn(0xb9cfcd1)?.key_(vm); Object.equals_v(t1.nn(0xdc60041)?, t2, vm, mut th)? })))) {
                 last = e.keep(sf + 1, vm)
                 e = e.nn(0x865ba2e)?.next_(vm).keep(sf + 2, vm)
+                n = n + 1
                 continue
             }
             let o: Object = e.nn(0xc3a9eb2)?.value_(vm)
@@ -212,11 +353,18 @@ pub fn HashMap.store(this: HashMap, h: i32, k: Object, v: Object, keep: bool, vm
             return leave(o, sf, mut th)
         }
     }
-    let n: HashMap_Node = HashMap.make_v(this, h, k, v, HashMap_Node.null, vm, mut th)?
-    if last.r == 0 {
-        t.set(i, n.r, 0xb69fe5b, vm)?
+    if HashMap_Treed.is(last.r, vm) {
+        HashMap.hang(this, i, h, k, v, vm, mut th)?
     } else {
-        last.nn(0xaaa8cdd)?.next_set(n, vm)
+        let x: HashMap_Node = HashMap.make_v(this, h, k, v, HashMap_Node.null, vm, mut th)?
+        if last.r == 0 {
+            t.set(i, x.r, 0xb69fe5b, vm)?
+        } else {
+            last.nn(0xaaa8cdd)?.next_set(x, vm)
+        }
+        if n > 7 {
+            HashMap.plant(this, i, vm, mut th)?
+        }
     }
     this.modCount_set(this.modCount_(vm) + 1, vm)
     if (({ let t3: i32 = this.size_(vm) + 1; this.size_set(t3, vm); t3 }) > this.threshold_(vm)) {
@@ -228,7 +376,7 @@ pub fn HashMap.store(this: HashMap, h: i32, k: Object, v: Object, keep: bool, vm
 
 @overflow(wrap)
 pub fn HashMap.resize(this: HashMap, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(2, vm)?
     let old: Arr = this.table_(vm).keep(sf, vm)
     let cap: i32 = if old.r == 0 { 0 } else { old.len(0xcc72053, vm)? }
     let limit: i32 = this.threshold_(vm)
@@ -254,7 +402,7 @@ pub fn HashMap.resize(this: HashMap, vm: VM, mut th: Th) -> Arr needs { Os } fai
         newLimit = if (newCap < 1073741824) && (f < 1.0737418e9f32) { f.to_i32() } else { Integer.MAX_VALUE }
     }
     this.threshold_set(newLimit, vm)
-    let t: Arr = Arr.new(newCap, C_HashMap_Node, vm, mut th)?
+    let t: Arr = Arr.new(newCap, C_HashMap_Node, vm, mut th)?.keep(sf + 1, vm)
     this.table_set(t, vm)
     // Both halves of a bin keep their order.
     {
@@ -263,6 +411,8 @@ pub fn HashMap.resize(this: HashMap, vm: VM, mut th: Th) -> Arr needs { Os } fai
             let lo: HashMap_Node = HashMap_Node.null
             let hi: HashMap_Node = HashMap_Node.null
             let next: HashMap_Node = HashMap_Node.null
+            let a: i32 = 0
+            let b: i32 = 0
             {
                 let e: HashMap_Node = HashMap_Node { r: old.at(i, 0x2ee9f4a, vm)? }
                 while e.r != 0 {
@@ -275,6 +425,7 @@ pub fn HashMap.resize(this: HashMap, vm: VM, mut th: Th) -> Arr needs { Os } fai
                             lo.nn(0x84442fd)?.next_set(e, vm)
                         }
                         lo = e
+                        a = a + 1
                     } else {
                         if hi.r == 0 {
                             t.set(i + cap, e.r, 0xb69fe5b, vm)?
@@ -282,14 +433,46 @@ pub fn HashMap.resize(this: HashMap, vm: VM, mut th: Th) -> Arr needs { Os } fai
                             hi.nn(0xf685bd7)?.next_set(e, vm)
                         }
                         hi = e
+                        b = b + 1
                     }
                     e = next
                 }
+            }
+            // A single one moves as it is, also if it has a tree.
+            if (HashMap_Treed.is(HashMap_Node { r: old.at(i, 0x2ee9f4a, vm)? }.r, vm) && ((a + b) > 1)) {
+                HashMap.half(this, i, a, b, vm, mut th)?
+                HashMap.half(this, i + cap, b, a, vm, mut th)?
             }
             i = i + 1
         }
     }
     return leave(t, sf, mut th)
+}
+
+/// One half of a bin with a tree, with `n` entries, and `other` in the other half.
+pub fn HashMap.half(this: HashMap, i: i32, n: i32, other: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    if n == 0 {
+        th.sp = sf; return ()
+    }
+    if n <= 6 {
+        this.table_(vm).keep(sf + 1, vm).set(i, HashMap.plain(HashMap_Node { r: this.table_(vm).at(i, 0xe5515be, vm)? }.keep(sf, vm), vm, mut th)?.r, 0x569c277, vm)?
+        th.sp = sf; return ()
+    }
+    let last: HashMap_Treed = HashMap_Treed.null
+    {
+        let e: HashMap_Node = HashMap_Node { r: this.table_(vm).at(i, 0xe5515be, vm)? }
+        while e.r != 0 {
+            let t: HashMap_Treed = HashMap_Treed.cast(e.r, vm)?
+            t.nn(0xbeb377f)?.prev_set(last, vm)
+            last = t
+            e = e.nn(0x865ba2e)?.next_(vm)
+        }
+    }
+    if other > 0 {
+        HashMap.grown(this, i, vm, mut th)?
+    }
+    th.sp = sf; return ()
 }
 
 @inline(always) pub fn HashMap.putAll(this: HashMap, m: Map, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -298,16 +481,21 @@ pub fn HashMap.resize(this: HashMap, vm: VM, mut th: Th) -> Arr needs { Os } fai
 }
 
 @inline(always) pub fn HashMap.remove_Object(this: HashMap, k: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let e: HashMap_Node = HashMap.drop(this, HashMap.hash(k, vm, mut th)?, k, Object.null, false, vm, mut th)?
+    let e: HashMap_Node = HashMap.drop_int_Object_Object_boolean(this, HashMap.hash(k, vm, mut th)?, k, Object.null, false, vm, mut th)?
     return if e.r == 0 { Object.null } else { e.nn(0xc3a9eb2)?.value_(vm) }
 }
 
 @inline(always) pub fn HashMap.remove_Object_Object(this: HashMap, k: Object, v: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    return HashMap.drop(this, HashMap.hash(k, vm, mut th)?, k, v, true, vm, mut th)?.r != 0
+    return HashMap.drop_int_Object_Object_boolean(this, HashMap.hash(k, vm, mut th)?, k, v, true, vm, mut th)?.r != 0
 }
 
+@inline(always) pub fn HashMap.drop_int_Object_Object_boolean(this: HashMap, h: i32, k: Object, v: Object, match_: bool, vm: VM, mut th: Th) -> HashMap_Node needs { Os } fails { Ex } {
+    return HashMap.drop_int_Object_Object_boolean_boolean(this, h, k, v, match_, true, vm, mut th)?
+}
+
+/// An iterator must not `move` the entries that are left.
 @overflow(wrap)
-pub fn HashMap.drop(this: HashMap, h: i32, k: Object, v: Object, match_: bool, vm: VM, mut th: Th) -> HashMap_Node needs { Os } fails { Ex } {
+pub fn HashMap.drop_int_Object_Object_boolean_boolean(this: HashMap, h: i32, k: Object, v: Object, match_: bool, move_: bool, vm: VM, mut th: Th) -> HashMap_Node needs { Os } fails { Ex } {
     let sf = th.enter(4, vm)?
     let t: Arr = this.table_(vm).keep(sf, vm)
     if t.r == 0 {
@@ -326,7 +514,9 @@ pub fn HashMap.drop(this: HashMap, h: i32, k: Object, v: Object, match_: bool, v
             if ((match_ && (e.nn(0xc3a9eb2)?.value_(vm).r != v.r)) && ((v.r == 0) || !({ let t3: Object = v; let t4: Object = e.nn(0xc3a9eb2)?.value_(vm).keep(sf + 3, vm); Object.equals_v(t3.nn(0x6a5687d)?, t4, vm, mut th)? }))) {
                 return leave(HashMap_Node.null, sf, mut th)
             }
-            if last.r == 0 {
+            if HashMap_Treed.is(e.r, vm) {
+                HashMap.cut(this, i, HashMap_Treed.cast(e.r, vm)?, move_, vm, mut th)?
+            } else if last.r == 0 {
                 t.set(i, e.nn(0x865ba2e)?.next_(vm).r, 0xb69fe5b, vm)?
             } else {
                 let t5: HashMap_Node = last; let t6: HashMap_Node = e.nn(0x865ba2e)?.next_(vm); t5.nn(0xaaa8cdd)?.next_set(t6, vm)
@@ -387,7 +577,18 @@ pub fn HashMap.containsValue(this: HashMap, v: Object, vm: VM, mut th: Th) -> bo
 pub fn HashMap.addFirst(this: HashMap, h: i32, k: Object, v: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(2, vm)?
     let i: i32 = h & (this.table_(vm).len(0x3f49f05, vm)? - 1)
-    this.table_(vm).keep(sf + 1, vm).set(i, HashMap.make_v(this, h, k, v, HashMap_Node { r: this.table_(vm).at(i, 0xe5515be, vm)? }.keep(sf, vm), vm, mut th)?.r, 0x569c277, vm)?
+    if (HashMap_Treed.is(HashMap_Node { r: this.table_(vm).at(i, 0xe5515be, vm)? }.r, vm)) {
+        HashMap.hang(this, i, h, k, v, vm, mut th)?
+    } else {
+        let x: HashMap_Node = { let t1: Arr = this.table_(vm).keep(sf + 1, vm); let t2: i32 = i; let t3: HashMap_Node = HashMap.make_v(this, h, k, v, HashMap_Node { r: this.table_(vm).at(i, 0xe5515be, vm)? }.keep(sf, vm), vm, mut th)?; t1.set(t2, t3.r, 0x569c277, vm)?; t3 }
+        let n: i32 = 0
+        while (({ x = x.nn(0x7b91121)?.next_(vm); x }).r != 0) {
+            n = n + 1
+        }
+        if n > 6 {
+            HashMap.plant(this, i, vm, mut th)?
+        }
+    }
     this.modCount_set(this.modCount_(vm) + 1, vm)
     this.size_set(this.size_(vm) + 1, vm)
     HashMap.added_v(this, vm, mut th)?
@@ -438,7 +639,7 @@ pub fn HashMap.computeIfPresent(this: HashMap, k: Object, f: BiFunction, vm: VM,
         e.nn(0x530f1f2)?.value_set(v, vm)
         HashMap.touched_v(this, e, vm)?
     } else {
-        let _ = HashMap.drop(this, e.nn(0xbcd6001)?.hash_(vm), k, Object.null, false, vm, mut th)?
+        let _ = HashMap.drop_int_Object_Object_boolean(this, e.nn(0xbcd6001)?.hash_(vm), k, Object.null, false, vm, mut th)?
     }
     return leave(v, sf, mut th)
 }
@@ -460,7 +661,7 @@ pub fn HashMap.compute(this: HashMap, k: Object, f: BiFunction, vm: VM, mut th: 
             e.nn(0x530f1f2)?.value_set(v, vm)
             HashMap.touched_v(this, e, vm)?
         } else {
-            let _ = HashMap.drop(this, e.nn(0xbcd6001)?.hash_(vm), k, Object.null, false, vm, mut th)?
+            let _ = HashMap.drop_int_Object_Object_boolean(this, e.nn(0xbcd6001)?.hash_(vm), k, Object.null, false, vm, mut th)?
         }
     } else if v.r != 0 {
         HashMap.addFirst(this, HashMap.hash(k, vm, mut th)?, k, v, vm, mut th)?
@@ -493,12 +694,23 @@ pub fn HashMap.merge(this: HashMap, k: Object, v: Object, f: BiFunction, vm: VM,
         e.nn(0x530f1f2)?.value_set(r, vm)
         HashMap.touched_v(this, e, vm)?
     } else {
-        let _ = HashMap.drop(this, e.nn(0xbcd6001)?.hash_(vm), k, Object.null, false, vm, mut th)?
+        let _ = HashMap.drop_int_Object_Object_boolean(this, e.nn(0xbcd6001)?.hash_(vm), k, Object.null, false, vm, mut th)?
     }
     return leave(r, sf, mut th)
 }
 
-pub fn HashMap.replace(this: HashMap, k: Object, v: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+pub fn HashMap.replace_Object_Object_Object(this: HashMap, k: Object, a: Object, b: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let e: HashMap_Node = HashMap.find(this, k, vm, mut th)?.keep(sf, vm)
+    if (e.r == 0) || ((e.nn(0xc3a9eb2)?.value_(vm).r != a.r) && ((e.nn(0xc3a9eb2)?.value_(vm).r == 0) || !Object.equals_v(e.nn(0xc3a9eb2)?.value_(vm).keep(sf + 1, vm).nn(0x37e60cc)?, a, vm, mut th)?)) {
+        return leave(false, sf, mut th)
+    }
+    e.nn(0x530f1f2)?.value_set(b, vm)
+    HashMap.touched_v(this, e, vm)?
+    return leave(true, sf, mut th)
+}
+
+pub fn HashMap.replace_Object_Object(this: HashMap, k: Object, v: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
     let e: HashMap_Node = HashMap.find(this, k, vm, mut th)?
     if e.r == 0 {
@@ -512,6 +724,7 @@ pub fn HashMap.replace(this: HashMap, k: Object, v: Object, vm: VM, mut th: Th) 
 
 pub fn HashMap.forEach(this: HashMap, f: BiConsumer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(4, vm)?
+    let _ = Objects.requireNonNull_Object(Object { r: f.r }, vm, mut th)?
     let mc: i32 = this.modCount_(vm)
     {
         let i: Iterator = HashMap.entries_v(this, vm, mut th)?.keep(sf, vm)
@@ -628,7 +841,7 @@ pub fn HashMap.readObject(this: HashMap, i: ObjectInputStream, vm: VM, mut th: T
 pub const HashMap_Node.null: HashMap_Node = HashMap_Node { r: 0 }
 @inline(always) pub fn HashMap_Node.nn(this: HashMap_Node, site: u64) -> HashMap_Node fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
 @inline(always) pub fn HashMap_Node.keep(this: HashMap_Node, at: u32, vm: VM) -> HashMap_Node { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn HashMap_Node.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_HashMap_Node && k <= 917 }
+@inline(always) pub fn HashMap_Node.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_HashMap_Node && k <= 922 }
 @inline(always) pub fn HashMap_Node.cast(o: u32, vm: VM) -> HashMap_Node fails { Ex } { if o != 0 && !HashMap_Node.is(o, vm) { fail badCast(o, C_HashMap_Node, vm) }; HashMap_Node { r: o } }
 @inline(always) @overflow(wrap) pub fn HashMap_Node.hash_(this: HashMap_Node, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
 @inline(always) @overflow(wrap) pub fn HashMap_Node.hash_set(this: HashMap_Node, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.to_u32(), std.sync.Ordering.Relaxed) }
@@ -666,6 +879,32 @@ pub fn HashMap_Node.new(a0: i32, a1: Object, a2: Object, a3: HashMap_Node, vm: V
     let o: Object = this.value_(vm)
     this.value_set(v, vm)
     return o
+}
+
+// An entry of a bin with a tree.
+// class java.util.HashMap$Treed extends java.util.HashMap$Node
+@derive(Copy, Eq) pub struct HashMap_Treed { pub r: u32 }
+pub const HashMap_Treed.null: HashMap_Treed = HashMap_Treed { r: 0 }
+@inline(always) pub fn HashMap_Treed.nn(this: HashMap_Treed, site: u64) -> HashMap_Treed fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn HashMap_Treed.keep(this: HashMap_Treed, at: u32, vm: VM) -> HashMap_Treed { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn HashMap_Treed.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_HashMap_Treed }
+@inline(always) pub fn HashMap_Treed.cast(o: u32, vm: VM) -> HashMap_Treed fails { Ex } { if o != 0 && !HashMap_Treed.is(o, vm) { fail badCast(o, C_HashMap_Treed, vm) }; HashMap_Treed { r: o } }
+@inline(always) pub fn HashMap_Treed.b_(this: HashMap_Treed, vm: VM) -> Branch { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Branch { r: m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn HashMap_Treed.b_set(this: HashMap_Treed, v: Branch, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn HashMap_Treed.prev_(this: HashMap_Treed, vm: VM) -> HashMap_Treed { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; HashMap_Treed { r: m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn HashMap_Treed.prev_set(this: HashMap_Treed, v: HashMap_Treed, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(v.r, std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn HashMap_Treed.init(this: HashMap_Treed, hash: i32, key: Object, value: Object, next: HashMap_Node, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    HashMap_Node.init(HashMap_Node { r: this.r }, hash, key, value, next, vm)
+    this.b_set(Branch.new(hash, key, Object { r: this.r }, vm, mut th)?, vm)
+    return ()
+}
+pub fn HashMap_Treed.new(a0: i32, a1: Object, a2: Object, a3: HashMap_Node, vm: VM, mut th: Th) -> HashMap_Treed needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = HashMap_Treed { r: alloc(C_HashMap_Treed, 7, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, a2, a3, vm, mut th)?
+    published()
+    return leave(this, sf, mut th)
 }
 
 // class java.util.HashMap$Walk implements java.util.Iterator
@@ -737,7 +976,7 @@ pub fn HashMap_Walk.remove(this: HashMap_Walk, vm: VM, mut th: Th) needs { Os } 
     if this.m_(vm).nn(0x525febb)?.modCount_(vm) != this.expected_(vm) {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; ConcurrentModificationException.new(vm, mut th)? }).r)
     }
-    let _ = { let t1: HashMap = this.m_(vm); let t2: i32 = this.last_(vm).nn(0x7b07a90)?.hash_(vm); let t3: Object = this.last_(vm).nn(0x7f17290)?.key_(vm).keep(sf, vm); HashMap.drop(t1.nn(0xc45fbce)?, t2, t3, Object.null, false, vm, mut th)? }
+    let _ = { let t1: HashMap = this.m_(vm); let t2: i32 = this.last_(vm).nn(0x7b07a90)?.hash_(vm); let t3: Object = this.last_(vm).nn(0x7f17290)?.key_(vm).keep(sf, vm); HashMap.drop_int_Object_Object_boolean_boolean(t1.nn(0xaed0dea)?, t2, t3, Object.null, false, false, vm, mut th)? }
     this.last_set(HashMap_Node.null, vm)
     this.expected_set(this.m_(vm).nn(0x525febb)?.modCount_(vm), vm)
     th.sp = sf; return ()
@@ -861,7 +1100,7 @@ pub fn HashMap_1.new(a0: HashMap, vm: VM, mut th: Th) -> HashMap_1 needs { Os } 
 }
 
 @inline(always) pub fn HashMap_1.remove(this: HashMap_1, k: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    return HashMap.drop(this.this_0_(vm), HashMap.hash(k, vm, mut th)?, k, Object.null, false, vm, mut th)?.r != 0
+    return HashMap.drop_int_Object_Object_boolean(this.this_0_(vm), HashMap.hash(k, vm, mut th)?, k, Object.null, false, vm, mut th)?.r != 0
 }
 
 // class java.util.HashMap$2 extends java.util.AbstractCollection
@@ -953,5 +1192,5 @@ pub fn HashMap_3.remove(this: HashMap_3, o: Object, vm: VM, mut th: Th) -> bool 
         return leave(false, sf, mut th)
     }
     let e: Map_Entry = Map_Entry.cast(o.r, vm)?.keep(sf, vm)
-    return leave(HashMap.drop(this.this_0_(vm), HashMap.hash(Map_Entry.getKey_v(e.nn(0x3e2e688)?, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?, Map_Entry.getKey_v(e.nn(0x3e2e688)?, vm, mut th)?.keep(sf + 3, vm), Map_Entry.getValue_v(e.nn(0x5bc2081)?, vm, mut th)?.keep(sf + 2, vm), true, vm, mut th)?.r != 0, sf, mut th)
+    return leave(HashMap.drop_int_Object_Object_boolean(this.this_0_(vm), HashMap.hash(Map_Entry.getKey_v(e.nn(0x3e2e688)?, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?, Map_Entry.getKey_v(e.nn(0x3e2e688)?, vm, mut th)?.keep(sf + 3, vm), Map_Entry.getValue_v(e.nn(0x5bc2081)?, vm, mut th)?.keep(sf + 2, vm), true, vm, mut th)?.r != 0, sf, mut th)
 }

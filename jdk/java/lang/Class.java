@@ -46,6 +46,8 @@ public final class Class<T> implements java.io.Serializable {
   @Fx("gc") private static native int find(String name);
   int id() { return id; }
 
+  /** Whether this class C says that it implements Comparable&lt;C&gt;. */
+  public boolean comparesItself() { return user != null ? user.compares : Reflection.compares(id); }
   public String getName() {
     if (name == null) name = array ? "[" + code(getComponentType()) : isPrimitive() ? "int long byte char short boolean double float void".split(" ")[id - 16] : Native.className(id);
     return name;

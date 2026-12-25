@@ -65,6 +65,7 @@ The port of the tools is only right if Java's own rules arrive.
 
 - `lang/fuzz/Programs.java` writes random Java programs full of side effects. Compile them for the JVM and translate them (`stla.Main --src DIR --reflect 'T!'`), and compare the lines that `T` prints.
 - `lang/Maths.java` calls every public method of `Math`, `StrictMath`, `Float` and `Double` with random and special numbers. Run it in Java with `-XX:-OmitStackTraceInFastThrow`.
+- `lang/fuzz/Maps.java` and `Sorted.java` do random things with the maps, sets and queues of the library, and print a number for each round that depends on every answer and on the order of the entries after each step. Many keys have the same hash code, some comparators contradict themselves.
 - `lang/fuzz/Calls.java` calls the methods of the Java library with random arguments. The library in `jdk/` is not a translation, so this is what shows whether it does the same.
 - The other programs in `lang/` look at one thing each, for example `Charsets.java` at damaged UTF-8, `FileOps.java` at files, `Order.java` at the order in which operands are evaluated. Compile one, run it with `java` and with `./stla -cp CLASSES NAME`, and compare what they print.
 - `lang/ClassPath.java`: jars that name other jars in their manifests. Its comment says how to run it.

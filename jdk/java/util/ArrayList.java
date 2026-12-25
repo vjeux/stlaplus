@@ -97,7 +97,7 @@ public class ArrayList<E> extends AbstractList<E> implements List<E>, RandomAcce
     for (int i = 0; modCount == expected && i < m; i++) f.accept((E) a[i]);
     if (modCount != expected) throw new ConcurrentModificationException();
   }
-  @SuppressWarnings("unchecked") public void replaceAll(UnaryOperator<E> f) { for (int i = 0; i < n; i++) a[i] = f.apply((E) a[i]); }
+  @SuppressWarnings("unchecked") public void replaceAll(UnaryOperator<E> f) { Objects.requireNonNull(f); for (int i = 0; i < n; i++) a[i] = f.apply((E) a[i]); }
   @SuppressWarnings("unchecked") public void sort(Comparator<? super E> c) {
     int expected = modCount;
     Arrays.sort((E[]) a, 0, n, c);

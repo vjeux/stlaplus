@@ -116,6 +116,7 @@ final class ClassReader {
       int next = u4() + pos;
       if (a.equals("RuntimeVisibleAnnotations")) cls.notes = Arrays.copyOfRange(file, pos, next);
       else if (a.equals("InnerClasses")) for (int i = u2(); i > 0; i--) { int c = u2(); u2(); u2(); int f = u2(); if (className(c).equals(cls.name)) cls.modifiers = f; }
+      else if (a.equals("Signature")) cls.compares = compares(utf(u2()), "Ljava/lang/Comparable<L" + cls.name.replace('.', '/') + ";>;");
       else if (a.equals("BootstrapMethods")) {
         bootstraps = new Bootstrap[u2()];
         for (int i = 0; i < bootstraps.length; i++) {
@@ -127,6 +128,13 @@ final class ClassReader {
       }
       pos = next;
     }
+  }
+
+  /** Whether a generic class names this interface, and not only inside of another type. */
+  private static boolean compares(String s, String type) {
+    int depth = 0;
+    for (int i = 0; i < s.length(); i++) { char c = s.charAt(i); if (depth == 0 && s.startsWith(type, i)) return true; if (c == '<') depth++; else if (c == '>') depth--; }
+    return false;
   }
 
   /** The value of a constant; classes, fields and methods are looked up. */

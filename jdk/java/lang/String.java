@@ -65,8 +65,8 @@ public final class String implements java.io.Serializable, Comparable<String>, C
     for (int i = a; i < b; i++) dst[at++] = (byte) value[i];
   }
   public byte[] getBytes() { return getBytes(usual()); }
-  public byte[] getBytes(Charset c) { return c.utf8() ? Native.encode(value, 0, value.length) : c.encode(value, 0, value.length); }
-  public byte[] getBytes(String charset) throws java.io.UnsupportedEncodingException { return getBytes(Charset.named(charset)); }
+  public byte[] getBytes(Charset c) { if (c == null) throw new NullPointerException(); return c.utf8() ? Native.encode(value, 0, value.length) : c.encode(value, 0, value.length); }
+  public byte[] getBytes(String charset) throws java.io.UnsupportedEncodingException { if (charset == null) throw new NullPointerException(); return getBytes(Charset.named(charset)); }
 
   public boolean equals(Object o) {
     if (this == o) return true;

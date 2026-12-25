@@ -85,7 +85,15 @@ int stla_signal_set(int s, int kind) {
   struct sigaction a, old;
   if (sigaction(s, 0, &old)) return -1;
   if (kind >= 0) {
-    if (kind == 2 && hear[0] < 0 && pipe2(hear, O_CLOEXEC)) return -1;
+    if (kind == 2 && hear[0] < 0) {
+      // Not in the place of an input or output that is closed.
+      int p[2];
+      if (pipe2(p, O_CLOEXEC)) return -1;
+      hear[1] = fcntl(p[1], F_DUPFD_CLOEXEC, 3);
+      hear[0] = fcntl(p[0], F_DUPFD_CLOEXEC, 3);
+      close(p[0]);
+      close(p[1]);
+    }
     memset(&a, 0, sizeof a);
     a.sa_handler = kind == 0 ? SIG_DFL : kind == 1 ? SIG_IGN : kind == 2 ? heard : quiet;
     a.sa_flags = SA_RESTART;

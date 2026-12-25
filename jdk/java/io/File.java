@@ -7,7 +7,6 @@ import java.util.*;
 public class File implements Serializable, Comparable<File> {
   public static final char separatorChar = '/', pathSeparatorChar = ':';
   public static final String separator = "/", pathSeparator = ":";
-  private static final Set<String> AT_EXIT = new LinkedHashSet<>();
   private static final long serialVersionUID = 301077366599181567L;
   private final String path;
 
@@ -83,9 +82,16 @@ public File(String dir, String p) { known(p); path = dir == null ? clean(p) : di
     return true;
   }
   public boolean delete() { return (isDirectory() ? Sys.rmdir(zero(path)) : Sys.unlink(zero(path))) == 0; }
-  public void deleteOnExit() { synchronized (AT_EXIT) { AT_EXIT.add(path); } }
+  private static Set<String> atExit = new LinkedHashSet<>(); // null once they are being deleted
+  /** Once the program is ending, nobody can add a file any more: other threads still run, and what they write would stay. */
+  public void deleteOnExit() { synchronized (File.class) { if (atExit == null) throw new IllegalStateException("Shutdown in progress"); atExit.add(path); } }
   /** Called when the program ends. */
-  public static void deleteAtExit() { synchronized (AT_EXIT) { List<String> l = new ArrayList<>(AT_EXIT); Collections.reverse(l); for (String p : l) new File(p).delete(); } }
+  public static void deleteAtExit() {
+    List<String> l;
+    synchronized (File.class) { l = new ArrayList<>(atExit); atExit = null; }
+    Collections.reverse(l);
+    for (String p : l) new File(p).delete();
+  }
   public boolean mkdir() { return Sys.mkdir(zero(path), 0777) == 0; }
   public boolean mkdirs() {
     if (exists()) return false;

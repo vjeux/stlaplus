@@ -36,7 +36,8 @@ public final class Resources {
     path = new ArrayList<>();
     String cp = System.getProperty("java.class.path", "");
     boolean self = false;
-    if (!cp.isEmpty()) for (String s : cp.split(":", -1)) {
+    // An empty one is the working directory, unless nobody has said anything.
+    if (!cp.isEmpty() || !Sys.says('n')) for (String s : cp.split(":", -1)) {
       File f = new File(s.isEmpty() ? "." : s);
       if (!f.getName().matches("tla2tools.*\\.jar")) next.add(given(f)); else if (!self) { next.add(new Entry(program(), given(f).at, false)); self = true; }
     }

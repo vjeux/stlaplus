@@ -73,15 +73,16 @@ public class ReentrantLock implements Lock, java.io.Serializable {
       if (!l.isHeldByCurrentThread()) throw new IllegalMonitorStateException();
       long start = System.nanoTime(), left = n;
       int holds;
-      synchronized (this) {
-        long me = waits++;
-        holds = l.holds;
-        l.free();
-        try { while (signals <= me && left > 0) { wait(n == Long.MAX_VALUE ? 0 : left / 1000000 + 1); left = n == Long.MAX_VALUE ? n : n - (System.nanoTime() - start); } }
-        finally { if (signals <= me) signals++; }
-      }
-      l.lock();
-      l.holds = holds;
+      holds = l.holds;
+      // Who is interrupted gets the lock back, too, before that shows.
+      try {
+        synchronized (this) {
+          long me = waits++;
+          l.free();
+          try { while (signals <= me && left > 0) { wait(n == Long.MAX_VALUE ? 0 : left / 1000000 + 1); left = n == Long.MAX_VALUE ? n : n - (System.nanoTime() - start); } }
+          finally { if (signals <= me) signals++; }
+        }
+      } finally { l.lock(); l.holds = holds; }
       return left;
     }
     public synchronized void signal() { if (!l.isHeldByCurrentThread()) throw new IllegalMonitorStateException(); if (signals < waits) { signals++; notifyAll(); } }

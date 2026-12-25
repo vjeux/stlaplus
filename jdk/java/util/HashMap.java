@@ -7,6 +7,7 @@ import java.util.function.Function;
 /**
  * A hash table whose iteration order is that of OpenJDK's HashMap: power-of-two tables, bins in order of
  * insertion, except that computeIfAbsent, compute and merge add at the front, and grow before they add.
+ * A bin with more than eight entries gets a tree beside it. Its root is the first entry, and new ones come behind the one that they hang on.
  */
 public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Cloneable, java.io.Serializable {
   static class Node<K, V> extends BaseEntry<K, V> {
@@ -18,6 +19,67 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
     public final K getKey() { return key; }
     public final V getValue() { return value; }
     public final V setValue(V v) { V o = value; value = v; return o; }
+  }
+
+  /** An entry of a bin with a tree. */
+  static final class Treed<K, V> extends Node<K, V> {
+    final Branch b;
+    Treed<K, V> prev;
+    Treed(int hash, K key, V value, Node<K, V> next) { super(hash, key, value, next); b = new Branch(hash, key, this); }
+  }
+  /** Whether bins get trees: they only change the order, so a map with an order of its own does without. */
+  boolean trees() { return true; }
+  /** The bin has become long. A small table grows instead. */
+  private void plant(int i) {
+    if (table.length < 64) { resize(); return; }
+    if (!trees()) return;
+    Treed<K, V> first = null, last = null;
+    for (Node<K, V> e = table[i]; e != null; e = e.next) {
+      Treed<K, V> t = new Treed<>(e.hash, e.key, e.value, null);
+      if (last == null) first = t; else { last.next = t; t.prev = last; }
+      last = t;
+    }
+    table[i] = first;
+    grown(i);
+  }
+  /** Builds the tree of a bin from its entries, in their order. */
+  private void grown(int i) {
+    Branch root = null;
+    for (Node<K, V> e = table[i]; e != null; e = e.next) { Branch b = ((Treed<K, V>) e).b; b.up = b.left = b.right = null; b.red = false; if (root == null) root = b; else { Branch.add(root, b); root = root.root(); } }
+    first(i, root);
+  }
+  @SuppressWarnings("unchecked") private void first(int i, Branch root) {
+    Treed<K, V> r = (Treed<K, V>) root.node, f = (Treed<K, V>) table[i], n = (Treed<K, V>) r.next;
+    if (r == f) return;
+    if (n != null) n.prev = r.prev;
+    if (r.prev != null) r.prev.next = n;
+    f.prev = r;
+    r.next = f;
+    r.prev = null;
+    table[i] = r;
+  }
+  @SuppressWarnings("unchecked") private void hang(int i, int h, K k, V v) {
+    Treed<K, V> x = new Treed<>(h, k, v, null), p = (Treed<K, V>) Branch.add(((Treed<K, V>) table[i]).b.root(), x.b).node, n = (Treed<K, V>) p.next;
+    x.next = n;
+    x.prev = p;
+    p.next = x;
+    if (n != null) n.prev = x;
+    first(i, x.b.root());
+  }
+  private void cut(int i, Treed<K, V> e, boolean move) {
+    Branch root = e.b.root();
+    Treed<K, V> n = (Treed<K, V>) e.next;
+    if (e.prev == null) table[i] = n; else e.prev.next = n;
+    if (n != null) n.prev = e.prev;
+    if (table[i] == null) return;
+    if (move && root.small()) { table[i] = plain(table[i]); return; }
+    root = e.b.drop();
+    if (move) first(i, root);
+  }
+  private static <K, V> Node<K, V> plain(Node<K, V> e) {
+    Node<K, V> first = null, last = null;
+    for (; e != null; e = e.next) { Node<K, V> n = new Node<>(e.hash, e.key, e.value, null); if (last == null) first = n; else last.next = n; last = n; }
+    return first;
   }
 
   Node<K, V>[] table;
@@ -70,15 +132,16 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
     if (t == null) t = resize();
     int i = h & t.length - 1;
     Node<K, V> last = null;
-    for (Node<K, V> e = t[i]; e != null; last = e, e = e.next) {
+    int n = 0;
+    for (Node<K, V> e = t[i]; e != null; last = e, e = e.next, n++) {
       if (e.hash != h || e.key != k && (k == null || !k.equals(e.key))) continue;
       V o = e.value;
       if (!keep || o == null) e.value = v;
       touched(e);
       return o;
     }
-    Node<K, V> n = make(h, k, v, null);
-    if (last == null) t[i] = n; else last.next = n;
+    if (last instanceof Treed) hang(i, h, k, v);
+    else { Node<K, V> x = make(h, k, v, null); if (last == null) t[i] = x; else last.next = x; if (n > 7) plant(i); }
     modCount++;
     if (++size > threshold) resize();
     added();
@@ -101,20 +164,34 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
     // Both halves of a bin keep their order.
     for (int i = 0; i < cap; i++) {
       Node<K, V> lo = null, hi = null, next;
+      int a = 0, b = 0;
       for (Node<K, V> e = old[i]; e != null; e = next) {
         next = e.next;
         e.next = null;
-        if ((e.hash & cap) == 0) { if (lo == null) t[i] = e; else lo.next = e; lo = e; }
-        else { if (hi == null) t[i + cap] = e; else hi.next = e; hi = e; }
+        if ((e.hash & cap) == 0) { if (lo == null) t[i] = e; else lo.next = e; lo = e; a++; }
+        else { if (hi == null) t[i + cap] = e; else hi.next = e; hi = e; b++; }
       }
+      // A single one moves as it is, also if it has a tree.
+      if (old[i] instanceof Treed && a + b > 1) { half(i, a, b); half(i + cap, b, a); }
     }
     return t;
+  }
+
+  /** One half of a bin with a tree, with `n` entries, and `other` in the other half. */
+  private void half(int i, int n, int other) {
+    if (n == 0) return;
+    if (n <= 6) { table[i] = plain(table[i]); return; }
+    Treed<K, V> last = null;
+    for (Node<K, V> e = table[i]; e != null; e = e.next) { Treed<K, V> t = (Treed<K, V>) e; t.prev = last; last = t; }
+    if (other > 0) grown(i);
   }
 
   public void putAll(Map<? extends K, ? extends V> m) { fill(m); }
   public V remove(Object k) { Node<K, V> e = drop(hash(k), k, null, false); return e == null ? null : e.value; }
   public boolean remove(Object k, Object v) { return drop(hash(k), k, v, true) != null; }
-  final Node<K, V> drop(int h, Object k, Object v, boolean match) {
+  final Node<K, V> drop(int h, Object k, Object v, boolean match) { return drop(h, k, v, match, true); }
+  /** An iterator must not `move` the entries that are left. */
+  final Node<K, V> drop(int h, Object k, Object v, boolean match, boolean move) {
     Node<K, V>[] t = table;
     if (t == null) return null;
     int i = h & t.length - 1;
@@ -122,7 +199,7 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
     for (Node<K, V> e = t[i]; e != null; last = e, e = e.next) {
       if (e.hash != h || e.key != k && (k == null || !k.equals(e.key))) continue;
       if (match && e.value != v && (v == null || !v.equals(e.value))) return null;
-      if (last == null) t[i] = e.next; else last.next = e.next;
+      if (e instanceof Treed) cut(i, (Treed<K, V>) e, move); else if (last == null) t[i] = e.next; else last.next = e.next;
       modCount++;
       size--;
       dropped(e);
@@ -136,7 +213,13 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
   /** Adds in front of the bin, after growing the table if it is already too full. */
   private void addFirst(int h, K k, V v) {
     int i = h & table.length - 1;
-    table[i] = make(h, k, v, table[i]);
+    if (table[i] instanceof Treed) hang(i, h, k, v);
+    else {
+      Node<K, V> x = table[i] = make(h, k, v, table[i]);
+      int n = 0;
+      while ((x = x.next) != null) n++;
+      if (n > 6) plant(i);
+    }
     modCount++;
     size++;
     added();
@@ -189,8 +272,10 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
     if (r != null) { e.value = r; touched(e); } else drop(e.hash, k, null, false);
     return r;
   }
+  public boolean replace(K k, V a, V b) { Node<K, V> e = find(k); if (e == null || e.value != a && (e.value == null || !e.value.equals(a))) return false; e.value = b; touched(e); return true; }
   public V replace(K k, V v) { Node<K, V> e = find(k); if (e == null) return null; V o = e.value; e.value = v; touched(e); return o; }
   public void forEach(BiConsumer<? super K, ? super V> f) {
+    Objects.requireNonNull(f);
     int mc = modCount;
     for (Iterator<Entry<K, V>> i = entries(); i.hasNext(); ) { Entry<K, V> e = i.next(); f.accept(e.getKey(), e.getValue()); }
     if (modCount != mc) throw new ConcurrentModificationException();
@@ -225,7 +310,7 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
     public void remove() {
       if (last == null) throw new IllegalStateException();
       if (m.modCount != expected) throw new ConcurrentModificationException();
-      m.drop(last.hash, last.key, null, false);
+      m.drop(last.hash, last.key, null, false, false);
       last = null;
       expected = m.modCount;
     }
