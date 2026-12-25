@@ -184,10 +184,10 @@ public final class Engine {
    *  next state, for a step those of the state in front of them. Null where there is nothing to test. */
   Code[] tests() {
     ExprNode[] a = tool.getModelConstraints(), b = tool.getActionConstraints(); Action[] c = tool.getImpliedActions(); int n = 2 * words + 1; int[] at = {words + 1}; V[] one = old, two = V2.renumber(old, at);
-    return new Code[] {a.length == 0 ? null : code(one, words + 1, () -> comp.result(comp.all(comp.code.constant(1), a, one, null))),
-        b.length == 0 ? null : code(one, n, () -> comp.result(comp.all(comp.code.constant(1), b, one, two))),
-        c.length == 0 ? null : code(one, n, () -> comp.result(comp.all(comp.code.constant(1), c, one, two))),
-        invariants.length == 0 ? null : code(one, words + 1, () -> comp.result(comp.all(comp.code.constant(1), invariants, one, null)))};
+    return new Code[] {a.length == 0 ? null : check(one, words + 1, () -> comp.result(comp.all(comp.code.constant(1), a, one, null))),
+        b.length == 0 ? null : check(one, n, () -> comp.result(comp.all(comp.code.constant(1), b, one, two))),
+        c.length == 0 ? null : check(one, n, () -> comp.result(comp.all(comp.code.constant(1), c, one, two))),
+        invariants.length == 0 ? null : check(one, words + 1, () -> comp.result(comp.all(comp.code.constant(1), invariants, one, null)))};
   }
   /** What TLC says to the same tests. */
   boolean holds(int test, TLCState s, TLCState t) {
@@ -203,7 +203,7 @@ public final class Engine {
     for (int j = 0; j < old.length; j++) t.bind(n[j], pool.read(old[j], w, q, kept));
     return t;
   }
-  private Test test(int inputs, Part p) { Code c = code(old, inputs, p); Mach m = new Mach(c); long at = Machine.code(m.code()); if (at == 0) return null; made++; return new Test(c, m, at); }
+  private Test test(int inputs, Part p) { Code c = check(old, inputs, p); Mach m = new Mach(c); long at = Machine.code(m.code()); if (at == 0) return null; made++; return new Test(c, m, at); }
   /** 1 or 0: what a test says about the next state at `p`. 2: TLC has to look itself. */
   int look(Test t, int action, int p) {
     if (t == null) return 2;
@@ -218,6 +218,8 @@ public final class Engine {
   interface Part { void write(); }
   /** The code of one action or test. */
   Code code(V[] old, Part p) { return code(old, words + 1, p); }
+  /** The same for something that is only true or false. */
+  Code check(V[] old, int inputs, Part p) { comp.test = true; try { return code(old, inputs, p); } finally { comp.test = false; } }
   Code code(V[] old, int inputs, Part p) {
     Code c = comp.code = new Code(inputs, (int) Math.max(0, Math.min(60000, Math.min(left, tries)))); comp.old = old; comp.deep = 0;
     try { p.write(); c.verify(inputs); left -= c.size; tries -= c.size; return c; }
@@ -228,7 +230,7 @@ public final class Engine {
   public long right, open, wrong;
   /** Compares the invariants with TLC's. */
   void test(TLCState s, long[] in) {
-    if (tests == null) { tests = new Code[invariants.length]; for (int i = 0; i < tests.length; i++) { int j = i; tests[i] = code(old, () -> comp.test(invariants[j])); } }
+    if (tests == null) { tests = new Code[invariants.length]; for (int i = 0; i < tests.length; i++) { int j = i; tests[i] = check(old, words + 1, () -> comp.test(invariants[j])); } }
     for (int i = 0; i < tests.length; i++) {
       long[] r = Arrays.copyOf(in, tests[i].regs);
       if (!Code.run(tests[i].all, r, null, null)) { open++; hit.merge("invariant: " + tests[i].reasons.get(Code.asked), 1L, Long::sum); continue; }

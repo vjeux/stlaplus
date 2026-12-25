@@ -44,7 +44,10 @@ final class Compiler implements ToolGlobals {
   /** TLC's EvalControl.KeepLazy: 1 while the function of f[x] is worked out, 2 inside of another value there. A function that is made then is not listed, and a
    *  state that gets it answers some questions in another way. `outer`: what it was around f[x]. `made`: how many functions were made that way. */
   private int keep, outer, made;
-  private V lazy(Lazy z, V[] s0, V[] s1) { if (keep != 1 && z.kept) throw ask("a function that TLC keeps without its values"); int m = made; V r = eval(z.expr, z.scope, s0, s1); if (keep == 1 && made != m) z.kept = true; return r; }
+  /** Whether this is a constraint, an implied action or an invariant. Their only result is true or false, and no state gets one of their values. A function without a list of its
+   *  values gives the same answers there: TLC makes the list as soon as it compares it, looks for it in a set, or takes it for a sequence. */
+  boolean test;
+  private V lazy(Lazy z, V[] s0, V[] s1) { if (test) return eval(z.expr, z.scope, s0, s1); if (keep != 1 && z.kept) throw ask("a function that TLC keeps without its values"); int m = made; V r = eval(z.expr, z.scope, s0, s1); if (keep == 1 && made != m) z.kept = true; return r; }
   Compiler(Tool tool, Kept kept) { this.tool = tool; this.kept = kept; this.quiet = new QuietTool(tool); this.id = tool.getId(); }
 
   static Code.Ask ask(String why) { return new Code.Ask(why); }
@@ -341,7 +344,7 @@ final class Compiler implements ToolGlobals {
       case OPCODE_tup: { V[] v = new V[args.length]; for (int i = 0; i < v.length; i++) v[i] = eval(args[i], c, s0, s1); return pack(new V.Fcn(V.TUPLE, V2.numbers(1, v.length), v)); }
       case OPCODE_rc: return record(args, c, s0, s1);
       case OPCODE_fc: case OPCODE_nrfs: return function(e, c, s0, s1);
-      case OPCODE_fa: { if (args.length != 2) throw ask("an application"); int k = keep, o = outer; V f; try { keep = 1; outer = k; f = eval(args[0], c, s0, s1); } finally { keep = k; outer = o; } V a = eval(args[1], c, s0, s1); return at(f, a); }
+      case OPCODE_fa: { if (args.length != 2) throw ask("an application"); int k = keep, o = outer; V f; try { if (!test) { keep = 1; outer = k; } f = eval(args[0], c, s0, s1); } finally { keep = k; outer = o; } V a = eval(args[1], c, s0, s1); return at(f, a); }
       case OPCODE_rs: { V r = eval(args[0], c, s0, s1); return at(r, new V.Known((Value) args[1].getToolObject(id))); }
       case OPCODE_exc: return except(args, c, s0, s1);
       case OPCODE_be: case OPCODE_bf: { List<Scope> l = new ArrayList<>(); List<Integer> there = new ArrayList<>(); bounds(e, c, s0, s1, l, there); return new V.Bool(any(l, there, 0, args[0], s0, s1, op == OPCODE_bf)); }
@@ -354,9 +357,14 @@ final class Compiler implements ToolGlobals {
       case OPCODE_subset: case OPCODE_cp: case OPCODE_sof: case OPCODE_sor: { V k = tried(e, c, s0, s1); return k != null && !sequences(value(k)) ? k : lots(op, e, c, s0, s1); }
       case OPCODE_soa: return map(e, c, s0, s1);
       case OPCODE_bc: return first(e, c, s0, s1);
+      // [A]_v, <A>_v and UNCHANGED v in a property or a constraint of a step. TLC works v out in both states, and only if A leaves it open.
+      case OPCODE_sa: { int a = bool(eval(args[0], c, s0, s1)); return new V.Bool(lazily(code.not(a), () -> same(args[1], c, s0, s1), 1)); }
+      case OPCODE_aa: { int a = bool(eval(args[0], c, s0, s1)); return new V.Bool(lazily(a, () -> code.not(same(args[1], c, s0, s1)), 0)); }
+      case OPCODE_unchanged: return new V.Bool(same(args[0], c, s0, s1));
       default: throw ask("operator " + op);
     }
   }
+  private int same(SemanticNode e, Scope c, V[] s0, V[] s1) { if (s1 == null) throw ask("a step without a next state"); V a = eval(e, c, s0, null), b = eval(e, c, s1, null); return equal(a, b); }
   /** Whether Seq(S) is a part of a set that TLC does not list. */
   static boolean sequences(Value v) {
     if (v instanceof UserValue) return v.toString().startsWith("Seq(");
@@ -626,6 +634,10 @@ final class Compiler implements ToolGlobals {
         if (f.dom.length != w.names.length) return code.constant(0);
         return names(f, w, 0);
       }
+      // Sets that TLC keeps as they were written: it asks the first part, and the second one only if that leaves it open.
+      if (v instanceof SetDiffValue) { SetDiffValue w = (SetDiffValue) v; int m = member(x, known(w.set1)); return lazily(m, () -> code.not(member(x, known(w.set2))), 0); }
+      if (v instanceof SetCapValue) { SetCapValue w = (SetCapValue) v; int m = member(x, known(w.set1)); return lazily(m, () -> member(x, known(w.set2)), 0); }
+      if (v instanceof SetCupValue) { SetCupValue w = (SetCupValue) v; int m = member(x, known(w.set1)); return lazily(code.not(m), () -> member(x, known(w.set2)), 1); }
       if (v instanceof SetOfTuplesValue && k == 6) { V.Fcn f = fcn(x); if (f.kind != V.TUPLE) throw ask("a member of a set of tuples"); Value[] w = ((SetOfTuplesValue) v).sets; return f.vals.length != w.length ? code.constant(0) : all(f.vals, i -> w[i], 0); }
     }
     V.Set t = set(s);
