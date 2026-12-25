@@ -82,6 +82,7 @@ They have been compared with the originals one by one, and all together: with on
 
 - HTTPS, line editing in the REPL, and stack traces.
 - Debugger: when a front end sends something that is no proper message, or goes away while an answer is on its way, the messages on the standard error stream differ from Java's. Replies to a failed request have no stack trace.
+- With a large `-Xss`, recursion ends earlier than in Java. Up to `-Xss16m` it goes further here, but with `-Xss64m` seven of nine kinds of recursive operators only get to 0.69 to 0.84 of Java's depth, and then end with a `StackOverflowError`. A larger number helps.
 - Options of `java`: `-Xmx`, `-Xss`, `-cp`, `-D` and `-ea` work. Others that begin with `-X` are accepted without effect, also wrong ones, and options like `-server`, `-jar` or `@file` are taken for the name of the class.
 - `Class-Path` in the manifest of a jar: name such jars in `-cp`. So `CommunityModules.jar` is not found by itself beside the program.
 - Mail with the result (`-Dresult.mail.address`): the name server is only asked over TCP, and only the first one. Where it does not answer that way, no mail is sent and the exit code is 1. The mail itself has the same text and files, but another encoding.
