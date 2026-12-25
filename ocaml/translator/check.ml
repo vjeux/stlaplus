@@ -449,6 +449,9 @@ let compare_places fs =
 let stand_ins = ref 0
 let texts = ref 0
 
+(** The texts of all units: a constant of another module can stand here itself. *)
+let all_texts : (string, unit) Hashtbl.t ref = ref (Hashtbl.create 1)
+
 (** What a stand-in is called in [Compiler.stand_ins]. *)
 let what_stand_in = function
   | Fields ((246 | 250), _) -> "a lazy value" | Fields (_, n) | Either n -> string_of_int n ^ " fields" | Numbers n -> string_of_int n ^ " numbers" | Closure _ -> "a function" | Computed -> "nothing"
@@ -469,7 +472,9 @@ let compare_code ~imports name tree ~literals ~exceptions bodies =
   let own = List.sort compare (Hashtbl.fold (fun _ s l -> s :: l) own []) and theirs = Compiler.stand_ins ~classes code in
   stand_ins := !stand_ins + List.length theirs;
   if own <> theirs then complain "%s: OCaml makes blocks for these recursive values: %s; here they are: %s" name (String.concat ", " theirs) (String.concat ", " own);
-  Hashtbl.iter (fun s () -> incr texts; if not (Hashtbl.mem there s || Hashtbl.mem labels s) then complain "%s: the text %S is in OCaml's code, but not here" name s) (Compiler.texts code)
+  let theirs = Compiler.texts code in
+  Hashtbl.iter (fun s () -> incr texts; if not (Hashtbl.mem there s || Hashtbl.mem labels s) then complain "%s: the text %S is in OCaml's code, but not here" name s) theirs;
+  Hashtbl.iter (fun s () -> if not (Hashtbl.mem theirs s || Hashtbl.mem !all_texts s) then complain "%s: the text %S is here, but not in OCaml's code" name s) there
 
 (* ---------------------------------------------------------------- the order *)
 

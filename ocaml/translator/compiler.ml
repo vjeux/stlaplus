@@ -167,5 +167,11 @@ let stand_ins ~classes c =
 let texts c =
   let l = Hashtbl.create 100 in
   let rec constant = function Const_immstring s -> Hashtbl.replace l s () | Const_block (_, k) -> List.iter constant k | _ -> () in
-  iter (function Lconst k -> constant k | Lstringswitch (_, k, _, _) -> List.iter (fun (s, _) -> Hashtbl.replace l s ()) k | _ -> ()) c;
+  iter
+    (function
+      | Lprim (Pccall { prim_name; _ }, _, at) when prim_name = asks_name -> Hashtbl.replace l (Debuginfo.Scoped_location.string_of_scoped_location at) ()
+      | Lconst k -> constant k
+      | Lstringswitch (_, k, _, _) -> List.iter (fun (s, _) -> Hashtbl.replace l s ()) k
+      | _ -> ())
+    c;
   l

@@ -207,6 +207,11 @@ let main () =
   Check.made_nowhere fixed;
   Check.compare_nodes fixed;
   Check.compare_places every;
+  let all = Hashtbl.create 10000 in
+  List.iter
+    (fun u -> match u.Program.src.Load.tree with Cmt_format.Implementation t -> Hashtbl.iter (Hashtbl.replace all) (Compiler.texts (Compiler.code ~imports:u.Program.src.Load.imports u.Program.src.Load.uname t)) | _ -> ())
+    us;
+  Check.all_texts := all;
   List.iter
     (fun u ->
       match u.Program.src.Load.tree with

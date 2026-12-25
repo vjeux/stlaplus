@@ -137,7 +137,7 @@ let repr_of env ty =
   let env = Load.env env in
   match
     let ty = Ctype.maybe_instance_poly ty in
-    get_desc (match get_desc ty with Tconstr _ -> (try Ctype.expand_head_opt env ty with _ -> ty) | _ -> ty)
+    get_desc (match get_desc ty with Tconstr _ -> (try Ctype.expand_head_opt env ty with Not_found | Ctype.Cannot_expand -> ty) | _ -> ty)
   with
   | Tconstr (p, _, _) ->
       if Path.same p Predef.path_int || Path.same p Predef.path_char then I
@@ -148,13 +148,13 @@ let repr_of env ty =
   | _ -> V
   | exception _ -> V
 
-let is_immediate env ty = try Typeopt.maybe_pointer_type (Load.env env) ty = Lambda.Immediate with _ -> false
-let base_type env ty p = try Typeopt.is_base_type (Load.env env) ty p with _ -> false
-let array_kind env ty = try Typeopt.array_type_kind (Load.env env) ty with _ -> Lambda.Pgenarray
+let is_immediate env ty = let env = Load.env env in try Typeopt.maybe_pointer_type env ty = Lambda.Immediate with Not_found | Ctype.Cannot_expand -> false
+let base_type env ty p = let env = Load.env env in try Typeopt.is_base_type env ty p with Not_found | Ctype.Cannot_expand -> false
+let array_kind env ty = let env = Load.env env in try Typeopt.array_type_kind env ty with Not_found | Ctype.Cannot_expand -> Lambda.Pgenarray
 
 let rec signature_of env mty =
   let env = Load.env env in
-  match (try Mtype.scrape env mty with _ -> mty) with
+  match (try Mtype.scrape env mty with Not_found -> mty) with
   | Mty_signature sg -> Some sg
   | Mty_alias p -> (try signature_of env (Env.find_module p env).md_type with Not_found -> None)
   | _ -> None
@@ -1852,7 +1852,7 @@ and prim_app st cx loc env path (p : Primitive.description) fty args whole : exp
   let param_types =
     let rec go ty n =
       if n = 0 then []
-      else match (try Typeopt.is_function_type (Load.env env) ty with _ -> None) with Some (a, r) -> a :: go r (n - 1) | None -> []
+      else match (let env = Load.env env in try Typeopt.is_function_type env ty with Not_found | Ctype.Cannot_expand -> None) with Some (a, r) -> a :: go r (n - 1) | None -> []
     in
     go fty (List.length args)
   in
@@ -1891,7 +1891,7 @@ and prim_exp st cx loc env _path (p : Primitive.description) types result xs ori
       | [ ({ d = Var { vmut = true; _ }; _ } as x) ] when i = 0 -> { x with loc }
       | [ x ] ->
           (* Pairs do not change, references do. *)
-          let mut = match typ 0 with Some t -> ( match get_desc (try Ctype.expand_head_opt (Load.env env) t with _ -> t) with Ttuple _ -> false | _ -> true) | None -> true in
+          let mut = match typ 0 with Some t -> ( match get_desc (let env = Load.env env in try Ctype.expand_head_opt env t with Not_found | Ctype.Cannot_expand -> t) with Ttuple _ -> false | _ -> true) | None -> true in
           { (Prims.field ~mut i (coerce V x)) with loc }
       | _ -> bug loc name)
   | "%setfield0" -> (
@@ -2034,7 +2034,7 @@ and force st loc x =
 
 (** A primitive used as a value: a function around it. *)
 and prim_value st cx loc env path (p : Primitive.description) ty =
-  let rec go ty n = if n = 0 then [], Some ty else match (try Typeopt.is_function_type (Load.env env) ty with _ -> None) with Some (a, r) -> let l, r = go r (n - 1) in a :: l, r | None -> [], None in
+  let rec go ty n = if n = 0 then [], Some ty else match (let env = Load.env env in try Typeopt.is_function_type env ty with Not_found | Ctype.Cannot_expand -> None) with Some (a, r) -> let l, r = go r (n - 1) in a :: l, r | None -> [], None in
   let types, res = go ty p.prim_arity in
   if p.prim_arity = 0 then prim_exp st cx loc env path p [] res [] []
   else begin
@@ -2081,7 +2081,7 @@ and module_block st cx loc env mv mty =
                 mk ~loc V (Block (0, "", List.map part (runtime_parts sg)))))
   | Fct f ->
       (* Whoever takes it apart goes by the type. *)
-      (match (try Mtype.scrape (Load.env env) mty with _ -> mty), f.gives with
+      (match (let env = Load.env env in try Mtype.scrape env mty with Not_found -> mty), f.gives with
       | Mty_functor (_, r), Some l -> ( match signature_of env r with Some sg when same_parts (runtime_parts l.lsg) (runtime_parts sg) -> () | _ -> bug loc "functor in a block with another signature")
       | _ -> ());
       f.code_.valued <- true;
@@ -2165,7 +2165,7 @@ and functor_call st cx m : exp * layout option =
     | `Unit -> mk V (Const (Cint 0))
     | `Arg (a, cc, fty, fenv) ->
         with_module st { cx with static = false; path = None } "A" a (fun mv ->
-            let param = match (try Mtype.scrape (Load.env fenv) fty with _ -> fty) with Mty_functor (Named (_, t), _) -> Some t | _ -> None in
+            let param = match (let env = Load.env fenv in try Mtype.scrape env fty with Not_found -> fty) with Mty_functor (Named (_, t), _) -> Some t | _ -> None in
             match mv, wants with
             | Dyn (e, None), None -> coerce_block st cx a.mod_loc cc e
             | Dyn (e, None), Some w ->
@@ -2823,7 +2823,7 @@ let find_types st tree =
   in
   let rec source m =
     match m.mod_desc with
-    | Tmod_ident (p, _) -> place (try Env.normalize_module_path None (Load.env m.mod_env) p with _ -> p)
+    | Tmod_ident (p, _) -> place (let env = Load.env m.mod_env in try Env.normalize_module_path None env p with Not_found -> p)
     | Tmod_apply (f, _, _) | Tmod_apply_unit f | Tmod_constraint (f, _, _, _) -> source f
     | _ -> None
   in
