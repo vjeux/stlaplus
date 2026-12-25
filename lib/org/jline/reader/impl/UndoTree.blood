@@ -1,0 +1,108 @@
+namespace stla
+
+// Translated from org/jline/reader/impl/UndoTree.java
+
+// Copyright (c) 2002-2016, the original author(s).
+//
+// This software is distributable under the BSD license. See the terms of the
+// BSD license in the documentation provided with this software.
+//
+// https://opensource.org/licenses/BSD-3-Clause
+// Simple undo tree.
+// Note that the first added state can't be undone
+// class org.jline.reader.impl.UndoTree
+@derive(Copy, Eq) pub struct UndoTree { pub r: u32 }
+pub const UndoTree.null: UndoTree = UndoTree { r: 0 }
+@inline(always) pub fn UndoTree.nn(this: UndoTree, site: u64) -> UndoTree fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn UndoTree.keep(this: UndoTree, at: u32, vm: VM) -> UndoTree { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn UndoTree.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_UndoTree || (k >= CLASS_COUNT && vm.isUser(k, C_UndoTree)) }
+@inline(always) pub fn UndoTree.cast(o: u32, vm: VM) -> UndoTree fails { Ex } { if o != 0 && !UndoTree.is(o, vm) { fail badCast(o, C_UndoTree, vm) }; UndoTree { r: o } }
+@inline(always) pub fn UndoTree.state_(this: UndoTree, vm: VM) -> Consumer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Consumer { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn UndoTree.state_set(this: UndoTree, v: Consumer, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn UndoTree.parent_(this: UndoTree, vm: VM) -> UndoTree_Node { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; UndoTree_Node { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn UndoTree.parent_set(this: UndoTree, v: UndoTree_Node, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn UndoTree.current_(this: UndoTree, vm: VM) -> UndoTree_Node { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; UndoTree_Node { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn UndoTree.current_set(this: UndoTree, v: UndoTree_Node, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+
+pub fn UndoTree.init(this: UndoTree, s: Consumer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.state_set(s, vm)
+    this.parent_set(UndoTree_Node.new(this, Object.null, vm, mut th)?, vm)
+    this.parent_(vm).nn(0x2c33de4)?.left_set(this.parent_(vm), vm)
+    UndoTree.clear_v(this, vm, mut th)?
+    return ()
+}
+pub fn UndoTree.new(a0: Consumer, vm: VM, mut th: Th) -> UndoTree needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = UndoTree { r: alloc(C_UndoTree, 4, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, vm, mut th)?
+    published()
+    return leave(this, sf, mut th)
+}
+
+@inline(always) pub fn UndoTree.clear(this: UndoTree, vm: VM) {
+    this.current_set(this.parent_(vm), vm)
+    return ()
+}
+
+pub fn UndoTree.newState(this: UndoTree, state: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let node: UndoTree_Node = UndoTree_Node.new(this, state, vm, mut th)?
+    this.current_(vm).nn(0xca5ae52)?.right_set(node, vm)
+    node.nn(0x97b1b88)?.left_set(this.current_(vm), vm)
+    this.current_set(node, vm)
+    return ()
+}
+
+@inline(always) pub fn UndoTree.canUndo(this: UndoTree, vm: VM) -> bool fails { Ex } {
+    return this.current_(vm).nn(0xf70ca2a)?.left_(vm).r != this.parent_(vm).r
+}
+
+@inline(always) pub fn UndoTree.canRedo(this: UndoTree, vm: VM) -> bool fails { Ex } {
+    return this.current_(vm).nn(0x2009c8c)?.right_(vm).r != 0
+}
+
+pub fn UndoTree.undo(this: UndoTree, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if !UndoTree.canUndo_v(this, vm, mut th)? {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_Cannot_undo, vm, mut th)? }).r)
+    }
+    this.current_set(this.current_(vm).nn(0xf70ca2a)?.left_(vm), vm)
+    { let t1: Consumer = this.state_(vm); let t2: Object = this.current_(vm).nn(0x9cb9f4a)?.state_(vm).keep(sf, vm); Consumer.accept_v(t1.nn(0x5c3310e)?, t2, vm, mut th)? }
+    th.sp = sf; return ()
+}
+
+pub fn UndoTree.redo(this: UndoTree, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    if !UndoTree.canRedo_v(this, vm, mut th)? {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_Cannot_redo, vm, mut th)? }).r)
+    }
+    this.current_set(this.current_(vm).nn(0x2009c8c)?.right_(vm), vm)
+    { let t1: Consumer = this.state_(vm); let t2: Object = this.current_(vm).nn(0x9cb9f4a)?.state_(vm).keep(sf, vm); Consumer.accept_v(t1.nn(0x5c3310e)?, t2, vm, mut th)? }
+    th.sp = sf; return ()
+}
+
+// class org.jline.reader.impl.UndoTree$Node
+@derive(Copy, Eq) pub struct UndoTree_Node { pub r: u32 }
+pub const UndoTree_Node.null: UndoTree_Node = UndoTree_Node { r: 0 }
+@inline(always) pub fn UndoTree_Node.nn(this: UndoTree_Node, site: u64) -> UndoTree_Node fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn UndoTree_Node.keep(this: UndoTree_Node, at: u32, vm: VM) -> UndoTree_Node { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn UndoTree_Node.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_UndoTree_Node }
+@inline(always) pub fn UndoTree_Node.cast(o: u32, vm: VM) -> UndoTree_Node fails { Ex } { if o != 0 && !UndoTree_Node.is(o, vm) { fail badCast(o, C_UndoTree_Node, vm) }; UndoTree_Node { r: o } }
+@inline(always) pub fn UndoTree_Node.state_(this: UndoTree_Node, vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Object { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn UndoTree_Node.state_set(this: UndoTree_Node, v: Object, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn UndoTree_Node.left_(this: UndoTree_Node, vm: VM) -> UndoTree_Node { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; UndoTree_Node { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn UndoTree_Node.left_set(this: UndoTree_Node, v: UndoTree_Node, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn UndoTree_Node.right_(this: UndoTree_Node, vm: VM) -> UndoTree_Node { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; UndoTree_Node { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn UndoTree_Node.right_set(this: UndoTree_Node, v: UndoTree_Node, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn UndoTree_Node.init(this: UndoTree_Node, this_0: UndoTree, s: Object, vm: VM) {
+    this.left_set(UndoTree_Node.null, vm)
+    this.right_set(UndoTree_Node.null, vm)
+    this.state_set(s, vm)
+    return ()
+}
+pub fn UndoTree_Node.new(a0: UndoTree, a1: Object, vm: VM, mut th: Th) -> UndoTree_Node needs { Os } fails { Ex } {
+    let this = UndoTree_Node { r: alloc(C_UndoTree_Node, 4, vm, mut th)? }
+    this.init(a0, a1, vm)
+    published()
+    return this
+}

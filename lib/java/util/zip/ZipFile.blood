@@ -14,8 +14,10 @@ pub const ZipFile.null: ZipFile = ZipFile { r: 0 }
 @inline(always) pub fn ZipFile.name_set(this: ZipFile, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn ZipFile.b_(this: ZipFile, vm: VM) -> ByteArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ByteArr { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn ZipFile.b_set(this: ZipFile, v: ByteArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
-@inline(always) pub fn ZipFile.entries_(this: ZipFile, vm: VM) -> Map { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Map { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn ZipFile.entries_set(this: ZipFile, v: Map, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn ZipFile.front_(this: ZipFile, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn ZipFile.front_set(this: ZipFile, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 3].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 4].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn ZipFile.entries_(this: ZipFile, vm: VM) -> Map { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Map { r: m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn ZipFile.entries_set(this: ZipFile, v: Map, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.Relaxed) }
 
 pub fn ZipFile.init_Str(this: ZipFile, name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
@@ -24,7 +26,7 @@ pub fn ZipFile.init_Str(this: ZipFile, name: Str, vm: VM, mut th: Th) needs { Os
 }
 pub fn ZipFile.new_Str(a0: Str, vm: VM, mut th: Th) -> ZipFile needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let this = ZipFile { r: alloc(C_ZipFile, 4, vm, mut th)? }.keep(sf, vm)
+    let this = ZipFile { r: alloc(C_ZipFile, 6, vm, mut th)? }.keep(sf, vm)
     this.init_Str(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -43,7 +45,12 @@ pub fn ZipFile.init_File(this: ZipFile, f: File, vm: VM, mut th: Th) needs { Os 
     if end < 0 {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; ZipException.new_Str(S_zip_END_header_not_found, vm, mut th)? }).r)
     }
-    let at: i64 = ZipFile.number(this, end + 16, 4, vm)?
+    // Something may stand in front of the file: all places count from where it begins.
+    let at: i64 = end.to_i64() - ZipFile.number(this, end + 12, 4, vm)?
+    this.front_set(at - ZipFile.number(this, end + 16, 4, vm)?, vm)
+    if (at < 0i64) || (this.front_(vm) < 0i64) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ZipException.new_Str(cat2(S_invalid_END_header_bad_central_directo, if at < 0i64 { S_size__4776 } else { S_offset__86d8 }, vm, mut th)?.keep(sf, vm), vm, mut th)? }).r)
+    }
     {
         let n: i64 = ZipFile.number(this, end + 10, 2, vm)?
         while n > 0i64 {
@@ -66,7 +73,7 @@ pub fn ZipFile.init_File(this: ZipFile, f: File, vm: VM, mut th: Th) needs { Os 
 }
 pub fn ZipFile.new_File(a0: File, vm: VM, mut th: Th) -> ZipFile needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let this = ZipFile { r: alloc(C_ZipFile, 4, vm, mut th)? }.keep(sf, vm)
+    let this = ZipFile { r: alloc(C_ZipFile, 6, vm, mut th)? }.keep(sf, vm)
     this.init_File(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -102,10 +109,28 @@ pub fn ZipFile.entries(this: ZipFile, vm: VM, mut th: Th) -> Enumeration needs {
     return ZipEntry.cast(Map.get_v(this.entries_(vm).nn(0xc4e1770)?, Object { r: n.r }, vm, mut th)?.r, vm)?
 }
 
+/// META-INF/MANIFEST.MF, or null. Upper and lower case do not matter.
+pub fn ZipFile.manifest(this: ZipFile, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let e: ZipEntry = ZipFile.getEntry_v(this, S_META_INF_MANIFEST_MF, vm, mut th)?.keep(sf, vm)
+    if e.r == 0 {
+        {
+            let i_: Iterator = Iterable.iterator_v(Iterable { r: Map.keySet_v(this.entries_(vm).nn(0xae84fe8)?, vm, mut th)?.r }.keep(sf + 1, vm).nn(0x1a69b72)?, vm, mut th)?.keep(sf + 1, vm)
+            while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
+                let s: Str = Str.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+                if Str.equalsIgnoreCase(s.nn(0x9620854)?, S_META_INF_MANIFEST_MF, vm, mut th)? {
+                    e = ZipFile.getEntry_v(this, s, vm, mut th)?.keep(sf, vm)
+                }
+            }
+        }
+    }
+    return leave(if e.r == 0 { ByteArr.null } else { InputStream.readAllBytes_v(ZipFile.getInputStream_v(this, e, vm, mut th)?.keep(sf + 1, vm).nn(0xa74ec36)?, vm, mut th)? }, sf, mut th)
+}
+
 @overflow(wrap)
 pub fn ZipFile.getInputStream(this: ZipFile, e: ZipEntry, vm: VM, mut th: Th) -> InputStream needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let p: i32 = e.nn(0x1d9d49e)?.at_(vm).to_i32()
+    let p: i32 = (this.front_(vm) + e.nn(0x1d9d49e)?.at_(vm)).to_i32()
     let in_: ByteArrayInputStream = ByteArrayInputStream.new_bytes_int_int(this.b_(vm), ((p + 30) + ZipFile.number(this, p + 26, 2, vm)?.to_i32()) + ZipFile.number(this, p + 28, 2, vm)?.to_i32(), e.nn(0xbf5cc7c)?.packed_(vm).to_i32(), vm, mut th)?.keep(sf, vm)
     return leave(if e.nn(0x396643d)?.method_(vm) == ZipEntry.STORED { InputStream { r: in_.r } } else { InputStream { r: ({ let _ = GZIPInputStream.on(vm, mut th)?; GZIPInputStream.new_InputStream_boolean(InputStream { r: in_.r }, true, vm, mut th)? }).r } }, sf, mut th)
 }

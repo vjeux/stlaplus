@@ -1,0 +1,178 @@
+namespace stla
+
+// Translated from org/jline/reader/impl/KillRing.java
+
+// Copyright (c) 2002-2018, the original author(s).
+//
+// This software is distributable under the BSD license. See the terms of the
+// BSD license in the documentation provided with this software.
+//
+// https://opensource.org/licenses/BSD-3-Clause
+// The kill ring class keeps killed text in a fixed size ring. In this
+// class we also keep record of whether or not the last command was a
+// kill or a yank. Depending on this, the class may behave
+// different. For instance, two consecutive kill-word commands fill
+// the same slot such that the next yank will return the two
+// previously killed words instead that only the last one. Likewise
+// yank pop requires that the previous command was either a yank or a
+// yank-pop.
+// class org.jline.reader.impl.KillRing
+@derive(Copy, Eq) pub struct KillRing { pub r: u32 }
+pub const KillRing.null: KillRing = KillRing { r: 0 }
+@inline(always) pub fn KillRing.nn(this: KillRing, site: u64) -> KillRing fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn KillRing.keep(this: KillRing, at: u32, vm: VM) -> KillRing { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn KillRing.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_KillRing }
+@inline(always) pub fn KillRing.cast(o: u32, vm: VM) -> KillRing fails { Ex } { if o != 0 && !KillRing.is(o, vm) { fail badCast(o, C_KillRing, vm) }; KillRing { r: o } }
+pub const KillRing.DEFAULT_SIZE: i32 = 60
+@inline(always) pub fn KillRing.slots_(this: KillRing, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn KillRing.slots_set(this: KillRing, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn KillRing.head_(this: KillRing, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn KillRing.head_set(this: KillRing, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn KillRing.lastKill_(this: KillRing, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn KillRing.lastKill_set(this: KillRing, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn KillRing.lastYank_(this: KillRing, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn KillRing.lastYank_set(this: KillRing, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+
+// Default size is 60, like in emacs.
+/// Creates a new kill ring of the given size.
+///
+/// @param size the size of the ring
+pub fn KillRing.init_int(this: KillRing, size: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.head_set(0, vm)
+    this.lastKill_set(false, vm)
+    this.lastYank_set(false, vm)
+    this.slots_set(Arr.new(size, C_Str, vm, mut th)?, vm)
+    return ()
+}
+pub fn KillRing.new_int(a0: i32, vm: VM, mut th: Th) -> KillRing needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = KillRing { r: alloc(C_KillRing, 5, vm, mut th)? }.keep(sf, vm)
+    this.init_int(a0, vm, mut th)?
+    published()
+    return leave(this, sf, mut th)
+}
+
+/// Creates a new kill ring of the default size. See {@link #DEFAULT_SIZE}.
+@inline(always) pub fn KillRing.init(this: KillRing, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    KillRing.init_int(this, KillRing.DEFAULT_SIZE, vm, mut th)?
+    return ()
+}
+pub fn KillRing.new(vm: VM, mut th: Th) -> KillRing needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = KillRing { r: alloc(C_KillRing, 5, vm, mut th)? }.keep(sf, vm)
+    this.init(vm, mut th)?
+    published()
+    return leave(this, sf, mut th)
+}
+
+/// Resets the last-yank state.
+@inline(always) pub fn KillRing.resetLastYank(this: KillRing, vm: VM) {
+    this.lastYank_set(false, vm)
+    return ()
+}
+
+/// Resets the last-kill state.
+@inline(always) pub fn KillRing.resetLastKill(this: KillRing, vm: VM) {
+    this.lastKill_set(false, vm)
+    return ()
+}
+
+/// Returns {@code true} if the last command was a yank.
+/// @return {@code true} if the last command was a yank
+@inline(always) pub fn KillRing.lastYank(this: KillRing, vm: VM) -> bool {
+    return this.lastYank_(vm)
+}
+
+/// Adds the string to the kill-ring. Also sets lastYank to false
+/// and lastKill to true.
+/// @param str the string to add
+pub fn KillRing.add(this: KillRing, str: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    this.lastYank_set(false, vm)
+    if this.lastKill_(vm) {
+        if (Str { r: this.slots_(vm).at(this.head_(vm), 0xda31b99, vm)? }.r != 0) {
+            let t1: Arr = this.slots_(vm); let t2: i32 = this.head_(vm); t1.set(t2, cat2(Str { r: t1.at(t2, 0xda31b99, vm)? }.keep(sf, vm), str, vm, mut th)?.r, 0x4b7c852, vm)?
+            th.sp = sf; return ()
+        }
+    }
+    this.lastKill_set(true, vm)
+    KillRing.next(this, vm)?
+    this.slots_(vm).set(this.head_(vm), str.r, 0x4b7c852, vm)?
+    th.sp = sf; return ()
+}
+
+/// Adds the string to the kill-ring product of killing
+/// backwards. If the previous command was a kill text one then
+/// adds the text at the beginning of the previous kill to avoid
+/// that two consecutive backwards kills followed by a yank leaves
+/// things reversed.
+/// @param str the string to add
+pub fn KillRing.addBackwards(this: KillRing, str: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    this.lastYank_set(false, vm)
+    if this.lastKill_(vm) {
+        if (Str { r: this.slots_(vm).at(this.head_(vm), 0xda31b99, vm)? }.r != 0) {
+            this.slots_(vm).set(this.head_(vm), cat2(str, Str { r: this.slots_(vm).at(this.head_(vm), 0xda31b99, vm)? }.keep(sf, vm), vm, mut th)?.r, 0x4b7c852, vm)?
+            th.sp = sf; return ()
+        }
+    }
+    this.lastKill_set(true, vm)
+    KillRing.next(this, vm)?
+    this.slots_(vm).set(this.head_(vm), str.r, 0x4b7c852, vm)?
+    th.sp = sf; return ()
+}
+
+/// Yanks a previously killed text. Returns {@code null} if the
+/// ring is empty.
+/// @return the text in the current position
+@inline(always) pub fn KillRing.yank(this: KillRing, vm: VM) -> Str fails { Ex } {
+    this.lastKill_set(false, vm)
+    this.lastYank_set(true, vm)
+    return Str { r: this.slots_(vm).at(this.head_(vm), 0xda31b99, vm)? }
+}
+
+/// Moves the pointer to the current slot back and returns the text
+/// in that position. If the previous command was not yank returns
+/// null.
+/// @return the text in the previous position
+pub fn KillRing.yankPop(this: KillRing, vm: VM) -> Str fails { Ex } {
+    this.lastKill_set(false, vm)
+    if this.lastYank_(vm) {
+        KillRing.prev(this, vm)?
+        return Str { r: this.slots_(vm).at(this.head_(vm), 0xda31b99, vm)? }
+    }
+    return Str.null
+}
+
+/// Moves the pointer to the current slot forward. If the end of
+/// the slots is reached then points back to the beginning.
+@overflow(wrap)
+pub fn KillRing.next(this: KillRing, vm: VM) fails { Ex } {
+    if ((this.head_(vm) == 0) && (Str { r: this.slots_(vm).at(0, 0xda31b99, vm)? }.r == 0)) {
+        return ()
+    }
+    this.head_set(this.head_(vm) + 1, vm)
+    if this.head_(vm) == this.slots_(vm).len(0x342a4df, vm)? {
+        this.head_set(0, vm)
+    }
+    return ()
+}
+
+/// Moves the pointer to the current slot backwards. If the
+/// beginning of the slots is reached then traverses the slot
+/// backwards until one with not null content is found.
+@overflow(wrap)
+pub fn KillRing.prev(this: KillRing, vm: VM) fails { Ex } {
+    this.head_set(this.head_(vm) - 1, vm)
+    if this.head_(vm) == (-1) {
+        let x: i32 = this.slots_(vm).len(0x342a4df, vm)? - 1
+        while x >= 0 {
+            if (Str { r: this.slots_(vm).at(x, 0xda31b99, vm)? }.r != 0) {
+                break
+            }
+            x = x - 1
+        }
+        this.head_set(x, vm)
+    }
+    return ()
+}

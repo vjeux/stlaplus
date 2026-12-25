@@ -15,6 +15,8 @@ pub const CharsetEncoder.null: CharsetEncoder = CharsetEncoder { r: 0 }
 @inline(always) @overflow(wrap) pub fn CharsetEncoder.bad_set(this: CharsetEncoder, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 @inline(always) @overflow(wrap) pub fn CharsetEncoder.none_(this: CharsetEncoder, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i32() }
 @inline(always) @overflow(wrap) pub fn CharsetEncoder.none_set(this: CharsetEncoder, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn CharsetEncoder.begun_(this: CharsetEncoder, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn CharsetEncoder.begun_set(this: CharsetEncoder, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn CharsetEncoder.init(this: CharsetEncoder, c: Charset, vm: VM) {
     this.bad_set(Charset.REPORT, vm)
@@ -23,7 +25,7 @@ pub const CharsetEncoder.null: CharsetEncoder = CharsetEncoder { r: 0 }
     return ()
 }
 pub fn CharsetEncoder.new(a0: Charset, vm: VM, mut th: Th) -> CharsetEncoder needs { Os } fails { Ex } {
-    let this = CharsetEncoder { r: alloc(C_CharsetEncoder, 4, vm, mut th)? }
+    let this = CharsetEncoder { r: alloc(C_CharsetEncoder, 5, vm, mut th)? }
     this.init(a0, vm)
     published()
     return this
@@ -57,10 +59,47 @@ pub fn CharsetEncoder.onUnmappableCharacter(this: CharsetEncoder, a: CodingError
     return this
 }
 
+@inline(always) pub fn CharsetEncoder.maxBytesPerChar(this: CharsetEncoder, vm: VM) -> f32 fails { Ex } {
+    return (if Charset.utf8(this.c_(vm).nn(0x2475fe1)?, vm) { 3 } else { Charset.most(this.c_(vm).nn(0xa601d98)?, vm) }).to_f32()
+}
+
+@inline(always) pub fn CharsetEncoder.averageBytesPerChar(this: CharsetEncoder, vm: VM) -> f32 fails { Ex } {
+    return if Charset.utf8(this.c_(vm).nn(0x2475fe1)?, vm) { 1.1f32 } else { (if Charset.most(this.c_(vm).nn(0xa601d98)?, vm) < 2 { 1 } else { if Charset.most(this.c_(vm).nn(0xa601d98)?, vm) == 4 { 4i32 } else { 2 } }).to_f32() }
+}
+
+@inline(always) pub fn CharsetEncoder.reset(this: CharsetEncoder, vm: VM) -> CharsetEncoder {
+    this.begun_set(false, vm)
+    return this
+}
+
+@inline(always) pub fn CharsetEncoder.flush(this: CharsetEncoder, out: ByteBuffer, vm: VM, mut th: Th) -> CoderResult needs { Os } fails { Ex } {
+    return CoderResult.UNDERFLOW_(CoderResult.on(vm, mut th)?)
+}
+
+/// Encodes what is there; half of a pair stays in `in`, unless this is the end.
 @overflow(wrap)
-pub fn CharsetEncoder.encode(this: CharsetEncoder, b: CharBuffer, vm: VM, mut th: Th) -> ByteBuffer needs { Os } fails { Ex } {
+pub fn CharsetEncoder.encode_CharBuffer_ByteBuffer_boolean(this: CharsetEncoder, in_: CharBuffer, out: ByteBuffer, end: bool, vm: VM, mut th: Th) -> CoderResult needs { Os } fails { Ex } {
     let sf = th.enter(3, vm)?
-    let v: CharArr = CharArr.new(Buffer.remaining(Buffer { r: b.r }.nn(0xe4fc9f8)?, vm), vm, mut th)?.keep(sf, vm)
+    let from_: i32 = Buffer_java.position(Buffer_java { r: in_.r }.nn(0x17d392b)?, vm)
+    let room: i32 = Buffer_java.remaining(Buffer_java { r: out.r }.nn(0x22eac70)?, vm)
+    let v: CharArr = CharArr.new(Buffer_java.remaining(Buffer_java { r: in_.r }.nn(0x5d75b69)?, vm), vm, mut th)?.keep(sf, vm)
+    let _ = { let t1: CharBuffer = in_; let t2: CharArr = v; let t3: i32 = v.len(0x4eec04b, vm)?; CharBuffer.get_chars_int_int(t1.nn(0x4a3eb5a)?, t2, 0, t3, vm, mut th)? }
+    let b: ByteArr = ByteArr.new(room, vm, mut th)?.keep(sf + 1, vm)
+    let at: IntArr = IntArr.from([0, if this.begun_(vm) { 1i32 } else { 0 }, 0], vm, mut th)?.keep(sf + 2, vm)
+    let n: i32 = { let t4: Charset = this.c_(vm); let t5: CharArr = v; let t6: i32 = v.len(0x4eec04b, vm)?; let t7: ByteArr = b; let t8: IntArr = at; let t9: bool = end; let t10: i32 = this.bad_(vm); let t11: i32 = this.none_(vm); Charset.encode_chars_int_int_bytes_ints_boolean_int_int(t4.nn(0xdde322c)?, t5, 0, t6, t7, t8, t9, t10, t11, vm, mut th)? }
+    this.begun_set(bor(this.begun_(vm), at.at(1, 0x9661276, vm)? != 0), vm)
+    let _ = CharBuffer.position_int(in_.nn(0x0207f00)?, from_ + n, vm, mut th)?
+    let _ = { let t12: ByteBuffer = out; let t13: ByteArr = b; let t14: i32 = at.at(0, 0x9661276, vm)?; ByteBuffer.put_bytes_int_int(t12.nn(0x6a5a16c)?, t13, 0, t14, vm, mut th)? }
+    if at.at(2, 0x9661276, vm)? != 0 {
+        return leave(if at.at(2, 0x9661276, vm)? < 0 { CoderResult.unmappableForLength(-at.at(2, 0x9661276, vm)?, CoderResult.on(vm, mut th)?, mut th)? } else { CoderResult.malformedForLength(at.at(2, 0x9661276, vm)?, CoderResult.on(vm, mut th)?, mut th)? }, sf, mut th)
+    }
+    return leave(if ((n == v.len(0x4eec04b, vm)?) || (((n == (v.len(0x4eec04b, vm)? - 1)) && !end) && ({ let t15: u16 = v.at(n, 0x84c9688, vm)?; let _ = Character.on(vm, mut th)?; Character.isHighSurrogate(t15) }))) { CoderResult.UNDERFLOW_(CoderResult.on(vm, mut th)?) } else { CoderResult.OVERFLOW_(CoderResult.on(vm, mut th)?) }, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn CharsetEncoder.encode_CharBuffer(this: CharsetEncoder, b: CharBuffer, vm: VM, mut th: Th) -> ByteBuffer needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let v: CharArr = CharArr.new(Buffer_java.remaining(Buffer_java { r: b.r }.nn(0xe4fc9f8)?, vm), vm, mut th)?.keep(sf, vm)
     let _ = { let t1: CharBuffer = b; let t2: CharArr = v; let t3: i32 = v.len(0x4eec04b, vm)?; CharBuffer.get_chars_int_int(t1.nn(0xbb139f8)?, t2, 0, t3, vm, mut th)? }
     let out: ByteArr = ByteArr.new(Math.min_long_long((v.len(0x4eec04b, vm)?.to_i64() * Charset.most(this.c_(vm).nn(0xa601d98)?, vm).to_i64()) + 8i64, 2147483639i64).to_i32(), vm, mut th)?.keep(sf + 1, vm)
     let at: IntArr = IntArr.new(3, vm, mut th)?.keep(sf + 2, vm)
@@ -74,7 +113,7 @@ pub fn CharsetEncoder.encode(this: CharsetEncoder, b: CharBuffer, vm: VM, mut th
 pub fn CharsetEncoder.canEncode_CharSequence(this: CharsetEncoder, s: CharSequence, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     let sf = th.enter(2, vm)?
     try {
-        let _ = CharsetEncoder.encode(CharsetEncoder.new(this.c_(vm), vm, mut th)?.keep(sf + 1, vm), CharBuffer.wrap_CharSequence(s, vm, mut th)?.keep(sf, vm), vm, mut th)?
+        let _ = CharsetEncoder.encode_CharBuffer(CharsetEncoder.new(this.c_(vm), vm, mut th)?.keep(sf + 1, vm), CharBuffer.wrap_CharSequence(s, vm, mut th)?.keep(sf, vm), vm, mut th)?
         return leave(true, sf, mut th)
     } catch { ee1 => {
         th.sp = sf + 2
