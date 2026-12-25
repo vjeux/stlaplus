@@ -94,7 +94,9 @@ pub const G_DONE: u32 = 35 * 16
 pub const G_AGAIN: u32 = 36 * 16
 /// Counts for tests, see `count`.
 pub const G_COUNTS: u32 = 37 * 16
-pub const CTL_WORDS: u64 = 38 * 16
+/// Set by a thread that needs memory when there is none left.
+pub const G_NO_ROOM: u32 = 38 * 16
+pub const CTL_WORDS: u64 = 39 * 16
 
 pub const H_MARK: u32 = 1
 pub const H_MOVE: u32 = 2
@@ -213,12 +215,17 @@ const SHARE: u32 = 256
     vm.w.new_blocks(1, B_SMALL)
 }
 
-/// The memory was used up between two looks at the limit: see check_store for what comes before that.
-@cold fn out_of_memory() -> bool { panic("out of memory") }
+/// The memory was used up between two looks at the limit: see check_store for what comes before that. The function that needs it cannot be
+/// interrupted here, so the program ends. An allocation may not write or exit: the thread that starts others does that, and this one waits.
+@cold fn World.no_room(w: World) {
+    seq_set(w.ctl, G_NO_ROOM, 1)
+    w.gates[GATE_START].release(1)
+    while !NEVER { w.nap(100000) }
+}
 /// Blocks that were never used.
 @overflow(wrap) fn World.new_blocks(w: World, n: u32, kind: u32) -> u32 {
     let b = add_at(w.ctl, G_TOP, n)
-    if n > MEMORY / BLOCK || b + n > seq_at(w.ctl, G_END) { let _ = out_of_memory() }
+    if n > MEMORY / BLOCK || b + n > seq_at(w.ctl, G_END) { w.no_room() }
     set_at(w.blocks, b, kind)
     b
 }
