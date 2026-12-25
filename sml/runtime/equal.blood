@@ -1,0 +1,269 @@
+namespace isabelle
+
+// Equal objects become one when memory gets short, as in Poly/ML (libpolyml/gc_share_phase.cpp). `worth_uniting` says when.
+//
+// These are constructors, tuples, closures and constants of bytes that have the same words. What an object leads to is done before the
+// object itself, so equal terms of any depth become one. Whatever has an identity is left alone: references, arrays, and also vectors,
+// since a reference that was locked looks like one. An object that a second stack or a value at the top level leads to stays, because a
+// function may have its place in a register. But others that are equal can become that one.
+
+struct Equal {
+    /// Objects by their words: a table with open addressing.
+    table: Vec<std.sync.Atomic<u32>>
+    mask: u32
+    used: u32
+    /// Two bits for each object: at its first word when it was reached, at the next one when everything that it leads to is done.
+    seen: Vec<std.sync.Atomic<u32>>
+    /// The objects on the way down, and the word of each that is looked at.
+    path: Vec<u32>
+    next: Vec<u32>
+    /// An object was done before something that it leads to. Then all references have to be looked at once more.
+    again: bool
+}
+/// The way down is not longer than this.
+const DEEPEST: u64 = 16777216
+/// Places in the table at most: 512 MB.
+const PLACES: u32 = 134217728
+
+@inline(always) fn blend(h: u32, x: u32) -> u32 { let y = std.u32.wrapping_mul(h ^ x, 0x9e3779b1); y ^ (y >> 15) }
+@inline(always) @overflow(wrap) fn Equal.has(q: Equal, a: u32) -> bool { ((at(q.seen, a >> 5) >> (a & 31)) & 1) != 0 }
+@inline(always) @overflow(wrap) fn Equal.note(mut q: Equal, a: u32) { set_at(q.seen, a >> 5, at(q.seen, a >> 5) | (1u32 << (a & 31))) }
+
+/// Whether an object with this first word may become another one.
+@inline(always) @overflow(wrap) fn has_no_identity(h: u32) -> bool {
+    let kind = h & KIND
+    (kind < K_WORDS || kind == K_BYTES && (h & (F_MUTABLE | F_VOLATILE)) == 0) && words_of(h) < MOVABLE
+}
+
+/// Whether equal objects are looked for now. That takes ten times as long as a collection of everything, so not without a reason:
+/// objects need more than half of the memory, and a sample says that it helps. When the memory is full, half as much is enough, since
+/// the threads are interrupted otherwise.
+/// In tests this is so in every second collection of everything.
+@overflow(wrap) pub fn World.worth_uniting(w: World) -> bool {
+    if w.tests() { return at(w.ctl, G_FULL) % 2 == 0 }
+    let n = w.lines_needed()
+    if n <= w.all_lines() / 2 { return false }
+    // After a sample that said no, or a time that gave little, this has to wait until there is an eighth more.
+    let full = w.nearly_full() && n > at(w.ctl, G_LEFT) / 8 * 9
+    if n <= at(w.ctl, G_TRIED) / 8 * 9 && !full { return false }
+    set_at(w.ctl, G_TRIED, n)
+    let equal_ = std.num.max<u32>(w.sample(true), w.sample(false))
+    equal_ >= (if full { ENOUGH * 5 } else { ENOUGH * 10 })
+}
+/// So many percent less are worth the time.
+const ENOUGH: u32 = 10
+/// Words of all objects, counted in lines.
+@overflow(wrap) fn World.lines_needed(w: World) -> u32 {
+    let n: u64 = 0
+    let b = at(w.ctl, G_FIRST)
+    let top = at(w.ctl, G_TOP)
+    while b < top {
+        let kind = at(w.blocks, b)
+        n += if kind == B_LARGE || kind == B_MORE { BLOCK.to_u64() } else if kind == B_FREE { 0 } else { (at(w.live, b) & ~PINNED).to_u64() }
+        b += 1
+    }
+    (n / LINE.to_u64()).to_u32()
+}
+/// A sample: of 1000 words, how many are in objects with the same words as one before them. Objects whose parts are equal and not the
+/// same yet do not count, so it can be more in the end. `near`: all objects in one of 64 pieces of the memory, which shows when there are
+/// few kinds of objects with very many of each. Otherwise it looks at one of four blocks and takes one of 16 kinds of objects, by their
+/// words: that shows when there are very many kinds with some of each.
+@overflow(wrap) fn World.sample(w: World, near: bool) -> u32 {
+    let table = std.Vec.zeroed_atomic_u32(SAMPLES.to_u64())
+    let used: u32 = 0
+    let words: u64 = 0
+    let twice: u64 = 0
+    let b = at(w.ctl, G_FIRST)
+    while b < at(w.ctl, G_TOP) {
+        let kind = at(w.blocks, b)
+        if kind == B_SMALL || kind == B_TO {
+            let i = b * 256 + (if near { b % 64 } else { 0 })
+            while i < (b + 1) * 256 {
+                let bits = at(w.marks, i)
+                while bits != 0 {
+                    let o = i * 32 + std.u32.trailing_zeros(bits)
+                    bits = bits & (bits - 1)
+                    let h = at(w.mem, o)
+                    if !has_no_identity(h) { continue }
+                    let n = words_of(h)
+                    let x = w.mixed(o, h, n)
+                    // By the bits that are not used for the place in the table.
+                    if !near && (x >> 28) != 0 || used > SAMPLES / 8 * 7 { continue }
+                    words += (n + 1).to_u64()
+                    let p = x & (SAMPLES - 1)
+                    loop {
+                        let e = at(table, p)
+                        if e == 0 { set_at(table, p, o); used += 1; break }
+                        if w.same_words(e, o, h, n) { twice += (n + 1).to_u64(); break }
+                        p = (p + 1) & (SAMPLES - 1)
+                    }
+                }
+                i += if near { 64 } else { 1 }
+            }
+        }
+        b += if near { 1 } else { 4 }
+    }
+    if words == 0 { 0 } else { (twice * 1000 / words).to_u32() }
+}
+/// Places in the table for the sample: 32 MB.
+const SAMPLES: u32 = 8388608
+/// All words of an object in one number.
+@inline(always) @overflow(wrap) fn World.mixed(w: World, o: u32, h: u32, n: u32) -> u32 {
+    let x = blend(17, h)
+    let j: u32 = 1
+    while j <= n { x = blend(x, at(w.mem, o + j)); j += 1 }
+    x
+}
+/// Whether the object e has the first word h and the same n words as o.
+@inline(always) @overflow(wrap) fn World.same_words(w: World, e: u32, o: u32, h: u32, n: u32) -> bool {
+    if (at(w.mem, e) & ~F_HELD) != h { return false }
+    let j: u32 = 1
+    while j <= n && at(w.mem, e + j) == at(w.mem, o + j) { j += 1 }
+    j > n
+}
+
+/// Puts equal objects together. This comes after a collection of everything, whose marks say where the objects are.
+@overflow(wrap) pub fn World.unite(w: World, start: u32) {
+    let none: Vec<u32> = Vec.new()
+    w.roots(start, S_HOLD, mut none)
+    let first = at(w.ctl, G_FIRST)
+    let top = at(w.ctl, G_TOP)
+    let n: u32 = 0
+    let i = first * 256
+    while i < top * 256 { n += std.u32.popcount(at(w.marks, i)); i += 1 }
+    let size: u32 = 1048576
+    while size < n && size < PLACES { size = size * 2 }
+    let q = Equal {
+        table: std.Vec.zeroed_atomic_u32(size.to_u64()), mask: size - 1, used: 0, seen: std.Vec.zeroed_atomic_u32((top * 256).to_u64())
+        path: Vec.new(), next: Vec.new(), again: false
+    }
+    // Others can become an object of the saved state. These themselves stay, even if two are equal now: nothing knows who leads to them.
+    let o = IMAGE_AT
+    while o < start { let h = at(w.mem, o); if h != 0 && has_no_identity(h) { w.look_up(o, h, start, mut q) }; o += words_of(h) + 1 }
+    let b = first
+    while b < top {
+        let kind = at(w.blocks, b)
+        if kind == B_SMALL || kind == B_TO {
+            i = b * 256
+            while i < (b + 1) * 256 {
+                let bits = at(w.marks, i)
+                while bits != 0 {
+                    o = i * 32 + std.u32.trailing_zeros(bits)
+                    bits = bits & (bits - 1)
+                    if !q.has(o) && has_no_identity(at(w.mem, o)) { w.finish_all(o, start, mut q) }
+                }
+                i += 1
+            }
+        }
+        b += 1
+    }
+    // The references of all other objects, and the lines that are in use now.
+    let k: u32 = 0
+    while k < at(w.ctl, G_LOG) { w.lead_on(at(w.log, k), start); k += 1 }
+    b = first
+    while b < top {
+        let kind = at(w.blocks, b)
+        let small = kind == B_SMALL || kind == B_TO
+        if small || kind == B_LARGE {
+            if small { let l = b * LINE_WORDS; while l < (b + 1) * LINE_WORDS { set_at(w.lines, l, 0); l += 1 } }
+            i = b * 256
+            while i < (b + 1) * 256 {
+                let bits = at(w.marks, i)
+                while bits != 0 {
+                    o = i * 32 + std.u32.trailing_zeros(bits)
+                    bits = bits & (bits - 1)
+                    let h = at(w.mem, o)
+                    if q.again || !has_no_identity(h) { w.lead_on(o, start) }
+                    if small { w.use_lines(o, words_of(h) + 1, true) }
+                }
+                i += 1
+            }
+        }
+        b += 1
+    }
+    w.roots(start, S_RELEASE, mut none)
+    w.sweep(true)
+    let left = w.lines_needed()
+    set_at(w.ctl, G_LEFT, left)
+    // When it gave enough it may come again soon.
+    if left < at(w.ctl, G_TRIED) / 100 * (100 - ENOUGH) { set_at(w.ctl, G_TRIED, 0) }
+}
+
+/// Finishes an object after everything that it leads to.
+@overflow(wrap) fn World.finish_all(w: World, first: u32, start: u32, mut q: Equal) {
+    q.note(first)
+    q.path.push(first)
+    q.next.push(1)
+    while q.path.len() > 0 {
+        let top = q.path.len() - 1
+        let o = q.path[top]
+        let h = at(w.mem, o)
+        let n = if (h & KIND) == K_BYTES { 0 } else { words_of(h) }
+        let j = q.next[top]
+        let child: u32 = 0
+        while j <= n {
+            let c = at(w.mem, o + j)
+            if c >= start && c < IMM {
+                let hc = at(w.mem, c)
+                if (hc & F_GONE) != 0 { set_at(w.mem, o + j, place_of(hc)) } else if !has_no_identity(hc) {} else if !q.has(c) {
+                    if q.path.len() < DEEPEST { child = c; break }
+                    q.again = true
+                } else if (hc & KIND) != K_BYTES && words_of(hc) != 0 && !q.has(c + 1) {
+                    // It is on the way down: a circle, which only locked references can make.
+                    q.again = true
+                }
+            }
+            j += 1
+        }
+        if child != 0 {
+            // The same word again when the child is done.
+            q.next[top] = j
+            q.note(child)
+            q.path.push(child)
+            q.next.push(1)
+        } else {
+            w.look_up(o, h, start, mut q)
+            if n != 0 && !q.has(o + 1) { q.note(o + 1) }
+            q.path.truncate(top)
+            q.next.truncate(top)
+        }
+    }
+}
+
+/// Looks for an object that is equal to this one, whose words are final. If there is one, this one leaves its place in its first word,
+/// like an object that has moved.
+@overflow(wrap) fn World.look_up(w: World, o: u32, head: u32, start: u32, mut q: Equal) {
+    let h = head & ~F_HELD
+    let n = words_of(h)
+    let i = w.mixed(o, h, n) & q.mask
+    loop {
+        let e = at(q.table, i)
+        if e == 0 {
+            // When the table is nearly full, others are not found any more.
+            if q.used < q.mask / 8 * 7 { set_at(q.table, i, o); q.used += 1 }
+            return ()
+        }
+        if w.same_words(e, o, h, n) { break }
+        i = (i + 1) & q.mask
+    }
+    if (head & F_HELD) != 0 || o < start { return () }
+    let e = at(q.table, i)
+    set_at(w.marks, o >> 5, at(w.marks, o >> 5) & ~(1u32 << (o & 31)))
+    set_at(w.live, o / BLOCK, at(w.live, o / BLOCK) - (n + 1))
+    w.count(C_UNITED, 1)
+    if CHECKS { w.wipe(o, n + 1) }
+    set_at(w.mem, o, gone_to(e))
+}
+
+/// Changes the references in an object that lead to one that became another.
+@overflow(wrap) fn World.lead_on(w: World, o: u32, start: u32) {
+    let h = at(w.mem, o)
+    if (h & KIND) == K_BYTES { return () }
+    let a = o + 1
+    let end = o + words_of(h)
+    while a <= end {
+        let v = at(w.mem, a)
+        if v >= start && v < IMM { let g = at(w.mem, v); if (g & F_GONE) != 0 { set_at(w.mem, a, place_of(g)) } }
+        a += 1
+    }
+}

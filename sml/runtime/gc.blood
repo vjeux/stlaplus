@@ -6,7 +6,8 @@ namespace isabelle
 // Most collections only look at objects that are new since the last one: the marks stay, so an object that has one is not
 // looked at again. An old object can lead to a new one only after somebody wrote into it, and `wrote` keeps a list of those. The
 // new objects that are still needed move to other blocks, one behind the other, so the gaps where they were are free again. A
-// collection of everything moves objects only when they hold much more memory than they need, or when empty blocks get scarce.
+// collection of everything moves objects only when they hold much more memory than they need, or when empty blocks get scarce. When
+// memory gets short, it also puts equal objects together, see equal.blood.
 //
 // An object that a second stack or a value at the top level leads to never moves: a function may have its place in a register, too.
 // These are the only objects of which that can be so.
@@ -99,7 +100,10 @@ pub const G_AGAIN: u32 = 36 * 16
 pub const G_COUNTS: u32 = 37 * 16
 /// Set by a thread that needs memory when there is none left.
 pub const G_NO_ROOM: u32 = 38 * 16
-pub const CTL_WORDS: u64 = 39 * 16
+/// Lines that objects needed when equal ones were looked for the last time, and after that.
+pub const G_TRIED: u32 = 39 * 16
+pub const G_LEFT: u32 = 40 * 16
+pub const CTL_WORDS: u64 = 41 * 16
 
 pub const H_MARK: u32 = 1
 pub const H_MOVE: u32 = 2
@@ -328,6 +332,7 @@ fn VM.log_object(vm: VM, o: u32) {
     }
     if all {
         let _ = add_at(vm.w.ctl, G_FULL, 1)
+        if vm.w.worth_uniting() { vm.w.unite(vm.start) }
         vm.compact()
     }
     if CHECKS && (all || !vm.w.tests()) { vm.w.verify(vm.start) }
@@ -360,9 +365,9 @@ fn VM.log_object(vm: VM, o: u32) {
     }
 }
 /// Lines of all blocks that new objects can have.
-@overflow(wrap) fn World.all_lines(w: World) -> u32 { (at(w.ctl, G_END) - at(w.ctl, G_FIRST)) * LINES }
+@overflow(wrap) pub fn World.all_lines(w: World) -> u32 { (at(w.ctl, G_END) - at(w.ctl, G_FIRST)) * LINES }
 /// Whether hardly anything can be had: 15 of 16 lines are in use, or nearly no block is empty.
-@overflow(wrap) fn World.nearly_full(w: World) -> bool {
+@overflow(wrap) pub fn World.nearly_full(w: World) -> bool {
     at(w.ctl, G_ALIVE) > w.all_lines() / 16 * 15 || !w.tests() && w.empty_blocks() < w.all_lines() / LINES / 64
 }
 /// After a collection others can use the lines that this thread had before.
@@ -442,11 +447,11 @@ pub fn VM.fresh_gaps(mut vm: VM) {
 const S_REACH: u32 = 0
 /// The same for an object that must not move when others do.
 const S_STAY: u32 = 1
-const S_HOLD: u32 = 2
-const S_RELEASE: u32 = 3
+pub const S_HOLD: u32 = 2
+pub const S_RELEASE: u32 = 3
 const S_VERIFY: u32 = 4
 /// Goes through the values at the top level, the second stacks and the thread objects.
-@overflow(wrap) fn World.roots(w: World, start: u32, what: u32, mut work: Vec<u32>) {
+@overflow(wrap) pub fn World.roots(w: World, start: u32, what: u32, mut work: Vec<u32>) {
     let m: [std.sync.Atomic<u32>] = w.mem.view_of()
     let i: u32 = 0
     while i < SLOTS_END { w.root(i, start, what, C_TOP, mut work); i += 1 }
@@ -490,7 +495,7 @@ const S_VERIFY: u32 = 4
     w.use_lines(o, n, alone)
 }
 /// Notes that n words from p on are in use.
-@inline(always) @overflow(wrap) fn World.use_lines(w: World, p: u32, n: u32, alone: bool) {
+@inline(always) @overflow(wrap) pub fn World.use_lines(w: World, p: u32, n: u32, alone: bool) {
     if n >= LARGE && at(w.blocks, p / BLOCK) == B_LARGE { return () }
     let l = p / LINE
     let last = (p + n - 1) / LINE
@@ -541,10 +546,10 @@ const S_VERIFY: u32 = 4
 
 pub const F_GONE: u32 = 4
 const BUSY: u32 = 0xffffffff
-@inline(always) @overflow(wrap) fn gone_to(p: u32) -> u32 { ((p >> 2) << 3) | F_GONE | (p & 3) }
-@inline(always) @overflow(wrap) fn place_of(h: u32) -> u32 { ((h >> 3) << 2) | (h & 3) }
+@inline(always) @overflow(wrap) pub fn gone_to(p: u32) -> u32 { ((p >> 2) << 3) | F_GONE | (p & 3) }
+@inline(always) @overflow(wrap) pub fn place_of(h: u32) -> u32 { ((h >> 3) << 2) | (h & 3) }
 /// Larger objects stay.
-const MOVABLE: u32 = 1024
+pub const MOVABLE: u32 = 1024
 
 /// Puts the new place of a new object into the word at a, if that leads to one.
 @inline(always) @overflow(wrap) fn VM.reach_new(mut vm: VM, a: u32, alone: bool, kind: u32, mut work: Vec<u32>) {
@@ -764,7 +769,7 @@ pub fn VM.help(mut vm: VM) {
 }
 
 /// Finds out which blocks are free, and which have room. `all`: everything was looked at.
-@overflow(wrap) fn World.sweep(w: World, all: bool) {
+@overflow(wrap) pub fn World.sweep(w: World, all: bool) {
     let first = at(w.ctl, G_FIRST)
     let top = at(w.ctl, G_TOP)
     let part: u32 = 0
@@ -865,9 +870,9 @@ pub fn VM.help(mut vm: VM) {
 // objects need them. That works as long as there are gaps. An object that must not move is no hindrance: others go around it.
 
 /// An object that must not move, while others do. No first word has this bit otherwise.
-const F_HELD: u32 = 8
+pub const F_HELD: u32 = 8
 /// The same for its block, in `live`: it will not become empty.
-const PINNED: u32 = 0x80000000
+pub const PINNED: u32 = 0x80000000
 
 /// Moves objects together if that is worth it.
 @overflow(wrap) fn VM.compact(mut vm: VM) {
@@ -1117,16 +1122,18 @@ const C_ALL: u32 = 10
 // Gaps that were filled with objects, and rounds of moving in collections of everything:
 const C_GAPS: u32 = 11
 const C_ROUNDS: u32 = 12
-@inline(always) @overflow(wrap) fn World.count(w: World, kind: u32, n: u32) { if CHECKS { let _ = add_at(w.ctl, G_COUNTS + kind, n) } }
+// Objects that became an equal one:
+pub const C_UNITED: u32 = 13
+@inline(always) @overflow(wrap) pub fn World.count(w: World, kind: u32, n: u32) { if CHECKS { let _ = add_at(w.ctl, G_COUNTS + kind, n) } }
 /// The counts, on one line.
 @overflow(wrap) pub fn World.say_counts(w: World) needs { Os } {
     let t = "counts:"
     let i: u32 = 0
-    while i <= C_ROUNDS { t = "${t} ${at(w.ctl, G_COUNTS + i)}"; i += 1 }
+    while i <= C_UNITED { t = "${t} ${at(w.ctl, G_COUNTS + i)}"; i += 1 }
     say(2, "${t}, collections ${at(w.ctl, G_ROUNDS)}, of everything ${at(w.ctl, G_FULL)}\n")
 }
 
-fn World.tests(w: World) -> bool { w.stress != 0 || w.every != 0 }
+pub fn World.tests(w: World) -> bool { w.stress != 0 || w.every != 0 }
 /// In tests this many collections come before one of everything. When there are very many, most of them have to be quick.
 @overflow(wrap) fn World.often_all(w: World) -> u32 { if w.stress < 1000 { 100 } else if w.stress % 2 == 1 { 1 } else { 3 } }
 /// Whether all references that are left after a collection lead to objects that are alive.
@@ -1156,7 +1163,7 @@ fn World.tests(w: World) -> bool { w.stress != 0 || w.every != 0 }
 
 /// Overwrites an object of n words that has moved, but for its first word, which says where it is now. So a reference that was forgotten
 /// shows as soon as it is used, also when other objects in the same line stay.
-@overflow(wrap) fn World.wipe(w: World, o: u32, n: u32) {
+@overflow(wrap) pub fn World.wipe(w: World, o: u32, n: u32) {
     let j: u32 = 1
     while j < n { set_at(w.mem, o + j, POISON + at(w.ctl, G_ROUNDS)); j += 1 }
 }
