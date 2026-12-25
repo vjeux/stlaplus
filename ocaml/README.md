@@ -86,7 +86,7 @@ the text says something else:
 | with SANY as the parser | yes | yes |
 | the 97 modules with other sets of options | yes | still running |
 | with all other provers asked first; the four largest modules | yes | still running |
-| provers that never answer | yes | still running |
+| provers that never answer | yes | 20 of 21 the same in the first run; which one differed, and why, is not known yet. They are running again. |
 | the 378 small modules, the modules with random damage | yes | yes |
 | the 129 situations of `tlapm` | yes, 125 of them | yes |
 | the situations of Zenon and of the server | yes | still running |
