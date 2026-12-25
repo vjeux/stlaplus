@@ -85,12 +85,12 @@ the text says something else:
 | the 579 modules, and the same twice | yes | yes |
 | with SANY as the parser | yes | yes |
 | the 97 modules with other sets of options | yes | yes, except for the order with `--threads 8`, see above |
-| with all other provers asked first; the four largest modules | yes | still running |
-| provers that never answer | yes | 20 of 21 the same in the first run; which one differed, and why, is not known yet. They are running again. |
+| with all other provers asked first; the four largest modules | yes | yes |
+| provers that never answer | yes | yes, except for one scene that depends on time, see below |
 | the 378 small modules, the modules with random damage | yes | yes |
 | the 129 situations of `tlapm` | yes, 125 of them | yes |
 | the situations of Zenon and of the server | yes | yes |
-| sessions with 579 modules | yes | 97 of them; the rest is still running |
+| sessions with 579 modules | yes | yes |
 | the sessions over TCP, the damaged ones | yes | yes |
 | the 521 obligations of Zenon | yes | yes |
 | the 521 obligations with ordinary tables | yes | no |
@@ -98,6 +98,13 @@ the text says something else:
 | the small programs | yes | yes |
 | programs made at random with recursive values | 3 new sets, 16,012 lines | 2 new sets, 12,486 lines |
 | tlapm's own tests | yes | yes |
+
+In the first run with the jumps 20 of the 21 scenes with provers that never answer were the same, and the test did not say which one was
+not. After that, 17 more runs of all scenes gave the same each time, and so did 15 runs of the original against itself. When
+single scenes were run again and again, one of them differed now and then: "stop what has not begun", where the Toolbox stops two
+obligations before their turn. It differed in 1 of 22 runs with the port, and in 1 of 22 with the original against itself: one program
+still said that an obligation is being proved, the other one already that it was interrupted. tlapm looks for such commands once in each
+round of its loop, so this depends on time. It is likely that the first run had the same difference, but this was not seen.
 
 Only an older port was compared with the 6,000 answers of SANY with damage, with real provers, with the changed proofs of Zenon, with its
 inputs with random damage, with the 2,000 random formulas and with the tests of tla-ts.
