@@ -24,8 +24,8 @@ public final class Integer extends Number implements Comparable<Integer> {
   public String toString() { return toString(value); }
   public int hashCode() { return value; }
   public static int hashCode(int v) { return v; }
-  public boolean equals(Object o) { return o instanceof Integer && ((Integer) o).value == value; }
-  public int compareTo(Integer o) { return compare(value, o.value); }
+  public boolean equals(Object obj) { return obj instanceof Integer && ((Integer) obj).value == value; }
+  public int compareTo(Integer anotherInteger) { return compare(value, anotherInteger.value); }
   public static int compare(int a, int b) { return a < b ? -1 : a == b ? 0 : 1; }
   public static int compareUnsigned(int a, int b) { return compare(a + MIN_VALUE, b + MIN_VALUE); }
   public static int signum(int v) { return v >> 31 | -v >>> 31; }
@@ -62,14 +62,14 @@ public final class Integer extends Number implements Comparable<Integer> {
   }
   public static int parseUnsignedInt(String s, int radix) { return (int) Long.parse(s, radix, 0, 0xffffffffL); }
   public static int parseUnsignedInt(String s) { return parseUnsignedInt(s, 10); }
-  public static Integer decode(String s) { return valueOf(Long.decodeRange(s, MIN_VALUE, MAX_VALUE)); }
+  public static Integer decode(String nm) { return valueOf(Long.decodeRange(nm, MIN_VALUE, MAX_VALUE)); }
   private static Integer valueOf(long v) { return valueOf((int) v); }
-  public static Integer getInteger(String name) { return getInteger(name, null); }
-  public static Integer getInteger(String name, int dflt) { Integer r = getInteger(name, null); return r == null ? valueOf(dflt) : r; }
-  public static Integer getInteger(String name, Integer dflt) {
-    String v = name == null || name.isEmpty() ? null : System.getProperty(name);
+  public static Integer getInteger(String nm) { return getInteger(nm, null); }
+  public static Integer getInteger(String nm, int dflt) { Integer r = getInteger(nm, null); return r == null ? valueOf(dflt) : r; }
+  public static Integer getInteger(String nm, Integer val) {
+    String v = nm == null || nm.isEmpty() ? null : System.getProperty(nm);
     if (v != null) try { return decode(v); } catch (NumberFormatException e) { }
-    return dflt;
+    return val;
   }
 
   public static int bitCount(int i) {

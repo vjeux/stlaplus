@@ -164,11 +164,11 @@ public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements Concur
   public int size() { return size; }
   public boolean isEmpty() { return size <= 0; }
   public long mappingCount() { return size; }
-  public V get(Object k) { Node<K, V> e = find(k); return e == null ? null : e.value; }
-  public V getOrDefault(Object k, V d) { Node<K, V> e = find(k); return e == null ? d : e.value; }
-  public boolean containsKey(Object k) { return find(k) != null; }
-  public boolean containsValue(Object v) { Objects.requireNonNull(v); for (Walk<K, V> i = new Walk<>(this); i.hasNext(); ) if (v.equals(i.entry().value)) return true; return false; }
-  public boolean contains(Object v) { return containsValue(v); }
+  public V get(Object key) { Node<K, V> e = find(key); return e == null ? null : e.value; }
+  public V getOrDefault(Object key, V defaultValue) { Node<K, V> e = find(key); return e == null ? defaultValue : e.value; }
+  public boolean containsKey(Object key) { return find(key) != null; }
+  public boolean containsValue(Object value) { Objects.requireNonNull(value); for (Walk<K, V> i = new Walk<>(this); i.hasNext(); ) if (value.equals(i.entry().value)) return true; return false; }
+  public boolean contains(Object value) { return containsValue(value); }
   private synchronized V store(K k, V v, boolean keep) {
     if (k == null || v == null) throw new NullPointerException();
     Node<K, V> e = find(k);
@@ -178,31 +178,31 @@ public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements Concur
     passed(e, keep);
     return o;
   }
-  public V put(K k, V v) { return store(k, v, false); }
-  public V putIfAbsent(K k, V v) { return store(k, v, true); }
+  public V put(K key, V value) { return store(key, value, false); }
+  public V putIfAbsent(K key, V value) { return store(key, value, true); }
   public synchronized void putAll(Map<? extends K, ? extends V> m) { room(m.size()); for (Map.Entry<? extends K, ? extends V> e : m.entrySet()) store(e.getKey(), e.getValue(), false); }
-  public synchronized V remove(Object k) { Node<K, V> e = find(k); if (e == null) return null; drop(e); return e.value; }
-  public synchronized boolean remove(Object k, Object v) { if (k == null) throw new NullPointerException(); if (v == null) return false; Node<K, V> e = find(k); if (e == null || e.value != v && !v.equals(e.value)) return false; drop(e); return true; }
-  public synchronized boolean replace(K k, V a, V b) { if (k == null || a == null || b == null) throw new NullPointerException(); Node<K, V> e = find(k); if (e == null || a != e.value && !a.equals(e.value)) return false; e.value = b; return true; }
-  public synchronized V replace(K k, V v) { if (k == null || v == null) throw new NullPointerException(); Node<K, V> e = find(k); if (e == null) return null; V o = e.value; e.value = v; return o; }
-  public synchronized void replaceAll(BiFunction<? super K, ? super V, ? extends V> f) {
-    if (f == null) throw new NullPointerException();
-    for (Walk<K, V> i = new Walk<>(this); i.hasNext(); ) { Node<K, V> e = i.entry(); e.value = Objects.requireNonNull(f.apply(e.key, e.value)); }
+  public synchronized V remove(Object key) { Node<K, V> e = find(key); if (e == null) return null; drop(e); return e.value; }
+  public synchronized boolean remove(Object key, Object value) { if (key == null) throw new NullPointerException(); if (value == null) return false; Node<K, V> e = find(key); if (e == null || e.value != value && !value.equals(e.value)) return false; drop(e); return true; }
+  public synchronized boolean replace(K key, V oldValue, V newValue) { if (key == null || oldValue == null || newValue == null) throw new NullPointerException(); Node<K, V> e = find(key); if (e == null || oldValue != e.value && !oldValue.equals(e.value)) return false; e.value = newValue; return true; }
+  public synchronized V replace(K key, V value) { if (key == null || value == null) throw new NullPointerException(); Node<K, V> e = find(key); if (e == null) return null; V o = e.value; e.value = value; return o; }
+  public synchronized void replaceAll(BiFunction<? super K, ? super V, ? extends V> function) {
+    if (function == null) throw new NullPointerException();
+    for (Walk<K, V> i = new Walk<>(this); i.hasNext(); ) { Node<K, V> e = i.entry(); e.value = Objects.requireNonNull(function.apply(e.key, e.value)); }
   }
   public synchronized void clear() { Node<K, V>[] t = table; if (t != null) for (int i = 0; i < t.length; i++) t[i] = null; size = 0; }
-  public synchronized V computeIfAbsent(K k, Function<? super K, ? extends V> f) {
-    if (k == null || f == null) throw new NullPointerException();
-    Node<K, V> e = find(k);
+  public synchronized V computeIfAbsent(K key, Function<? super K, ? extends V> mappingFunction) {
+    if (key == null || mappingFunction == null) throw new NullPointerException();
+    Node<K, V> e = find(key);
     if (e != null) { V v = e.value; passed(e, true); return v; }
     ready();
-    return added(k, f.apply(k));
+    return added(key, mappingFunction.apply(key));
   }
-  public synchronized V computeIfPresent(K k, BiFunction<? super K, ? super V, ? extends V> f) {
-    if (k == null || f == null) throw new NullPointerException();
+  public synchronized V computeIfPresent(K key, BiFunction<? super K, ? super V, ? extends V> remappingFunction) {
+    if (key == null || remappingFunction == null) throw new NullPointerException();
     ready();
-    Node<K, V> e = find(k);
+    Node<K, V> e = find(key);
     if (e == null) return null;
-    V v = f.apply(k, e.value);
+    V v = remappingFunction.apply(key, e.value);
     if (v == null) drop(e); else e.value = v;
     return v;
   }
@@ -217,21 +217,21 @@ public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements Concur
     if (!tree && n >= 8) plant(i);
     return null;
   }
-  public synchronized V compute(K k, BiFunction<? super K, ? super V, ? extends V> f) {
-    if (k == null || f == null) throw new NullPointerException();
+  public synchronized V compute(K key, BiFunction<? super K, ? super V, ? extends V> remappingFunction) {
+    if (key == null || remappingFunction == null) throw new NullPointerException();
     ready();
-    Node<K, V> e = find(k);
-    V v = f.apply(k, e == null ? null : e.value);
-    return e != null ? change(e, v) : added(k, v);
+    Node<K, V> e = find(key);
+    V v = remappingFunction.apply(key, e == null ? null : e.value);
+    return e != null ? change(e, v) : added(key, v);
   }
-  public synchronized V merge(K k, V v, BiFunction<? super V, ? super V, ? extends V> f) {
-    if (k == null || v == null || f == null) throw new NullPointerException();
-    Node<K, V> e = find(k);
-    if (e != null) return change(e, f.apply(e.value, v));
-    append(k, v);
-    return v;
+  public synchronized V merge(K key, V value, BiFunction<? super V, ? super V, ? extends V> remappingFunction) {
+    if (key == null || value == null || remappingFunction == null) throw new NullPointerException();
+    Node<K, V> e = find(key);
+    if (e != null) return change(e, remappingFunction.apply(e.value, value));
+    append(key, value);
+    return value;
   }
-  public void forEach(BiConsumer<? super K, ? super V> f) { if (f == null) throw new NullPointerException(); for (Walk<K, V> i = new Walk<>(this); i.hasNext(); ) { Node<K, V> e = i.entry(); f.accept(e.key, e.value); } }
+  public void forEach(BiConsumer<? super K, ? super V> action) { if (action == null) throw new NullPointerException(); for (Walk<K, V> i = new Walk<>(this); i.hasNext(); ) { Node<K, V> e = i.entry(); action.accept(e.key, e.value); } }
 
   /** Goes over the table that was there at the start. Where it has grown since, the two bins of the next table that have taken the place of one come right behind each other. */
   private static final class Walk<K, V> {
@@ -298,7 +298,7 @@ public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements Concur
     };
   }
   public KeySetView<K, V> keySet() { return new KeySetView<>(this, null); }
-  public KeySetView<K, V> keySet(V v) { if (v == null) throw new NullPointerException(); return new KeySetView<>(this, v); }
+  public KeySetView<K, V> keySet(V mappedValue) { if (mappedValue == null) throw new NullPointerException(); return new KeySetView<>(this, mappedValue); }
   public static <T> KeySetView<T, Boolean> newKeySet() { return new KeySetView<>(new ConcurrentHashMap<>(), Boolean.TRUE); }
   public static <T> KeySetView<T, Boolean> newKeySet(int cap) { return new KeySetView<>(new ConcurrentHashMap<>(cap), Boolean.TRUE); }
   /** The keys. Where a value is given for them, one can add some. */

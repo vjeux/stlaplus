@@ -1,6 +1,6 @@
 package java.nio.file;
 
 public class AccessDeniedException extends FileSystemException {
-  public AccessDeniedException(String f) { super(f); }
-  public AccessDeniedException(String f, String o, String reason) { super(f, o, reason); }
+  public AccessDeniedException(String file) { super(file); }
+  public AccessDeniedException(String file, String other, String reason) { super(file, other, reason); }
 }

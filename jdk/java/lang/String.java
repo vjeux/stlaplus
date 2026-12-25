@@ -14,27 +14,27 @@ public final class String implements java.io.Serializable, Comparable<String>, C
   final char[] value;
   int hash;
 
-  public static final Comparator<String> CASE_INSENSITIVE_ORDER = (a, b) -> a.compareToIgnoreCase(b);
+  public static final Comparator<String> CASE_INSENSITIVE_ORDER = (s1, s2) -> s1.compareToIgnoreCase(s2);
 
   public String() { value = new char[0]; }
-  public String(String s) { value = s.value; hash = s.hash; }
+  public String(String original) { value = original.value; hash = original.hash; }
   public String(char[] value) { this.value = Native.sub(value, 0, value.length); }
   public String(char[] v, int off, int n) { check(off, n, v.length); value = Native.sub(v, off, n); }
   /** Takes the array itself. */
   String(char[] v, boolean own) { value = v; }
-  public String(int[] cps, int off, int n) {
-    check(off, n, cps.length);
+  public String(int[] codePoints, int off, int n) {
+    check(off, n, codePoints.length);
     StringBuilder b = new StringBuilder(n);
-    for (int i = 0; i < n; i++) b.appendCodePoint(cps[off + i]);
+    for (int i = 0; i < n; i++) b.appendCodePoint(codePoints[off + i]);
     value = Native.sub(b.value, 0, b.count);
   }
-  public String(byte[] b) { this(b, 0, b.length); }
-  public String(byte[] b, int off, int n) { this(b, off, n, usual()); }
-  public String(byte[] b, Charset c) { this(b, 0, b.length, c); }
-  public String(byte[] b, int off, int n, Charset c) { check(off, n, b.length); value = c.utf8() ? Native.decode(b, off, n) : c.decode(b, off, n); }
-  public String(byte[] b, String charset) throws java.io.UnsupportedEncodingException { this(b, 0, b.length, Charset.named(charset)); }
-  public String(StringBuffer b) { value = Native.sub(b.value, 0, b.count); }
-  public String(StringBuilder b) { value = Native.sub(b.value, 0, b.count); }
+  public String(byte[] bytes) { this(bytes, 0, bytes.length); }
+  public String(byte[] bytes, int off, int n) { this(bytes, off, n, usual()); }
+  public String(byte[] bytes, Charset charset) { this(bytes, 0, bytes.length, charset); }
+  public String(byte[] bytes, int off, int n, Charset charset) { check(off, n, bytes.length); value = charset.utf8() ? Native.decode(bytes, off, n) : charset.decode(bytes, off, n); }
+  public String(byte[] bytes, String charsetName) throws java.io.UnsupportedEncodingException { this(bytes, 0, bytes.length, Charset.named(charsetName)); }
+  public String(StringBuffer buffer) { value = Native.sub(buffer.value, 0, buffer.count); }
+  public String(StringBuilder builder) { value = Native.sub(builder.value, 0, builder.count); }
 
   private static Charset usual;
   /** The default character set, near at hand. */
@@ -65,24 +65,24 @@ public final class String implements java.io.Serializable, Comparable<String>, C
     for (int i = a; i < b; i++) dst[at++] = (byte) value[i];
   }
   public byte[] getBytes() { return getBytes(usual()); }
-  public byte[] getBytes(Charset c) { if (c == null) throw new NullPointerException(); return c.utf8() ? Native.encode(value, 0, value.length) : c.encode(value, 0, value.length); }
-  public byte[] getBytes(String charset) throws java.io.UnsupportedEncodingException { if (charset == null) throw new NullPointerException(); return getBytes(Charset.named(charset)); }
+  public byte[] getBytes(Charset charset) { if (charset == null) throw new NullPointerException(); return charset.utf8() ? Native.encode(value, 0, value.length) : charset.encode(value, 0, value.length); }
+  public byte[] getBytes(String charsetName) throws java.io.UnsupportedEncodingException { if (charsetName == null) throw new NullPointerException(); return getBytes(Charset.named(charsetName)); }
 
-  public boolean equals(Object o) {
-    if (this == o) return true;
-    return o instanceof String && Native.same(value, ((String) o).value);
+  public boolean equals(Object anObject) {
+    if (this == anObject) return true;
+    return anObject instanceof String && Native.same(value, ((String) anObject).value);
   }
   public int hashCode() {
     int h = hash;
     if (h == 0 && value.length > 0) hash = h = Native.hash(value);
     return h;
   }
-  public boolean contentEquals(CharSequence o) {
-    if (o.length() != value.length) return false;
-    for (int i = 0; i < value.length; i++) if (value[i] != o.charAt(i)) return false;
+  public boolean contentEquals(CharSequence cs) {
+    if (cs.length() != value.length) return false;
+    for (int i = 0; i < value.length; i++) if (value[i] != cs.charAt(i)) return false;
     return true;
   }
-  public boolean equalsIgnoreCase(String o) { return o != null && o.value.length == value.length && regionMatches(true, 0, o, 0, value.length); }
+  public boolean equalsIgnoreCase(String anotherString) { return anotherString != null && anotherString.value.length == value.length && regionMatches(true, 0, anotherString, 0, value.length); }
   public int compareTo(String anotherString) {
     char[] v = anotherString.value;
     int n = Math.min(value.length, v.length);
@@ -91,33 +91,33 @@ public final class String implements java.io.Serializable, Comparable<String>, C
   }
   /** A character without its case. */
   private static int fold(int c) { return Character.toLowerCase(Character.toUpperCase(c)); }
-  public int compareToIgnoreCase(String o) {
+  public int compareToIgnoreCase(String str) {
     int i = 0, j = 0;
-    while (i < value.length && j < o.value.length) {
-      int a = Character.codePointAt(value, i, value.length), b = Character.codePointAt(o.value, j, o.value.length);
+    while (i < value.length && j < str.value.length) {
+      int a = Character.codePointAt(value, i, value.length), b = Character.codePointAt(str.value, j, str.value.length);
       if (a != b) { int x = fold(a), y = fold(b); if (x != y) return x - y; }
       i += Character.charCount(a);
       j += Character.charCount(b);
     }
-    return value.length - o.value.length;
+    return value.length - str.value.length;
   }
-  public boolean regionMatches(int at, String o, int oat, int n) {
-    if (oat < 0 || at < 0 || at > (long) value.length - n || oat > (long) o.value.length - n) return false;
-    for (int i = 0; i < n; i++) if (value[at + i] != o.value[oat + i]) return false;
+  public boolean regionMatches(int at, String other, int oat, int n) {
+    if (oat < 0 || at < 0 || at > (long) value.length - n || oat > (long) other.value.length - n) return false;
+    for (int i = 0; i < n; i++) if (value[at + i] != other.value[oat + i]) return false;
     return true;
   }
-  public boolean regionMatches(boolean ignore, int at, String o, int oat, int n) {
-    if (!ignore) return regionMatches(at, o, oat, n);
-    if (oat < 0 || at < 0 || at > (long) value.length - n || oat > (long) o.value.length - n) return false;
+  public boolean regionMatches(boolean ignore, int at, String other, int oat, int n) {
+    if (!ignore) return regionMatches(at, other, oat, n);
+    if (oat < 0 || at < 0 || at > (long) value.length - n || oat > (long) other.value.length - n) return false;
     for (int i = 0; i < n; ) {
-      int a = Character.codePointAt(value, at + i, at + n), b = Character.codePointAt(o.value, oat + i, oat + n);
+      int a = Character.codePointAt(value, at + i, at + n), b = Character.codePointAt(other.value, oat + i, oat + n);
       if (a != b && (Character.charCount(a) != Character.charCount(b) || fold(a) != fold(b))) return false;
       i += Character.charCount(a);
     }
     return true;
   }
-  public boolean startsWith(String p, int at) { return at >= 0 && at <= value.length - p.value.length && regionMatches(at, p, 0, p.value.length); }
-  public boolean startsWith(String p) { return startsWith(p, 0); }
+  public boolean startsWith(String prefix, int at) { return at >= 0 && at <= value.length - prefix.value.length && regionMatches(at, prefix, 0, prefix.value.length); }
+  public boolean startsWith(String prefix) { return startsWith(prefix, 0); }
   public boolean endsWith(String suffix) { return startsWith(suffix, value.length - suffix.length()); }
 
   public int indexOf(int ch) { return indexOf(ch, 0); }
@@ -132,8 +132,8 @@ public final class String implements java.io.Serializable, Comparable<String>, C
     for (int i = Math.min(from, value.length - 1); i >= 0; i--) if (value[i] == ch) return i;
     return -1;
   }
-  public int indexOf(String s) { return indexOf(s, 0); }
-  public int indexOf(String tgtStr, int from) { int n = tgtStr.length(); return index(value, value.length, tgtStr.value, n, from); }
+  public int indexOf(String str) { return indexOf(str, 0); }
+  public int indexOf(String str, int from) { int n = str.length(); return index(value, value.length, str.value, n, from); }
   static int index(char[] v, int n, char[] s, int m, int from) {
     if (from >= n) return m == 0 ? n : -1;
     if (from < 0) from = 0;
@@ -146,8 +146,8 @@ public final class String implements java.io.Serializable, Comparable<String>, C
     }
     return -1;
   }
-  public int lastIndexOf(String s) { return lastIndexOf(s, value.length); }
-  public int lastIndexOf(String tgtStr, int from) { return lastIndex(value, value.length, tgtStr.value, tgtStr.value.length, from); }
+  public int lastIndexOf(String str) { return lastIndexOf(str, value.length); }
+  public int lastIndexOf(String str, int from) { return lastIndex(value, value.length, str.value, str.value.length, from); }
   static int lastIndex(char[] v, int n, char[] s, int m, int from) {
     for (int i = Math.min(from, n - m); i >= 0; i--) {
       int k = 0;
@@ -165,15 +165,15 @@ public final class String implements java.io.Serializable, Comparable<String>, C
     return new String(Native.sub(value, a, b - a), true);
   }
   public CharSequence subSequence(int a, int b) { return substring(a, b); }
-  public String concat(String s) { return s.isEmpty() ? this : this + s; }
+  public String concat(String str) { return str.isEmpty() ? this : this + str; }
   public String replace(char a, char b) {
     if (a == b || indexOf(a) < 0) return this;
     char[] v = Native.sub(value, 0, value.length);
     for (int i = 0; i < v.length; i++) if (v[i] == a) v[i] = b;
     return new String(v, true);
   }
-  public String replace(CharSequence a0, CharSequence b0) {
-    String a = a0.toString(), b = b0.toString();
+  public String replace(CharSequence target, CharSequence replacement) {
+    String a = target.toString(), b = replacement.toString();
     int i = indexOf(a);
     if (i < 0) return this;
     StringBuilder r = new StringBuilder(value.length + 16);
@@ -187,8 +187,8 @@ public final class String implements java.io.Serializable, Comparable<String>, C
     }
     return r.append(value, at, value.length - at).toString();
   }
-  public String replaceAll(String regex, String by) { return Pattern.compile(regex).matcher(this).replaceAll(by); }
-  public String replaceFirst(String regex, String by) { return Pattern.compile(regex).matcher(this).replaceFirst(by); }
+  public String replaceAll(String regex, String replacement) { return Pattern.compile(regex).matcher(this).replaceAll(replacement); }
+  public String replaceFirst(String regex, String replacement) { return Pattern.compile(regex).matcher(this).replaceFirst(replacement); }
   public boolean matches(String regex) { return Pattern.matches(regex, this); }
   public String[] split(String regex) { return split(regex, 0); }
   /** An ordinary character between the parts needs no pattern. */
@@ -209,7 +209,7 @@ public final class String implements java.io.Serializable, Comparable<String>, C
   /** Where the first character is that is no ASCII or one of 26 letters. */
   private int first(char from) { int i = 0; while (i < value.length && value[i] < 128 && !(value[i] >= from && value[i] < from + 26)) i++; return i; }
   public String toLowerCase() { return first('A') == value.length ? this : lower(Locale.getDefault()); }
-  public String toLowerCase(Locale l) { if (l == null) throw new NullPointerException(); return first('A') == value.length ? this : lower(l); }
+  public String toLowerCase(Locale locale) { if (locale == null) throw new NullPointerException(); return first('A') == value.length ? this : lower(locale); }
   private String lower(Locale l) {
     String r = plain('A', 'I', 32, l);
     if (r != null) return r;
@@ -279,7 +279,7 @@ public final class String implements java.io.Serializable, Comparable<String>, C
     return true;
   }
   public String toUpperCase() { return first('a') == value.length ? this : upper(Locale.getDefault()); }
-  public String toUpperCase(Locale l) { if (l == null) throw new NullPointerException(); return first('a') == value.length ? this : upper(l); }
+  public String toUpperCase(Locale locale) { if (locale == null) throw new NullPointerException(); return first('a') == value.length ? this : upper(locale); }
   private String upper(Locale l) {
     String p = plain('a', 'i', -32, l);
     if (p != null) return p;
@@ -349,33 +349,33 @@ public final class String implements java.io.Serializable, Comparable<String>, C
   public char[] toCharArray() { return Native.sub(value, 0, value.length); }
   public String intern() { return Native.intern(this); }
 
-  public static String valueOf(Object o) { return o == null ? "null" : o.toString(); }
-  public static String valueOf(char[] v) { return new String(v); }
-  public static String valueOf(char[] v, int off, int n) { return new String(v, off, n); }
-  public static String copyValueOf(char[] v) { return new String(v); }
+  public static String valueOf(Object obj) { return obj == null ? "null" : obj.toString(); }
+  public static String valueOf(char[] data) { return new String(data); }
+  public static String valueOf(char[] data, int off, int n) { return new String(data, off, n); }
+  public static String copyValueOf(char[] data) { return new String(data); }
   public static String valueOf(boolean v) { return v ? "true" : "false"; }
   public static String valueOf(char c) { return new String(new char[] {c}, true); }
   public static String valueOf(int i) { return Integer.toString(i); }
   public static String valueOf(long i) { return Long.toString(i); }
   public static String valueOf(float i) { return Float.toString(i); }
   public static String valueOf(double i) { return Double.toString(i); }
-  public static String format(String f, Object... a) { return new java.util.Formatter().format(f, a).toString(); }
-  public static String format(Locale l, String f, Object... a) { return new java.util.Formatter(l).format(f, a).toString(); }
-  public String formatted(Object... a) { return format(this, a); }
-  public static String join(CharSequence sep, CharSequence... parts) {
+  public static String format(String format, Object... args) { return new java.util.Formatter().format(format, args).toString(); }
+  public static String format(Locale l, String format, Object... args) { return new java.util.Formatter(l).format(format, args).toString(); }
+  public String formatted(Object... args) { return format(this, args); }
+  public static String join(CharSequence delimiter, CharSequence... elements) {
     StringBuilder b = new StringBuilder();
-    for (int i = 0; i < parts.length; i++) { if (i > 0) b.append(sep); b.append(parts[i]); }
+    for (int i = 0; i < elements.length; i++) { if (i > 0) b.append(delimiter); b.append(elements[i]); }
     return b.toString();
   }
-  public static String join(CharSequence sep, Iterable<? extends CharSequence> parts) {
+  public static String join(CharSequence delimiter, Iterable<? extends CharSequence> elements) {
     StringBuilder b = new StringBuilder();
     boolean first = true;
-    for (CharSequence p : parts) { if (!first) b.append(sep); first = false; b.append(p); }
+    for (CharSequence p : elements) { if (!first) b.append(delimiter); first = false; b.append(p); }
     return b.toString();
   }
   public int codePointBefore(int i) { if (i < 1 || i > value.length) throw new StringIndexOutOfBoundsException("Index " + i + " out of bounds for length " + value.length); return Character.codePointBefore(value, i); }
   public int offsetByCodePoints(int i, int n) { return Character.offsetByCodePoints(this, i, n); }
-  public boolean contentEquals(StringBuffer b) { return contentEquals((CharSequence) b); }
+  public boolean contentEquals(StringBuffer sb) { return contentEquals((CharSequence) sb); }
   public <R> R transform(java.util.function.Function<? super String, ? extends R> f) { return f.apply(this); }
-  public static String copyValueOf(char[] v, int off, int n) { return new String(v, off, n); }
+  public static String copyValueOf(char[] data, int off, int n) { return new String(data, off, n); }
 }

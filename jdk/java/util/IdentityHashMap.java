@@ -7,10 +7,10 @@ public class IdentityHashMap<K, V> extends AbstractMap<K, V> implements java.io.
   public IdentityHashMap() {}
   public IdentityHashMap(int n) {}
   public int size() { return m.size(); }
-  public boolean containsKey(Object k) { return m.containsKey(new Key(k)); }
-  public V get(Object k) { return m.get(new Key(k)); }
-  public V put(K k, V v) { return m.put(new Key(k), v); }
-  public V remove(Object k) { return m.remove(new Key(k)); }
+  public boolean containsKey(Object key) { return m.containsKey(new Key(key)); }
+  public V get(Object key) { return m.get(new Key(key)); }
+  public V put(K key, V value) { return m.put(new Key(key), value); }
+  public V remove(Object key) { return m.remove(new Key(key)); }
   public void clear() { m.clear(); }
   public Set<Map.Entry<K, V>> entrySet() {
     return new AbstractSet<Map.Entry<K, V>>() {

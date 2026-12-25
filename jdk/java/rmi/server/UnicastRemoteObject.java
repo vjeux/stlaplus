@@ -8,6 +8,6 @@ public class UnicastRemoteObject extends RemoteServer {
   private int port;
   protected UnicastRemoteObject() throws RemoteException { this(0); }
   protected UnicastRemoteObject(int port) throws RemoteException { this.port = port; exportObject(this, port); }
-  public static Remote exportObject(Remote r, int port) throws RemoteException { return Jrmp.export(r, port); }
-  public static boolean unexportObject(Remote r, boolean force) throws NoSuchObjectException { return Jrmp.unexport(r, force); }
+  public static Remote exportObject(Remote obj, int port) throws RemoteException { return Jrmp.export(obj, port); }
+  public static boolean unexportObject(Remote obj, boolean force) throws NoSuchObjectException { return Jrmp.unexport(obj, force); }
 }

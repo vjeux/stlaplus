@@ -1,5 +1,5 @@
 package java.nio.file;
 
 public class DirectoryNotEmptyException extends FileSystemException {
-  public DirectoryNotEmptyException(String f) { super(f); }
+  public DirectoryNotEmptyException(String dir) { super(dir); }
 }

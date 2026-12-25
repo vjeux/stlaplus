@@ -11,9 +11,9 @@ public final class DoubleStream implements BaseStream<Double> {
   private void take() { if (used) throw new IllegalStateException("stream has already been operated upon or closed"); used = true; }
   public void close() {}
   private static final class At { int i; long l; long n; double v; boolean ready, on; }
-  public static DoubleStream of(double... a) { At s = new At(); return new DoubleStream(() -> s.i < a.length, () -> a[s.i++]); }
+  public static DoubleStream of(double... values) { At s = new At(); return new DoubleStream(() -> s.i < values.length, () -> values[s.i++]); }
   public static DoubleStream empty() { return of(new double[0]); }
-  public static DoubleStream generate(DoubleSupplier f) { return new DoubleStream(() -> true, f); }
+  public static DoubleStream generate(DoubleSupplier s) { return new DoubleStream(() -> true, s); }
   public static DoubleStream iterate(double a, DoubleUnaryOperator f) { At s = new At(); return new DoubleStream(() -> true, () -> { s.v = s.on ? f.applyAsDouble(s.v) : a; s.on = true; return s.v; }); }
   public static DoubleStream concat(DoubleStream a, DoubleStream b) { a.take(); b.take(); return new DoubleStream(() -> a.more.getAsBoolean() || b.more.getAsBoolean(), () -> a.more.getAsBoolean() ? a.get.getAsDouble() : b.get.getAsDouble()); }
   /** Looks ahead for the next element that passes. */
@@ -21,7 +21,7 @@ public final class DoubleStream implements BaseStream<Double> {
   public DoubleStream filter(DoublePredicate f) { take(); At s = new At(); return pull(() -> { while (more.getAsBoolean()) { s.v = get.getAsDouble(); if (f.test(s.v)) return true; } return false; }, s); }
   public DoubleStream limit(long n) { take(); At s = new At(); return new DoubleStream(() -> s.n < n && more.getAsBoolean(), () -> { s.n++; return get.getAsDouble(); }); }
   public DoubleStream skip(long n) { take(); At s = new At(); return new DoubleStream(() -> { while (s.n < n && more.getAsBoolean()) { get.getAsDouble(); s.n++; } return more.getAsBoolean(); }, get); }
-  public DoubleStream takeWhile(DoublePredicate f) { take(); At s = new At(); return pull(() -> { if (s.on || !more.getAsBoolean()) return false; s.v = get.getAsDouble(); s.on = !f.test(s.v); return !s.on; }, s); }
+  public DoubleStream takeWhile(DoublePredicate predicate) { take(); At s = new At(); return pull(() -> { if (s.on || !more.getAsBoolean()) return false; s.v = get.getAsDouble(); s.on = !predicate.test(s.v); return !s.on; }, s); }
   public DoubleStream peek(DoubleConsumer f) { return map(v -> { f.accept(v); return v; }); }
   public DoubleStream map(DoubleUnaryOperator f) { take(); return new DoubleStream(more, () -> f.applyAsDouble(get.getAsDouble())); }
   public <U> Stream<U> mapToObj(DoubleFunction<? extends U> f) { take(); return Stream.over(new Iterator<U>() { public boolean hasNext() { return more.getAsBoolean(); } public U next() { return f.apply(get.getAsDouble()); } }); }

@@ -73,24 +73,24 @@ public final class Charset implements Comparable<Charset> {
     for (int i = 0; i < s.length(); i++) { char c = s.charAt(i); if (!(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || i > 0 && "-+:_.".indexOf(c) >= 0)) return false; }
     return !s.isEmpty();
   }
-  public static Charset forName(String s) {
-    if (s == null) throw new IllegalArgumentException("Null charset name");
-    if (!legal(s)) throw new IllegalCharsetNameException(s);
-    Charset c = find(s);
-    if (c == null) throw new UnsupportedCharsetException(s);
+  public static Charset forName(String charsetName) {
+    if (charsetName == null) throw new IllegalArgumentException("Null charset name");
+    if (!legal(charsetName)) throw new IllegalCharsetNameException(charsetName);
+    Charset c = find(charsetName);
+    if (c == null) throw new UnsupportedCharsetException(charsetName);
     return c;
   }
-  public static Charset forName(String s, Charset d) { if (s == null) throw new IllegalArgumentException("Null charset name"); Charset c = legal(s) ? find(s) : null; return c == null ? d : c; }
+  public static Charset forName(String charsetName, Charset fallback) { if (charsetName == null) throw new IllegalArgumentException("Null charset name"); Charset c = legal(charsetName) ? find(charsetName) : null; return c == null ? fallback : c; }
   public static Charset named(String s) throws UnsupportedEncodingException {
     if (s == null) throw new NullPointerException("charsetName");
     Charset c = legal(s) ? find(s) : null;
     if (c == null) throw new UnsupportedEncodingException(s);
     return c;
   }
-  public static boolean isSupported(String s) {
-    if (s == null) throw new IllegalArgumentException("Null charset name");
-    if (!legal(s)) throw new IllegalCharsetNameException(s);
-    return find(s) != null;
+  public static boolean isSupported(String charsetName) {
+    if (charsetName == null) throw new IllegalArgumentException("Null charset name");
+    if (!legal(charsetName)) throw new IllegalCharsetNameException(charsetName);
+    return find(charsetName) != null;
   }
   public static java.util.SortedMap<String, Charset> availableCharsets() {
     java.util.TreeMap<String, Charset> m = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
@@ -107,8 +107,8 @@ public final class Charset implements Comparable<Charset> {
   public String old() { return old; }
   public String toString() { return name; }
   public int hashCode() { return name.hashCode(); }
-  public boolean equals(Object o) { return o instanceof Charset && name.equals(((Charset) o).name); }
-  public int compareTo(Charset o) { return name.compareToIgnoreCase(o.name); }
+  public boolean equals(Object ob) { return ob instanceof Charset && name.equals(((Charset) ob).name); }
+  public int compareTo(Charset that) { return name.compareToIgnoreCase(that.name); }
   public CharsetDecoder newDecoder() { return new CharsetDecoder(this); }
   public CharsetEncoder newEncoder() { if (!canEncode()) throw new UnsupportedOperationException(); return new CharsetEncoder(this); }
   /** Whether it has a character that is not half of a pair. */

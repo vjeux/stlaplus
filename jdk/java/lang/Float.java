@@ -15,8 +15,8 @@ public final class Float extends Number implements Comparable<Float> {
   public String toString() { return toString(value); }
   public int hashCode() { return hashCode(value); }
   public static int hashCode(float v) { return floatToIntBits(v); }
-  public boolean equals(Object o) { return o instanceof Float && floatToIntBits(((Float) o).value) == floatToIntBits(value); }
-  public int compareTo(Float o) { return compare(value, o.value); }
+  public boolean equals(Object obj) { return obj instanceof Float && floatToIntBits(((Float) obj).value) == floatToIntBits(value); }
+  public int compareTo(Float anotherFloat) { return compare(value, anotherFloat.value); }
   public static int compare(float a, float b) { return Double.compare(a, b); }
   public static float sum(float a, float b) { return a + b; }
   public static float max(float a, float b) { return Math.max(a, b); }

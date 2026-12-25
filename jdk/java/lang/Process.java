@@ -22,8 +22,8 @@ public class Process {
     return done = true;
   }
   public int waitFor() throws InterruptedException { while (!check()) Thread.sleep(5); return code; }
-  public boolean waitFor(long n, TimeUnit u) throws InterruptedException {
-    long end = System.nanoTime() + u.toNanos(n);
+  public boolean waitFor(long n, TimeUnit unit) throws InterruptedException {
+    long end = System.nanoTime() + unit.toNanos(n);
     while (!check()) { if (System.nanoTime() >= end) return false; Thread.sleep(5); }
     return true;
   }

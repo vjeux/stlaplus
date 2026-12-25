@@ -6,13 +6,13 @@ import java.io.*;
 public final class URL implements Serializable {
   private String protocol, host, file, ref;
   private int port;
-  public URL(String s) throws MalformedURLException {
-    if (s == null) throw new MalformedURLException("Cannot invoke \"String.length()\" because \"spec\" is null");
-    int i = s.indexOf(':');
-    if (i <= 0) throw new MalformedURLException("no protocol: " + s);
-    protocol = s.substring(0, i).toLowerCase(java.util.Locale.ROOT);
+  public URL(String spec) throws MalformedURLException {
+    if (spec == null) throw new MalformedURLException("Cannot invoke \"String.length()\" because \"spec\" is null");
+    int i = spec.indexOf(':');
+    if (i <= 0) throw new MalformedURLException("no protocol: " + spec);
+    protocol = spec.substring(0, i).toLowerCase(java.util.Locale.ROOT);
     if ("file jar http https ftp".indexOf(protocol) < 0) throw new MalformedURLException("unknown protocol: " + protocol);
-    String r = s.substring(i + 1), h = "";
+    String r = spec.substring(i + 1), h = "";
     int p = -1, k = r.indexOf('#');
     ref = k < 0 ? null : r.substring(k + 1);
     if (k >= 0) r = r.substring(0, k);
@@ -25,7 +25,7 @@ public final class URL implements Serializable {
     }
     host = h; port = p; file = r;
   }
-  public URL(URL base, String s) throws MalformedURLException { this(s.indexOf(':') > 0 ? s : base.protocol + ":" + (s.startsWith("/") ? s : plain(base.file.substring(0, base.file.lastIndexOf('/') + 1) + s))); }
+  public URL(URL context, String spec) throws MalformedURLException { this(spec.indexOf(':') > 0 ? spec : context.protocol + ":" + (spec.startsWith("/") ? spec : plain(context.file.substring(0, context.file.lastIndexOf('/') + 1) + spec))); }
   /** Takes `.` and `..` out of a path. */
   private static String plain(String s) {
     for (int i; (i = s.indexOf("/./")) >= 0; ) s = s.substring(0, i) + s.substring(i + 2);
@@ -42,7 +42,7 @@ public final class URL implements Serializable {
   public URI toURI() throws URISyntaxException { return new URI(toString()); }
   public String toExternalForm() { return toString(); }
   public String toString() { return protocol + ":" + (host.isEmpty() ? "" : "//" + host + (port < 0 ? "" : ":" + port)) + file + (ref == null ? "" : "#" + ref); }
-  public boolean equals(Object o) { return o instanceof URL && toString().equals(o.toString()); }
+  public boolean equals(Object obj) { return obj instanceof URL && toString().equals(obj.toString()); }
   public int hashCode() { return toString().hashCode(); }
   public InputStream openStream() throws IOException {
     if (protocol.equals("file")) return new FileInputStream(URI.plain(file));
@@ -57,6 +57,6 @@ public final class URL implements Serializable {
     for (byte x : s.getBytes(java.nio.charset.StandardCharsets.UTF_8)) { int c = x & 0xff; if (c > 32 && c < 127 && "\"%<>?#[]^`{|}\\".indexOf(c) < 0) b.append((char) c); else b.append('%').append(Character.toUpperCase(Character.forDigit(c >> 4, 16))).append(Character.toUpperCase(Character.forDigit(c & 15, 16))); }
     return b.toString();
   }
-  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = o.putFields(); f.put("hashCode", -1); f.put("port", port); f.put("authority", (Object) (host.isEmpty() ? null : host + (port < 0 ? "" : ":" + port))); f.put("file", (Object) file); f.put("host", (Object) host); f.put("protocol", (Object) protocol); f.put("ref", (Object) ref); o.writeFields(); }
-  private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { java.io.ObjectInputStream.GetField f = i.readFields(); protocol = (String) f.get("protocol", (Object) null); host = (String) f.get("host", (Object) ""); file = (String) f.get("file", (Object) ""); ref = (String) f.get("ref", (Object) null); port = f.get("port", -1); }
+  private void writeObject(java.io.ObjectOutputStream s) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = s.putFields(); f.put("hashCode", -1); f.put("port", port); f.put("authority", (Object) (host.isEmpty() ? null : host + (port < 0 ? "" : ":" + port))); f.put("file", (Object) file); f.put("host", (Object) host); f.put("protocol", (Object) protocol); f.put("ref", (Object) ref); s.writeFields(); }
+  private void readObject(java.io.ObjectInputStream s) throws java.io.IOException, ClassNotFoundException { java.io.ObjectInputStream.GetField f = s.readFields(); protocol = (String) f.get("protocol", (Object) null); host = (String) f.get("host", (Object) ""); file = (String) f.get("file", (Object) ""); ref = (String) f.get("ref", (Object) null); port = f.get("port", -1); }
 }

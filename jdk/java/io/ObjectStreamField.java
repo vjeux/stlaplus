@@ -13,6 +13,6 @@ public class ObjectStreamField implements Comparable<Object> {
   public char getTypeCode() { return signature().charAt(0); }
   public String getTypeString() { return isPrimitive() ? null : signature(); }
   /** Numbers come before references. */
-  @Override public int compareTo(Object o) { ObjectStreamField f = (ObjectStreamField) o; return isPrimitive() != f.isPrimitive() ? isPrimitive() ? -1 : 1 : name.compareTo(f.name); }
+  @Override public int compareTo(Object obj) { ObjectStreamField f = (ObjectStreamField) obj; return isPrimitive() != f.isPrimitive() ? isPrimitive() ? -1 : 1 : name.compareTo(f.name); }
   @Override public String toString() { return signature() + ' ' + name; }
 }

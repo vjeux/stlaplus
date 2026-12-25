@@ -1,0 +1,20 @@
+import java.nio.file.*; import java.util.*;
+/** Lp DIR SEED COUNT: states with large parts: functions, sets, sequences, records and functions of functions with 200 to 50,000 members, that change a little, completely, or not at all, or grow. */
+public class Lp { static Random r; static String p(String... a) { return a[r.nextInt(a.length)]; }
+  public static void main(String[] a) throws Exception { Path d = Path.of(a[0]); Files.createDirectories(d); long seed = Long.parseLong(a[1]);
+    for (int i = 0; i < Integer.parseInt(a[2]); i++) { r = new Random(seed * 100003 + i); int m = 1 + (r.nextInt(3) == 0 ? 1 : 0); StringBuilder v = new StringBuilder(), init = new StringBuilder(), next = new StringBuilder(), inv = new StringBuilder(); long parts = 0; boolean wide = r.nextInt(3) == 0; List<String> names = new ArrayList<>();
+      for (int j = 0; j < m; j++) { String x = "v" + j; names.add(x); int k = (int) Math.round(Math.exp(Math.log(200) + r.nextDouble() * Math.log(m == 1 ? 250 : 40))); String t; switch (r.nextInt(12)) {
+        case 0: init.append(" /\\ " + x + " = [i \\in 0.." + k + " |-> i]"); next.append(" /\\ " + x + "' = [i \\in 0.." + k + " |-> i]"); inv.append(" /\\ " + x + "[n % " + k + "] >= 0"); break;
+        case 1: init.append(" /\\ " + x + " = [i \\in 0.." + k + " |-> 0]"); next.append(" /\\ " + x + "' = [" + x + " EXCEPT ![n % " + k + "] = n]"); inv.append(" /\\ " + x + "[" + k + "] = 0"); break;
+        case 2: init.append(" /\\ " + x + " = [i \\in 0.." + k + " |-> i]"); next.append(" /\\ " + x + "' = [i \\in 0.." + k + " |-> (" + x + "[i] + n) % 100]"); break;
+        case 3: init.append(" /\\ " + x + " = {}"); next.append(" /\\ " + x + "' = " + x + " \\cup {n}"); inv.append(" /\\ Cardinality(" + x + ") <= n"); break;
+        case 4: init.append(" /\\ " + x + " = {}"); next.append(" /\\ " + x + "' = {i \\in 0.." + k + " : i % 7 # n % 7}"); break;
+        case 5: init.append(" /\\ " + x + " = <<>>"); next.append(" /\\ " + x + "' = Append(" + x + ", n % " + p("5", "100000") + ")"); inv.append(" /\\ Len(" + x + ") = n"); break;
+        case 6: k = Math.min(k, 3000); init.append(" /\\ " + x + " = <<>>"); next.append(" /\\ " + x + "' = IF Len(" + x + ") < " + k + " THEN " + x + " \\o <<n, n + 1, n + 2, n + 3, n + 4>> ELSE <<n>>"); break;
+        case 7: k = (int) Math.sqrt(k); init.append(" /\\ " + x + " = [i \\in 0.." + k + " |-> [j \\in 0.." + k + " |-> 0]]"); next.append(" /\\ " + x + "' = " + p("[i \\in 0.." + k + " |-> [j \\in 0.." + k + " |-> (i * j + n) % 10]]", "[" + x + " EXCEPT ![n % " + k + "][n % 5] = n]")); break;
+        case 8: init.append(" /\\ " + x + " = [a |-> {}, b |-> 0.." + k + "]"); next.append(" /\\ " + x + "' = [a |-> {i \\in 0.." + k + " : i % 5 = n % 5}, b |-> 0.." + (k + 1) + "]"); break;
+        case 9: init.append(" /\\ " + x + " = 0.." + k); next.append(" /\\ " + x + "' = " + p("(n % 9)..(" + k + " + n)", x + " \\ {n}", x)); break;
+        case 10: k = Math.min(k, 8000); init.append(" /\\ " + x + " = [i \\in 1.." + k + " |-> <<i, {}>>]"); next.append(" /\\ " + x + "' = [" + x + " EXCEPT ![1 + (n % " + k + ")] = <<n, {n}>>]"); break;
+        default: init.append(" /\\ " + x + " = {0}"); next.append(" /\\ " + x + "' = {i * 3 : i \\in 0.." + (k / 2) + "} \\cup {n}"); } parts += k; }
+      long states = Math.max(60, Math.min(9000, (wide ? 8_000_000L : 25_000_000L) / Math.max(300, parts))); int g = 2 + r.nextInt(30); String name = "P" + i, all = String.join(", ", names); StringBuilder s = new StringBuilder("---- MODULE " + name + " ----\nEXTENDS Integers, Sequences, FiniteSets\nVARIABLES n, " + (wide ? "z, " : "") + all + "\nInit == n = 0" + (wide ? " /\\ z = 0" : "") + init + "\nNext == " + (wide ? "(" : "") + "n < " + (wide ? Math.max(30, states / g) : states) + " /\\ n' = n + 1" + (wide ? " /\\ z' = z" : "") + next + (wide ? ") \\/ (z < " + g + " /\\ z' = z + 1 /\\ UNCHANGED <<n, " + all + ">>)" : "") + "\nInv == n >= 0" + inv + "\n====\n");
+      Files.writeString(d.resolve(name + ".tla"), s); Files.writeString(d.resolve(name + ".cfg"), "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n" + (r.nextInt(3) > 0 ? "INVARIANT Inv\n" : "")); } } }

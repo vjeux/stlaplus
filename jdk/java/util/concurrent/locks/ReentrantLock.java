@@ -45,10 +45,10 @@ public class ReentrantLock implements Lock, java.io.Serializable {
     if (!attempt(t)) await(t, 0, true);
   }
   public boolean tryLock() { return attempt(Thread.currentThread()); }
-  public boolean tryLock(long n, TimeUnit u) throws InterruptedException {
+  public boolean tryLock(long n, TimeUnit unit) throws InterruptedException {
     if (Thread.interrupted()) throw new InterruptedException();
     Thread t = Thread.currentThread();
-    long limit = u.toNanos(n);
+    long limit = unit.toNanos(n);
     return attempt(t) || limit > 0 && await(t, limit, true);
   }
   /** The monitor first: if that fails, nothing has happened yet. */

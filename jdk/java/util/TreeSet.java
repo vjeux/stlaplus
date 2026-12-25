@@ -5,7 +5,7 @@ public class TreeSet<E> extends AbstractSet<E> implements NavigableSet<E>, Clone
 
   private TreeSet(NavigableMap<E, Object> m) { this.m = m; }
   public TreeSet() { m = new TreeMap<>(); }
-  public TreeSet(Comparator<? super E> c) { m = new TreeMap<>(c); }
+  public TreeSet(Comparator<? super E> comparator) { m = new TreeMap<>(comparator); }
   public TreeSet(Collection<? extends E> c) { m = new TreeMap<>(); addAll(c); }
   public TreeSet(SortedSet<E> s) { m = new TreeMap<>(s.comparator()); addAll(s); }
   public boolean addAll(Collection<? extends E> c) {
@@ -30,13 +30,13 @@ public class TreeSet<E> extends AbstractSet<E> implements NavigableSet<E>, Clone
   public E higher(E e) { return m.higherKey(e); }
   public E pollFirst() { Map.Entry<E, ?> e = m.pollFirstEntry(); return e == null ? null : e.getKey(); }
   public E pollLast() { Map.Entry<E, ?> e = m.pollLastEntry(); return e == null ? null : e.getKey(); }
-  public NavigableSet<E> subSet(E a, boolean ai, E b, boolean bi) { return new TreeSet<>(m.subMap(a, ai, b, bi)); }
-  public NavigableSet<E> headSet(E b, boolean bi) { return new TreeSet<>(m.headMap(b, bi)); }
-  public NavigableSet<E> tailSet(E a, boolean ai) { return new TreeSet<>(m.tailMap(a, ai)); }
-  public SortedSet<E> subSet(E a, E b) { return subSet(a, true, b, false); }
-  public SortedSet<E> headSet(E b) { return headSet(b, false); }
-  public SortedSet<E> tailSet(E a) { return tailSet(a, true); }
+  public NavigableSet<E> subSet(E fromElement, boolean ai, E toElement, boolean bi) { return new TreeSet<>(m.subMap(fromElement, ai, toElement, bi)); }
+  public NavigableSet<E> headSet(E toElement, boolean bi) { return new TreeSet<>(m.headMap(toElement, bi)); }
+  public NavigableSet<E> tailSet(E fromElement, boolean ai) { return new TreeSet<>(m.tailMap(fromElement, ai)); }
+  public SortedSet<E> subSet(E fromElement, E toElement) { return subSet(fromElement, true, toElement, false); }
+  public SortedSet<E> headSet(E toElement) { return headSet(toElement, false); }
+  public SortedSet<E> tailSet(E fromElement) { return tailSet(fromElement, true); }
   public Object clone() { return new TreeSet<>((SortedSet<E>) this); }
-  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { o.defaultWriteObject(); o.writeObject(m.comparator()); o.writeInt(m.size()); for (E e : m.keySet()) o.writeObject(e); }
-  @SuppressWarnings("unchecked") private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { i.defaultReadObject(); m = new TreeMap<>((Comparator<? super E>) i.readObject()); for (int n = i.readInt(); n > 0; n--) add((E) i.readObject()); }
+  private void writeObject(java.io.ObjectOutputStream s) throws java.io.IOException { s.defaultWriteObject(); s.writeObject(m.comparator()); s.writeInt(m.size()); for (E e : m.keySet()) s.writeObject(e); }
+  @SuppressWarnings("unchecked") private void readObject(java.io.ObjectInputStream s) throws java.io.IOException, ClassNotFoundException { s.defaultReadObject(); m = new TreeMap<>((Comparator<? super E>) s.readObject()); for (int n = s.readInt(); n > 0; n--) add((E) s.readObject()); }
 }

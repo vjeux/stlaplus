@@ -9,8 +9,8 @@ public final class CharsetEncoder {
   public Charset charset() { return c; }
   public int malformed() { return bad; }
   public int unmappable() { return none; }
-  public CharsetEncoder onMalformedInput(CodingErrorAction a) { if (a == null) throw new IllegalArgumentException("Null action"); bad = a.kind; return this; }
-  public CharsetEncoder onUnmappableCharacter(CodingErrorAction a) { if (a == null) throw new IllegalArgumentException("Null action"); none = a.kind; return this; }
+  public CharsetEncoder onMalformedInput(CodingErrorAction newAction) { if (newAction == null) throw new IllegalArgumentException("Null action"); bad = newAction.kind; return this; }
+  public CharsetEncoder onUnmappableCharacter(CodingErrorAction newAction) { if (newAction == null) throw new IllegalArgumentException("Null action"); none = newAction.kind; return this; }
   public float maxBytesPerChar() { return c.utf8() ? 3 : c.most(); }
   public float averageBytesPerChar() { return c.utf8() ? 1.1f : c.most() < 2 ? 1 : c.most() == 4 ? 4 : 2; }
   private boolean begun;
@@ -30,15 +30,15 @@ public final class CharsetEncoder {
     if (at[2] != 0) return at[2] < 0 ? CoderResult.unmappableForLength(-at[2]) : CoderResult.malformedForLength(at[2]);
     return n == v.length || n == v.length - 1 && !end && Character.isHighSurrogate(v[n]) ? CoderResult.UNDERFLOW : CoderResult.OVERFLOW;
   }
-  public ByteBuffer encode(CharBuffer b) throws CharacterCodingException {
-    char[] v = new char[b.remaining()];
-    b.get(v, 0, v.length);
+  public ByteBuffer encode(CharBuffer in) throws CharacterCodingException {
+    char[] v = new char[in.remaining()];
+    in.get(v, 0, v.length);
     byte[] out = new byte[(int) Math.min((long) v.length * c.most() + 8, Integer.MAX_VALUE - 8)];
     int[] at = new int[3];
     c.encode(v, 0, v.length, out, at, true, bad, none);
     if (at[2] != 0) throw Charset.failure(at[2]);
     return ByteBuffer.wrap(out, 0, at[0]);
   }
-  public boolean canEncode(CharSequence s) { try { new CharsetEncoder(c).encode(CharBuffer.wrap(s)); return true; } catch (CharacterCodingException e) { return false; } }
+  public boolean canEncode(CharSequence cs) { try { new CharsetEncoder(c).encode(CharBuffer.wrap(cs)); return true; } catch (CharacterCodingException e) { return false; } }
   public boolean canEncode(char ch) { return !Character.isSurrogate(ch) && c.has(ch); }
 }

@@ -14,15 +14,15 @@ public final class Matcher implements MatchResult {
   int[] opens, counts, starts;
   private int first = -1, appended;
 
-  Matcher(Pattern p, CharSequence s) { pattern = p; text = s; room(); reset(); }
+  Matcher(Pattern parent, CharSequence s) { pattern = parent; text = s; room(); reset(); }
   private void room() { g = new int[2 * pattern.groups + 2]; opens = new int[pattern.groups + 1]; counts = new int[pattern.loops]; starts = new int[pattern.loops]; }
   int at(int i) { char c = text.charAt(i); return Character.isHighSurrogate(c) && i + 1 < to && Character.isLowSurrogate(text.charAt(i + 1)) ? Character.toCodePoint(c, text.charAt(i + 1)) : c; }
 
   public Pattern pattern() { return pattern; }
   public String toString() { return "java.util.regex.Matcher[pattern=" + pattern + " region=" + from + "," + to + " lastmatch=" + (first >= 0 && group() != null ? group() : "") + "]"; }
-  public Matcher usePattern(Pattern p) { if (p == null) throw new IllegalArgumentException("Pattern cannot be null"); pattern = p; room(); first = -1; return this; }
+  public Matcher usePattern(Pattern newPattern) { if (newPattern == null) throw new IllegalArgumentException("Pattern cannot be null"); pattern = newPattern; room(); first = -1; return this; }
   public Matcher reset() { first = -1; last = 0; oldEnd = -1; appended = 0; from = 0; to = text.length(); Arrays.fill(g, -1); return this; }
-  public Matcher reset(CharSequence s) { text = s; return reset(); }
+  public Matcher reset(CharSequence input) { text = input; return reset(); }
   public Matcher region(int a, int b) { if (a < 0 || a > text.length()) throw new IndexOutOfBoundsException("start"); if (b < 0 || b > text.length()) throw new IndexOutOfBoundsException("end"); if (a > b) throw new IndexOutOfBoundsException("start > end"); reset(); from = a; to = b; return this; }
 
   private boolean run(int i, boolean all) {
@@ -64,9 +64,9 @@ public final class Matcher implements MatchResult {
   public String group() { return group(0); }
   public String group(int i) { check(i); return g[2 * i] < 0 ? null : text.subSequence(g[2 * i], g[2 * i + 1]).toString(); }
   private int named(String n) { Integer i = pattern.names.get(n); if (i == null) throw new IllegalArgumentException("No group with name <" + n + ">"); return i; }
-  public String group(String n) { Objects.requireNonNull(n, "Group name"); check(); return group(named(n)); }
-  public int start(String n) { return start(named(n)); }
-  public int end(String n) { return end(named(n)); }
+  public String group(String name) { Objects.requireNonNull(name, "Group name"); check(); return group(named(name)); }
+  public int start(String name) { return start(named(name)); }
+  public int end(String name) { return end(named(name)); }
   public MatchResult toMatchResult() { Matcher m = new Matcher(pattern, text.toString()); m.first = first; m.last = last; m.g = g.clone(); return m; }
 
   public static String quoteReplacement(String s) { return s.indexOf('\\') < 0 && s.indexOf('$') < 0 ? s : s.replace("\\", "\\\\").replace("$", "\\$"); }
@@ -93,12 +93,12 @@ public final class Matcher implements MatchResult {
       } else b.append(c);
     }
   }
-  public Matcher appendReplacement(StringBuilder b, String by) { check(); StringBuilder t = new StringBuilder(); expand(by, t); b.append(text, appended, first).append(t); appended = g[1]; return this; }
-  public Matcher appendReplacement(StringBuffer b, String by) { StringBuilder t = new StringBuilder(); appendReplacement(t, by); b.append(t); return this; }
-  public StringBuilder appendTail(StringBuilder b) { return b.append(text, appended, text.length()); }
-  public StringBuffer appendTail(StringBuffer b) { return b.append(text, appended, text.length()); }
-  public String replaceAll(String by) { reset(); if (!find()) return text.toString(); StringBuilder b = new StringBuilder(); do appendReplacement(b, by); while (find()); return appendTail(b).toString(); }
-  public String replaceAll(Function<MatchResult, String> f) { reset(); if (!find()) return text.toString(); StringBuilder b = new StringBuilder(); do appendReplacement(b, f.apply(this)); while (find()); return appendTail(b).toString(); }
-  public String replaceFirst(String by) { Objects.requireNonNull(by, "replacement"); reset(); if (!find()) return text.toString(); StringBuilder b = new StringBuilder(); appendReplacement(b, by); return appendTail(b).toString(); }
+  public Matcher appendReplacement(StringBuilder sb, String replacement) { check(); StringBuilder t = new StringBuilder(); expand(replacement, t); sb.append(text, appended, first).append(t); appended = g[1]; return this; }
+  public Matcher appendReplacement(StringBuffer sb, String replacement) { StringBuilder t = new StringBuilder(); appendReplacement(t, replacement); sb.append(t); return this; }
+  public StringBuilder appendTail(StringBuilder sb) { return sb.append(text, appended, text.length()); }
+  public StringBuffer appendTail(StringBuffer sb) { return sb.append(text, appended, text.length()); }
+  public String replaceAll(String replacement) { reset(); if (!find()) return text.toString(); StringBuilder b = new StringBuilder(); do appendReplacement(b, replacement); while (find()); return appendTail(b).toString(); }
+  public String replaceAll(Function<MatchResult, String> replacer) { reset(); if (!find()) return text.toString(); StringBuilder b = new StringBuilder(); do appendReplacement(b, replacer.apply(this)); while (find()); return appendTail(b).toString(); }
+  public String replaceFirst(String replacement) { Objects.requireNonNull(replacement, "replacement"); reset(); if (!find()) return text.toString(); StringBuilder b = new StringBuilder(); appendReplacement(b, replacement); return appendTail(b).toString(); }
   public Stream<MatchResult> results() { reset(); List<MatchResult> l = new ArrayList<>(); while (find()) l.add(toMatchResult()); return l.stream(); }
 }

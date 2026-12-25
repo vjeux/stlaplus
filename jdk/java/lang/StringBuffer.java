@@ -3,9 +3,9 @@ package java.lang;
 public final class StringBuffer extends AbstractStringBuilder implements java.io.Serializable, Comparable<StringBuffer>, CharSequence {
   public StringBuffer() { super(16); }
   public StringBuffer(int cap) { super(cap); }
-  public StringBuffer(String s) { super(s.length() + 16); add(s); }
-  public StringBuffer(CharSequence s) { super(s.length() + 16); add(s, 0, s.length()); }
-  public synchronized int compareTo(StringBuffer o) { return toString().compareTo(o.toString()); }
+  public StringBuffer(String str) { super(str.length() + 16); add(str); }
+  public StringBuffer(CharSequence seq) { super(seq.length() + 16); add(seq, 0, seq.length()); }
+  public synchronized int compareTo(StringBuffer another) { return toString().compareTo(another.toString()); }
   public synchronized StringBuffer append(Object o) { add(String.valueOf(o)); return this; }
   public synchronized StringBuffer append(String s) { add(s); return this; }
   public synchronized StringBuffer append(StringBuffer s) { if (s == null) add("null"); else add(s.value, 0, s.count); return this; }
@@ -40,6 +40,6 @@ public final class StringBuffer extends AbstractStringBuilder implements java.io
   public synchronized void setCharAt(int i, char c) { super.setCharAt(i, c); }
   public synchronized String substring(int a) { return super.substring(a); }
   public synchronized String substring(int a, int b) { return super.substring(a, b); }
-  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = o.putFields(); f.put("value", java.util.Arrays.copyOf(value, value.length)); f.put("count", count); f.put("shared", false); o.writeFields(); }
-  private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { java.io.ObjectInputStream.GetField f = i.readFields(); value = (char[]) f.get("value", (Object) null); count = f.get("count", 0); }
+  private void writeObject(java.io.ObjectOutputStream s) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = s.putFields(); f.put("value", java.util.Arrays.copyOf(value, value.length)); f.put("count", count); f.put("shared", false); s.writeFields(); }
+  private void readObject(java.io.ObjectInputStream s) throws java.io.IOException, ClassNotFoundException { java.io.ObjectInputStream.GetField f = s.readFields(); value = (char[]) f.get("value", (Object) null); count = f.get("count", 0); }
 }

@@ -18,8 +18,8 @@ public final class Short extends Number implements Comparable<Short> {
   public String toString() { return Integer.toString(value); }
   public static String toString(short v) { return Integer.toString(v); }
   public int hashCode() { return value; }
-  public boolean equals(Object o) { return o instanceof Short && ((Short) o).value == value; }
-  public int compareTo(Short o) { return value - o.value; }
+  public boolean equals(Object obj) { return obj instanceof Short && ((Short) obj).value == value; }
+  public int compareTo(Short anotherShort) { return value - anotherShort.value; }
   public static int compare(short a, short b) { return a - b; }
   public static int toUnsignedInt(short v) { return v & 0xffff; }
   @SuppressWarnings("unchecked") public static final Class<Short> TYPE = (Class<Short>) Class.primitive(4);

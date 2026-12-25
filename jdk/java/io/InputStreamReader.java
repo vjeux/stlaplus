@@ -15,10 +15,10 @@ public class InputStreamReader extends Reader {
   private boolean kept, closed, broken;
 
   public InputStreamReader(InputStream in) { this(in, Charset.defaultCharset()); }
-  public InputStreamReader(InputStream in, String cs) throws UnsupportedEncodingException { this(java.util.Objects.requireNonNull(in), Charset.named(cs)); }
+  public InputStreamReader(InputStream in, String charsetName) throws UnsupportedEncodingException { this(java.util.Objects.requireNonNull(in), Charset.named(charsetName)); }
   public InputStreamReader(InputStream in, Charset cs) { this(in, java.util.Objects.requireNonNull(java.util.Objects.requireNonNull(in) == in ? cs : null, "charset"), Charset.REPLACE, Charset.REPLACE); }
   /** Reports broken bytes, unless the decoder says something else. */
-  public InputStreamReader(InputStream in, CharsetDecoder d) { this(in, d.charset(), d.malformed(), d.unmappable()); }
+  public InputStreamReader(InputStream in, CharsetDecoder dec) { this(in, dec.charset(), dec.malformed(), dec.unmappable()); }
   private InputStreamReader(InputStream in, Charset cs, int bad, int none) { super(in); this.in = in; charset = cs; this.bad = bad; this.none = none; }
 
   public String getEncoding() { return closed ? null : charset.old(); }
@@ -54,15 +54,15 @@ public class InputStreamReader extends Reader {
     return c[0];
   }
   public int read() throws IOException { synchronized (lock) { return one(); } }
-  public int read(char[] c, int off, int len) throws IOException {
+  public int read(char[] cbuf, int off, int len) throws IOException {
     synchronized (lock) {
       open();
-      if (off < 0 || len < 0 || len > c.length - off) throw new IndexOutOfBoundsException();
+      if (off < 0 || len < 0 || len > cbuf.length - off) throw new IndexOutOfBoundsException();
       if (len == 0) return 0;
       int k = 0;
-      if (kept) { c[off++] = second; kept = false; k = 1; if (--len == 0 || !waiting()) return 1; }
-      if (len == 1) { int x = one(); if (x < 0) return k == 0 ? -1 : k; c[off] = (char) x; return k + 1; }
-      int m = fill(c, off, off + len);
+      if (kept) { cbuf[off++] = second; kept = false; k = 1; if (--len == 0 || !waiting()) return 1; }
+      if (len == 1) { int x = one(); if (x < 0) return k == 0 ? -1 : k; cbuf[off] = (char) x; return k + 1; }
+      int m = fill(cbuf, off, off + len);
       return m < 0 ? k == 0 ? -1 : k : k + m;
     }
   }

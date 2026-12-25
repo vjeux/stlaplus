@@ -92,39 +92,40 @@ public final class Class<T> implements java.io.Serializable {
     if (o.array) return array ? elemBelow(o.id, id) : below(9, id);
     return !array && !isPrimitive() && !o.isPrimitive() && below(o.id, id);
   }
-  public boolean isInstance(Object o) { return o != null && isAssignableFrom(o.getClass()); }
-  @SuppressWarnings("unchecked") public T cast(Object o) {
-    if (o != null && !isInstance(o)) throw new ClassCastException("Cannot cast " + o.getClass().getName() + " to " + getName());
-    return (T) o;
+  @Fx("vm") private static native boolean holds(Object o, int id);
+  public boolean isInstance(Object o) { return !array && user == null && o != null ? !isPrimitive() && holds(o, id) : o != null && isAssignableFrom(o.getClass()); }
+  @SuppressWarnings("unchecked") public T cast(Object obj) {
+    if (obj != null && !isInstance(obj)) throw new ClassCastException("Cannot cast " + obj.getClass().getName() + " to " + getName());
+    return (T) obj;
   }
-  @SuppressWarnings("unchecked") public <U> Class<? extends U> asSubclass(Class<U> c) {
-    if (c.isAssignableFrom(this)) return (Class<? extends U>) this;
+  @SuppressWarnings("unchecked") public <U> Class<? extends U> asSubclass(Class<U> clazz) {
+    if (clazz.isAssignableFrom(this)) return (Class<? extends U>) this;
     throw new ClassCastException(toString());
   }
   @SuppressWarnings("unchecked") public T[] getEnumConstants() { return !isEnum() ? null : (T[]) (user != null ? Calls.enumConstants(user) : Reflection.enumConstants(id)); }
   public boolean desiredAssertionStatus() { Boolean b = getClassLoader() == null ? null : getClassLoader().switched(getName()); return b != null ? b : Sys.asserted(getName().getBytes(java.nio.charset.StandardCharsets.UTF_8)); }
 
-  public static Class<?> forName(String name) throws ClassNotFoundException {
-    if (name == null) throw new NullPointerException();
-    return forName(name, true, ClassLoader.getSystemClassLoader());
+  public static Class<?> forName(String className) throws ClassNotFoundException {
+    if (className == null) throw new NullPointerException();
+    return forName(className, true, ClassLoader.getSystemClassLoader());
   }
   /** Whether HotSpot takes this for the name of a class: no part of it is empty, except for the last one, and it has no `;` and no `[`. */
   private static boolean legal(String s) { return !s.isEmpty() && s.charAt(0) != '.' && s.indexOf("..") < 0 && s.indexOf(';') < 0 && s.indexOf('[') < 0; }
-  public static Class<?> forName(String name, boolean start, ClassLoader l) throws ClassNotFoundException {
+  public static Class<?> forName(String name, boolean start, ClassLoader loader) throws ClassNotFoundException {
     if (name == null) throw new NullPointerException();
     if (name.length() > 65535) throw new ClassNotFoundException(("Class name exceeds maximum length of 65535: " + name).substring(0, 1023));
     if (name.indexOf('/') >= 0) throw new ClassNotFoundException(name);
-    if (l == null) l = ClassLoader.getSystemClassLoader();
+    if (loader == null) loader = ClassLoader.getSystemClassLoader();
     int k = 0, n = name.length();
     while (k < n && name.charAt(k) == '[') k++;
     Class<?> c;
     if (k == 0) {
       if (!legal(name)) throw new ClassNotFoundException(name.replace('.', '/'));
-      c = l.loadClass(name);
+      c = loader.loadClass(name);
     } else {
       boolean one = k + 1 == n && "IJBCSZDF".indexOf(name.charAt(k)) >= 0;
       if (!one && !(k + 2 < n && name.charAt(k) == 'L' && name.charAt(n - 1) == ';' && legal(name.substring(k + 1, n - 1)))) throw new ClassNotFoundException(name.replace('.', '/'));
-      c = one ? primitive("IJBCSZDF".indexOf(name.charAt(k))) : l.loadClass(name.substring(k + 1, n - 1));
+      c = one ? primitive("IJBCSZDF".indexOf(name.charAt(k))) : loader.loadClass(name.substring(k + 1, n - 1));
       while (k-- > 0) c = java.lang.reflect.Array.newInstance(c, 0).getClass();
     }
     if (start) UserClass.start(c);
@@ -143,12 +144,12 @@ public final class Class<T> implements java.io.Serializable {
     catch (NoSuchMethodException e) { throw new InstantiationException(getName()); }
     catch (InvocationTargetException e) { throw Reflection.<RuntimeException>sneak(e.getCause()); }
   }
-  public Constructor<T> getDeclaredConstructor(Class<?>... types) throws NoSuchMethodException { return Reflection.constructor(this, types); }
-  public Constructor<T> getConstructor(Class<?>... types) throws NoSuchMethodException { return Reflection.constructor(this, types); }
+  public Constructor<T> getDeclaredConstructor(Class<?>... parameterTypes) throws NoSuchMethodException { return Reflection.constructor(this, parameterTypes); }
+  public Constructor<T> getConstructor(Class<?>... parameterTypes) throws NoSuchMethodException { return Reflection.constructor(this, parameterTypes); }
   public Method[] getDeclaredMethods() { return Reflection.methods(this); }
   public Method[] getMethods() { return Reflection.methods(this); }
-  public Method getDeclaredMethod(String name, Class<?>... types) throws NoSuchMethodException { return Reflection.method(this, name, types); }
-  public Method getMethod(String name, Class<?>... types) throws NoSuchMethodException { return Reflection.method(this, name, types); }
+  public Method getDeclaredMethod(String name, Class<?>... parameterTypes) throws NoSuchMethodException { return Reflection.method(this, name, parameterTypes); }
+  public Method getMethod(String name, Class<?>... parameterTypes) throws NoSuchMethodException { return Reflection.method(this, name, parameterTypes); }
   public Field[] getDeclaredFields() { return Reflection.fields(this); }
   public Field[] getFields() { return Reflection.fields(this); }
   public Field getDeclaredField(String name) throws NoSuchFieldException {
@@ -156,8 +157,8 @@ public final class Class<T> implements java.io.Serializable {
     throw new NoSuchFieldException(name);
   }
   public Field getField(String name) throws NoSuchFieldException { return getDeclaredField(name); }
-  @SuppressWarnings("unchecked") public <A extends java.lang.annotation.Annotation> A getAnnotation(Class<A> c) { for (java.lang.annotation.Annotation a : Reflection.annotationsOf(this)) if (c.isInstance(a)) return (A) a; return null; }
+  @SuppressWarnings("unchecked") public <A extends java.lang.annotation.Annotation> A getAnnotation(Class<A> annotationClass) { for (java.lang.annotation.Annotation a : Reflection.annotationsOf(this)) if (annotationClass.isInstance(a)) return (A) a; return null; }
   public java.lang.annotation.Annotation[] getDeclaredAnnotations() { return Reflection.annotationsOf(this).toArray(new java.lang.annotation.Annotation[0]); }
-  public boolean isAnnotationPresent(Class<? extends java.lang.annotation.Annotation> c) { return getAnnotation(c) != null; }
+  public boolean isAnnotationPresent(Class<? extends java.lang.annotation.Annotation> annotationClass) { return getAnnotation(annotationClass) != null; }
   public java.lang.reflect.Constructor<?>[] getDeclaredConstructors() { return Reflection.constructors(this); }
 }

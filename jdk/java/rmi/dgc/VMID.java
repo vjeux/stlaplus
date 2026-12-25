@@ -10,5 +10,5 @@ public final class VMID implements java.io.Serializable {
   private final byte[] addr = HOST;
   private final UID uid = new UID();
   @Override public int hashCode() { return uid.hashCode(); }
-  @Override public boolean equals(Object o) { return o instanceof VMID && uid.equals(((VMID) o).uid) && Arrays.equals(addr, ((VMID) o).addr); }
+  @Override public boolean equals(Object obj) { return obj instanceof VMID && uid.equals(((VMID) obj).uid) && Arrays.equals(addr, ((VMID) obj).addr); }
 }

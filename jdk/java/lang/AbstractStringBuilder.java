@@ -81,10 +81,10 @@ abstract class AbstractStringBuilder implements Appendable, CharSequence {
       if (Character.isLowSurrogate(a) && Character.isHighSurrogate(b)) { value[i++] = b; value[i] = a; }
     }
   }
-  public int indexOf(String s) { return String.index(value, count, s.value, s.value.length, 0); }
-  public int indexOf(String s, int from) { return String.index(value, count, s.value, s.value.length, from); }
-  public int lastIndexOf(String s) { return String.lastIndex(value, count, s.value, s.value.length, count); }
-  public int lastIndexOf(String s, int from) { return String.lastIndex(value, count, s.value, s.value.length, from); }
+  public int indexOf(String str) { return String.index(value, count, str.value, str.value.length, 0); }
+  public int indexOf(String str, int from) { return String.index(value, count, str.value, str.value.length, from); }
+  public int lastIndexOf(String str) { return String.lastIndex(value, count, str.value, str.value.length, count); }
+  public int lastIndexOf(String str, int from) { return String.lastIndex(value, count, str.value, str.value.length, from); }
   public String substring(int a) { return substring(a, count); }
   public String substring(int a, int b) { checkRange(a, b, count); return new String(value, a, b - a); }
   public CharSequence subSequence(int a, int b) { return substring(a, b); }

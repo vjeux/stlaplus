@@ -22,9 +22,9 @@ public class AtomicLongArray implements java.io.Serializable {
   public final long getAndDecrement(int i) { return getAndAdd(i, -1); }
   public final long incrementAndGet(int i) { return getAndAdd(i, 1) + 1; }
   public final long decrementAndGet(int i) { return getAndAdd(i, -1) - 1; }
-  public final long getAndUpdate(int i, LongUnaryOperator f) { while (true) { long o = get(i); if (compareAndSet(i, o, f.applyAsLong(o))) return o; } }
-  public final long updateAndGet(int i, LongUnaryOperator f) { while (true) { long o = get(i), n = f.applyAsLong(o); if (compareAndSet(i, o, n)) return n; } }
-  public final long getAndAccumulate(int i, long x, LongBinaryOperator f) { while (true) { long o = get(i); if (compareAndSet(i, o, f.applyAsLong(o, x))) return o; } }
-  public final long accumulateAndGet(int i, long x, LongBinaryOperator f) { while (true) { long o = get(i), n = f.applyAsLong(o, x); if (compareAndSet(i, o, n)) return n; } }
+  public final long getAndUpdate(int i, LongUnaryOperator updateFunction) { while (true) { long o = get(i); if (compareAndSet(i, o, updateFunction.applyAsLong(o))) return o; } }
+  public final long updateAndGet(int i, LongUnaryOperator updateFunction) { while (true) { long o = get(i), n = updateFunction.applyAsLong(o); if (compareAndSet(i, o, n)) return n; } }
+  public final long getAndAccumulate(int i, long x, LongBinaryOperator accumulatorFunction) { while (true) { long o = get(i); if (compareAndSet(i, o, accumulatorFunction.applyAsLong(o, x))) return o; } }
+  public final long accumulateAndGet(int i, long x, LongBinaryOperator accumulatorFunction) { while (true) { long o = get(i), n = accumulatorFunction.applyAsLong(o, x); if (compareAndSet(i, o, n)) return n; } }
   @Override public String toString() { StringBuilder b = new StringBuilder("["); for (int i = 0; i < array.length; i++) b.append(i > 0 ? ", " : "").append(get(i)); return b.append(']').toString(); }
 }

@@ -16,9 +16,9 @@ public class Console implements Flushable {
   }
   public Charset charset() { return charset; }
   public String readLine() { return readLine(""); }
-  public String readLine(String f, Object... a) { if (!f.isEmpty()) out.printf(f, a); out.flush(); try { return in.readLine(); } catch (IOException e) { throw new IOError(e); } }
-  public Console printf(String f, Object... a) { return format(f, a); }
-  public Console format(String f, Object... a) { out.format(f, a).flush(); return this; }
+  public String readLine(String fmt, Object... args) { if (!fmt.isEmpty()) out.printf(fmt, args); out.flush(); try { return in.readLine(); } catch (IOException e) { throw new IOError(e); } }
+  public Console printf(String f, Object... args) { return format(f, args); }
+  public Console format(String fmt, Object... args) { out.format(fmt, args).flush(); return this; }
   public PrintWriter writer() { return out; }
   public Reader reader() { return in; }
   public void flush() { out.flush(); }

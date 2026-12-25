@@ -71,7 +71,7 @@ final class ClassReader {
     return new String(r, 0, k);
   }
   /** What Java says when an instruction meets a null. */
-  NullPointerException nullAt(Meth m, int pc) { return new NullPointerException(0, new NullText(new NullFlow(file, at, m.code, m.handlers), m.attributes, m.isStatic(), m.desc).at(pc)); }
+  NullPointerException nullAt(Meth m, int pc) { return new NullPointerException(0, new NullText(new NullFlow(file, at, m.code, m.handlers, pc), m.attributes, m.isStatic(), m.desc).at(pc)); }
   String className(int i) { return utf(u2(at[i] + 1)).replace('/', '.'); }
 
   private void read() {

@@ -65,10 +65,10 @@ public final class System {
     return n <= 0 ? "" : Host.text(b, 0, n).trim();
   }
   private static void check(String k) { if (k == null) throw new NullPointerException("key can't be null"); if (k.isEmpty()) throw new IllegalArgumentException("key can't be empty"); }
-  public static String getProperty(String k) { check(k); return getProperties().getProperty(k); }
-  public static String getProperty(String k, String d) { check(k); return getProperties().getProperty(k, d); }
-  public static String setProperty(String k, String v) { check(k); return (String) getProperties().setProperty(k, v); }
-  public static String clearProperty(String k) { check(k); return (String) getProperties().remove(k); }
+  public static String getProperty(String key) { check(key); return getProperties().getProperty(key); }
+  public static String getProperty(String key, String def) { check(key); return getProperties().getProperty(key, def); }
+  public static String setProperty(String key, String value) { check(key); return (String) getProperties().setProperty(key, value); }
+  public static String clearProperty(String key) { check(key); return (String) getProperties().remove(key); }
   public static void setProperties(Properties p) { props = p; }
 
   private static final class Name {
@@ -98,14 +98,14 @@ public final class System {
     }
     return env;
   }
-  public static String getenv(String k) { return getenv().get(k); }
+  public static String getenv(String name) { return getenv().get(name); }
   private static volatile SecurityManager security;
   public static SecurityManager getSecurityManager() { return security; }
   /** As in Java, only a program that starts with `-Djava.security.manager=allow` can do this. */
-  public static void setSecurityManager(SecurityManager s) {
-    if (s == null && security == null) return;
+  public static void setSecurityManager(SecurityManager sm) {
+    if (sm == null && security == null) return;
     if (!"allow".equals(getProperty("java.security.manager"))) throw new UnsupportedOperationException("The Security Manager is deprecated and will be removed in a future release");
     if (security != null) security.checkPermission(new RuntimePermission("setSecurityManager"));
-    security = s;
+    security = sm;
   }
 }

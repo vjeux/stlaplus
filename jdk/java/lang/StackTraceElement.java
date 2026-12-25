@@ -12,9 +12,9 @@ public final class StackTraceElement implements java.io.Serializable {
   public int getLineNumber() { return lineNumber; }
   public String toString() { return declaringClass + "." + methodName + "(" + (lineNumber == -2 ? "Native Method" : fileName == null ? "Unknown Source" : lineNumber >= 0 ? fileName + ":" + lineNumber : fileName) + ")"; }
   public boolean isNativeMethod() { return lineNumber == -2; }
-  @Override public boolean equals(Object o) {
-    if (!(o instanceof StackTraceElement)) return false;
-    StackTraceElement e = (StackTraceElement) o;
+  @Override public boolean equals(Object obj) {
+    if (!(obj instanceof StackTraceElement)) return false;
+    StackTraceElement e = (StackTraceElement) obj;
     return lineNumber == e.lineNumber && java.util.Objects.equals(declaringClass, e.declaringClass) && java.util.Objects.equals(methodName, e.methodName) && java.util.Objects.equals(fileName, e.fileName);
   }
   @Override public int hashCode() { return 31 * (31 * (31 * declaringClass.hashCode() + methodName.hashCode()) + java.util.Objects.hashCode(fileName)) + lineNumber; }

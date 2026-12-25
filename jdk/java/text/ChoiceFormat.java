@@ -6,20 +6,20 @@ import java.util.*;
 public class ChoiceFormat extends NumberFormat {
   private double[] limits;
   private String[] texts;
-  public ChoiceFormat(String p) { applyPattern(p); }
-  public ChoiceFormat(double[] l, String[] t) { setChoices(l, t); }
-  public void setChoices(double[] l, String[] t) { if (l.length != t.length) throw new IllegalArgumentException("Input arrays must be of the same length."); limits = l.clone(); texts = t.clone(); }
+  public ChoiceFormat(String newPattern) { applyPattern(newPattern); }
+  public ChoiceFormat(double[] limits, String[] formats) { setChoices(limits, formats); }
+  public void setChoices(double[] l, String[] formats) { if (l.length != formats.length) throw new IllegalArgumentException("Input arrays must be of the same length."); limits = l.clone(); texts = formats.clone(); }
   public double[] getLimits() { return limits.clone(); }
   public Object[] getFormats() { return texts.clone(); }
-  public void applyPattern(String p) {
+  public void applyPattern(String newPattern) {
     List<Double> l = new ArrayList<>();
     List<String> t = new ArrayList<>();
     StringBuilder number = new StringBuilder(), text = new StringBuilder(), b = number;
     boolean quoted = false;
     double limit = 0, last = Double.NaN;
-    for (int i = 0; i < p.length(); i++) {
-      char c = p.charAt(i);
-      if (c == '\'') { if (i + 1 < p.length() && p.charAt(i + 1) == '\'') { b.append('\''); i++; } else quoted = !quoted; }
+    for (int i = 0; i < newPattern.length(); i++) {
+      char c = newPattern.charAt(i);
+      if (c == '\'') { if (i + 1 < newPattern.length() && newPattern.charAt(i + 1) == '\'') { b.append('\''); i++; } else quoted = !quoted; }
       else if (quoted) b.append(c);
       else if ((c == '<' || c == '#' || c == '\u2264') && b == number) {
         String s = number.toString();
@@ -53,17 +53,17 @@ public class ChoiceFormat extends NumberFormat {
   }
   String number(double d, boolean quick) { if (limits.length == 0) return ""; int i = 0; while (i < limits.length && d >= limits[i]) i++; return texts[Math.max(i - 1, 0)]; }
   String integer(long l) { return number((double) l, false); }
-  public Number parse(String s, ParsePosition p) {
-    int start = p.index, best = start;
+  public Number parse(String text, ParsePosition status) {
+    int start = status.index, best = start;
     double v = Double.NaN;
-    for (int i = 0; i < texts.length; i++) if (s.startsWith(texts[i], start) && start + texts[i].length() > best) { best = start + texts[i].length(); v = limits[i]; if (best == s.length()) break; }
-    p.index = best;
-    if (best == start) p.errorIndex = best;
+    for (int i = 0; i < texts.length; i++) if (text.startsWith(texts[i], start) && start + texts[i].length() > best) { best = start + texts[i].length(); v = limits[i]; if (best == text.length()) break; }
+    status.index = best;
+    if (best == start) status.errorIndex = best;
     return v;
   }
   public static final double nextDouble(double d) { return Math.nextUp(d); }
   public static final double previousDouble(double d) { return Math.nextDown(d); }
-  public boolean equals(Object o) { return o != null && getClass() == o.getClass() && Arrays.equals(limits, ((ChoiceFormat) o).limits) && Arrays.equals(texts, ((ChoiceFormat) o).texts); }
+  public boolean equals(Object obj) { return obj != null && getClass() == obj.getClass() && Arrays.equals(limits, ((ChoiceFormat) obj).limits) && Arrays.equals(texts, ((ChoiceFormat) obj).texts); }
   public int hashCode() { return limits.length == 0 ? 0 : limits.length ^ texts[texts.length - 1].hashCode(); }
   public Object clone() { return new ChoiceFormat(limits, texts); }
 }

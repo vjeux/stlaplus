@@ -24,9 +24,9 @@ public final class UID implements Serializable {
   /** One that everybody knows. */
   public UID(short n) { this(0, 0, n); }
   private UID(int unique, long time, short count) { this.unique = unique; this.time = time; this.count = count; }
-  public void write(DataOutput o) throws IOException { o.writeInt(unique); o.writeLong(time); o.writeShort(count); }
-  public static UID read(DataInput i) throws IOException { int u = i.readInt(); long t = i.readLong(); return new UID(u, t, i.readShort()); }
+  public void write(DataOutput out) throws IOException { out.writeInt(unique); out.writeLong(time); out.writeShort(count); }
+  public static UID read(DataInput in) throws IOException { int u = in.readInt(); long t = in.readLong(); return new UID(u, t, in.readShort()); }
   @Override public int hashCode() { return (int) time + count; }
-  @Override public boolean equals(Object o) { return o instanceof UID && unique == ((UID) o).unique && time == ((UID) o).time && count == ((UID) o).count; }
+  @Override public boolean equals(Object obj) { return obj instanceof UID && unique == ((UID) obj).unique && time == ((UID) obj).time && count == ((UID) obj).count; }
   @Override public String toString() { return Integer.toString(unique, 16) + ':' + Long.toString(time, 16) + ':' + Integer.toString(count, 16); }
 }

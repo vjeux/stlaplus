@@ -61,6 +61,6 @@ public class ArrayDeque<E> extends AbstractCollection<E> implements Deque<E>, Cl
       public void remove() { drop(i + 1); }
     };
   }
-  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { o.defaultWriteObject(); o.writeInt(n); for (E e : this) o.writeObject(e); }
-  @SuppressWarnings("unchecked") private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { i.defaultReadObject(); int k = i.readInt(); a = new Object[Math.max(k, 1)]; for (; k > 0; k--) add((E) i.readObject()); }
+  private void writeObject(java.io.ObjectOutputStream s) throws java.io.IOException { s.defaultWriteObject(); s.writeInt(n); for (E e : this) s.writeObject(e); }
+  @SuppressWarnings("unchecked") private void readObject(java.io.ObjectInputStream s) throws java.io.IOException, ClassNotFoundException { s.defaultReadObject(); int k = s.readInt(); a = new Object[Math.max(k, 1)]; for (; k > 0; k--) add((E) s.readObject()); }
 }

@@ -2,7 +2,7 @@ package java.lang.reflect;
 
 public final class Array {
   @Fx("gc") private static native Object create(Class<?> c, int n);
-  public static Object newInstance(Class<?> c, int n) { if (n < 0) throw new NegativeArraySizeException(String.valueOf(n)); return create(java.util.Objects.requireNonNull(c), n); }
+  public static Object newInstance(Class<?> componentType, int n) { if (n < 0) throw new NegativeArraySizeException(String.valueOf(n)); return create(java.util.Objects.requireNonNull(componentType), n); }
   @Fx("vm thr") public static native int getLength(Object a);
   public static Object get(Object a, int i) {
     if (a instanceof Object[]) return ((Object[]) a)[i];
@@ -29,12 +29,12 @@ public final class Array {
     else if (a instanceof short[]) ((short[]) a)[i] = ((Number) v).shortValue();
     else throw new IllegalArgumentException("Argument is not an array");
   }
-  public static Object newInstance(Class<?> c, int... d) {
-    if (d.length == 0) throw new IllegalArgumentException("Empty dimensions array");
-    Class<?> e = c;
-    for (int i = 1; i < d.length; i++) e = newInstance(e, 0).getClass();
-    Object a = newInstance(e, d[0]);
-    if (d.length > 1) for (int i = 0; i < d[0]; i++) ((Object[]) a)[i] = newInstance(c, java.util.Arrays.copyOfRange(d, 1, d.length));
+  public static Object newInstance(Class<?> componentType, int... dimensions) {
+    if (dimensions.length == 0) throw new IllegalArgumentException("Empty dimensions array");
+    Class<?> e = componentType;
+    for (int i = 1; i < dimensions.length; i++) e = newInstance(e, 0).getClass();
+    Object a = newInstance(e, dimensions[0]);
+    if (dimensions.length > 1) for (int i = 0; i < dimensions[0]; i++) ((Object[]) a)[i] = newInstance(componentType, java.util.Arrays.copyOfRange(dimensions, 1, dimensions.length));
     return a;
   }
 }

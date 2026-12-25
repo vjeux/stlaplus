@@ -1,11 +1,13 @@
 package javax.mail.internet;
 
+import java.io.*;
+
 public class MimeMultipart extends javax.mail.Multipart {
-  private static int count;
-  void write(StringBuilder b) {
-    String mark = "----=_Part_" + count++ + "_" + System.identityHashCode(this) + "." + System.currentTimeMillis();
-    b.append("Content-Type: multipart/mixed; \r\n\tboundary=\"").append(mark).append("\"\r\n\r\n");
-    for (javax.mail.BodyPart p : parts) { b.append("--").append(mark).append("\r\n"); ((MimeBodyPart) p).write(b); }
-    b.append("--").append(mark).append("--\r\n");
+  private static int numbers;
+  static synchronized int next() { return numbers++; }
+  final String mark = "----=_Part_" + next() + "_" + System.identityHashCode(this) + "." + System.currentTimeMillis();
+  void write(OutputStream o) throws IOException {
+    for (javax.mail.BodyPart p : parts) { MimeMessage.line(o, "--" + mark); ((MimeBodyPart) p).write(o); MimeMessage.line(o, ""); }
+    MimeMessage.line(o, "--" + mark + "--");
   }
 }

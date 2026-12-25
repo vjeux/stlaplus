@@ -11,9 +11,9 @@ public class ZipFile implements Closeable {
   private long front;
   private final Map<String, ZipEntry> entries = new LinkedHashMap<>();
   public ZipFile(String name) throws IOException { this(new File(name)); }
-  public ZipFile(File f) throws IOException {
-    name = f.getPath();
-    b = Files.readAllBytes(f.toPath());
+  public ZipFile(File file) throws IOException {
+    name = file.getPath();
+    b = Files.readAllBytes(file.toPath());
     int end = b.length - 22;
     while (end >= 0 && number(end, 4) != 0x06054b50) end--;
     if (end < 0) throw new ZipException("zip END header not found");
@@ -37,17 +37,17 @@ public class ZipFile implements Closeable {
   public String getName() { return name; }
   public int size() { return entries.size(); }
   public Enumeration<? extends ZipEntry> entries() { return Collections.enumeration(entries.values()); }
-  public ZipEntry getEntry(String n) { return entries.get(n); }
+  public ZipEntry getEntry(String name) { return entries.get(name); }
   /** META-INF/MANIFEST.MF, or null. Upper and lower case do not matter. */
   public byte[] manifest() throws IOException {
     ZipEntry e = getEntry("META-INF/MANIFEST.MF");
     if (e == null) for (String s : entries.keySet()) if (s.equalsIgnoreCase("META-INF/MANIFEST.MF")) e = getEntry(s);
     return e == null ? null : getInputStream(e).readAllBytes();
   }
-  public InputStream getInputStream(ZipEntry e) throws IOException {
-    int p = (int) (front + e.at);
-    ByteArrayInputStream in = new ByteArrayInputStream(b, p + 30 + (int) number(p + 26, 2) + (int) number(p + 28, 2), (int) e.packed);
-    return e.method == ZipEntry.STORED ? in : new GZIPInputStream(in, true);
+  public InputStream getInputStream(ZipEntry entry) throws IOException {
+    int p = (int) (front + entry.at);
+    ByteArrayInputStream in = new ByteArrayInputStream(b, p + 30 + (int) number(p + 26, 2) + (int) number(p + 28, 2), (int) entry.packed);
+    return entry.method == ZipEntry.STORED ? in : new GZIPInputStream(in, true);
   }
   @Override public void close() {}
 }

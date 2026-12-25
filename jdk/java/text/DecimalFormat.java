@@ -15,12 +15,12 @@ public class DecimalFormat extends NumberFormat {
   private RoundingMode mode = RoundingMode.HALF_EVEN;
 
   public DecimalFormat() { this(LocaleData.of(Locale.getDefault(Locale.Category.FORMAT)).pattern(0)); }
-  public DecimalFormat(String p) { symbols = new DecimalFormatSymbols(); apply(p, false); }
-  public DecimalFormat(String p, DecimalFormatSymbols s) { symbols = (DecimalFormatSymbols) s.clone(); apply(p, false); }
+  public DecimalFormat(String pattern) { symbols = new DecimalFormatSymbols(); apply(pattern, false); }
+  public DecimalFormat(String pattern, DecimalFormatSymbols s) { symbols = (DecimalFormatSymbols) s.clone(); apply(pattern, false); }
   public Object clone() { DecimalFormat f = new DecimalFormat("0", symbols); System.arraycopy(affix, 0, f.affix, 0, 4); System.arraycopy(text, 0, f.text, 0, 4); f.multiplier = multiplier; f.size = size; f.exponent = exponent; f.always = always; f.exact = exact; f.mode = mode; f.minInt = minInt; f.maxInt = maxInt; f.minFrac = minFrac; f.maxFrac = maxFrac; f.grouping = grouping; f.wholeOnly = wholeOnly; return f; }
 
-  public void applyPattern(String p) { apply(p, false); }
-  public void applyLocalizedPattern(String p) { apply(p, true); }
+  public void applyPattern(String pattern) { apply(pattern, false); }
+  public void applyLocalizedPattern(String pattern) { apply(pattern, true); }
   private void apply(String p, boolean local) {
     DecimalFormatSymbols s = symbols;
     char zero = '0', group = ',', point = '.', percent = '%', mille = '\u2030', digit = '#', next = ';', minus = '-';
@@ -347,16 +347,16 @@ public class DecimalFormat extends NumberFormat {
   private Number back(double r) { long l = (long) r; return (r != l || r == 0 && 1 / r < 0) && !wholeOnly ? (Number) r : (Number) l; }
 
   public DecimalFormatSymbols getDecimalFormatSymbols() { return (DecimalFormatSymbols) symbols.clone(); }
-  public void setDecimalFormatSymbols(DecimalFormatSymbols s) { symbols = (DecimalFormatSymbols) s.clone(); for (int k = 0; k < 4; k++) if (affix[k] != null) text[k] = expand(affix[k]); }
+  public void setDecimalFormatSymbols(DecimalFormatSymbols newSymbols) { symbols = (DecimalFormatSymbols) newSymbols.clone(); for (int k = 0; k < 4; k++) if (affix[k] != null) text[k] = expand(affix[k]); }
   public String getPositivePrefix() { return text[0]; }
   public String getPositiveSuffix() { return text[1]; }
   public String getNegativePrefix() { return text[2]; }
   public String getNegativeSuffix() { return text[3]; }
   private void set(int k, String s) { text[k] = s; affix[k] = null; }
-  public void setPositivePrefix(String s) { set(0, s); }
-  public void setPositiveSuffix(String s) { set(1, s); }
-  public void setNegativePrefix(String s) { set(2, s); }
-  public void setNegativeSuffix(String s) { set(3, s); }
+  public void setPositivePrefix(String newValue) { set(0, newValue); }
+  public void setPositiveSuffix(String newValue) { set(1, newValue); }
+  public void setNegativePrefix(String newValue) { set(2, newValue); }
+  public void setNegativeSuffix(String newValue) { set(3, newValue); }
   public int getMultiplier() { return multiplier; }
   public void setMultiplier(int n) { multiplier = n; }
   public int getGroupingSize() { return size; }
@@ -366,7 +366,7 @@ public class DecimalFormat extends NumberFormat {
   public boolean isParseBigDecimal() { return exact; }
   public void setParseBigDecimal(boolean b) { exact = b; }
   public RoundingMode getRoundingMode() { return mode; }
-  public void setRoundingMode(RoundingMode m) { if (m == null) throw new NullPointerException(); mode = m; }
-  public boolean equals(Object o) { if (!super.equals(o)) return false; DecimalFormat f = (DecimalFormat) o; return Arrays.equals(text, f.text) && multiplier == f.multiplier && size == f.size && exponent == f.exponent && always == f.always && exact == f.exact && mode == f.mode && symbols.equals(f.symbols); }
+  public void setRoundingMode(RoundingMode roundingMode) { if (roundingMode == null) throw new NullPointerException(); mode = roundingMode; }
+  public boolean equals(Object obj) { if (!super.equals(obj)) return false; DecimalFormat f = (DecimalFormat) obj; return Arrays.equals(text, f.text) && multiplier == f.multiplier && size == f.size && exponent == f.exponent && always == f.always && exact == f.exact && mode == f.mode && symbols.equals(f.symbols); }
   public int hashCode() { return super.hashCode() * 37 + text[0].hashCode(); }
 }

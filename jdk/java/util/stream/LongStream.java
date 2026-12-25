@@ -11,9 +11,9 @@ public final class LongStream implements BaseStream<Long> {
   private void take() { if (used) throw new IllegalStateException("stream has already been operated upon or closed"); used = true; }
   public void close() {}
   private static final class At { int i; long l; long n; long v; boolean ready, on; }
-  public static LongStream of(long... a) { At s = new At(); return new LongStream(() -> s.i < a.length, () -> a[s.i++]); }
+  public static LongStream of(long... values) { At s = new At(); return new LongStream(() -> s.i < values.length, () -> values[s.i++]); }
   public static LongStream empty() { return of(new long[0]); }
-  public static LongStream generate(LongSupplier f) { return new LongStream(() -> true, f); }
+  public static LongStream generate(LongSupplier s) { return new LongStream(() -> true, s); }
   public static LongStream iterate(long a, LongUnaryOperator f) { At s = new At(); return new LongStream(() -> true, () -> { s.v = s.on ? f.applyAsLong(s.v) : a; s.on = true; return s.v; }); }
   public static LongStream concat(LongStream a, LongStream b) { a.take(); b.take(); return new LongStream(() -> a.more.getAsBoolean() || b.more.getAsBoolean(), () -> a.more.getAsBoolean() ? a.get.getAsLong() : b.get.getAsLong()); }
   public static LongStream range(long a, long b) { At s = new At(); s.l = a; return new LongStream(() -> s.l < b, () -> (long) s.l++); }
@@ -23,7 +23,7 @@ public final class LongStream implements BaseStream<Long> {
   public LongStream filter(LongPredicate f) { take(); At s = new At(); return pull(() -> { while (more.getAsBoolean()) { s.v = get.getAsLong(); if (f.test(s.v)) return true; } return false; }, s); }
   public LongStream limit(long n) { take(); At s = new At(); return new LongStream(() -> s.n < n && more.getAsBoolean(), () -> { s.n++; return get.getAsLong(); }); }
   public LongStream skip(long n) { take(); At s = new At(); return new LongStream(() -> { while (s.n < n && more.getAsBoolean()) { get.getAsLong(); s.n++; } return more.getAsBoolean(); }, get); }
-  public LongStream takeWhile(LongPredicate f) { take(); At s = new At(); return pull(() -> { if (s.on || !more.getAsBoolean()) return false; s.v = get.getAsLong(); s.on = !f.test(s.v); return !s.on; }, s); }
+  public LongStream takeWhile(LongPredicate predicate) { take(); At s = new At(); return pull(() -> { if (s.on || !more.getAsBoolean()) return false; s.v = get.getAsLong(); s.on = !predicate.test(s.v); return !s.on; }, s); }
   public LongStream peek(LongConsumer f) { return map(v -> { f.accept(v); return v; }); }
   public LongStream map(LongUnaryOperator f) { take(); return new LongStream(more, () -> f.applyAsLong(get.getAsLong())); }
   public IntStream mapToInt(LongToIntFunction f) { take(); return new IntStream(more, () -> f.applyAsInt(get.getAsLong())); }

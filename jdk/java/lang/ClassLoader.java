@@ -10,12 +10,12 @@ public class ClassLoader {
   private final ClassLoader up;
   private final Map<String, Class<?>> loaded = new HashMap<>();
   protected ClassLoader() { this(ONE); }
-  protected ClassLoader(ClassLoader up) { this.up = up; }
+  protected ClassLoader(ClassLoader parent) { this.up = parent; }
   public static ClassLoader getSystemClassLoader() { return ONE; }
   /** Whether `assert` statements in a class do something. */
   private final Map<String, Boolean> asserts = new HashMap<>();
   Boolean switched(String name) { synchronized (asserts) { return asserts.get(name); } }
-  public void setClassAssertionStatus(String name, boolean on) { synchronized (asserts) { asserts.put(name, on); } Class<?> c = Class.program(name); if (c != null) Reflection.quiet(c.id(), !on); }
+  public void setClassAssertionStatus(String className, boolean on) { synchronized (asserts) { asserts.put(className, on); } Class<?> c = Class.program(className); if (c != null) Reflection.quiet(c.id(), !on); }
   public final ClassLoader getParent() { return up; }
 
   public Class<?> loadClass(String name) throws ClassNotFoundException {

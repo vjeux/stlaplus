@@ -7,22 +7,22 @@ public final class EnumSet<E extends Enum<E>> extends AbstractSet<E> implements 
   private final boolean[] in;
   private int size;
   private EnumSet(Class<E> c) { type = c; all = c.getEnumConstants(); if (all == null) throw new ClassCastException(c + " not an enum"); in = new boolean[all.length]; }
-  public static <E extends Enum<E>> EnumSet<E> noneOf(Class<E> c) { return new EnumSet<>(c); }
-  public static <E extends Enum<E>> EnumSet<E> allOf(Class<E> c) { EnumSet<E> s = new EnumSet<>(c); for (E e : s.all) s.add(e); return s; }
-  @SafeVarargs public static <E extends Enum<E>> EnumSet<E> of(E a, E... more) { EnumSet<E> s = new EnumSet<>(a.getDeclaringClass()); s.add(a); for (E e : more) s.add(e); return s; }
-  public static <E extends Enum<E>> EnumSet<E> copyOf(EnumSet<E> o) { return o.clone(); }
-  public static <E extends Enum<E>> EnumSet<E> copyOf(Collection<E> o) {
-    if (o instanceof EnumSet) return ((EnumSet<E>) o).clone();
-    if (o.isEmpty()) throw new IllegalArgumentException("Collection is empty");
-    EnumSet<E> s = new EnumSet<>(o.iterator().next().getDeclaringClass());
-    s.addAll(o);
+  public static <E extends Enum<E>> EnumSet<E> noneOf(Class<E> elementType) { return new EnumSet<>(elementType); }
+  public static <E extends Enum<E>> EnumSet<E> allOf(Class<E> elementType) { EnumSet<E> s = new EnumSet<>(elementType); for (E e : s.all) s.add(e); return s; }
+  @SafeVarargs public static <E extends Enum<E>> EnumSet<E> of(E first, E... rest) { EnumSet<E> s = new EnumSet<>(first.getDeclaringClass()); s.add(first); for (E e : rest) s.add(e); return s; }
+  public static <E extends Enum<E>> EnumSet<E> copyOf(EnumSet<E> s) { return s.clone(); }
+  public static <E extends Enum<E>> EnumSet<E> copyOf(Collection<E> c) {
+    if (c instanceof EnumSet) return ((EnumSet<E>) c).clone();
+    if (c.isEmpty()) throw new IllegalArgumentException("Collection is empty");
+    EnumSet<E> s = new EnumSet<>(c.iterator().next().getDeclaringClass());
+    s.addAll(c);
     return s;
   }
   public static <E extends Enum<E>> EnumSet<E> complementOf(EnumSet<E> o) { EnumSet<E> s = new EnumSet<>(o.type); for (E e : s.all) if (!o.contains(e)) s.add(e); return s; }
-  public static <E extends Enum<E>> EnumSet<E> range(E a, E b) {
-    if (a.compareTo(b) > 0) throw new IllegalArgumentException(a + " > " + b);
-    EnumSet<E> s = new EnumSet<>(a.getDeclaringClass());
-    for (int i = a.ordinal(); i <= b.ordinal(); i++) s.add(s.all[i]);
+  public static <E extends Enum<E>> EnumSet<E> range(E from, E to) {
+    if (from.compareTo(to) > 0) throw new IllegalArgumentException(from + " > " + to);
+    EnumSet<E> s = new EnumSet<>(from.getDeclaringClass());
+    for (int i = from.ordinal(); i <= to.ordinal(); i++) s.add(s.all[i]);
     return s;
   }
   @Override public int size() { return size; }
@@ -41,11 +41,11 @@ public final class EnumSet<E extends Enum<E>> extends AbstractSet<E> implements 
     };
   }
   @Override public EnumSet<E> clone() { EnumSet<E> s = new EnumSet<>(type); for (E e : this) s.add(e); return s; }
-  public static <E extends Enum<E>> EnumSet<E> of(E a) { EnumSet<E> s = new EnumSet<>(a.getDeclaringClass()); s.add(a); return s; }
-  public static <E extends Enum<E>> EnumSet<E> of(E a, E b) { EnumSet<E> s = new EnumSet<>(a.getDeclaringClass()); s.add(a); s.add(b); return s; }
-  public static <E extends Enum<E>> EnumSet<E> of(E a, E b, E c) { EnumSet<E> s = new EnumSet<>(a.getDeclaringClass()); s.add(a); s.add(b); s.add(c); return s; }
-  public static <E extends Enum<E>> EnumSet<E> of(E a, E b, E c, E d) { EnumSet<E> s = new EnumSet<>(a.getDeclaringClass()); s.add(a); s.add(b); s.add(c); s.add(d); return s; }
-  public static <E extends Enum<E>> EnumSet<E> of(E a, E b, E c, E d, E e) { EnumSet<E> s = new EnumSet<>(a.getDeclaringClass()); s.add(a); s.add(b); s.add(c); s.add(d); s.add(e); return s; }
+  public static <E extends Enum<E>> EnumSet<E> of(E e) { EnumSet<E> s = new EnumSet<>(e.getDeclaringClass()); s.add(e); return s; }
+  public static <E extends Enum<E>> EnumSet<E> of(E e1, E e2) { EnumSet<E> s = new EnumSet<>(e1.getDeclaringClass()); s.add(e1); s.add(e2); return s; }
+  public static <E extends Enum<E>> EnumSet<E> of(E e1, E e2, E e3) { EnumSet<E> s = new EnumSet<>(e1.getDeclaringClass()); s.add(e1); s.add(e2); s.add(e3); return s; }
+  public static <E extends Enum<E>> EnumSet<E> of(E e1, E e2, E e3, E e4) { EnumSet<E> s = new EnumSet<>(e1.getDeclaringClass()); s.add(e1); s.add(e2); s.add(e3); s.add(e4); return s; }
+  public static <E extends Enum<E>> EnumSet<E> of(E e1, E e2, E e3, E e4, E e5) { EnumSet<E> s = new EnumSet<>(e1.getDeclaringClass()); s.add(e1); s.add(e2); s.add(e3); s.add(e4); s.add(e5); return s; }
   private Object writeReplace() { return new SerializationProxy<>(this); }
   private static final class SerializationProxy<E extends Enum<E>> implements java.io.Serializable {
     private final Class<E> elementType;

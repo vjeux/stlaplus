@@ -20,8 +20,8 @@ public final class Character implements java.io.Serializable, Comparable<Charact
   public static String toString(int c) { if (c < 0 || c > MAX_CODE_POINT) throw new IllegalArgumentException("Not a valid Unicode code point: 0x" + Integer.toHexString(c).toUpperCase()); return new StringBuilder(2).appendCodePoint(c).toString(); }
   public int hashCode() { return value; }
   public static int hashCode(char v) { return v; }
-  public boolean equals(Object o) { return o instanceof Character && ((Character) o).value == value; }
-  public int compareTo(Character o) { return value - o.value; }
+  public boolean equals(Object obj) { return obj instanceof Character && ((Character) obj).value == value; }
+  public int compareTo(Character anotherCharacter) { return value - anotherCharacter.value; }
   public static int compare(char a, char b) { return a - b; }
 
   public static boolean isDigit(char c) { return isDigit((int) c); }
@@ -89,26 +89,26 @@ public final class Character implements java.io.Serializable, Comparable<Charact
   public static int toCodePoint(char h, char l) { return (h - 0xd800 << 10) + (l - 0xdc00) + 0x10000; }
   public static char highSurrogate(int c) { return (char) ((c - 0x10000 >>> 10) + 0xd800); }
   public static char lowSurrogate(int c) { return (char) ((c & 0x3ff) + 0xdc00); }
-  static int codePointAt(char[] v, int i, int n) {
-    char h = v[i];
-    return isHighSurrogate(h) && i + 1 < n && isLowSurrogate(v[i + 1]) ? toCodePoint(h, v[i + 1]) : h;
+  static int codePointAt(char[] a, int i, int n) {
+    char h = a[i];
+    return isHighSurrogate(h) && i + 1 < n && isLowSurrogate(a[i + 1]) ? toCodePoint(h, a[i + 1]) : h;
   }
   public static char[] toChars(int c) { return toString(c).toCharArray(); }
   @SuppressWarnings("unchecked") public static final Class<Character> TYPE = (Class<Character>) Class.primitive(3);
-  public static int codePointAt(CharSequence s, int i) { char c = s.charAt(i); return isHighSurrogate(c) && i + 1 < s.length() && isLowSurrogate(s.charAt(i + 1)) ? toCodePoint(c, s.charAt(i + 1)) : c; }
-  public static int codePointCount(CharSequence s, int a, int b) { if (a < 0 || b > s.length() || a > b) throw new IndexOutOfBoundsException(); int n = b - a; for (int i = a; i + 1 < b; i++) if (isHighSurrogate(s.charAt(i)) && isLowSurrogate(s.charAt(i + 1))) { n--; i++; } return n; }
+  public static int codePointAt(CharSequence seq, int i) { char c = seq.charAt(i); return isHighSurrogate(c) && i + 1 < seq.length() && isLowSurrogate(seq.charAt(i + 1)) ? toCodePoint(c, seq.charAt(i + 1)) : c; }
+  public static int codePointCount(CharSequence seq, int a, int b) { if (a < 0 || b > seq.length() || a > b) throw new IndexOutOfBoundsException(); int n = b - a; for (int i = a; i + 1 < b; i++) if (isHighSurrogate(seq.charAt(i)) && isLowSurrogate(seq.charAt(i + 1))) { n--; i++; } return n; }
   public static boolean isSurrogatePair(char h, char l) { return isHighSurrogate(h) && isLowSurrogate(l); }
   public static char reverseBytes(char c) { return (char) (c << 8 | c >> 8); }
-  public static int toChars(int c, char[] v, int at) { char[] t = toChars(c); System.arraycopy(t, 0, v, at, t.length); return t.length; }
-  public static int codePointAt(char[] v, int i) { return codePointAt(v, i, v.length); }
-  public static int codePointBefore(CharSequence s, int i) { char l = s.charAt(i - 1); return isLowSurrogate(l) && i > 1 && isHighSurrogate(s.charAt(i - 2)) ? toCodePoint(s.charAt(i - 2), l) : l; }
-  public static int codePointBefore(char[] v, int i) { char l = v[i - 1]; return isLowSurrogate(l) && i > 1 && isHighSurrogate(v[i - 2]) ? toCodePoint(v[i - 2], l) : l; }
-  public static int codePointCount(char[] v, int off, int n) { return codePointCount(new String(v, off, n), 0, n); }
-  public static int offsetByCodePoints(CharSequence s, int i, int n) {
-    int len = s.length();
+  public static int toChars(int c, char[] dst, int at) { char[] t = toChars(c); System.arraycopy(t, 0, dst, at, t.length); return t.length; }
+  public static int codePointAt(char[] a, int i) { return codePointAt(a, i, a.length); }
+  public static int codePointBefore(CharSequence seq, int i) { char l = seq.charAt(i - 1); return isLowSurrogate(l) && i > 1 && isHighSurrogate(seq.charAt(i - 2)) ? toCodePoint(seq.charAt(i - 2), l) : l; }
+  public static int codePointBefore(char[] a, int i) { char l = a[i - 1]; return isLowSurrogate(l) && i > 1 && isHighSurrogate(a[i - 2]) ? toCodePoint(a[i - 2], l) : l; }
+  public static int codePointCount(char[] a, int off, int n) { return codePointCount(new String(a, off, n), 0, n); }
+  public static int offsetByCodePoints(CharSequence seq, int i, int n) {
+    int len = seq.length();
     if (i < 0 || i > len) throw new IndexOutOfBoundsException();
-    for (; n > 0; n--) { if (i >= len) throw new IndexOutOfBoundsException(); i += isHighSurrogate(s.charAt(i)) && i + 1 < len && isLowSurrogate(s.charAt(i + 1)) ? 2 : 1; }
-    for (; n < 0; n++) { if (i <= 0) throw new IndexOutOfBoundsException(); i -= isLowSurrogate(s.charAt(i - 1)) && i > 1 && isHighSurrogate(s.charAt(i - 2)) ? 2 : 1; }
+    for (; n > 0; n--) { if (i >= len) throw new IndexOutOfBoundsException(); i += isHighSurrogate(seq.charAt(i)) && i + 1 < len && isLowSurrogate(seq.charAt(i + 1)) ? 2 : 1; }
+    for (; n < 0; n++) { if (i <= 0) throw new IndexOutOfBoundsException(); i -= isLowSurrogate(seq.charAt(i - 1)) && i > 1 && isHighSurrogate(seq.charAt(i - 2)) ? 2 : 1; }
     return i;
   }
 }

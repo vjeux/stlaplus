@@ -33,7 +33,7 @@ public class DecimalFormatSymbols implements Cloneable, java.io.Serializable {
     milleText = d.symbol(LocaleData.MILLE_TEXT);
   }
   public static final DecimalFormatSymbols getInstance() { return new DecimalFormatSymbols(); }
-  public static final DecimalFormatSymbols getInstance(Locale l) { return new DecimalFormatSymbols(l); }
+  public static final DecimalFormatSymbols getInstance(Locale locale) { return new DecimalFormatSymbols(locale); }
   public static Locale[] getAvailableLocales() { return Locale.getAvailableLocales(); }
 
   public Locale getLocale() { return locale; }
@@ -54,7 +54,7 @@ public class DecimalFormatSymbols implements Cloneable, java.io.Serializable {
   public String getInfinity() { return infinity; }
   public void setInfinity(String s) { infinity = s; }
   public String getNaN() { return nan; }
-  public void setNaN(String s) { nan = s; }
+  public void setNaN(String NaN) { nan = NaN; }
   public char getMinusSign() { return minus; }
   public void setMinusSign(char c) { minus = c; minusText = String.valueOf(c); }
   public char getMonetaryDecimalSeparator() { return moneyDecimal; }
@@ -62,10 +62,10 @@ public class DecimalFormatSymbols implements Cloneable, java.io.Serializable {
   public char getMonetaryGroupingSeparator() { return moneyGroup; }
   public void setMonetaryGroupingSeparator(char c) { moneyGroup = c; }
   public String getExponentSeparator() { return exponent; }
-  public void setExponentSeparator(String s) { if (s == null) throw new NullPointerException(); exponent = s; }
+  public void setExponentSeparator(String exp) { if (exp == null) throw new NullPointerException(); exponent = exp; }
 
   private String all() { return "" + zero + group + decimal + percent + mille + digit + minus + separator + moneyDecimal + moneyGroup + infinity + "\n" + nan + "\n" + exponent + "\n" + minusText + "\n" + percentText + "\n" + milleText; }
-  public boolean equals(Object o) { return o == this || o != null && getClass() == o.getClass() && all().equals(((DecimalFormatSymbols) o).all()) && locale.equals(((DecimalFormatSymbols) o).locale); }
+  public boolean equals(Object obj) { return obj == this || obj != null && getClass() == obj.getClass() && all().equals(((DecimalFormatSymbols) obj).all()) && locale.equals(((DecimalFormatSymbols) obj).locale); }
   public int hashCode() { return all().hashCode(); }
   public Object clone() { try { return super.clone(); } catch (CloneNotSupportedException e) { throw new InternalError(e); } }
 }

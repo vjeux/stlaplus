@@ -8,7 +8,7 @@ public class InetSocketAddress extends SocketAddress {
   private InetAddress addr;
   private int port;
   public InetSocketAddress(int port) { this((InetAddress) null, port); }
-  public InetSocketAddress(InetAddress a, int port) { this(null, a == null ? InetAddress.make("0.0.0.0", new byte[4]) : a, port); }
+  public InetSocketAddress(InetAddress addr, int port) { this(null, addr == null ? InetAddress.make("0.0.0.0", new byte[4]) : addr, port); }
   public InetSocketAddress(String h, int port) {
     this(h, null, port);
     try { addr = InetAddress.getByName(h); hostname = null; } catch (UnknownHostException e) { }
@@ -19,7 +19,7 @@ public class InetSocketAddress extends SocketAddress {
     addr = a;
     this.port = port;
   }
-  public static InetSocketAddress createUnresolved(String h, int port) { if (h == null) throw new IllegalArgumentException("hostname can't be null"); return new InetSocketAddress(h, null, port); }
+  public static InetSocketAddress createUnresolved(String host, int port) { if (host == null) throw new IllegalArgumentException("hostname can't be null"); return new InetSocketAddress(host, null, port); }
   public final int getPort() { return port; }
   public final InetAddress getAddress() { return addr; }
   public final String getHostName() { return hostname != null ? hostname : addr.getHostName(); }
@@ -31,11 +31,11 @@ public class InetSocketAddress extends SocketAddress {
     int i = s.lastIndexOf('/');
     return addr instanceof Inet6Address ? s.substring(0, i + 1) + "[" + s.substring(i + 1) + "]:" + port : s + ":" + port;
   }
-  @Override public final boolean equals(Object o) {
-    if (!(o instanceof InetSocketAddress)) return false;
-    InetSocketAddress a = (InetSocketAddress) o;
+  @Override public final boolean equals(Object obj) {
+    if (!(obj instanceof InetSocketAddress)) return false;
+    InetSocketAddress a = (InetSocketAddress) obj;
     return port == a.port && (addr != null ? addr.equals(a.addr) : a.addr == null && (hostname != null ? hostname.equalsIgnoreCase(a.hostname) : a.hostname == null));
   }
   @Override public final int hashCode() { return addr != null ? addr.hashCode() + port : hostname != null ? hostname.toLowerCase(java.util.Locale.ROOT).hashCode() + port : port; }
-  private void writeObject(ObjectOutputStream o) throws IOException { o.defaultWriteObject(); }
+  private void writeObject(ObjectOutputStream out) throws IOException { out.defaultWriteObject(); }
 }

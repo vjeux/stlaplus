@@ -9,9 +9,9 @@ public final class Constructor<T> extends AccessibleObject {
   public String getName() { return owner.getName(); }
   public int getModifiers() { return modifiers & 0xfff; }
   public Class<?>[] getParameterTypes() { return types.clone(); }
-  @SuppressWarnings("unchecked") public T newInstance(Object... args) throws InstantiationException, IllegalAccessException, InvocationTargetException {
+  @SuppressWarnings("unchecked") public T newInstance(Object... initargs) throws InstantiationException, IllegalAccessException, InvocationTargetException {
     if (Modifier.isAbstract(owner.getModifiers())) throw new InstantiationException();
-    if ((args == null ? 0 : args.length) != types.length) throw new IllegalArgumentException("wrong number of arguments");
-    return (T) Reflection.invoke(number, null, args);
+    if ((initargs == null ? 0 : initargs.length) != types.length) throw new IllegalArgumentException("wrong number of arguments");
+    return (T) Reflection.invoke(number, null, initargs);
   }
 }

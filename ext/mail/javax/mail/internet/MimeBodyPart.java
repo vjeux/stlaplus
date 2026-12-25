@@ -7,18 +7,31 @@ import javax.mail.MessagingException;
 
 /** Text or a file, with headers. */
 public class MimeBodyPart extends javax.mail.BodyPart {
-  private final Map<String, String> headers = new LinkedHashMap<>();
+  private final Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
   private byte[] body = new byte[0];
-  private String name;
-  public void setContent(Object o, String type) throws MessagingException { body = o.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8); headers.put("Content-Type", type + "; charset=UTF-8"); }
-  public void attachFile(File f) throws IOException, MessagingException { body = Files.readAllBytes(f.toPath()); name = f.getName(); }
-  public void setFileName(String n) throws MessagingException { name = n; }
+  private String type = "text/plain"; // what the content says of itself
+  private boolean file;
+
+  /** Java writes a text with one byte for each character, and a question mark for those behind the 255th. */
+  public void setContent(Object o, String type) throws MessagingException { body = o.toString().getBytes(java.nio.charset.StandardCharsets.ISO_8859_1); this.type = type; file = false; headers.remove("Content-Type"); headers.remove("Content-Transfer-Encoding"); }
+  public void attachFile(File f) throws IOException, MessagingException {
+    body = Files.readAllBytes(f.toPath());
+    file = true;
+    type = "application/octet-stream";
+    setFileName(f.getName());
+  }
+  public void setFileName(String n) throws MessagingException { String s = "attachment"; headers.put("Content-Disposition", Mime.parameter(s, "Content-Disposition: ".length() + s.length(), "filename", n)); }
   public void setHeader(String k, String v) throws MessagingException { headers.put(k, v); }
-  void write(StringBuilder b) {
-    if (name != null) { if (headers.containsKey("Content-Type")) headers.merge("Content-Type", "; name=\"" + name + "\"", String::concat); headers.put("Content-Disposition", "attachment; filename=\"" + name + "\""); }
-    for (Map.Entry<String, String> e : headers.entrySet()) b.append(e.getKey()).append(": ").append(e.getValue()).append("\r\n");
-    b.append("Content-Transfer-Encoding: base64\r\n\r\n");
-    String s = Base64.getMimeEncoder().encodeToString(body);
-    b.append(s).append("\r\n");
+  public String[] getHeader(String k) throws MessagingException { String v = headers.get(k); return v == null ? null : new String[] {v}; }
+
+  void write(OutputStream o) throws IOException {
+    String e = headers.get("Content-Transfer-Encoding"), t = headers.get("Content-Type");
+    if (e == null) e = Mime.encoding(body, !file);
+    if (t == null) t = file || !type.startsWith("text/") || type.contains("charset=") ? type : type + "; charset=" + (e.equals("7bit") ? "us-ascii" : Mime.charset());
+    MimeMessage.line(o, "Content-Type: " + t);
+    MimeMessage.line(o, "Content-Transfer-Encoding: " + e);
+    for (Map.Entry<String, String> h : headers.entrySet()) if (!h.getKey().equalsIgnoreCase("Content-Type") && !h.getKey().equalsIgnoreCase("Content-Transfer-Encoding")) MimeMessage.line(o, h.getKey() + ": " + h.getValue());
+    MimeMessage.line(o, "");
+    o.write(Mime.encode(body, e));
   }
 }

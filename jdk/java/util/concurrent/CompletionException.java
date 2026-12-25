@@ -1,7 +1,7 @@
 package java.util.concurrent;
 
 public class CompletionException extends RuntimeException {
-  public CompletionException(String m) { super(m); }
-  public CompletionException(String m, Throwable t) { super(m, t); }
-  public CompletionException(Throwable t) { super(t); }
+  public CompletionException(String message) { super(message); }
+  public CompletionException(String message, Throwable cause) { super(message, cause); }
+  public CompletionException(Throwable cause) { super(cause); }
 }

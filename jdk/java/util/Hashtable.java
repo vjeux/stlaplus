@@ -26,7 +26,7 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>, Clon
     table = array(cap);
     threshold = limit(cap);
   }
-  public Hashtable(Map<? extends K, ? extends V> m) { this(Math.max(2 * m.size(), 11), 0.75f); putAll(m); }
+  public Hashtable(Map<? extends K, ? extends V> t) { this(Math.max(2 * t.size(), 11), 0.75f); putAll(t); }
   @SuppressWarnings("unchecked") private static <K, V> Node<K, V>[] array(int n) { return (Node<K, V>[]) new Node<?, ?>[n]; }
   private int limit(int cap) { return (int) Math.min(cap * loadFactor, Integer.MAX_VALUE - 8 + 1); }
 
@@ -34,21 +34,21 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>, Clon
   public synchronized boolean isEmpty() { return count == 0; }
   public synchronized Enumeration<K> keys() { Iterator<K> i = new Walk<K>(0); return new Enumeration<K>() { public boolean hasMoreElements() { return i.hasNext(); } public K nextElement() { return i.next(); } }; }
   public synchronized Enumeration<V> elements() { Iterator<V> i = new Walk<V>(1); return new Enumeration<V>() { public boolean hasMoreElements() { return i.hasNext(); } public V nextElement() { return i.next(); } }; }
-  public synchronized boolean contains(Object v) {
-    if (v == null) throw new NullPointerException();
-    for (Node<K, V> b : table) for (Node<K, V> e = b; e != null; e = e.next) if (e.value.equals(v)) return true;
+  public synchronized boolean contains(Object value) {
+    if (value == null) throw new NullPointerException();
+    for (Node<K, V> b : table) for (Node<K, V> e = b; e != null; e = e.next) if (e.value.equals(value)) return true;
     return false;
   }
-  public boolean containsValue(Object v) { return contains(v); }
+  public boolean containsValue(Object value) { return contains(value); }
   // `key`: the names of arguments are in the texts of exceptions.
   private Node<K, V> find(Object key) {
     int h = key.hashCode();
     for (Node<K, V> e = table[(h & 0x7fffffff) % table.length]; e != null; e = e.next) if (e.hash == h && e.key.equals(key)) return e;
     return null;
   }
-  public synchronized boolean containsKey(Object k) { return find(k) != null; }
-  public synchronized V get(Object k) { Node<K, V> e = find(k); return e == null ? null : e.value; }
-  public synchronized V getOrDefault(Object k, V v) { V r = get(k); return r == null ? v : r; }
+  public synchronized boolean containsKey(Object key) { return find(key) != null; }
+  public synchronized V get(Object key) { Node<K, V> e = find(key); return e == null ? null : e.value; }
+  public synchronized V getOrDefault(Object key, V defaultValue) { V r = get(key); return r == null ? defaultValue : r; }
   protected void rehash() {
     Node<K, V>[] old = table;
     int cap = old.length * 2 + 1;
@@ -63,13 +63,13 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>, Clon
       t[k] = e;
     }
   }
-  public synchronized V put(K k, V v) {
-    if (v == null) throw new NullPointerException();
-    Node<K, V> e = find(k);
-    if (e != null) { V o = e.value; e.value = v; return o; }
+  public synchronized V put(K key, V value) {
+    if (value == null) throw new NullPointerException();
+    Node<K, V> e = find(key);
+    if (e != null) { V o = e.value; e.value = value; return o; }
     if (count >= threshold) rehash();
-    int h = k.hashCode(), i = (h & 0x7fffffff) % table.length;
-    table[i] = new Node<>(h, k, v, table[i]);
+    int h = key.hashCode(), i = (h & 0x7fffffff) % table.length;
+    table[i] = new Node<>(h, key, value, table[i]);
     count++;
     modCount++;
     return null;
@@ -86,7 +86,7 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>, Clon
     }
     return null;
   }
-  public synchronized void putAll(Map<? extends K, ? extends V> m) { for (Entry<? extends K, ? extends V> e : m.entrySet()) put(e.getKey(), e.getValue()); }
+  public synchronized void putAll(Map<? extends K, ? extends V> t) { for (Entry<? extends K, ? extends V> e : t.entrySet()) put(e.getKey(), e.getValue()); }
   public synchronized void clear() { modCount++; for (int i = 0; i < table.length; i++) table[i] = null; count = 0; }
   public synchronized Object clone() {
     Hashtable<K, V> t = new Hashtable<>(table.length, loadFactor);
@@ -159,27 +159,27 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>, Clon
     return b.append('}').toString();
   }
   // Properties keeps its entries elsewhere, but writes them as if they were here.
-  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException {
-    if (this instanceof Properties) { ((Properties) this).write(o); return; }
-    o.defaultWriteObject();
-    o.writeInt(table.length);
-    o.writeInt(count);
+  private void writeObject(java.io.ObjectOutputStream s) throws java.io.IOException {
+    if (this instanceof Properties) { ((Properties) this).write(s); return; }
+    s.defaultWriteObject();
+    s.writeInt(table.length);
+    s.writeInt(count);
     // The last entries come first.
     Deque<Node<K, V>> l = new ArrayDeque<>();
     for (Node<K, V> x : table) for (Node<K, V> e = x; e != null; e = e.next) l.push(e);
-    for (Node<K, V> e : l) { o.writeObject(e.key); o.writeObject(e.value); }
+    for (Node<K, V> e : l) { s.writeObject(e.key); s.writeObject(e.value); }
   }
-  @SuppressWarnings("unchecked") private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException {
-    java.io.ObjectInputStream.GetField f = i.readFields();
+  @SuppressWarnings("unchecked") private void readObject(java.io.ObjectInputStream s) throws java.io.IOException, ClassNotFoundException {
+    java.io.ObjectInputStream.GetField f = s.readFields();
     loadFactor = Math.min(Math.max(0.25f, f.get("loadFactor", 0.75f)), 4f);
-    int old = i.readInt(), n = i.readInt();
-    if (this instanceof Properties) { table = array(1); ((Properties) this).read(i, n); return; }
+    int old = s.readInt(), n = s.readInt();
+    if (this instanceof Properties) { table = array(1); ((Properties) this).read(s, n); return; }
     old = Math.max(old, (int) (n / loadFactor) + 1);
     int cap = (int) ((n + n / 20) / loadFactor) + 3;
     if (cap > n && (cap & 1) == 0) cap--;
     cap = Math.min(cap, old);
     table = array(cap);
     threshold = limit(cap);
-    for (; n > 0; n--) { K k = (K) i.readObject(); put(k, (V) i.readObject()); }
+    for (; n > 0; n--) { K k = (K) s.readObject(); put(k, (V) s.readObject()); }
   }
 }

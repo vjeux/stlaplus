@@ -15,7 +15,7 @@ public class Random implements java.io.Serializable {
   private static long scramble(long s) { return (s ^ 0x5DEECE66DL) & (1L << 48) - 1; }
   public synchronized void setSeed(long s) { seed = scramble(s); haveNextNextGaussian = false; }
   protected synchronized int next(int bits) { seed = seed * 0x5DEECE66DL + 0xBL & (1L << 48) - 1; return (int) (seed >>> 48 - bits); }
-  public void nextBytes(byte[] b) { for (int i = 0; i < b.length; ) for (int r = nextInt(), n = Math.min(b.length - i, 4); n-- > 0; r >>= 8) b[i++] = (byte) r; }
+  public void nextBytes(byte[] bytes) { for (int i = 0; i < bytes.length; ) for (int r = nextInt(), n = Math.min(bytes.length - i, 4); n-- > 0; r >>= 8) bytes[i++] = (byte) r; }
   public int nextInt() { return next(32); }
   public int nextInt(int n) {
     if (n <= 0) throw new IllegalArgumentException("bound must be positive");
@@ -63,5 +63,5 @@ public class Random implements java.io.Serializable {
     while (r < from || r >= bound) r = nextLong();
     return r;
   }
-  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { o.defaultWriteObject(); }
+  private void writeObject(java.io.ObjectOutputStream s) throws java.io.IOException { s.defaultWriteObject(); }
 }

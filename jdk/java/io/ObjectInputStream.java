@@ -45,21 +45,21 @@ public class ObjectInputStream extends InputStream implements ObjectInput, Objec
   }
   @Override public int read() throws IOException { if (!blocks) return next(); if (!block()) return -1; left--; return need(); }
   @Override public int read(byte[] b) throws IOException { return read(b, 0, b.length); }
-  @Override public int read(byte[] b, int off, int n) throws IOException {
-    Objects.checkFromIndexSize(off, n, b.length);
+  @Override public int read(byte[] buf, int off, int n) throws IOException {
+    Objects.checkFromIndexSize(off, n, buf.length);
     if (n == 0) return 0;
     if (blocks) { if (!block()) return -1; n = Math.min(n, left); }
     int k = 0;
-    if (peeked != -2) { int c = next(); if (c < 0) return -1; b[off] = (byte) c; k = 1; }
-    if (k < n) { int r = in.read(b, off + k, n - k); if (r > 0) k += r; else if (k == 0) { if (blocks) throw new StreamCorruptedException("unexpected EOF in middle of data block"); return -1; } }
+    if (peeked != -2) { int c = next(); if (c < 0) return -1; buf[off] = (byte) c; k = 1; }
+    if (k < n) { int r = in.read(buf, off + k, n - k); if (r > 0) k += r; else if (k == 0) { if (blocks) throw new StreamCorruptedException("unexpected EOF in middle of data block"); return -1; } }
     if (blocks) left -= k;
     return k;
   }
   /** What can be read without waiting. */
   @Override public int available() throws IOException { return !blocks ? in.available() : left == 0 && peeked == -2 && in.available() == 0 ? 0 : block() ? left : 0; }
   @Override public void close() throws IOException { handles.clear(); in.close(); }
-  @Override public void readFully(byte[] b) throws IOException { readFully(b, 0, b.length); }
-  @Override public void readFully(byte[] b, int off, int n) throws IOException { while (n > 0) { int k = read(b, off, n); if (k < 0) throw new EOFException(); off += k; n -= k; } }
+  @Override public void readFully(byte[] buf) throws IOException { readFully(buf, 0, buf.length); }
+  @Override public void readFully(byte[] buf, int off, int n) throws IOException { while (n > 0) { int k = read(buf, off, n); if (k < 0) throw new EOFException(); off += k; n -= k; } }
   @Override public int skipBytes(int n) throws IOException { int k = 0; while (k < n && read() >= 0) k++; return k; }
   @Override public int readUnsignedByte() throws IOException { int b = read(); if (b < 0) throw new EOFException(); return b; }
   @Override public byte readByte() throws IOException { return (byte) readUnsignedByte(); }
@@ -161,9 +161,9 @@ public class ObjectInputStream extends InputStream implements ObjectInput, Objec
   }
   /** Makes an object of a class. Subclasses may look elsewhere. */
   protected Class<?> resolveClass(String name) throws IOException, ClassNotFoundException { return Class.forName(name, false, Thread.currentThread().getContextClassLoader()); }
-  protected Class<?> resolveProxyClass(String[] ifs) throws IOException, ClassNotFoundException {
-    Class<?>[] l = new Class<?>[ifs.length];
-    for (int i = 0; i < l.length; i++) l[i] = resolveClass(ifs[i]);
+  protected Class<?> resolveProxyClass(String[] interfaces) throws IOException, ClassNotFoundException {
+    Class<?>[] l = new Class<?>[interfaces.length];
+    for (int i = 0; i < l.length; i++) l[i] = resolveClass(interfaces[i]);
     return java.lang.reflect.Proxy.getProxyClass(Thread.currentThread().getContextClassLoader(), l);
   }
   /** For subclasses: reads what annotateClass wrote. */

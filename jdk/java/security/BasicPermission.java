@@ -10,7 +10,7 @@ public abstract class BasicPermission extends Permission implements java.io.Seri
     String a = getName(), b = p.getName();
     return a.equals(b) || a.equals("*") || a.endsWith(".*") && b.length() >= a.length() && b.startsWith(a.substring(0, a.length() - 1));
   }
-  @Override public boolean equals(Object o) { return o == this || o != null && o.getClass() == getClass() && getName().equals(((Permission) o).getName()); }
+  @Override public boolean equals(Object obj) { return obj == this || obj != null && obj.getClass() == getClass() && getName().equals(((Permission) obj).getName()); }
   @Override public int hashCode() { return getName().hashCode(); }
   @Override public String getActions() { return ""; }
 }

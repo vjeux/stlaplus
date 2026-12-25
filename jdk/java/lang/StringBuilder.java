@@ -3,9 +3,9 @@ package java.lang;
 public final class StringBuilder extends AbstractStringBuilder implements java.io.Serializable, Comparable<StringBuilder>, CharSequence {
   public StringBuilder() { super(16); }
   public StringBuilder(int cap) { super(cap); }
-  public StringBuilder(String s) { super(s.length() + 16); add(s); }
-  public StringBuilder(CharSequence s) { super(s.length() + 16); add(s, 0, s.length()); }
-  public int compareTo(StringBuilder o) { return toString().compareTo(o.toString()); }
+  public StringBuilder(String str) { super(str.length() + 16); add(str); }
+  public StringBuilder(CharSequence seq) { super(seq.length() + 16); add(seq, 0, seq.length()); }
+  public int compareTo(StringBuilder another) { return toString().compareTo(another.toString()); }
   public StringBuilder append(Object o) { add(String.valueOf(o)); return this; }
   public StringBuilder append(String s) { add(s); return this; }
   public StringBuilder append(StringBuffer s) { if (s == null) add("null"); else add(s.value, 0, s.count); return this; }
@@ -34,6 +34,6 @@ public final class StringBuilder extends AbstractStringBuilder implements java.i
   public StringBuilder insert(int at, double v) { put(at, String.valueOf(v)); return this; }
   public StringBuilder reverse() { turn(); return this; }
   public String toString() { return new String(Native.sub(value, 0, count), true); }
-  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { o.defaultWriteObject(); o.writeInt(count); o.writeObject(java.util.Arrays.copyOf(value, value.length)); }
-  private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { i.defaultReadObject(); count = i.readInt(); value = (char[]) i.readObject(); }
+  private void writeObject(java.io.ObjectOutputStream s) throws java.io.IOException { s.defaultWriteObject(); s.writeInt(count); s.writeObject(java.util.Arrays.copyOf(value, value.length)); }
+  private void readObject(java.io.ObjectInputStream s) throws java.io.IOException, ClassNotFoundException { s.defaultReadObject(); count = s.readInt(); value = (char[]) s.readObject(); }
 }

@@ -8,23 +8,23 @@ public final class Optional<T> {
   private final T value;
   private Optional(T v) { value = v; }
   @SuppressWarnings("unchecked") public static <T> Optional<T> empty() { return (Optional<T>) EMPTY; }
-  public static <T> Optional<T> of(T v) { return new Optional<>(Objects.requireNonNull(v)); }
-  public static <T> Optional<T> ofNullable(T v) { return v == null ? empty() : new Optional<>(v); }
+  public static <T> Optional<T> of(T value) { return new Optional<>(Objects.requireNonNull(value)); }
+  public static <T> Optional<T> ofNullable(T value) { return value == null ? empty() : new Optional<>(value); }
   public T get() { if (value == null) throw new NoSuchElementException("No value present"); return value; }
   public T orElseThrow() { return get(); }
-  public <X extends Throwable> T orElseThrow(Supplier<? extends X> f) throws X { if (value == null) throw f.get(); return value; }
+  public <X extends Throwable> T orElseThrow(Supplier<? extends X> exceptionSupplier) throws X { if (value == null) throw exceptionSupplier.get(); return value; }
   public boolean isPresent() { return value != null; }
   public boolean isEmpty() { return value == null; }
-  public void ifPresent(Consumer<? super T> f) { if (value != null) f.accept(value); }
-  public void ifPresentOrElse(Consumer<? super T> f, Runnable r) { if (value != null) f.accept(value); else r.run(); }
-  public Optional<T> filter(Predicate<? super T> f) { Objects.requireNonNull(f); return value == null || f.test(value) ? this : empty(); }
-  public <U> Optional<U> map(Function<? super T, ? extends U> f) { Objects.requireNonNull(f); return value == null ? empty() : ofNullable(f.apply(value)); }
-  @SuppressWarnings("unchecked") public <U> Optional<U> flatMap(Function<? super T, ? extends Optional<? extends U>> f) { Objects.requireNonNull(f); return value == null ? empty() : (Optional<U>) Objects.requireNonNull(f.apply(value)); }
-  @SuppressWarnings("unchecked") public Optional<T> or(Supplier<? extends Optional<? extends T>> f) { Objects.requireNonNull(f); return value != null ? this : (Optional<T>) f.get(); }
+  public void ifPresent(Consumer<? super T> action) { if (value != null) action.accept(value); }
+  public void ifPresentOrElse(Consumer<? super T> action, Runnable emptyAction) { if (value != null) action.accept(value); else emptyAction.run(); }
+  public Optional<T> filter(Predicate<? super T> predicate) { Objects.requireNonNull(predicate); return value == null || predicate.test(value) ? this : empty(); }
+  public <U> Optional<U> map(Function<? super T, ? extends U> mapper) { Objects.requireNonNull(mapper); return value == null ? empty() : ofNullable(mapper.apply(value)); }
+  @SuppressWarnings("unchecked") public <U> Optional<U> flatMap(Function<? super T, ? extends Optional<? extends U>> mapper) { Objects.requireNonNull(mapper); return value == null ? empty() : (Optional<U>) Objects.requireNonNull(mapper.apply(value)); }
+  @SuppressWarnings("unchecked") public Optional<T> or(Supplier<? extends Optional<? extends T>> supplier) { Objects.requireNonNull(supplier); return value != null ? this : (Optional<T>) supplier.get(); }
   public Stream<T> stream() { return value == null ? Stream.empty() : Stream.of(value); }
-  public T orElse(T d) { return value != null ? value : d; }
-  public T orElseGet(Supplier<? extends T> f) { return value != null ? value : f.get(); }
-  public boolean equals(Object o) { return o instanceof Optional && Objects.equals(value, ((Optional<?>) o).value); }
+  public T orElse(T other) { return value != null ? value : other; }
+  public T orElseGet(Supplier<? extends T> supplier) { return value != null ? value : supplier.get(); }
+  public boolean equals(Object obj) { return obj instanceof Optional && Objects.equals(value, ((Optional<?>) obj).value); }
   public int hashCode() { return Objects.hashCode(value); }
   public String toString() { return value == null ? "Optional.empty" : "Optional[" + value + "]"; }
 }

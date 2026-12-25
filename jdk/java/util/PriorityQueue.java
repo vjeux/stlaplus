@@ -6,8 +6,8 @@ public class PriorityQueue<E> extends AbstractQueue<E> implements java.io.Serial
   private Comparator<? super E> c;
   public PriorityQueue() { this(11, null); }
   public PriorityQueue(int cap) { this(cap, null); }
-  public PriorityQueue(Comparator<? super E> c) { this(11, c); }
-  public PriorityQueue(int cap, Comparator<? super E> c) { if (cap < 1) throw new IllegalArgumentException(); a = new Object[cap]; this.c = c; }
+  public PriorityQueue(Comparator<? super E> comparator) { this(11, comparator); }
+  public PriorityQueue(int cap, Comparator<? super E> comparator) { if (cap < 1) throw new IllegalArgumentException(); a = new Object[cap]; this.c = comparator; }
   /** All elements at once: the parts of the heap are put in order from the last one to the first. */
   @SuppressWarnings("unchecked") public PriorityQueue(Collection<? extends E> x) {
     c = x instanceof SortedSet ? (Comparator<? super E>) ((SortedSet<?>) x).comparator() : x instanceof PriorityQueue ? (Comparator<? super E>) ((PriorityQueue<?>) x).c : null;
@@ -29,11 +29,11 @@ public class PriorityQueue<E> extends AbstractQueue<E> implements java.io.Serial
   private int changes;
   private void heapify() { for (int i = (n >>> 1) - 1; i >= 0; i--) down(i, a[i]); }
   /** Those that stay keep their places among each other, and then the heap is made again. */
-  @SuppressWarnings("unchecked") public boolean removeIf(java.util.function.Predicate<? super E> f) {
-    Objects.requireNonNull(f);
+  @SuppressWarnings("unchecked") public boolean removeIf(java.util.function.Predicate<? super E> filter) {
+    Objects.requireNonNull(filter);
     int mc = ++changes, k = 0, old = n;
     boolean[] gone = new boolean[n];
-    for (int i = 0; i < old; i++) gone[i] = f.test((E) a[i]);
+    for (int i = 0; i < old; i++) gone[i] = filter.test((E) a[i]);
     if (mc != changes) throw new ConcurrentModificationException();
     for (int i = 0; i < old; i++) if (!gone[i]) a[k++] = a[i];
     if (k == old) return false;
@@ -42,8 +42,8 @@ public class PriorityQueue<E> extends AbstractQueue<E> implements java.io.Serial
     heapify();
     return true;
   }
-  public boolean removeAll(Collection<?> x) { Objects.requireNonNull(x); return removeIf(e -> x.contains(e)); }
-  public boolean retainAll(Collection<?> x) { Objects.requireNonNull(x); return removeIf(e -> !x.contains(e)); }
+  public boolean removeAll(Collection<?> c) { Objects.requireNonNull(c); return removeIf(e -> c.contains(e)); }
+  public boolean retainAll(Collection<?> c) { Objects.requireNonNull(c); return removeIf(e -> !c.contains(e)); }
   public boolean remove(Object o) { if (o != null) for (int i = 0; i < n; i++) if (o.equals(a[i])) { removeAt(i); return true; } return false; }
   public void clear() { changes++; Arrays.fill(a, 0, n, null); n = 0; }
   public Comparator<? super E> comparator() { return c; }
@@ -73,6 +73,6 @@ public class PriorityQueue<E> extends AbstractQueue<E> implements java.io.Serial
       }
     };
   }
-  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = o.putFields(); f.put("size", n); f.put("comparator", (Object) c); o.writeFields(); o.writeInt(Math.max(2, n + 1)); for (int k = 0; k < n; k++) o.writeObject(a[k]); }
-  @SuppressWarnings("unchecked") private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { java.io.ObjectInputStream.GetField f = i.readFields(); n = f.get("size", 0); c = (Comparator<? super E>) f.get("comparator", (Object) null); i.readInt(); a = new Object[Math.max(n, 1)]; for (int k = 0; k < n; k++) a[k] = i.readObject(); }
+  private void writeObject(java.io.ObjectOutputStream s) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = s.putFields(); f.put("size", n); f.put("comparator", (Object) c); s.writeFields(); s.writeInt(Math.max(2, n + 1)); for (int k = 0; k < n; k++) s.writeObject(a[k]); }
+  @SuppressWarnings("unchecked") private void readObject(java.io.ObjectInputStream s) throws java.io.IOException, ClassNotFoundException { java.io.ObjectInputStream.GetField f = s.readFields(); n = f.get("size", 0); c = (Comparator<? super E>) f.get("comparator", (Object) null); s.readInt(); a = new Object[Math.max(n, 1)]; for (int k = 0; k < n; k++) a[k] = s.readObject(); }
 }

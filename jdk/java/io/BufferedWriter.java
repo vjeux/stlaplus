@@ -14,15 +14,15 @@ public class BufferedWriter extends Writer {
   private void room(int k) { if (k > c.length) c = Arrays.copyOf(c, Math.min(max, Math.max(k, 2 * c.length))); }
   void flushBuffer() throws IOException { synchronized (lock) { open(); if (n > 0) { out.write(c, 0, n); n = 0; } } }
   @Override public void write(int v) throws IOException { synchronized (lock) { open(); if (n >= max) flushBuffer(); room(n + 1); c[n++] = (char) v; } }
-  @Override public void write(char[] d, int off, int k) throws IOException {
+  @Override public void write(char[] cbuf, int off, int k) throws IOException {
     synchronized (lock) {
       open();
-      if (off < 0 || k < 0 || k > d.length - off) throw new IndexOutOfBoundsException();
-      if (k >= max) { flushBuffer(); out.write(d, off, k); return; }
+      if (off < 0 || k < 0 || k > cbuf.length - off) throw new IndexOutOfBoundsException();
+      if (k >= max) { flushBuffer(); out.write(cbuf, off, k); return; }
       while (k > 0) {
         int m = Math.min(max - n, k);
         room(n + m);
-        System.arraycopy(d, off, c, n, m);
+        System.arraycopy(cbuf, off, c, n, m);
         off += m; k -= m; n += m;
         if (n >= max) flushBuffer();
       }

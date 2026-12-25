@@ -11,15 +11,15 @@ public final class OptionalDouble {
   public static OptionalDouble of(double v) { return new OptionalDouble(true, v); }
   public double getAsDouble() { if (!present) throw new NoSuchElementException("No value present"); return value; }
   public double orElseThrow() { return getAsDouble(); }
-  public <X extends Throwable> double orElseThrow(Supplier<? extends X> f) throws X { if (!present) throw f.get(); return value; }
+  public <X extends Throwable> double orElseThrow(Supplier<? extends X> exceptionSupplier) throws X { if (!present) throw exceptionSupplier.get(); return value; }
   public boolean isPresent() { return present; }
   public boolean isEmpty() { return !present; }
-  public void ifPresent(DoubleConsumer f) { if (present) f.accept(value); }
+  public void ifPresent(DoubleConsumer action) { if (present) action.accept(value); }
   public double orElse(double d) { return present ? value : d; }
-  public double orElseGet(DoubleSupplier f) { return present ? value : f.getAsDouble(); }
-  public boolean equals(Object o) { return o instanceof OptionalDouble && present == ((OptionalDouble) o).present && Double.compare(value, ((OptionalDouble) o).value) == 0; }
+  public double orElseGet(DoubleSupplier supplier) { return present ? value : supplier.getAsDouble(); }
+  public boolean equals(Object obj) { return obj instanceof OptionalDouble && present == ((OptionalDouble) obj).present && Double.compare(value, ((OptionalDouble) obj).value) == 0; }
   public int hashCode() { return present ? Double.hashCode(value) : 0; }
   public String toString() { return present ? "OptionalDouble[" + value + "]" : "OptionalDouble.empty"; }
-  public void ifPresentOrElse(java.util.function.DoubleConsumer f, Runnable r) { if (isPresent()) f.accept(getAsDouble()); else r.run(); }
+  public void ifPresentOrElse(java.util.function.DoubleConsumer action, Runnable emptyAction) { if (isPresent()) action.accept(getAsDouble()); else emptyAction.run(); }
   public java.util.stream.DoubleStream stream() { return isPresent() ? java.util.stream.DoubleStream.of(getAsDouble()) : java.util.stream.DoubleStream.empty(); }
 }

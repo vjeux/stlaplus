@@ -6,7 +6,7 @@ public class CyclicBarrier {
   private int count, round;
   private boolean broken;
   public CyclicBarrier(int n) { this(n, null); }
-  public CyclicBarrier(int n, Runnable a) { if (n <= 0) throw new IllegalArgumentException(); parties = count = n; action = a; }
+  public CyclicBarrier(int n, Runnable barrierAction) { if (n <= 0) throw new IllegalArgumentException(); parties = count = n; action = barrierAction; }
   private void breakIt() { broken = true; count = parties; round++; notifyAll(); }
   public synchronized int await() throws InterruptedException, BrokenBarrierException {
     if (broken) throw new BrokenBarrierException();

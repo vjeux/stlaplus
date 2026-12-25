@@ -15,10 +15,10 @@ public final class Duration implements Comparable<Duration>, java.io.Serializabl
   public static Duration ofMinutes(long m) { return ofSeconds(Math.multiplyExact(m, 60L)); }
   public static Duration ofHours(long h) { return ofSeconds(Math.multiplyExact(h, 3600L)); }
   public static Duration ofDays(long d) { return ofSeconds(Math.multiplyExact(d, 86400L)); }
-  public static Duration of(long n, TemporalUnit u) { Duration d = u.getDuration(); return ofSeconds(Math.multiplyExact(d.seconds, n), Math.multiplyExact((long) d.nanos, n % 1000000000)).plusSeconds(d.nanos * (n / 1000000000)); }
+  public static Duration of(long n, TemporalUnit unit) { Duration d = unit.getDuration(); return ofSeconds(Math.multiplyExact(d.seconds, n), Math.multiplyExact((long) d.nanos, n % 1000000000)).plusSeconds(d.nanos * (n / 1000000000)); }
   public Duration plusSeconds(long s) { return new Duration(Math.addExact(seconds, s), nanos); }
-  public Duration plus(Duration o) { return ofSeconds(Math.addExact(seconds, o.seconds), (long) nanos + o.nanos); }
-  public Duration minus(Duration o) { return ofSeconds(Math.subtractExact(seconds, o.seconds), (long) nanos - o.nanos); }
+  public Duration plus(Duration duration) { return ofSeconds(Math.addExact(seconds, duration.seconds), (long) nanos + duration.nanos); }
+  public Duration minus(Duration duration) { return ofSeconds(Math.subtractExact(seconds, duration.seconds), (long) nanos - duration.nanos); }
   public long getSeconds() { return seconds; }
   public long toSeconds() { return seconds; }
   public int getNano() { return nanos; }
@@ -31,8 +31,8 @@ public final class Duration implements Comparable<Duration>, java.io.Serializabl
   public long toDays() { return seconds / 86400; }
   public boolean isZero() { return (seconds | nanos) == 0; }
   public boolean isNegative() { return seconds < 0; }
-  public int compareTo(Duration o) { int c = Long.compare(seconds, o.seconds); return c != 0 ? c : nanos - o.nanos; }
-  public boolean equals(Object o) { return o instanceof Duration && compareTo((Duration) o) == 0; }
+  public int compareTo(Duration otherDuration) { int c = Long.compare(seconds, otherDuration.seconds); return c != 0 ? c : nanos - otherDuration.nanos; }
+  public boolean equals(Object other) { return other instanceof Duration && compareTo((Duration) other) == 0; }
   public int hashCode() { return (int) (seconds ^ seconds >>> 32) + 51 * nanos; }
   public String toString() {
     if (isZero()) return "PT0S";

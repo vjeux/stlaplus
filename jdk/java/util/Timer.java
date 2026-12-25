@@ -35,9 +35,9 @@ public class Timer {
     q.add(t);
     notify();
   }
-  public void schedule(TimerTask t, long delay) { if (delay < 0) throw new IllegalArgumentException("Negative delay."); add(t, System.currentTimeMillis() + delay, 0, false); }
-  public void schedule(TimerTask t, Date d) { add(t, d.getTime(), 0, false); }
-  public void schedule(TimerTask t, long delay, long period) { if (delay < 0) throw new IllegalArgumentException("Negative delay."); if (period <= 0) throw new IllegalArgumentException("Non-positive period."); add(t, System.currentTimeMillis() + delay, period, false); }
-  public void scheduleAtFixedRate(TimerTask t, long delay, long period) { if (delay < 0) throw new IllegalArgumentException("Negative delay."); if (period <= 0) throw new IllegalArgumentException("Non-positive period."); add(t, System.currentTimeMillis() + delay, period, true); }
+  public void schedule(TimerTask task, long delay) { if (delay < 0) throw new IllegalArgumentException("Negative delay."); add(task, System.currentTimeMillis() + delay, 0, false); }
+  public void schedule(TimerTask task, Date time) { add(task, time.getTime(), 0, false); }
+  public void schedule(TimerTask task, long delay, long period) { if (delay < 0) throw new IllegalArgumentException("Negative delay."); if (period <= 0) throw new IllegalArgumentException("Non-positive period."); add(task, System.currentTimeMillis() + delay, period, false); }
+  public void scheduleAtFixedRate(TimerTask task, long delay, long period) { if (delay < 0) throw new IllegalArgumentException("Negative delay."); if (period <= 0) throw new IllegalArgumentException("Non-positive period."); add(task, System.currentTimeMillis() + delay, period, true); }
   public synchronized void cancel() { over = true; q.clear(); notify(); }
 }

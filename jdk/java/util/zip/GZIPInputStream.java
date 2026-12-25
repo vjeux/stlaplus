@@ -102,11 +102,11 @@ public class GZIPInputStream extends FilterInputStream {
   }
 
   public int read() throws IOException { byte[] b = new byte[1]; return read(b, 0, 1) < 0 ? -1 : b[0] & 0xff; }
-  public int read(byte[] b, int off, int n) throws IOException {
+  public int read(byte[] buf, int off, int n) throws IOException {
     if (n == 0) return 0;
     int done = 0;
     while (done < n) {
-      if (from < to) { int k = (int) Math.min(Math.min(n - done, to - from), ring.length - (from & 0xffff)); System.arraycopy(ring, (int) (from & 0xffff), b, off + done, k); crc.update(b, off + done, k); from += k; done += k; continue; }
+      if (from < to) { int k = (int) Math.min(Math.min(n - done, to - from), ring.length - (from & 0xffff)); System.arraycopy(ring, (int) (from & 0xffff), buf, off + done, k); crc.update(buf, off + done, k); from += k; done += k; continue; }
       if (state == 3) break;
       if (state == 0) { if (done > 0 && last) return done; block(); continue; }
       // Decode up to 32 KiB, which the ring can hold besides the window.

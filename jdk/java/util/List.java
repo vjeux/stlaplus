@@ -15,7 +15,7 @@ public interface List<E> extends Collection<E> {
   ListIterator<E> listIterator();
   ListIterator<E> listIterator(int i);
   List<E> subList(int a, int b);
-  default void replaceAll(UnaryOperator<E> f) { for (ListIterator<E> i = listIterator(); i.hasNext(); ) i.set(f.apply(i.next())); }
+  default void replaceAll(UnaryOperator<E> operator) { for (ListIterator<E> i = listIterator(); i.hasNext(); ) i.set(operator.apply(i.next())); }
   @SuppressWarnings("unchecked") default void sort(Comparator<? super E> c) {
     Object[] a = toArray();
     Arrays.sort(a, (Comparator<Object>) c);
@@ -26,18 +26,18 @@ public interface List<E> extends Collection<E> {
   default E getLast() { if (isEmpty()) throw new NoSuchElementException(); return get(size() - 1); }
 
   static <E> List<E> of() { return new Fixed<>(); }
-  static <E> List<E> of(E a) { return new Fixed<>(a); }
-  static <E> List<E> of(E a, E b) { return new Fixed<>(a, b); }
-  static <E> List<E> of(E a, E b, E c) { return new Fixed<>(a, b, c); }
-  static <E> List<E> of(E a, E b, E c, E d) { return new Fixed<>(a, b, c, d); }
-  static <E> List<E> of(E a, E b, E c, E d, E e) { return new Fixed<>(a, b, c, d, e); }
-  static <E> List<E> of(E a, E b, E c, E d, E e, E f) { return new Fixed<>(a, b, c, d, e, f); }
-  static <E> List<E> of(E a, E b, E c, E d, E e, E f, E g) { return new Fixed<>(a, b, c, d, e, f, g); }
-  static <E> List<E> of(E a, E b, E c, E d, E e, E f, E g, E h) { return new Fixed<>(a, b, c, d, e, f, g, h); }
-  static <E> List<E> of(E a, E b, E c, E d, E e, E f, E g, E h, E i) { return new Fixed<>(a, b, c, d, e, f, g, h, i); }
-  static <E> List<E> of(E a, E b, E c, E d, E e, E f, E g, E h, E i, E j) { return new Fixed<>(a, b, c, d, e, f, g, h, i, j); }
+  static <E> List<E> of(E e1) { return new Fixed<>(e1); }
+  static <E> List<E> of(E e1, E e2) { return new Fixed<>(e1, e2); }
+  static <E> List<E> of(E e1, E e2, E e3) { return new Fixed<>(e1, e2, e3); }
+  static <E> List<E> of(E e1, E e2, E e3, E e4) { return new Fixed<>(e1, e2, e3, e4); }
+  static <E> List<E> of(E e1, E e2, E e3, E e4, E e5) { return new Fixed<>(e1, e2, e3, e4, e5); }
+  static <E> List<E> of(E e1, E e2, E e3, E e4, E e5, E e6) { return new Fixed<>(e1, e2, e3, e4, e5, e6); }
+  static <E> List<E> of(E e1, E e2, E e3, E e4, E e5, E e6, E e7) { return new Fixed<>(e1, e2, e3, e4, e5, e6, e7); }
+  static <E> List<E> of(E e1, E e2, E e3, E e4, E e5, E e6, E e7, E e8) { return new Fixed<>(e1, e2, e3, e4, e5, e6, e7, e8); }
+  static <E> List<E> of(E e1, E e2, E e3, E e4, E e5, E e6, E e7, E e8, E e9) { return new Fixed<>(e1, e2, e3, e4, e5, e6, e7, e8, e9); }
+  static <E> List<E> of(E e1, E e2, E e3, E e4, E e5, E e6, E e7, E e8, E e9, E e10) { return new Fixed<>(e1, e2, e3, e4, e5, e6, e7, e8, e9, e10); }
   @SafeVarargs static <E> List<E> of(E... elements) { return elements.length == 0 ? new Fixed<>() : new Fixed<>(elements.clone()); }
-  @SuppressWarnings("unchecked") static <E> List<E> copyOf(Collection<? extends E> c) { return c instanceof Fixed ? (List<E>) c : new Fixed<>((E[]) c.toArray()); }
+  @SuppressWarnings("unchecked") static <E> List<E> copyOf(Collection<? extends E> coll) { return coll instanceof Fixed ? (List<E>) coll : new Fixed<>((E[]) coll.toArray()); }
 
   /** The immutable lists of `List.of`. They hold no nulls. */
   final class Fixed<E> extends AbstractList<E> implements RandomAccess, java.io.Serializable {

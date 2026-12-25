@@ -6,14 +6,14 @@ public class RandomAccessFile implements DataOutput, DataInput, Closeable {
   private final byte[] tmp = new byte[8];
 
   public RandomAccessFile(String name, String mode) throws FileNotFoundException { this(name == null ? null : new File(name), mode); }
-  public RandomAccessFile(File f, String mode) throws FileNotFoundException {
+  public RandomAccessFile(File file, String mode) throws FileNotFoundException {
     int flags;
     if (mode.equals("r")) flags = Sys.O_RDONLY;
     else if (mode.equals("rw")) flags = Sys.O_RDWR | Sys.O_CREAT;
     else if (mode.equals("rws")) flags = Sys.O_RDWR | Sys.O_CREAT | 0x101000;
     else if (mode.equals("rwd")) flags = Sys.O_RDWR | Sys.O_CREAT | 0x1000;
     else throw new IllegalArgumentException("Illegal mode \"" + mode + "\" must be one of \"r\", \"rw\", \"rws\", or \"rwd\"");
-    fd = FileDescriptor.open(f, flags);
+    fd = FileDescriptor.open(file, flags);
   }
   public final FileDescriptor getFD() { return fd; }
   private void open() throws IOException { if (fd.fd < 0) throw new IOException("Stream Closed"); }
@@ -62,9 +62,9 @@ public class RandomAccessFile implements DataOutput, DataInput, Closeable {
   public final void writeDouble(double v) throws IOException { number(Double.doubleToLongBits(v), 8); }
   public final void writeBytes(String s) throws IOException { byte[] b = new byte[s.length()]; s.getBytes(0, b.length, b, 0); fd.write(b, 0, b.length); }
   public final void writeChars(String s) throws IOException { byte[] b = new byte[2 * s.length()]; for (int i = 0; i < s.length(); i++) { b[2 * i] = (byte) (s.charAt(i) >> 8); b[2 * i + 1] = (byte) s.charAt(i); } fd.write(b, 0, b.length); }
-  public final void writeUTF(String s) throws IOException {
-    byte[] b = DataOutputStream.utf(s), c = new byte[b.length + 2];
-    if (b.length > 65535) throw new UTFDataFormatException(DataOutputStream.tooLong(s, b.length));
+  public final void writeUTF(String str) throws IOException {
+    byte[] b = DataOutputStream.utf(str), c = new byte[b.length + 2];
+    if (b.length > 65535) throw new UTFDataFormatException(DataOutputStream.tooLong(str, b.length));
     c[0] = (byte) (b.length >> 8);
     c[1] = (byte) b.length;
     System.arraycopy(b, 0, c, 2, b.length);

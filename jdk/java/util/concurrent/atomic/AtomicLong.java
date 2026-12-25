@@ -18,10 +18,10 @@ public class AtomicLong extends Number {
   public final long getAndDecrement() { return getAndAdd(-1); }
   public final long incrementAndGet() { return getAndAdd(1) + 1; }
   public final long decrementAndGet() { return getAndAdd(-1) - 1; }
-  public final long updateAndGet(LongUnaryOperator f) { while (true) { long a = value, b = f.applyAsLong(a); if (compareAndSet(a, b)) return b; } }
-  public final long getAndUpdate(LongUnaryOperator f) { while (true) { long a = value; if (compareAndSet(a, f.applyAsLong(a))) return a; } }
-  public final long accumulateAndGet(long x, LongBinaryOperator f) { while (true) { long a = value, b = f.applyAsLong(a, x); if (compareAndSet(a, b)) return b; } }
-  public final long getAndAccumulate(long x, LongBinaryOperator f) { while (true) { long a = value; if (compareAndSet(a, f.applyAsLong(a, x))) return a; } }
+  public final long updateAndGet(LongUnaryOperator updateFunction) { while (true) { long a = value, b = updateFunction.applyAsLong(a); if (compareAndSet(a, b)) return b; } }
+  public final long getAndUpdate(LongUnaryOperator updateFunction) { while (true) { long a = value; if (compareAndSet(a, updateFunction.applyAsLong(a))) return a; } }
+  public final long accumulateAndGet(long x, LongBinaryOperator accumulatorFunction) { while (true) { long a = value, b = accumulatorFunction.applyAsLong(a, x); if (compareAndSet(a, b)) return b; } }
+  public final long getAndAccumulate(long x, LongBinaryOperator accumulatorFunction) { while (true) { long a = value; if (compareAndSet(a, accumulatorFunction.applyAsLong(a, x))) return a; } }
   public int intValue() { return (int) value; }
   public long longValue() { return value; }
   public float floatValue() { return value; }

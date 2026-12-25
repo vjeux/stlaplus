@@ -17,9 +17,9 @@ public class DataOutputStream extends FilterOutputStream implements DataOutput {
   public final void writeDouble(double v) throws IOException { writeLong(Double.doubleToLongBits(v)); }
   public final void writeBytes(String s) throws IOException { for (int i = 0; i < s.length(); i++) write((byte) s.charAt(i)); }
   public final void writeChars(String s) throws IOException { for (int i = 0; i < s.length(); i++) writeShort(s.charAt(i)); }
-  public final void writeUTF(String s) throws IOException {
-    byte[] b = utf(s);
-    if (b.length > 65535) throw new UTFDataFormatException(tooLong(s, b.length));
+  public final void writeUTF(String str) throws IOException {
+    byte[] b = utf(str);
+    if (b.length > 65535) throw new UTFDataFormatException(tooLong(str, b.length));
     byte[] all = new byte[b.length + 2];
     all[0] = (byte) (b.length >> 8);
     all[1] = (byte) b.length;

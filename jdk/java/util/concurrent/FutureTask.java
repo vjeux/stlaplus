@@ -6,8 +6,8 @@ public class FutureTask<V> implements RunnableFuture<V> {
   private V value;
   private Throwable error;
   private Thread runner;
-  public FutureTask(Callable<V> c) { this.c = java.util.Objects.requireNonNull(c); }
-  public FutureTask(Runnable r, V v) { this(() -> { r.run(); return v; }); }
+  public FutureTask(Callable<V> callable) { this.c = java.util.Objects.requireNonNull(callable); }
+  public FutureTask(Runnable runnable, V result) { this(() -> { runnable.run(); return result; }); }
   public synchronized boolean isDone() { return state >= 2; }
   public synchronized boolean isCancelled() { return state == 4; }
   protected void done() {}
@@ -19,5 +19,5 @@ public class FutureTask<V> implements RunnableFuture<V> {
   public boolean cancel(boolean interrupt) { synchronized (this) { if (state >= 2) return false; if (interrupt && runner != null) runner.interrupt(); state = 4; notifyAll(); } done(); return true; }
   private V report() throws ExecutionException { if (state == 4) throw new CancellationException(); if (state == 3) throw new ExecutionException(error); return value; }
   public synchronized V get() throws InterruptedException, ExecutionException { while (state < 2) wait(); return report(); }
-  public synchronized V get(long n, TimeUnit u) throws InterruptedException, ExecutionException, TimeoutException { long end = System.nanoTime() + u.toNanos(n); while (state < 2) { long left = end - System.nanoTime(); if (left <= 0) throw new TimeoutException(); wait(left / 1000000 + 1); } return report(); }
+  public synchronized V get(long n, TimeUnit unit) throws InterruptedException, ExecutionException, TimeoutException { long end = System.nanoTime() + unit.toNanos(n); while (state < 2) { long left = end - System.nanoTime(); if (left <= 0) throw new TimeoutException(); wait(left / 1000000 + 1); } return report(); }
 }

@@ -23,15 +23,15 @@ public class BitSet implements Cloneable, java.io.Serializable {
   public boolean isEmpty() { return used == 0; }
   public int cardinality() { int n = 0; for (int i = 0; i < used; i++) n += Long.bitCount(w[i]); return n; }
   public int size() { return w.length * 64; }
-  public void and(BitSet o) { while (used > o.used) w[--used] = 0; for (int i = 0; i < used; i++) w[i] &= o.w[i]; trim(); }
-  public void or(BitSet o) { if (o.used > 0) room(o.used - 1); for (int i = 0; i < o.used; i++) w[i] |= o.w[i]; }
-  public void xor(BitSet o) { if (o.used > 0) room(o.used - 1); for (int i = 0; i < o.used; i++) w[i] ^= o.w[i]; trim(); }
-  public void andNot(BitSet o) { for (int i = 0; i < Math.min(used, o.used); i++) w[i] &= ~o.w[i]; trim(); }
-  public boolean intersects(BitSet o) { for (int i = 0; i < Math.min(used, o.used); i++) if ((w[i] & o.w[i]) != 0) return true; return false; }
+  public void and(BitSet set) { while (used > set.used) w[--used] = 0; for (int i = 0; i < used; i++) w[i] &= set.w[i]; trim(); }
+  public void or(BitSet set) { if (set.used > 0) room(set.used - 1); for (int i = 0; i < set.used; i++) w[i] |= set.w[i]; }
+  public void xor(BitSet set) { if (set.used > 0) room(set.used - 1); for (int i = 0; i < set.used; i++) w[i] ^= set.w[i]; trim(); }
+  public void andNot(BitSet set) { for (int i = 0; i < Math.min(used, set.used); i++) w[i] &= ~set.w[i]; trim(); }
+  public boolean intersects(BitSet set) { for (int i = 0; i < Math.min(used, set.used); i++) if ((w[i] & set.w[i]) != 0) return true; return false; }
   public int hashCode() { long h = 1234; for (int i = used; --i >= 0; ) h ^= w[i] * (i + 1); return (int) (h >> 32 ^ h); }
-  public boolean equals(Object x) { if (!(x instanceof BitSet)) return false; BitSet o = (BitSet) x; if (used != o.used) return false; for (int i = 0; i < used; i++) if (w[i] != o.w[i]) return false; return true; }
+  public boolean equals(Object obj) { if (!(obj instanceof BitSet)) return false; BitSet o = (BitSet) obj; if (used != o.used) return false; for (int i = 0; i < used; i++) if (w[i] != o.w[i]) return false; return true; }
   public Object clone() { BitSet b = new BitSet(0); b.w = w.clone(); b.used = used; return b; }
   public String toString() { StringBuilder b = new StringBuilder("{"); String sep = ""; for (int i = nextSetBit(0); i >= 0; i = nextSetBit(i + 1)) { b.append(sep).append(i); sep = ", "; } return b.append('}').toString(); }
-  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = o.putFields(); f.put("bits", Arrays.copyOf(w, used)); o.writeFields(); }
-  private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { w = (long[]) i.readFields().get("bits", (Object) null); used = w.length; while (used > 0 && w[used - 1] == 0) used--; }
+  private void writeObject(java.io.ObjectOutputStream s) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = s.putFields(); f.put("bits", Arrays.copyOf(w, used)); s.writeFields(); }
+  private void readObject(java.io.ObjectInputStream s) throws java.io.IOException, ClassNotFoundException { w = (long[]) s.readFields().get("bits", (Object) null); used = w.length; while (used > 0 && w[used - 1] == 0) used--; }
 }

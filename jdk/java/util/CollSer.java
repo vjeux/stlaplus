@@ -6,8 +6,8 @@ final class CollSer implements java.io.Serializable {
   private final int tag;
   private transient Object[] array;
   CollSer(int tag, Object... a) { this.tag = tag; array = a; }
-  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { o.defaultWriteObject(); o.writeInt(array.length); for (Object x : array) o.writeObject(x); }
-  private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { i.defaultReadObject(); array = new Object[i.readInt()]; for (int k = 0; k < array.length; k++) array[k] = i.readObject(); }
+  private void writeObject(java.io.ObjectOutputStream oos) throws java.io.IOException { oos.defaultWriteObject(); oos.writeInt(array.length); for (Object x : array) oos.writeObject(x); }
+  private void readObject(java.io.ObjectInputStream ois) throws java.io.IOException, ClassNotFoundException { ois.defaultReadObject(); array = new Object[ois.readInt()]; for (int k = 0; k < array.length; k++) array[k] = ois.readObject(); }
   private Object readResolve() throws java.io.ObjectStreamException {
     switch (tag & 0xff) {
       case LIST: return List.of(array);

@@ -13,17 +13,17 @@ public final class Field extends AccessibleObject implements Member {
   public boolean isSynthetic() { return name.startsWith("this$") || name.startsWith("val$"); }
   public int getModifiers() { return modifiers & 0xfff; }
   /** The runtime reads a field through a member number, like a method without parameters. */
-  public Object get(Object self) throws IllegalArgumentException, IllegalAccessException { return Reflection.invokeDirect(number, self, null); }
-  public void set(Object self, Object v) throws IllegalArgumentException, IllegalAccessException {
-    Reflection.invokeDirect(number, self, new Object[] {v});
+  public Object get(Object obj) throws IllegalArgumentException, IllegalAccessException { return Reflection.invokeDirect(number, obj, null); }
+  public void set(Object obj, Object value) throws IllegalArgumentException, IllegalAccessException {
+    Reflection.invokeDirect(number, obj, new Object[] {value});
   }
-  public void setInt(Object self, int v) throws IllegalArgumentException, IllegalAccessException { set(self, v); }
-  @SuppressWarnings("unchecked") public <A extends Annotation> A getAnnotation(Class<A> c) { for (Annotation a : Reflection.annotations(notes)) if (c.isInstance(a)) return (A) a; return null; }
+  public void setInt(Object obj, int v) throws IllegalArgumentException, IllegalAccessException { set(obj, v); }
+  @SuppressWarnings("unchecked") public <A extends Annotation> A getAnnotation(Class<A> annotationClass) { for (Annotation a : Reflection.annotations(notes)) if (annotationClass.isInstance(a)) return (A) a; return null; }
   public Annotation[] getDeclaredAnnotations() { return Reflection.annotations(notes).toArray(new Annotation[0]); }
   public Annotation[] getAnnotations() { return getDeclaredAnnotations(); }
   public boolean isAnnotationPresent(Class<? extends Annotation> c) { return getAnnotation(c) != null; }
-  public int getInt(Object self) throws IllegalArgumentException, IllegalAccessException { return ((Number) get(self)).intValue(); }
-  public long getLong(Object self) throws IllegalArgumentException, IllegalAccessException { Object o = get(self); return o instanceof Character ? (Character) o : ((Number) o).longValue(); }
-  public double getDouble(Object self) throws IllegalArgumentException, IllegalAccessException { return ((Number) get(self)).doubleValue(); }
-  public boolean getBoolean(Object self) throws IllegalArgumentException, IllegalAccessException { return (Boolean) get(self); }
+  public int getInt(Object obj) throws IllegalArgumentException, IllegalAccessException { return ((Number) get(obj)).intValue(); }
+  public long getLong(Object obj) throws IllegalArgumentException, IllegalAccessException { Object o = get(obj); return o instanceof Character ? (Character) o : ((Number) o).longValue(); }
+  public double getDouble(Object obj) throws IllegalArgumentException, IllegalAccessException { return ((Number) get(obj)).doubleValue(); }
+  public boolean getBoolean(Object obj) throws IllegalArgumentException, IllegalAccessException { return (Boolean) get(obj); }
 }

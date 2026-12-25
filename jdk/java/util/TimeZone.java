@@ -122,14 +122,14 @@ public class TimeZone implements Cloneable, java.io.Serializable {
   String name(long ms, boolean full, Locale l) { return getDisplayName(isSummer(ms), full ? LONG : SHORT, l); }
   /** Names like GMT-03:00 that Java has in a list. It makes the others itself, with the digits of the locale. */
   private static final String FIXED = " America/Punta_Arenas Asia/Barnaul Asia/Tomsk Europe/Astrakhan Europe/Saratov Europe/Ulyanovsk ";
-  public String getDisplayName(boolean summer, int style, Locale l) {
+  public String getDisplayName(boolean summer, int style, Locale locale) {
     if (style != SHORT && style != LONG) throw new IllegalArgumentException("Illegal style: " + style);
-    String s = LocaleData.zone(id, summer, style == LONG, l);
+    String s = LocaleData.zone(id, summer, style == LONG, locale);
     if (s == null) s = summer ? summerName : winterName;
-    return FIXED.contains(" " + id + " ") || id.startsWith("GMT") || s.contains("(+") ? s : LocaleData.digits(s, l);
+    return FIXED.contains(" " + id + " ") || id.startsWith("GMT") || s.contains("(+") ? s : LocaleData.digits(s, locale);
   }
   public final String getDisplayName(boolean summer, int style) { return getDisplayName(summer, style, Locale.getDefault(Locale.Category.DISPLAY)); }
-  public final String getDisplayName(Locale l) { return getDisplayName(false, LONG, l); }
+  public final String getDisplayName(Locale locale) { return getDisplayName(false, LONG, locale); }
   public int getRawOffset() { return (normal() >= 0 ? normal() : rule != null ? rule.both ? Math.min(rule.winter, rule.summer) : rule.winter : offset[offset.length - 1]) * 1000; }
   public String getID() { return id; }
   public final String getDisplayName() { return getDisplayName(false, LONG); }
@@ -188,7 +188,7 @@ public class TimeZone implements Cloneable, java.io.Serializable {
     String s = id.substring(8);
     return Rule.of(s.length() > 5 ? s + ",M4.5.0,M10.5.0" : s);
   }
-  public static TimeZone getTimeZone(String id) { TimeZone z = known(id); return z != null ? z : gmt(); }
+  public static TimeZone getTimeZone(String ID) { TimeZone z = known(ID); return z != null ? z : gmt(); }
 
   /** The zone of the system: from TZ, or from where /etc/localtime leads. */
   private static String system() {
@@ -234,7 +234,7 @@ public class TimeZone implements Cloneable, java.io.Serializable {
     int m = z.getOffset(System.currentTimeMillis()) / 60000;
     return m == 0 ? gmt() : fixed(m * 60);
   }
-  public static synchronized void setDefault(TimeZone z) { dflt = z; }
+  public static synchronized void setDefault(TimeZone zone) { dflt = zone; }
   public boolean equals(Object o) { return o instanceof TimeZone && id.equals(((TimeZone) o).id); }
   public int hashCode() { return id.hashCode(); }
 }

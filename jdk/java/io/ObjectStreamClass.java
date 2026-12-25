@@ -33,7 +33,7 @@ public class ObjectStreamClass implements Serializable {
   @Override public String toString() { return name + ": static final long serialVersionUID = " + suid + "L;"; }
 
   /** Null if the class is not serializable. */
-  public static ObjectStreamClass lookup(Class<?> c) { return c == Enum.class || Serializable.class.isAssignableFrom(c) ? of(c) : null; }
+  public static ObjectStreamClass lookup(Class<?> cl) { return cl == Enum.class || Serializable.class.isAssignableFrom(cl) ? of(cl) : null; }
   /** Equal signatures are the same object, so that streams have them only once. */
   static String signature(String s) { String r = SIGNATURES.putIfAbsent(s, s); return r == null ? s : r; }
 

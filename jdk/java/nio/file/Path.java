@@ -9,8 +9,8 @@ public final class Path implements Comparable<Path>, Iterable<Path> {
   private final String b;
   private String s; // the text
   Path(String b) { this.b = b; }
-  public static Path of(String a, String... more) {
-    StringBuilder b = new StringBuilder(a);
+  public static Path of(String first, String... more) {
+    StringBuilder b = new StringBuilder(first);
     for (String m : more) if (!m.isEmpty()) { if (b.length() > 0) b.append('/'); b.append(m); }
     if (b.indexOf("\0") >= 0) throw new InvalidPathException(b.toString(), "Nul character not allowed");
     byte[] x = Host.exact(b.toString());
@@ -47,10 +47,10 @@ public final class Path implements Comparable<Path>, Iterable<Path> {
   public int getNameCount() { return b.equals("/") ? 0 : parts().size(); }
   public Path getName(int i) { return new Path(parts().get(i)); }
   public Iterator<Path> iterator() { List<Path> l = new ArrayList<>(); for (String p : parts()) l.add(new Path(p)); return l.iterator(); }
-  public Path resolve(String o) { return resolve(of(o)); }
+  public Path resolve(String other) { return resolve(of(other)); }
   public Path resolve(Path o) { return o.isAbsolute() || b.isEmpty() ? o : o.b.isEmpty() ? this : new Path(b.equals("/") ? "/" + o.b : b + "/" + o.b); }
-  public Path resolveSibling(String o) { return resolveSibling(of(o)); }
-  public Path resolveSibling(Path o) { Path p = getParent(); return p == null ? o : p.resolve(o); }
+  public Path resolveSibling(String other) { return resolveSibling(of(other)); }
+  public Path resolveSibling(Path other) { Path p = getParent(); return p == null ? other : p.resolve(other); }
   private boolean dots() { for (String p : parts()) if (p.equals(".") || p.equals("..")) return true; return false; }
   public Path relativize(Path o) {
     if (o.equals(this)) return new Path("");
@@ -73,8 +73,8 @@ public final class Path implements Comparable<Path>, Iterable<Path> {
     return new Path((isAbsolute() ? "/" : "") + String.join("/", r));
   }
   public boolean startsWith(Path o) { return isAbsolute() == o.isAbsolute() && parts().size() >= o.parts().size() && parts().subList(0, o.parts().size()).equals(o.parts()); }
-  public boolean startsWith(String o) { return startsWith(of(o)); }
-  public boolean endsWith(String o) { return endsWith(of(o)); }
+  public boolean startsWith(String other) { return startsWith(of(other)); }
+  public boolean endsWith(String other) { return endsWith(of(other)); }
   public boolean endsWith(Path o) { if (o.isAbsolute()) return equals(o); List<String> x = parts(), y = o.parts(); return x.size() >= y.size() && x.subList(x.size() - y.size(), x.size()).equals(y); }
   /** The directory where the program started, as far as its text says it. */
   private static Path here() { return clean(Host.raw(Host.bytes(System.dir()))); }

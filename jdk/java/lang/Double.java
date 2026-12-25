@@ -16,8 +16,8 @@ public final class Double extends Number implements Comparable<Double> {
   public String toString() { return toString(value); }
   public int hashCode() { return hashCode(value); }
   public static int hashCode(double v) { return Long.hashCode(doubleToLongBits(v)); }
-  public boolean equals(Object o) { return o instanceof Double && doubleToLongBits(((Double) o).value) == doubleToLongBits(value); }
-  public int compareTo(Double o) { return compare(value, o.value); }
+  public boolean equals(Object obj) { return obj instanceof Double && doubleToLongBits(((Double) obj).value) == doubleToLongBits(value); }
+  public int compareTo(Double anotherDouble) { return compare(value, anotherDouble.value); }
   public static int compare(double a, double b) {
     if (a < b) return -1;
     if (a > b) return 1;
@@ -49,6 +49,6 @@ public final class Double extends Number implements Comparable<Double> {
     while (s.length() > 1 && s.endsWith("0")) s = s.substring(0, s.length() - 1);
     return (b < 0 ? "-0x" : "0x") + (e == 0 ? "0." : "1.") + s + "p" + (e > 0 ? e - 1023 : m == 0 ? 0 : -1022);
   }
-  public static double parseDouble(String in) { return Decimal.parse(in.trim()); }
+  public static double parseDouble(String s) { return Decimal.parse(s.trim()); }
   @SuppressWarnings("unchecked") public static final Class<Double> TYPE = (Class<Double>) Class.primitive(6);
 }

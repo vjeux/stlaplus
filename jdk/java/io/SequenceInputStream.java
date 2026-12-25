@@ -7,7 +7,7 @@ public class SequenceInputStream extends InputStream {
   private InputStream in;
   public SequenceInputStream(Enumeration<? extends InputStream> e) { this.e = e; in = known(); }
   private InputStream known() { if (!e.hasMoreElements()) return null; InputStream i = e.nextElement(); if (i == null) throw new NullPointerException(); return i; }
-  public SequenceInputStream(InputStream a, InputStream b) { this(java.util.Collections.enumeration(java.util.Arrays.asList(a, b))); }
+  public SequenceInputStream(InputStream s1, InputStream s2) { this(java.util.Collections.enumeration(java.util.Arrays.asList(s1, s2))); }
   private void next() throws IOException { if (in != null) in.close(); in = known(); }
   public int available() throws IOException { return in == null ? 0 : in.available(); }
   public int read() throws IOException { while (in != null) { int c = in.read(); if (c >= 0) return c; next(); } return -1; }

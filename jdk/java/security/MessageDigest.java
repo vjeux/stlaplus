@@ -8,17 +8,17 @@ public class MessageDigest {
   private final String algorithm;
   private final ByteArrayOutputStream data = new ByteArrayOutputStream();
   private MessageDigest(String a) { algorithm = a; }
-  public static MessageDigest getInstance(String a) throws NoSuchAlgorithmException {
-    String n = a.toUpperCase(java.util.Locale.ROOT);
-    if (!n.equals("SHA-1") && !n.equals("SHA1") && !n.equals("SHA") && !n.equals("SHA-256") && !n.equals("MD5")) throw new NoSuchAlgorithmException(a + " MessageDigest not available");
+  public static MessageDigest getInstance(String algorithm) throws NoSuchAlgorithmException {
+    String n = algorithm.toUpperCase(java.util.Locale.ROOT);
+    if (!n.equals("SHA-1") && !n.equals("SHA1") && !n.equals("SHA") && !n.equals("SHA-256") && !n.equals("MD5")) throw new NoSuchAlgorithmException(algorithm + " MessageDigest not available");
     return new MessageDigest(n);
   }
   public String getAlgorithm() { return algorithm; }
   public void reset() { data.reset(); }
   public void update(byte b) { data.write(b); }
-  public void update(byte[] b) { data.write(b, 0, b.length); }
-  public void update(byte[] b, int off, int n) { data.write(b, off, n); }
-  public byte[] digest(byte[] b) { update(b); return digest(); }
+  public void update(byte[] input) { data.write(input, 0, input.length); }
+  public void update(byte[] input, int off, int n) { data.write(input, off, n); }
+  public byte[] digest(byte[] input) { update(input); return digest(); }
   public byte[] digest() { byte[] m = data.toByteArray(); reset(); return algorithm.equals("MD5") ? md5(pad(m, true)) : algorithm.equals("SHA-256") ? sha256(pad(m, false)) : sha1(pad(m, false)); }
   private static int[] pad(byte[] m, boolean little) {
     byte[] p = Arrays.copyOf(m, (m.length + 9 + 63) / 64 * 64);

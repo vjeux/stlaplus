@@ -98,7 +98,7 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
   public static <K, V> HashMap<K, V> newHashMap(int n) { return new HashMap<>(capacityFor(n)); }
   static int capacityFor(int n) { return (int) Math.ceil(n / 0.75); }
 
-  static int hash(Object k) { int h; return k == null ? 0 : (h = k.hashCode()) ^ h >>> 16; }
+  static int hash(Object key) { int h; return key == null ? 0 : (h = key.hashCode()) ^ h >>> 16; }
   static int sizeFor(int cap) { int n = -1 >>> Integer.numberOfLeadingZeros(cap - 1); return n < 0 ? 1 : n >= 1 << 30 ? 1 << 30 : n + 1; }
 
   final void fill(Map<? extends K, ? extends V> m) {
@@ -121,11 +121,11 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
     for (Node<K, V> e = t[h & t.length - 1]; e != null; e = e.next) if (e.hash == h && (e.key == k || k != null && k.equals(e.key))) return e;
     return null;
   }
-  public V get(Object k) { Node<K, V> e = find(k); if (e == null) return null; touched(e); return e.value; }
-  public V getOrDefault(Object k, V d) { Node<K, V> e = find(k); if (e == null) return d; touched(e); return e.value; }
-  public boolean containsKey(Object k) { return find(k) != null; }
-  public V put(K k, V v) { return store(hash(k), k, v, false); }
-  public V putIfAbsent(K k, V v) { return store(hash(k), k, v, true); }
+  public V get(Object key) { Node<K, V> e = find(key); if (e == null) return null; touched(e); return e.value; }
+  public V getOrDefault(Object key, V defaultValue) { Node<K, V> e = find(key); if (e == null) return defaultValue; touched(e); return e.value; }
+  public boolean containsKey(Object key) { return find(key) != null; }
+  public V put(K key, V value) { return store(hash(key), key, value, false); }
+  public V putIfAbsent(K key, V value) { return store(hash(key), key, value, true); }
 
   final V store(int h, K k, V v, boolean keep) {
     Node<K, V>[] t = table;
@@ -187,8 +187,8 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
   }
 
   public void putAll(Map<? extends K, ? extends V> m) { fill(m); }
-  public V remove(Object k) { Node<K, V> e = drop(hash(k), k, null, false); return e == null ? null : e.value; }
-  public boolean remove(Object k, Object v) { return drop(hash(k), k, v, true) != null; }
+  public V remove(Object key) { Node<K, V> e = drop(hash(key), key, null, false); return e == null ? null : e.value; }
+  public boolean remove(Object key, Object value) { return drop(hash(key), key, value, true) != null; }
   final Node<K, V> drop(int h, Object k, Object v, boolean match) { return drop(h, k, v, match, true); }
   /** An iterator must not `move` the entries that are left. */
   final Node<K, V> drop(int h, Object k, Object v, boolean match, boolean move) {
@@ -208,7 +208,7 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
     return null;
   }
   public void clear() { modCount++; if (table != null && size > 0) { size = 0; for (int i = 0; i < table.length; i++) table[i] = null; } }
-  public boolean containsValue(Object v) { if (table != null) for (Node<K, V> b : table) for (Node<K, V> e = b; e != null; e = e.next) if (e.value == v || v != null && v.equals(e.value)) return true; return false; }
+  public boolean containsValue(Object value) { if (table != null) for (Node<K, V> b : table) for (Node<K, V> e = b; e != null; e = e.next) if (e.value == value || value != null && value.equals(e.value)) return true; return false; }
 
   /** Adds in front of the bin, after growing the table if it is already too full. */
   private void addFirst(int h, K k, V v) {
@@ -224,60 +224,60 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
     size++;
     added();
   }
-  public V computeIfAbsent(K k, Function<? super K, ? extends V> f) {
-    Objects.requireNonNull(f);
+  public V computeIfAbsent(K key, Function<? super K, ? extends V> mappingFunction) {
+    Objects.requireNonNull(mappingFunction);
     if (size > threshold || table == null) resize();
-    Node<K, V> e = find(k);
+    Node<K, V> e = find(key);
     if (e != null && e.value != null) { touched(e); return e.value; }
     int mc = modCount;
-    V v = f.apply(k);
+    V v = mappingFunction.apply(key);
     if (mc != modCount) throw new ConcurrentModificationException();
     if (v == null) return null;
     if (e != null) { e.value = v; touched(e); return v; }
-    addFirst(hash(k), k, v);
+    addFirst(hash(key), key, v);
     return v;
   }
-  public V computeIfPresent(K k, BiFunction<? super K, ? super V, ? extends V> f) {
-    Objects.requireNonNull(f);
-    Node<K, V> e = find(k);
+  public V computeIfPresent(K key, BiFunction<? super K, ? super V, ? extends V> remappingFunction) {
+    Objects.requireNonNull(remappingFunction);
+    Node<K, V> e = find(key);
     if (e == null || e.value == null) return null;
     int mc = modCount;
-    V v = f.apply(k, e.value);
+    V v = remappingFunction.apply(key, e.value);
     if (mc != modCount) throw new ConcurrentModificationException();
-    if (v != null) { e.value = v; touched(e); } else drop(e.hash, k, null, false);
+    if (v != null) { e.value = v; touched(e); } else drop(e.hash, key, null, false);
     return v;
   }
-  public V compute(K k, BiFunction<? super K, ? super V, ? extends V> f) {
-    Objects.requireNonNull(f);
+  public V compute(K key, BiFunction<? super K, ? super V, ? extends V> remappingFunction) {
+    Objects.requireNonNull(remappingFunction);
     if (size > threshold || table == null) resize();
-    Node<K, V> e = find(k);
+    Node<K, V> e = find(key);
     int mc = modCount;
-    V v = f.apply(k, e == null ? null : e.value);
+    V v = remappingFunction.apply(key, e == null ? null : e.value);
     if (mc != modCount) throw new ConcurrentModificationException();
-    if (e != null) { if (v != null) { e.value = v; touched(e); } else drop(e.hash, k, null, false); }
-    else if (v != null) addFirst(hash(k), k, v);
+    if (e != null) { if (v != null) { e.value = v; touched(e); } else drop(e.hash, key, null, false); }
+    else if (v != null) addFirst(hash(key), key, v);
     return v;
   }
-  public V merge(K k, V v, BiFunction<? super V, ? super V, ? extends V> f) {
-    if (v == null || f == null) throw new NullPointerException();
+  public V merge(K key, V value, BiFunction<? super V, ? super V, ? extends V> remappingFunction) {
+    if (value == null || remappingFunction == null) throw new NullPointerException();
     if (size > threshold || table == null) resize();
-    Node<K, V> e = find(k);
-    if (e == null) { addFirst(hash(k), k, v); return v; }
-    V r = v;
+    Node<K, V> e = find(key);
+    if (e == null) { addFirst(hash(key), key, value); return value; }
+    V r = value;
     if (e.value != null) {
       int mc = modCount;
-      r = f.apply(e.value, v);
+      r = remappingFunction.apply(e.value, value);
       if (mc != modCount) throw new ConcurrentModificationException();
     }
-    if (r != null) { e.value = r; touched(e); } else drop(e.hash, k, null, false);
+    if (r != null) { e.value = r; touched(e); } else drop(e.hash, key, null, false);
     return r;
   }
-  public boolean replace(K k, V a, V b) { Node<K, V> e = find(k); if (e == null || e.value != a && (e.value == null || !e.value.equals(a))) return false; e.value = b; touched(e); return true; }
-  public V replace(K k, V v) { Node<K, V> e = find(k); if (e == null) return null; V o = e.value; e.value = v; touched(e); return o; }
-  public void forEach(BiConsumer<? super K, ? super V> f) {
-    Objects.requireNonNull(f);
+  public boolean replace(K key, V oldValue, V newValue) { Node<K, V> e = find(key); if (e == null || e.value != oldValue && (e.value == null || !e.value.equals(oldValue))) return false; e.value = newValue; touched(e); return true; }
+  public V replace(K key, V value) { Node<K, V> e = find(key); if (e == null) return null; V o = e.value; e.value = value; touched(e); return o; }
+  public void forEach(BiConsumer<? super K, ? super V> action) {
+    Objects.requireNonNull(action);
     int mc = modCount;
-    for (Iterator<Entry<K, V>> i = entries(); i.hasNext(); ) { Entry<K, V> e = i.next(); f.accept(e.getKey(), e.getValue()); }
+    for (Iterator<Entry<K, V>> i = entries(); i.hasNext(); ) { Entry<K, V> e = i.next(); action.accept(e.getKey(), e.getValue()); }
     if (modCount != mc) throw new ConcurrentModificationException();
   }
 
@@ -356,23 +356,23 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
       public boolean remove(Object o) { if (!(o instanceof Entry)) return false; Entry<?, ?> e = (Entry<?, ?>) o; return drop(hash(e.getKey()), e.getKey(), e.getValue(), true) != null; }
     };
   }
-  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException {
-    o.defaultWriteObject();
-    o.writeInt(table != null ? table.length : threshold > 0 ? threshold : 16);
-    o.writeInt(size);
-    for (Entry<K, V> e : entrySet()) { o.writeObject(e.getKey()); o.writeObject(e.getValue()); }
+  private void writeObject(java.io.ObjectOutputStream s) throws java.io.IOException {
+    s.defaultWriteObject();
+    s.writeInt(table != null ? table.length : threshold > 0 ? threshold : 16);
+    s.writeInt(size);
+    for (Entry<K, V> e : entrySet()) { s.writeObject(e.getKey()); s.writeObject(e.getValue()); }
   }
-  @SuppressWarnings("unchecked") private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException {
-    java.io.ObjectInputStream.GetField f = i.readFields();
+  @SuppressWarnings("unchecked") private void readObject(java.io.ObjectInputStream s) throws java.io.IOException, ClassNotFoundException {
+    java.io.ObjectInputStream.GetField f = s.readFields();
     float l = f.get("loadFactor", 0.75f);
     if (l <= 0 || Float.isNaN(l)) throw new java.io.InvalidObjectException("Illegal load factor: " + l);
     loadFactor = Math.min(Math.max(0.25f, l), 4f);
-    i.readInt();
-    int n = i.readInt();
+    s.readInt();
+    int n = s.readInt();
     if (n < 0) throw new java.io.InvalidObjectException("Illegal mappings count: " + n);
     if (n == 0) return;
     float want = n / loadFactor + 1f;
     threshold = want < 16 ? 16 : want >= 1 << 30 ? 1 << 30 : sizeFor((int) want);
-    for (; n > 0; n--) { K k = (K) i.readObject(); V v = (V) i.readObject(); store(hash(k), k, v, false); }
+    for (; n > 0; n--) { K k = (K) s.readObject(); V v = (V) s.readObject(); store(hash(k), k, v, false); }
   }
 }

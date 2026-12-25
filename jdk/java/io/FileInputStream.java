@@ -3,8 +3,8 @@ package java.io;
 public class FileInputStream extends InputStream {
   private final FileDescriptor fd;
   public FileInputStream(String name) throws FileNotFoundException { this(name == null ? null : new File(name)); }
-  public FileInputStream(File f) throws FileNotFoundException { fd = FileDescriptor.open(f, Sys.O_RDONLY); }
-  public FileInputStream(FileDescriptor fd) { if (fd == null) throw new NullPointerException(); this.fd = fd; }
+  public FileInputStream(File file) throws FileNotFoundException { fd = FileDescriptor.open(file, Sys.O_RDONLY); }
+  public FileInputStream(FileDescriptor fdObj) { if (fdObj == null) throw new NullPointerException(); this.fd = fdObj; }
   public final FileDescriptor getFD() { return fd; }
   public int read() throws IOException { byte[] b = new byte[1]; return fd.read(b, 0, 1) < 0 ? -1 : b[0] & 0xff; }
   public int read(byte[] b, int off, int n) throws IOException { return fd.read(b, off, n); }

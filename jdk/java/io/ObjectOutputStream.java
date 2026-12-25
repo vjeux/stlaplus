@@ -33,7 +33,7 @@ public class ObjectOutputStream extends OutputStream implements ObjectOutput, Ob
   }
   private boolean mode(boolean b) throws IOException { if (blocks == b) return b; drain(); blocks = b; return !b; }
   @Override public void write(int b) throws IOException { if (pos >= BLOCK) drain(); buf[pos++] = (byte) b; }
-  @Override public void write(byte[] b) throws IOException { write(b, 0, b.length); }
+  @Override public void write(byte[] buf) throws IOException { write(buf, 0, buf.length); }
   @Override public void write(byte[] b, int off, int n) throws IOException {
     Objects.checkFromIndexSize(off, n, b.length);
     while (n > 0) {
@@ -54,10 +54,10 @@ public class ObjectOutputStream extends OutputStream implements ObjectOutput, Ob
   @Override public void writeLong(long v) throws IOException { number(v, 8); }
   @Override public void writeFloat(float v) throws IOException { writeInt(Float.floatToIntBits(v)); }
   @Override public void writeDouble(double v) throws IOException { writeLong(Double.doubleToLongBits(v)); }
-  @Override public void writeBytes(String s) throws IOException { for (int i = 0; i < s.length(); i++) write((byte) s.charAt(i)); }
-  @Override public void writeChars(String s) throws IOException { for (int i = 0; i < s.length(); i++) writeChar(s.charAt(i)); }
-  @Override public void writeUTF(String s) throws IOException {
-    byte[] b = DataOutputStream.utf(s);
+  @Override public void writeBytes(String str) throws IOException { for (int i = 0; i < str.length(); i++) write((byte) str.charAt(i)); }
+  @Override public void writeChars(String str) throws IOException { for (int i = 0; i < str.length(); i++) writeChar(str.charAt(i)); }
+  @Override public void writeUTF(String str) throws IOException {
+    byte[] b = DataOutputStream.utf(str);
     if (b.length > 65535) throw new UTFDataFormatException();
     writeShort(b.length);
     write(b);
@@ -73,10 +73,10 @@ public class ObjectOutputStream extends OutputStream implements ObjectOutput, Ob
     next = 0;
     mode(true);
   }
-  @Override public final void writeObject(Object o) throws IOException {
+  @Override public final void writeObject(Object obj) throws IOException {
     boolean before = mode(false);
     depth++;
-    try { object(o); }
+    try { object(obj); }
     catch (IOException e) {
       // The reader gets the exception too.
       if (depth == 1) { mode(false); handles.clear(); next = 0; write(TC_EXCEPTION); object(e); handles.clear(); next = 0; }
@@ -145,9 +145,9 @@ public class ObjectOutputStream extends OutputStream implements ObjectOutput, Ob
   // For subclasses: other data about a class, and another object in place of one.
   private boolean replaces;
   protected boolean enableReplaceObject(boolean on) { boolean b = replaces; replaces = on; return b; }
-  protected Object replaceObject(Object o) throws IOException { return o; }
-  protected void annotateClass(Class<?> c) throws IOException {}
-  protected void annotateProxyClass(Class<?> c) throws IOException {}
+  protected Object replaceObject(Object obj) throws IOException { return obj; }
+  protected void annotateClass(Class<?> cl) throws IOException {}
+  protected void annotateProxyClass(Class<?> cl) throws IOException {}
 
   private void assign(Object o) { handles.put(o, next++); }
   /** Whether the stream has this object, or it is null. */

@@ -2,5 +2,5 @@ package java.lang;
 
 public class NoSuchMethodError extends IncompatibleClassChangeError {
   public NoSuchMethodError() {}
-  public NoSuchMethodError(String m) { super(m); }
+  public NoSuchMethodError(String s) { super(s); }
 }

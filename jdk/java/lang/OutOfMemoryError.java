@@ -2,5 +2,5 @@ package java.lang;
 
 public class OutOfMemoryError extends VirtualMachineError {
   public OutOfMemoryError() {}
-  public OutOfMemoryError(String m) { super(m); }
+  public OutOfMemoryError(String s) { super(s); }
 }

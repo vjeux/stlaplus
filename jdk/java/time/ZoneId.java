@@ -25,7 +25,7 @@ public class ZoneId {
     return new ZoneId(z, s);
   }
   public static ZoneId systemDefault() { return of(TimeZone.getDefault()); }
-  public static ZoneId of(String s) { return of(TimeZone.getTimeZone(s)); }
+  public static ZoneId of(String zoneId) { return of(TimeZone.getTimeZone(zoneId)); }
   public String getId() { return id; }
   public String toString() { return id; }
 }

@@ -15,6 +15,6 @@ public final class UUID implements java.io.Serializable, Comparable<UUID> {
   private static String hex(long v, int n) { StringBuilder s = new StringBuilder(); for (int i = n - 1; i >= 0; i--) s.append(Character.forDigit((int) (v >> 4 * i) & 15, 16)); return s.toString(); }
   public String toString() { return hex(mostSigBits >> 32, 8) + "-" + hex(mostSigBits >> 16, 4) + "-" + hex(mostSigBits, 4) + "-" + hex(leastSigBits >> 48, 4) + "-" + hex(leastSigBits, 12); }
   public int hashCode() { long h = mostSigBits ^ leastSigBits; return (int) (h >> 32) ^ (int) h; }
-  public boolean equals(Object o) { return o instanceof UUID && mostSigBits == ((UUID) o).mostSigBits && leastSigBits == ((UUID) o).leastSigBits; }
-  public int compareTo(UUID o) { int c = Long.compare(mostSigBits, o.mostSigBits); return c != 0 ? c : Long.compare(leastSigBits, o.leastSigBits); }
+  public boolean equals(Object obj) { return obj instanceof UUID && mostSigBits == ((UUID) obj).mostSigBits && leastSigBits == ((UUID) obj).leastSigBits; }
+  public int compareTo(UUID val) { int c = Long.compare(mostSigBits, val.mostSigBits); return c != 0 ? c : Long.compare(leastSigBits, val.leastSigBits); }
 }

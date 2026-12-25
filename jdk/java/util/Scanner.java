@@ -9,14 +9,14 @@ public final class Scanner implements Iterator<String>, Closeable {
   private int at;
   private boolean ended, closed;
   private String delim;
-  public Scanner(InputStream s) { this(new InputStreamReader(Objects.requireNonNull(s, "source"))); }
-  public Scanner(InputStream s, String cs) { this(new InputStreamReader(Objects.requireNonNull(s, "source"), charset(cs))); }
+  public Scanner(InputStream source) { this(new InputStreamReader(Objects.requireNonNull(source, "source"))); }
+  public Scanner(InputStream source, String charsetName) { this(new InputStreamReader(Objects.requireNonNull(source, "source"), charset(charsetName))); }
   /** Unlike a stream, a file ends for a Scanner where it is not valid in its character set. */
-  public Scanner(File f) throws FileNotFoundException { this(new InputStreamReader(new Whole(f), java.nio.charset.Charset.defaultCharset().newDecoder())); }
+  public Scanner(File source) throws FileNotFoundException { this(new InputStreamReader(new Whole(source), java.nio.charset.Charset.defaultCharset().newDecoder())); }
   /** Java reads the file through a channel, which always has more to give until its end has been seen. */
   private static final class Whole extends FileInputStream { Whole(File f) throws FileNotFoundException { super(f); } public int available() { return 1; } }
   private static java.nio.charset.Charset charset(String s) { Objects.requireNonNull(s, "charsetName"); try { return java.nio.charset.Charset.forName(s); } catch (java.nio.charset.IllegalCharsetNameException | java.nio.charset.UnsupportedCharsetException e) { throw new IllegalArgumentException(e); } }
-  public Scanner(String s) { this(new StringReader(s)); }
+  public Scanner(String source) { this(new StringReader(source)); }
   public Scanner(Reader r) { in = r; }
   private void open() { if (closed) throw new IllegalStateException("Scanner closed"); }
   private IOException last;
@@ -36,7 +36,7 @@ public final class Scanner implements Iterator<String>, Closeable {
     while (true) { while (e < b.length() && !Character.isWhitespace(b.charAt(e))) e++; if (e < b.length()) break; int d = at; if (!more()) break; i -= d - at; e -= d - at; }
     return new int[] {i, e};
   }
-  public Scanner useDelimiter(String d) { delim = d; return this; }
+  public Scanner useDelimiter(String pattern) { delim = pattern; return this; }
   public boolean hasNext() { return token() != null; }
   public String next() { int[] t = token(); if (t == null) throw new NoSuchElementException(); at = t[1]; return b.substring(t[0], t[1]); }
   public boolean hasNextInt() { int[] t = token(); if (t == null) return false; try { Integer.parseInt(b.substring(t[0], t[1])); return true; } catch (NumberFormatException e) { return false; } }

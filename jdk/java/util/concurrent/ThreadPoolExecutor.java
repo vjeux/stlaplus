@@ -11,14 +11,14 @@ public class ThreadPoolExecutor implements ExecutorService {
   private int idle;
   private boolean down;
 
-  public ThreadPoolExecutor(int core, int max, long keep, TimeUnit u, BlockingQueue<Runnable> q) { this(core, max, keep, u, q, Executors.defaultThreadFactory()); }
-  public ThreadPoolExecutor(int core, int max, long keep, TimeUnit u, BlockingQueue<Runnable> q, ThreadFactory f) { this.core = core; this.max = max; this.keep = u.toMillis(keep); factory = f; }
-  public void execute(Runnable r) {
-    Objects.requireNonNull(r);
+  public ThreadPoolExecutor(int core, int max, long keep, TimeUnit unit, BlockingQueue<Runnable> workQueue) { this(core, max, keep, unit, workQueue, Executors.defaultThreadFactory()); }
+  public ThreadPoolExecutor(int core, int max, long keep, TimeUnit unit, BlockingQueue<Runnable> workQueue, ThreadFactory threadFactory) { this.core = core; this.max = max; this.keep = unit.toMillis(keep); factory = threadFactory; }
+  public void execute(Runnable command) {
+    Objects.requireNonNull(command);
     Thread t = null;
     synchronized (this) {
-      if (down) throw new RejectedExecutionException("Task " + r + " rejected from " + this);
-      q.add(r);
+      if (down) throw new RejectedExecutionException("Task " + command + " rejected from " + this);
+      q.add(command);
       if (threads.size() < core || idle < q.size() && threads.size() < max) { t = factory.newThread(() -> work()); threads.add(t); } else notify();
     }
     if (t != null) t.start();
@@ -43,7 +43,7 @@ public class ThreadPoolExecutor implements ExecutorService {
   public synchronized boolean isTerminated() { return down && threads.isEmpty(); }
   public synchronized int getActiveCount() { return threads.size() - idle; }
   public synchronized int getPoolSize() { return threads.size(); }
-  public synchronized boolean awaitTermination(long n, TimeUnit u) throws InterruptedException { long end = System.nanoTime() + u.toNanos(n); while (!isTerminated()) { long left = end - System.nanoTime(); if (left <= 0) return false; wait(left / 1000000 + 1); } return true; }
+  public synchronized boolean awaitTermination(long n, TimeUnit unit) throws InterruptedException { long end = System.nanoTime() + unit.toNanos(n); while (!isTerminated()) { long left = end - System.nanoTime(); if (left <= 0) return false; wait(left / 1000000 + 1); } return true; }
   public <T> Future<T> submit(Callable<T> c) { FutureTask<T> t = new FutureTask<>(c); execute(t); return t; }
   public <T> Future<T> submit(Runnable r, T v) { FutureTask<T> t = new FutureTask<>(r, v); execute(t); return t; }
   public Future<?> submit(Runnable r) { return submit(r, null); }

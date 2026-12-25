@@ -18,9 +18,9 @@ public class AtomicInteger extends Number {
   public final int getAndDecrement() { return getAndAdd(-1); }
   public final int incrementAndGet() { return getAndAdd(1) + 1; }
   public final int decrementAndGet() { return getAndAdd(-1) - 1; }
-  public final int updateAndGet(IntUnaryOperator f) { while (true) { int a = value, b = f.applyAsInt(a); if (compareAndSet(a, b)) return b; } }
-  public final int getAndUpdate(IntUnaryOperator f) { while (true) { int a = value; if (compareAndSet(a, f.applyAsInt(a))) return a; } }
-  public final int accumulateAndGet(int x, IntBinaryOperator f) { while (true) { int a = value, b = f.applyAsInt(a, x); if (compareAndSet(a, b)) return b; } }
+  public final int updateAndGet(IntUnaryOperator updateFunction) { while (true) { int a = value, b = updateFunction.applyAsInt(a); if (compareAndSet(a, b)) return b; } }
+  public final int getAndUpdate(IntUnaryOperator updateFunction) { while (true) { int a = value; if (compareAndSet(a, updateFunction.applyAsInt(a))) return a; } }
+  public final int accumulateAndGet(int x, IntBinaryOperator accumulatorFunction) { while (true) { int a = value, b = accumulatorFunction.applyAsInt(a, x); if (compareAndSet(a, b)) return b; } }
   public int intValue() { return value; }
   public long longValue() { return value; }
   public float floatValue() { return value; }

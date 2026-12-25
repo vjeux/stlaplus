@@ -17,8 +17,8 @@ public class GZIPOutputStream extends FilterOutputStream {
   private final byte[] outBuf = new byte[4096];
   private int outAt;
 
-  public GZIPOutputStream(OutputStream o) throws IOException { this(o, 512); }
-  public GZIPOutputStream(OutputStream o, int size) throws IOException { super(o); if (o == null) throw new NullPointerException(); if (size <= 0) throw new IllegalArgumentException("buffer size <= 0"); o.write(new byte[] {0x1f, (byte) 0x8b, 8, 0, 0, 0, 0, 0, 0, (byte) 0xff}); java.util.Arrays.fill(head, -1); }
+  public GZIPOutputStream(OutputStream out) throws IOException { this(out, 512); }
+  public GZIPOutputStream(OutputStream out, int size) throws IOException { super(out); if (out == null) throw new NullPointerException(); if (size <= 0) throw new IllegalArgumentException("buffer size <= 0"); out.write(new byte[] {0x1f, (byte) 0x8b, 8, 0, 0, 0, 0, 0, 0, (byte) 0xff}); java.util.Arrays.fill(head, -1); }
 
   private void raw(int b) throws IOException { if (outAt == outBuf.length) { out.write(outBuf, 0, outAt); outAt = 0; } outBuf[outAt++] = (byte) b; }
   private void put(int v, int n) throws IOException { bits |= v << bitCount; bitCount += n; while (bitCount >= 8) { raw(bits); bits >>>= 8; bitCount -= 8; } }
@@ -27,12 +27,12 @@ public class GZIPOutputStream extends FilterOutputStream {
   private void symbol(int s) throws IOException { if (s < 144) code(48 + s, 8); else if (s < 256) code(400 + s - 144, 9); else if (s < 280) code(s - 256, 7); else code(192 + s - 280, 8); }
 
   public void write(int c) throws IOException { write(new byte[] {(byte) c}, 0, 1); }
-  public void write(byte[] b, int off, int n) throws IOException {
+  public void write(byte[] buf, int off, int n) throws IOException {
     if (finished) throw new IOException("write beyond end of stream");
-    if (off < 0 || n < 0 || n > b.length - off) throw new IndexOutOfBoundsException();
-    crc.update(b, off, n);
+    if (off < 0 || n < 0 || n > buf.length - off) throw new IndexOutOfBoundsException();
+    crc.update(buf, off, n);
     total += n;
-    while (n > 0) { int k = Math.min(n, w.length - at); System.arraycopy(b, off, w, at, k); at += k; off += k; n -= k; if (at == w.length) block(false); }
+    while (n > 0) { int k = Math.min(n, w.length - at); System.arraycopy(buf, off, w, at, k); at += k; off += k; n -= k; if (at == w.length) block(false); }
   }
   private void block(boolean last) throws IOException {
     put(last ? 1 : 0, 1);

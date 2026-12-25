@@ -22,9 +22,9 @@ public class AtomicIntegerArray implements java.io.Serializable {
   public final int getAndDecrement(int i) { return getAndAdd(i, -1); }
   public final int incrementAndGet(int i) { return getAndAdd(i, 1) + 1; }
   public final int decrementAndGet(int i) { return getAndAdd(i, -1) - 1; }
-  public final int getAndUpdate(int i, IntUnaryOperator f) { while (true) { int o = get(i); if (compareAndSet(i, o, f.applyAsInt(o))) return o; } }
-  public final int updateAndGet(int i, IntUnaryOperator f) { while (true) { int o = get(i), n = f.applyAsInt(o); if (compareAndSet(i, o, n)) return n; } }
-  public final int getAndAccumulate(int i, int x, IntBinaryOperator f) { while (true) { int o = get(i); if (compareAndSet(i, o, f.applyAsInt(o, x))) return o; } }
-  public final int accumulateAndGet(int i, int x, IntBinaryOperator f) { while (true) { int o = get(i), n = f.applyAsInt(o, x); if (compareAndSet(i, o, n)) return n; } }
+  public final int getAndUpdate(int i, IntUnaryOperator updateFunction) { while (true) { int o = get(i); if (compareAndSet(i, o, updateFunction.applyAsInt(o))) return o; } }
+  public final int updateAndGet(int i, IntUnaryOperator updateFunction) { while (true) { int o = get(i), n = updateFunction.applyAsInt(o); if (compareAndSet(i, o, n)) return n; } }
+  public final int getAndAccumulate(int i, int x, IntBinaryOperator accumulatorFunction) { while (true) { int o = get(i); if (compareAndSet(i, o, accumulatorFunction.applyAsInt(o, x))) return o; } }
+  public final int accumulateAndGet(int i, int x, IntBinaryOperator accumulatorFunction) { while (true) { int o = get(i), n = accumulatorFunction.applyAsInt(o, x); if (compareAndSet(i, o, n)) return n; } }
   @Override public String toString() { StringBuilder b = new StringBuilder("["); for (int i = 0; i < array.length; i++) b.append(i > 0 ? ", " : "").append(get(i)); return b.append(']').toString(); }
 }

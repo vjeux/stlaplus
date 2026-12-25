@@ -8,7 +8,7 @@ public abstract class Writer implements Appendable, Closeable, Flushable {
   public void write(char[] cbuf) throws IOException { write(cbuf, 0, cbuf.length); }
   public abstract void write(char[] c, int off, int n) throws IOException;
   public void write(String str) throws IOException { write(str, 0, str.length()); }
-  public void write(String s, int off, int n) throws IOException { char[] c = new char[n]; s.getChars(off, off + n, c, 0); write(c, 0, n); }
+  public void write(String str, int off, int n) throws IOException { char[] c = new char[n]; str.getChars(off, off + n, c, 0); write(c, 0, n); }
   public Writer append(CharSequence s) throws IOException { write(String.valueOf(s)); return this; }
   public Writer append(CharSequence s, int a, int b) throws IOException { return append((s == null ? "null" : s).subSequence(a, b)); }
   public Writer append(char c) throws IOException { write(c); return this; }

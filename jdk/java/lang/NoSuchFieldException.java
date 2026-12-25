@@ -2,5 +2,5 @@ package java.lang;
 
 public class NoSuchFieldException extends ReflectiveOperationException {
   public NoSuchFieldException() {}
-  public NoSuchFieldException(String m) { super(m); }
+  public NoSuchFieldException(String s) { super(s); }
 }

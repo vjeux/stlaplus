@@ -7,8 +7,8 @@ public class SecurityManager {
   public SecurityManager() {}
   protected Class<?>[] getClassContext() { return new Class<?>[0]; }
   public Object getSecurityContext() { return null; }
-  public void checkPermission(Permission p) {}
-  public void checkPermission(Permission p, Object context) {}
+  public void checkPermission(Permission perm) {}
+  public void checkPermission(Permission perm, Object context) {}
   public void checkExit(int status) { checkPermission(new RuntimePermission("exitVM." + status)); }
   public ThreadGroup getThreadGroup() { return Thread.currentThread().getThreadGroup(); }
 }

@@ -10,8 +10,8 @@ public final class CharsetDecoder {
   /** What it does with a broken part and with bytes that stand for no character, as `Charset.decode` wants it. */
   public int malformed() { return bad; }
   public int unmappable() { return none; }
-  public CharsetDecoder onMalformedInput(CodingErrorAction a) { if (a == null) throw new IllegalArgumentException("Null action"); bad = a.kind; return this; }
-  public CharsetDecoder onUnmappableCharacter(CodingErrorAction a) { if (a == null) throw new IllegalArgumentException("Null action"); none = a.kind; return this; }
+  public CharsetDecoder onMalformedInput(CodingErrorAction newAction) { if (newAction == null) throw new IllegalArgumentException("Null action"); bad = newAction.kind; return this; }
+  public CharsetDecoder onUnmappableCharacter(CodingErrorAction newAction) { if (newAction == null) throw new IllegalArgumentException("Null action"); none = newAction.kind; return this; }
   /** How many characters a byte gives at most and mostly. */
   public float maxCharsPerByte() { return 1; }
   public float averageCharsPerByte() { return c.utf8() || c.most() < 2 ? 1 : c.most() == 4 && !c.utf8() ? 0.25f : 0.5f; }

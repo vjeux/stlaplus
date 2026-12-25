@@ -29,7 +29,7 @@ public class Logger {
     return ROOT;
   }
   public Level getLevel() { return level; }
-  public void setLevel(Level l) { level = l; }
+  public void setLevel(Level newLevel) { level = newLevel; }
   public boolean getUseParentHandlers() { return up; }
   public void setUseParentHandlers(boolean b) { up = b; }
   public boolean isLoggable(Level level) {
@@ -47,32 +47,32 @@ public class Logger {
     if (t != null) { java.io.StringWriter w = new java.io.StringWriter(); t.printStackTrace(new java.io.PrintWriter(w, true)); b.append('\n').append(w); }
     synchronized (ROOT) { System.err.println(b); }
   }
-  public void logp(Level level, String c, String m, String text) { if (isLoggable(level)) print(level, c, m, text, null, null); }
-  public void logp(Level level, String c, String m, Supplier<String> text) { if (isLoggable(level)) print(level, c, m, text.get(), null, null); }
-  public void logp(Level level, String c, String m, String text, Object a) { if (isLoggable(level)) print(level, c, m, text, new Object[] {a}, null); }
-  public void logp(Level level, String c, String m, String text, Object[] a) { if (isLoggable(level)) print(level, c, m, text, a, null); }
-  public void logp(Level level, String c, String m, String text, Throwable t) { if (isLoggable(level)) print(level, c, m, text, null, t); }
+  public void logp(Level level, String sourceClass, String sourceMethod, String msg) { if (isLoggable(level)) print(level, sourceClass, sourceMethod, msg, null, null); }
+  public void logp(Level level, String sourceClass, String sourceMethod, Supplier<String> msgSupplier) { if (isLoggable(level)) print(level, sourceClass, sourceMethod, msgSupplier.get(), null, null); }
+  public void logp(Level level, String sourceClass, String sourceMethod, String msg, Object param1) { if (isLoggable(level)) print(level, sourceClass, sourceMethod, msg, new Object[] {param1}, null); }
+  public void logp(Level level, String sourceClass, String sourceMethod, String msg, Object[] params) { if (isLoggable(level)) print(level, sourceClass, sourceMethod, msg, params, null); }
+  public void logp(Level level, String sourceClass, String sourceMethod, String msg, Throwable thrown) { if (isLoggable(level)) print(level, sourceClass, sourceMethod, msg, null, thrown); }
 
-  public void log(Level level, String text) { logp(level, null, null, text); }
-  public void log(LogRecord r) { log((String) null, null, r); }
-  public void log(Level level, Supplier<String> text) { logp(level, null, null, text); }
-  public void log(Level level, String text, Object a) { logp(level, null, null, text, a); }
-  public void log(Level level, String text, Object[] a) { logp(level, null, null, text, a); }
-  public void log(Level level, String text, Throwable t) { logp(level, null, null, text, t); }
-  public void severe(String text) { log(Level.SEVERE, text); }
-  public void warning(String text) { log(Level.WARNING, text); }
-  public void info(String text) { log(Level.INFO, text); }
-  public void config(String text) { log(Level.CONFIG, text); }
-  public void fine(String text) { log(Level.FINE, text); }
-  public void finer(String text) { log(Level.FINER, text); }
-  public void finest(String text) { log(Level.FINEST, text); }
-  public void severe(Supplier<String> text) { log(Level.SEVERE, text); }
-  public void warning(Supplier<String> text) { log(Level.WARNING, text); }
-  public void info(Supplier<String> text) { log(Level.INFO, text); }
-  public void config(Supplier<String> text) { log(Level.CONFIG, text); }
-  public void fine(Supplier<String> text) { log(Level.FINE, text); }
-  public void finer(Supplier<String> text) { log(Level.FINER, text); }
-  public void finest(Supplier<String> text) { log(Level.FINEST, text); }
+  public void log(Level level, String msg) { logp(level, null, null, msg); }
+  public void log(LogRecord record) { log((String) null, null, record); }
+  public void log(Level level, Supplier<String> msgSupplier) { logp(level, null, null, msgSupplier); }
+  public void log(Level level, String msg, Object param1) { logp(level, null, null, msg, param1); }
+  public void log(Level level, String msg, Object[] params) { logp(level, null, null, msg, params); }
+  public void log(Level level, String msg, Throwable thrown) { logp(level, null, null, msg, thrown); }
+  public void severe(String msg) { log(Level.SEVERE, msg); }
+  public void warning(String msg) { log(Level.WARNING, msg); }
+  public void info(String msg) { log(Level.INFO, msg); }
+  public void config(String msg) { log(Level.CONFIG, msg); }
+  public void fine(String msg) { log(Level.FINE, msg); }
+  public void finer(String msg) { log(Level.FINER, msg); }
+  public void finest(String msg) { log(Level.FINEST, msg); }
+  public void severe(Supplier<String> msgSupplier) { log(Level.SEVERE, msgSupplier); }
+  public void warning(Supplier<String> msgSupplier) { log(Level.WARNING, msgSupplier); }
+  public void info(Supplier<String> msgSupplier) { log(Level.INFO, msgSupplier); }
+  public void config(Supplier<String> msgSupplier) { log(Level.CONFIG, msgSupplier); }
+  public void fine(Supplier<String> msgSupplier) { log(Level.FINE, msgSupplier); }
+  public void finer(Supplier<String> msgSupplier) { log(Level.FINER, msgSupplier); }
+  public void finest(Supplier<String> msgSupplier) { log(Level.FINEST, msgSupplier); }
 
   // The same, with who calls.
   void log(String c, String m, LogRecord r) { if (isLoggable(r.getLevel())) print(r.getLevel(), c, m, r.getMessage(), null, r.getThrown()); }

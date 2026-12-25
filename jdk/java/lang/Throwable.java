@@ -30,7 +30,7 @@ public class Throwable implements java.io.Serializable {
   public String getMessage() { return detailMessage; }
   public String getLocalizedMessage() { return getMessage(); }
   public synchronized Throwable getCause() { return cause == this ? null : cause; }
-  final void setCause(Throwable c) { cause = c; }
+  final void setCause(Throwable t) { cause = t; }
   public synchronized Throwable initCause(Throwable c) {
     if (cause != this) throw new IllegalStateException("Can't overwrite cause with " + java.util.Objects.toString(c, "a null"), this);
     if (c == this) throw new IllegalArgumentException("Self-causation not permitted", this);
@@ -45,11 +45,11 @@ public class Throwable implements java.io.Serializable {
   /** There are no frames: compiled code does not know Java's lines. */
   public StackTraceElement[] getStackTrace() { return stackTrace.clone(); }
   public void setStackTrace(StackTraceElement[] t) { stackTrace = t.clone(); }
-  public final synchronized void addSuppressed(Throwable t) {
-    if (t == this) throw new IllegalArgumentException("Self-suppression not permitted", t);
-    if (t == null) throw new NullPointerException("Cannot suppress a null exception.");
+  public final synchronized void addSuppressed(Throwable exception) {
+    if (exception == this) throw new IllegalArgumentException("Self-suppression not permitted", exception);
+    if (exception == null) throw new NullPointerException("Cannot suppress a null exception.");
     if (suppressedExceptions == null) suppressedExceptions = new ArrayList<>(1);
-    suppressedExceptions.add(t);
+    suppressedExceptions.add(exception);
   }
   public final synchronized Throwable[] getSuppressed() { return suppressedExceptions == null ? new Throwable[0] : suppressedExceptions.toArray(new Throwable[0]); }
 
@@ -66,14 +66,14 @@ public class Throwable implements java.io.Serializable {
   public void printStackTrace() { printStackTrace(System.err); }
   public void printStackTrace(PrintStream s) { s.print(text()); }
   public void printStackTrace(PrintWriter s) { s.print(text()); }
-  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException {
+  private void writeObject(java.io.ObjectOutputStream s) throws java.io.IOException {
     boolean none = suppressedExceptions == null;
     if (none) suppressedExceptions = java.util.Collections.emptyList();
-    o.defaultWriteObject();
+    s.defaultWriteObject();
     if (none) suppressedExceptions = null;
   }
-  private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException {
-    i.defaultReadObject();
+  private void readObject(java.io.ObjectInputStream s) throws java.io.IOException, ClassNotFoundException {
+    s.defaultReadObject();
     if (suppressedExceptions != null) suppressedExceptions = suppressedExceptions.isEmpty() ? null : new ArrayList<>(suppressedExceptions);
     if (stackTrace == null) stackTrace = NO_TRACE;
   }

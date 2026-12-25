@@ -27,21 +27,21 @@ public final class Method extends AccessibleObject implements Member {
   public boolean isVarArgs() { return (modifiers & 0x80) != 0; }
   public boolean isDefault() { return owner.isInterface() && (modifiers & (Modifier.ABSTRACT | Modifier.STATIC | Modifier.PRIVATE)) == 0; }
   public int number() { return number; }
-  public Object invoke(Object self, Object... args) throws IllegalAccessException, InvocationTargetException {
+  public Object invoke(Object obj, Object... args) throws IllegalAccessException, InvocationTargetException {
     int n = args == null ? 0 : args.length;
     if (n != types.length) throw new IllegalArgumentException("wrong number of arguments: " + n + " expected: " + types.length);
-    if (!Modifier.isStatic(modifiers) && self == null) throw new NullPointerException("Cannot invoke \"Object.getClass()\" because \"obj\" is null");
-    return Reflection.invoke(number, self, args);
+    if (!Modifier.isStatic(modifiers) && obj == null) throw new NullPointerException("Cannot invoke \"Object.getClass()\" because \"obj\" is null");
+    return Reflection.invoke(number, obj, args);
   }
-  @SuppressWarnings("unchecked") public <A extends Annotation> A getAnnotation(Class<A> c) {
-    for (Annotation a : annotations()) if (c.isInstance(a)) return (A) a;
+  @SuppressWarnings("unchecked") public <A extends Annotation> A getAnnotation(Class<A> annotationClass) {
+    for (Annotation a : annotations()) if (annotationClass.isInstance(a)) return (A) a;
     return null;
   }
   private synchronized List<Annotation> annotations() { if (annotations == null) annotations = Reflection.annotations(notes); return annotations; }
   public Annotation[] getDeclaredAnnotations() { return annotations().toArray(new Annotation[0]); }
   public Annotation[] getAnnotations() { return getDeclaredAnnotations(); }
   public boolean isAnnotationPresent(Class<? extends Annotation> c) { return getAnnotation(c) != null; }
-  public boolean equals(Object o) { return o instanceof Method && number == ((Method) o).number; }
+  public boolean equals(Object obj) { return obj instanceof Method && number == ((Method) obj).number; }
   public int hashCode() { return owner.getName().hashCode() ^ name.hashCode(); }
   public String toString() {
     StringBuilder b = new StringBuilder(Modifier.toString(modifiers & 0xd3f));

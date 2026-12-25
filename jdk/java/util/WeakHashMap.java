@@ -32,14 +32,14 @@ public class WeakHashMap<K, V> extends AbstractMap<K, V> implements Map<K, V> {
   private static final Object NONE = new Object();
   private Node<K, V> find(Object k) { int h = hash(k); for (Node<K, V> e = table[h & table.length - 1]; e != null; e = e.next) if (e.hash == h && Objects.equals(k, e.key)) return e; return null; }
   public int size() { return size; }
-  public boolean containsKey(Object k) { return find(k) != null; }
-  public V get(Object k) { Node<K, V> e = find(k); return e == null ? null : e.value; }
-  public V put(K k, V v) {
-    Node<K, V> e = find(k);
-    if (e != null) return e.setValue(v);
+  public boolean containsKey(Object key) { return find(key) != null; }
+  public V get(Object key) { Node<K, V> e = find(key); return e == null ? null : e.value; }
+  public V put(K key, V value) {
+    Node<K, V> e = find(key);
+    if (e != null) return e.setValue(value);
     changes++;
-    int h = hash(k), i = h & table.length - 1;
-    table[i] = new Node<>(h, k, v, table[i]);
+    int h = hash(key), i = h & table.length - 1;
+    table[i] = new Node<>(h, key, value, table[i]);
     if (++size > limit) resize(table.length * 2);
     return null;
   }
@@ -59,9 +59,9 @@ public class WeakHashMap<K, V> extends AbstractMap<K, V> implements Map<K, V> {
     if (m.size() > limit) { int want = (int) Math.min((long) Math.ceil(m.size() / (double) load), 1 << 30), n = table.length; while (n < want) n <<= 1; if (n > table.length) resize(n); }
     for (Entry<? extends K, ? extends V> e : m.entrySet()) put(e.getKey(), e.getValue());
   }
-  public V remove(Object k) {
-    int h = hash(k), i = h & table.length - 1;
-    for (Node<K, V> e = table[i], last = null; e != null; last = e, e = e.next) if (e.hash == h && Objects.equals(k, e.key)) { changes++; size--; if (last == null) table[i] = e.next; else last.next = e.next; return e.value; }
+  public V remove(Object key) {
+    int h = hash(key), i = h & table.length - 1;
+    for (Node<K, V> e = table[i], last = null; e != null; last = e, e = e.next) if (e.hash == h && Objects.equals(key, e.key)) { changes++; size--; if (last == null) table[i] = e.next; else last.next = e.next; return e.value; }
     return null;
   }
   public void clear() { changes++; Arrays.fill(table, null); size = 0; }

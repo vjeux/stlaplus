@@ -5,7 +5,7 @@ public final class MathContext implements java.io.Serializable {
   final int precision;
   final RoundingMode mode;
   public MathContext(int p) { this(p, RoundingMode.HALF_UP); }
-  public MathContext(int p, RoundingMode m) { if (p < 0) throw new IllegalArgumentException("Digits < 0"); precision = p; mode = java.util.Objects.requireNonNull(m); }
+  public MathContext(int p, RoundingMode setRoundingMode) { if (p < 0) throw new IllegalArgumentException("Digits < 0"); precision = p; mode = java.util.Objects.requireNonNull(setRoundingMode); }
   public int getPrecision() { return precision; }
   public RoundingMode getRoundingMode() { return mode; }
 }

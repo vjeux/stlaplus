@@ -2,5 +2,5 @@ package java.io;
 
 public class NotSerializableException extends ObjectStreamException {
   public NotSerializableException() {}
-  public NotSerializableException(String m) { super(m); }
+  public NotSerializableException(String classname) { super(classname); }
 }

@@ -15,7 +15,7 @@ public class DoubleSummaryStatistics implements DoubleConsumer {
   }
   public void accept(double v) { count++; plain += v; add(v); min = Math.min(min, v); max = Math.max(max, v); }
   private void add(double v) { double t = v - lost, w = sum + t; lost = w - sum - t; sum = w; }
-  public void combine(DoubleSummaryStatistics o) { count += o.count; plain += o.plain; add(o.sum); add(-o.lost); min = Math.min(min, o.min); max = Math.max(max, o.max); }
+  public void combine(DoubleSummaryStatistics other) { count += other.count; plain += other.plain; add(other.sum); add(-other.lost); min = Math.min(min, other.min); max = Math.max(max, other.max); }
   public final double getSum() { double t = sum - lost; return Double.isNaN(t) && Double.isInfinite(plain) ? plain : t; }
   public final long getCount() { return count; }
   public final double getMin() { return min; }

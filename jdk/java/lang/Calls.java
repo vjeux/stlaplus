@@ -98,11 +98,13 @@ final class Calls {
 
   static Object arrays(Class<?> c, long[] p, int at, int n) {
     int[] d = new int[n];
-    for (int i = 0; i < n; i++) { d[i] = (int) p[at + i]; if (d[i] < 0) throw new NegativeArraySizeException(String.valueOf(d[i])); }
+    for (int i = 0; i < n; i++) d[i] = (int) p[at + i];
     return arrays(c, d, 0);
   }
   private static Object arrays(Class<?> c, int[] d, int i) {
+    // Java takes the memory for one dimension before it looks at the next one, but behind a zero it looks at all of them.
     Object a = java.lang.reflect.Array.newInstance(c.getComponentType(), d[i]);
+    if (d[i] == 0) for (int k = i + 1; k < d.length; k++) if (d[k] < 0) throw new NegativeArraySizeException(String.valueOf(d[k]));
     if (i + 1 < d.length) for (int k = 0; k < d[i]; k++) ((Object[]) a)[k] = arrays(c.getComponentType(), d, i + 1);
     return a;
   }

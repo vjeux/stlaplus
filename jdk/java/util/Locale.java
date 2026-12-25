@@ -43,9 +43,9 @@ public final class Locale implements Cloneable, java.io.Serializable {
     return new Locale(modern(lower(l)), s == null ? base.script : title(s), c == null ? base.country : upper(c), v == null ? base.variant : v, m.isEmpty() ? null : m);
   }
   public static Locale getDefault() { Locale l = dflt; if (l == null) dflt = l = start(""); return l; }
-  public static Locale getDefault(Category c) { Locale l = c == Category.DISPLAY ? display : format; if (l == null) { Objects.requireNonNull(c); l = start(c == Category.DISPLAY ? ".display" : ".format"); if (c == Category.DISPLAY) display = l; else format = l; } return l; }
-  public static void setDefault(Locale l) { if (l == null) throw new NullPointerException("Can't set default locale to NULL"); dflt = display = format = l; }
-  public static void setDefault(Category c, Locale l) { if (c == null) throw new NullPointerException("Category cannot be NULL"); if (l == null) throw new NullPointerException("Can't set default locale to NULL"); getDefault(); if (c == Category.DISPLAY) display = l; else format = l; }
+  public static Locale getDefault(Category category) { Locale l = category == Category.DISPLAY ? display : format; if (l == null) { Objects.requireNonNull(category); l = start(category == Category.DISPLAY ? ".display" : ".format"); if (category == Category.DISPLAY) display = l; else format = l; } return l; }
+  public static void setDefault(Locale newLocale) { if (newLocale == null) throw new NullPointerException("Can't set default locale to NULL"); dflt = display = format = newLocale; }
+  public static void setDefault(Category category, Locale newLocale) { if (category == null) throw new NullPointerException("Category cannot be NULL"); if (newLocale == null) throw new NullPointerException("Can't set default locale to NULL"); getDefault(); if (category == Category.DISPLAY) display = newLocale; else format = newLocale; }
 
   public static Locale[] getAvailableLocales() { return LocaleData.all(); }
   public static String[] getISOLanguages() { return LocaleData.codes("languages"); }
@@ -64,9 +64,9 @@ public final class Locale implements Cloneable, java.io.Serializable {
   public Set<Character> getExtensionKeys() { return hasExtensions() ? Collections.unmodifiableSet(Extensions.of(more).all.keySet()) : Collections.emptySet(); }
   public Set<String> getUnicodeLocaleAttributes() { return hasExtensions() ? Collections.unmodifiableSet(Extensions.of(more).attributes) : Collections.emptySet(); }
   public Set<String> getUnicodeLocaleKeys() { return hasExtensions() ? Collections.unmodifiableSet(Extensions.of(more).words.keySet()) : Collections.emptySet(); }
-  public String getUnicodeLocaleType(String k) { if (!Extensions.key(k)) throw new IllegalArgumentException("Ill-formed Unicode locale key: " + k); return hasExtensions() ? Extensions.of(more).words.get(lower(k)) : null; }
+  public String getUnicodeLocaleType(String key) { if (!Extensions.key(key)) throw new IllegalArgumentException("Ill-formed Unicode locale key: " + key); return hasExtensions() ? Extensions.of(more).words.get(lower(key)) : null; }
 
-  public boolean equals(Object o) { return o == this || o instanceof Locale && language.equals(((Locale) o).language) && script.equals(((Locale) o).script) && country.equals(((Locale) o).country) && variant.equals(((Locale) o).variant) && more.equals(((Locale) o).more); }
+  public boolean equals(Object obj) { return obj == this || obj instanceof Locale && language.equals(((Locale) obj).language) && script.equals(((Locale) obj).script) && country.equals(((Locale) obj).country) && variant.equals(((Locale) obj).variant) && more.equals(((Locale) obj).more); }
   public int hashCode() { return ((language.hashCode() * 31 + script.hashCode()) * 31 + country.hashCode()) * 31 + variant.hashCode() ^ more.hashCode(); }
   public Object clone() { return new Locale(language, script, country, variant, more); }
   public String toString() {
@@ -140,7 +140,7 @@ public final class Locale implements Cloneable, java.io.Serializable {
     b.language = l; b.script = s; b.country = c; b.variant = v; b.x = x;
     return b;
   }
-  public static Locale forLanguageTag(String tag) { return parse(tag, false).build(); }
+  public static Locale forLanguageTag(String languageTag) { return parse(languageTag, false).build(); }
 
   /** The extensions of a locale. */
   private static final class Extensions {

@@ -18,8 +18,8 @@ public final class Byte extends Number implements Comparable<Byte> {
   public String toString() { return Integer.toString(value); }
   public static String toString(byte v) { return Integer.toString(v); }
   public int hashCode() { return value; }
-  public boolean equals(Object o) { return o instanceof Byte && ((Byte) o).value == value; }
-  public int compareTo(Byte o) { return value - o.value; }
+  public boolean equals(Object obj) { return obj instanceof Byte && ((Byte) obj).value == value; }
+  public int compareTo(Byte anotherByte) { return value - anotherByte.value; }
   public static int compare(byte a, byte b) { return a - b; }
   public static int toUnsignedInt(byte v) { return v & 0xff; }
   public static long toUnsignedLong(byte v) { return v & 0xffL; }

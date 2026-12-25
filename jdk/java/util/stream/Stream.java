@@ -23,11 +23,11 @@ public final class Stream<T> implements BaseStream<T> {
   public static <T> Stream<T> over(Iterator<T> i) { return new Stream<>(i); }
   public static <T> Stream<T> empty() { return over(Collections.<T>emptyIterator()); }
   public static <T> Stream<T> of(T t) { return over(Collections.singletonList(t).iterator()); }
-  @SafeVarargs public static <T> Stream<T> of(T... a) { return Arrays.stream(a); }
+  @SafeVarargs public static <T> Stream<T> of(T... values) { return Arrays.stream(values); }
   public static <T> Stream<T> ofNullable(T t) { return t == null ? empty() : of(t); }
-  public static <T> Stream<T> iterate(T a, UnaryOperator<T> f) { return over(new Pull<T>() { T at; boolean first = true; boolean advance() { at = first ? a : f.apply(at); first = false; next = at; return true; } }); }
-  public static <T> Stream<T> iterate(T a, Predicate<? super T> p, UnaryOperator<T> f) { return over(new Pull<T>() { T at; boolean first = true; boolean advance() { at = first ? a : f.apply(at); first = false; next = at; return p.test(at); } }); }
-  public static <T> Stream<T> generate(Supplier<? extends T> f) { return over(new Pull<T>() { boolean advance() { next = f.get(); return true; } }); }
+  public static <T> Stream<T> iterate(T seed, UnaryOperator<T> f) { return over(new Pull<T>() { T at; boolean first = true; boolean advance() { at = first ? seed : f.apply(at); first = false; next = at; return true; } }); }
+  public static <T> Stream<T> iterate(T seed, Predicate<? super T> hasNext, UnaryOperator<T> f) { return over(new Pull<T>() { T at; boolean first = true; boolean advance() { at = first ? seed : f.apply(at); first = false; next = at; return hasNext.test(at); } }); }
+  public static <T> Stream<T> generate(Supplier<? extends T> s) { return over(new Pull<T>() { boolean advance() { next = s.get(); return true; } }); }
   public static <T> Stream<T> concat(Stream<? extends T> a, Stream<? extends T> b) { if (a == null || b == null) throw new NullPointerException(); Iterator<? extends T> x = a.take(), y = b.take(); return over(new Iterator<T>() { public boolean hasNext() { return x.hasNext() || y.hasNext(); } public T next() { return x.hasNext() ? x.next() : y.next(); } }); }
 
   public Iterator<T> iterator() { return take(); }
@@ -64,8 +64,8 @@ public final class Stream<T> implements BaseStream<T> {
   public Stream<T> peek(Consumer<? super T> f) { return map(t -> { f.accept(t); return t; }); }
   public Stream<T> limit(long n) { if (n < 0) throw new IllegalArgumentException(Long.toString(n)); Iterator<T> i = take(); return on(new Pull<T>() { long k = n; boolean advance() { if (k <= 0 || !i.hasNext()) return false; k--; next = i.next(); return true; } }); }
   public Stream<T> skip(long n) { if (n < 0) throw new IllegalArgumentException(Long.toString(n)); Iterator<T> i = take(); return on(new Pull<T>() { long k = n; boolean advance() { while (k > 0 && i.hasNext()) { i.next(); k--; } if (!i.hasNext()) return false; next = i.next(); return true; } }); }
-  public Stream<T> takeWhile(Predicate<? super T> f) { Iterator<T> i = take(); return on(new Pull<T>() { boolean advance() { if (!i.hasNext()) return false; next = i.next(); return f.test(next); } }); }
-  public Stream<T> dropWhile(Predicate<? super T> f) { Iterator<T> i = take(); return on(new Pull<T>() { boolean on; boolean advance() { while (i.hasNext()) { next = i.next(); if (on || !f.test(next)) return on = true; } return false; } }); }
+  public Stream<T> takeWhile(Predicate<? super T> predicate) { Iterator<T> i = take(); return on(new Pull<T>() { boolean advance() { if (!i.hasNext()) return false; next = i.next(); return predicate.test(next); } }); }
+  public Stream<T> dropWhile(Predicate<? super T> predicate) { Iterator<T> i = take(); return on(new Pull<T>() { boolean on; boolean advance() { while (i.hasNext()) { next = i.next(); if (on || !predicate.test(next)) return on = true; } return false; } }); }
 
   public void forEach(Consumer<? super T> f) { for (Iterator<T> i = take(); i.hasNext(); ) f.accept(i.next()); }
   public void forEachOrdered(Consumer<? super T> f) { forEach(f); }

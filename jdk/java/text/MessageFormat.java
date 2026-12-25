@@ -8,23 +8,23 @@ public class MessageFormat extends Format {
   private final List<Integer> places = new ArrayList<>();
   private final List<Format> formats = new ArrayList<>();
   private Locale locale;
-  public MessageFormat(String p) { this(p, Locale.getDefault(Locale.Category.FORMAT)); }
-  public MessageFormat(String p, Locale l) { locale = l; applyPattern(p); }
+  public MessageFormat(String pattern) { this(pattern, Locale.getDefault(Locale.Category.FORMAT)); }
+  public MessageFormat(String pattern, Locale l) { locale = l; applyPattern(pattern); }
   public void setLocale(Locale l) { locale = l; }
   public Locale getLocale() { return locale; }
-  public static String format(String p, Object... a) { return new MessageFormat(p).text(a); }
+  public static String format(String pattern, Object... arguments) { return new MessageFormat(pattern).text(arguments); }
 
-  public void applyPattern(String p) {
+  public void applyPattern(String pattern) {
     texts.clear();
     places.clear();
     formats.clear();
     StringBuilder text = new StringBuilder(), arg = new StringBuilder();
     boolean quoted = false;
     int depth = 0;
-    for (int i = 0; i < p.length(); i++) {
-      char c = p.charAt(i);
+    for (int i = 0; i < pattern.length(); i++) {
+      char c = pattern.charAt(i);
       if (depth == 0) {
-        if (c == '\'') { if (i + 1 < p.length() && p.charAt(i + 1) == '\'') { text.append(c); i++; } else quoted = !quoted; }
+        if (c == '\'') { if (i + 1 < pattern.length() && pattern.charAt(i + 1) == '\'') { text.append(c); i++; } else quoted = !quoted; }
         else if (c == '{' && !quoted) { depth = 1; texts.add(text.toString()); text.setLength(0); }
         else text.append(c);
         continue;
@@ -83,6 +83,6 @@ public class MessageFormat extends Format {
     return b.toString();
   }
   public Format[] getFormats() { return formats.toArray(new Format[0]); }
-  public void setFormat(int i, Format f) { formats.set(i, f); }
-  public void setFormats(Format[] f) { for (int i = 0; i < f.length && i < formats.size(); i++) formats.set(i, f[i]); }
+  public void setFormat(int i, Format newFormat) { formats.set(i, newFormat); }
+  public void setFormats(Format[] newFormats) { for (int i = 0; i < newFormats.length && i < formats.size(); i++) formats.set(i, newFormats[i]); }
 }

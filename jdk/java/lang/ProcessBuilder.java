@@ -15,7 +15,7 @@ public final class ProcessBuilder {
   public ProcessBuilder command(List<String> c) { command = c; return this; }
   public Map<String, String> environment() { if (env == null) env = new HashMap<>(System.getenv()); return env; }
   public File directory() { return dir; }
-  public ProcessBuilder directory(File d) { dir = d; return this; }
+  public ProcessBuilder directory(File directory) { dir = directory; return this; }
   public ProcessBuilder redirectErrorStream(boolean m) { merge = m; return this; }
   public ProcessBuilder inheritIO() { inherit = true; return this; }
   /** Where a stream of the child comes from or goes to. */
@@ -24,7 +24,7 @@ public final class ProcessBuilder {
     public static final Redirect PIPE = new Redirect(), INHERIT = new Redirect();
   }
   private boolean input;
-  public ProcessBuilder redirectInput(Redirect r) { input = r == Redirect.INHERIT; return this; }
+  public ProcessBuilder redirectInput(Redirect source) { input = source == Redirect.INHERIT; return this; }
 
   private int spawn(List<String> c, byte[] env, int[] fds) { ByteArrayOutputStream a = new ByteArrayOutputStream(); for (String s : c) { a.writeBytes(Host.bytes(s)); a.write(0); } return Sys.spawn(a.toByteArray(), env, Host.zero(Host.bytes(dir == null ? "" : dir.getPath())), fds); }
   /** Where the system found a program. */

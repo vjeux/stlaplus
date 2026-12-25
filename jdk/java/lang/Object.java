@@ -4,7 +4,7 @@ public class Object {
   public Object() {}
   @Fx("gc io") public final native Class<?> getClass();
   @Fx("") public native int hashCode();
-  public boolean equals(Object o) { return this == o; }
+  public boolean equals(Object obj) { return this == obj; }
   @Fx("gc io") protected native Object clone() throws CloneNotSupportedException;
   public String toString() { return getClass().getName() + "@" + Integer.toHexString(hashCode()); }
   @Fx("vm th thr") public final native void notify();

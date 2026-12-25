@@ -9,16 +9,16 @@ public class Socket implements Closeable {
   private InetSocketAddress peer;
   public Socket() {}
   Socket(int fd, InetSocketAddress p) { this.fd = fd; peer = p; }
-  public Socket(String h, int port) throws IOException { connect(h == null ? new InetSocketAddress(InetAddress.getLoopbackAddress(), port) : new InetSocketAddress(h, port), 0); }
-  public Socket(InetAddress a, int port) throws IOException { connect(new InetSocketAddress(a, port), 0); }
-  public void connect(SocketAddress a) throws IOException { connect(a, 0); }
+  public Socket(String host, int port) throws IOException { connect(host == null ? new InetSocketAddress(InetAddress.getLoopbackAddress(), port) : new InetSocketAddress(host, port), 0); }
+  public Socket(InetAddress address, int port) throws IOException { connect(new InetSocketAddress(address, port), 0); }
+  public void connect(SocketAddress endpoint) throws IOException { connect(endpoint, 0); }
   /** The time limit is not kept. */
-  public void connect(SocketAddress a, int ms) throws IOException {
-    if (a == null) throw new IllegalArgumentException("connect: The address can't be null");
+  public void connect(SocketAddress endpoint, int ms) throws IOException {
+    if (endpoint == null) throw new IllegalArgumentException("connect: The address can't be null");
     if (ms < 0) throw new IllegalArgumentException("connect: timeout can't be negative");
     if (closed) throw new SocketException("Socket is closed");
     if (fd >= 0) throw new SocketException("already connected");
-    InetSocketAddress to = (InetSocketAddress) a;
+    InetSocketAddress to = (InetSocketAddress) endpoint;
     if (to.isUnresolved()) throw new UnknownHostException(to.getHostName());
     byte[] b = to.getAddress().bytes;
     int f = Sys.socket(b.length == 4 ? 2 : 10, 0x80001);

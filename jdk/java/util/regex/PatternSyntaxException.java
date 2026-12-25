@@ -3,7 +3,7 @@ package java.util.regex;
 public class PatternSyntaxException extends IllegalArgumentException {
   private final String desc, pattern;
   private final int index;
-  public PatternSyntaxException(String desc, String pattern, int index) { this.desc = desc; this.pattern = pattern; this.index = index; }
+  public PatternSyntaxException(String desc, String regex, int index) { this.desc = desc; this.pattern = regex; this.index = index; }
   public int getIndex() { return index; }
   public String getDescription() { return desc; }
   public String getPattern() { return pattern; }

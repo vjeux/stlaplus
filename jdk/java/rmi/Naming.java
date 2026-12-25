@@ -20,12 +20,12 @@ public final class Naming {
     n.port = u.getPort() < 0 ? Registry.REGISTRY_PORT : u.getPort();
     return n;
   }
-  public static Remote lookup(String s) throws NotBoundException, MalformedURLException, RemoteException { Name n = parse(s); Registry r = LocateRegistry.getRegistry(n.host, n.port); return n.name == null ? r : r.lookup(n.name); }
-  public static void bind(String s, Remote o) throws AlreadyBoundException, MalformedURLException, RemoteException { Name n = parse(s); if (o == null) throw new NullPointerException("cannot bind to null"); LocateRegistry.getRegistry(n.host, n.port).bind(n.name, o); }
-  public static void rebind(String s, Remote o) throws MalformedURLException, RemoteException { Name n = parse(s); if (o == null) throw new NullPointerException("cannot bind to null"); LocateRegistry.getRegistry(n.host, n.port).rebind(n.name, o); }
-  public static void unbind(String s) throws RemoteException, NotBoundException, MalformedURLException { Name n = parse(s); LocateRegistry.getRegistry(n.host, n.port).unbind(n.name); }
-  public static String[] list(String s) throws RemoteException, MalformedURLException {
-    Name n = parse(s);
+  public static Remote lookup(String name) throws NotBoundException, MalformedURLException, RemoteException { Name n = parse(name); Registry r = LocateRegistry.getRegistry(n.host, n.port); return n.name == null ? r : r.lookup(n.name); }
+  public static void bind(String name, Remote obj) throws AlreadyBoundException, MalformedURLException, RemoteException { Name n = parse(name); if (obj == null) throw new NullPointerException("cannot bind to null"); LocateRegistry.getRegistry(n.host, n.port).bind(n.name, obj); }
+  public static void rebind(String name, Remote obj) throws MalformedURLException, RemoteException { Name n = parse(name); if (obj == null) throw new NullPointerException("cannot bind to null"); LocateRegistry.getRegistry(n.host, n.port).rebind(n.name, obj); }
+  public static void unbind(String name) throws RemoteException, NotBoundException, MalformedURLException { Name n = parse(name); LocateRegistry.getRegistry(n.host, n.port).unbind(n.name); }
+  public static String[] list(String name) throws RemoteException, MalformedURLException {
+    Name n = parse(name);
     String[] l = LocateRegistry.getRegistry(n.host, n.port).list();
     for (int i = 0; i < l.length; i++) l[i] = "//" + n.host + ":" + n.port + "/" + l[i];
     return l;

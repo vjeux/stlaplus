@@ -8,7 +8,7 @@ public abstract class Enum<E extends Enum<E>> implements Comparable<E>, java.io.
   public final String name() { return name; }
   public final int ordinal() { return ordinal; }
   public String toString() { return name; }
-  public final boolean equals(Object o) { return this == o; }
+  public final boolean equals(Object other) { return this == other; }
   public final int hashCode() { return super.hashCode(); }
   protected final Object clone() throws CloneNotSupportedException { throw new CloneNotSupportedException(); }
   public final int compareTo(E o) { return ordinal - ((Enum<?>) o).ordinal; }
@@ -17,12 +17,12 @@ public abstract class Enum<E extends Enum<E>> implements Comparable<E>, java.io.
     Class<?> c = getClass(), up = c.getSuperclass();
     return up == Enum.class ? (Class<E>) c : (Class<E>) up;
   }
-  @SuppressWarnings("unchecked") public static <T extends Enum<T>> T valueOf(Class<T> c, String name) {
-    if (c == null) throw new NullPointerException("Cannot invoke \"java.lang.Class.enumConstantDirectory()\" because \"enumClass\" is null");
-    Object[] l = c.getEnumConstants();
-    if (l == null) throw new IllegalArgumentException(c.getName() + " is not an enum class");
+  @SuppressWarnings("unchecked") public static <T extends Enum<T>> T valueOf(Class<T> enumClass, String name) {
+    if (enumClass == null) throw new NullPointerException("Cannot invoke \"java.lang.Class.enumConstantDirectory()\" because \"enumClass\" is null");
+    Object[] l = enumClass.getEnumConstants();
+    if (l == null) throw new IllegalArgumentException(enumClass.getName() + " is not an enum class");
     for (Object e : l) if (((Enum<?>) e).name.equals(name)) return (T) e;
     if (name == null) throw new NullPointerException("Name is null");
-    throw new IllegalArgumentException("No enum constant " + c.getCanonicalName() + "." + name);
+    throw new IllegalArgumentException("No enum constant " + enumClass.getCanonicalName() + "." + name);
   }
 }

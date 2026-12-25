@@ -15,9 +15,9 @@ public final class ObjID implements Serializable {
   /** One that everybody knows. */
   public ObjID(int n) { this(n, new UID((short) 0)); }
   private ObjID(long n, UID space) { objNum = n; this.space = space; }
-  public void write(ObjectOutput o) throws IOException { o.writeLong(objNum); space.write(o); }
-  public static ObjID read(ObjectInput i) throws IOException { long n = i.readLong(); return new ObjID(n, UID.read(i)); }
+  public void write(ObjectOutput out) throws IOException { out.writeLong(objNum); space.write(out); }
+  public static ObjID read(ObjectInput in) throws IOException { long n = in.readLong(); return new ObjID(n, UID.read(in)); }
   @Override public int hashCode() { return (int) objNum; }
-  @Override public boolean equals(Object o) { return o instanceof ObjID && objNum == ((ObjID) o).objNum && space.equals(((ObjID) o).space); }
+  @Override public boolean equals(Object obj) { return obj instanceof ObjID && objNum == ((ObjID) obj).objNum && space.equals(((ObjID) obj).space); }
   @Override public String toString() { return "[" + (space.equals(SPACE) ? "" : space + ", ") + objNum + "]"; }
 }

@@ -26,28 +26,28 @@ public final class Pattern implements java.io.Serializable {
     wide = x.wide;
     names = x.names;
   }
-  public static Pattern compile(String p) { return new Pattern(p, 0); }
-  public static Pattern compile(String p, int flags) { if ((flags & ~0x1ff) != 0) throw new IllegalArgumentException("Unknown flag 0x" + Integer.toHexString(flags)); return new Pattern(p, flags); }
-  public static boolean matches(String p, CharSequence s) { return compile(p).matcher(s).matches(); }
+  public static Pattern compile(String regex) { return new Pattern(regex, 0); }
+  public static Pattern compile(String regex, int flags) { if ((flags & ~0x1ff) != 0) throw new IllegalArgumentException("Unknown flag 0x" + Integer.toHexString(flags)); return new Pattern(regex, flags); }
+  public static boolean matches(String regex, CharSequence input) { return compile(regex).matcher(input).matches(); }
   public static String quote(String s) { if (s.indexOf("\\E") < 0) return "\\Q" + s + "\\E"; return "\\Q" + s.replace("\\E", "\\E\\\\E\\Q") + "\\E"; }
   public String pattern() { return pattern; }
   public String toString() { return pattern; }
   public int flags() { return flags; }
-  public Matcher matcher(CharSequence s) { return new Matcher(this, s); }
+  public Matcher matcher(CharSequence input) { return new Matcher(this, input); }
   public Predicate<String> asPredicate() { return s -> matcher(s).find(); }
   public Predicate<String> asMatchPredicate() { return s -> matcher(s).matches(); }
-  public Stream<String> splitAsStream(CharSequence s) { return Arrays.stream(split(s)); }
-  public String[] split(CharSequence s) { return split(s, 0); }
-  public String[] split(CharSequence s, int limit) {
+  public Stream<String> splitAsStream(CharSequence input) { return Arrays.stream(split(input)); }
+  public String[] split(CharSequence input) { return split(input, 0); }
+  public String[] split(CharSequence input, int limit) {
     List<String> l = new ArrayList<>();
     int at = 0;
-    for (Matcher m = matcher(s); m.find() && (limit <= 0 || l.size() < limit - 1); at = m.end()) {
+    for (Matcher m = matcher(input); m.find() && (limit <= 0 || l.size() < limit - 1); at = m.end()) {
       // A match of nothing at the start gives no empty first part.
       if (at == 0 && m.start() == 0 && m.end() == 0) continue;
-      l.add(s.subSequence(at, m.start()).toString());
+      l.add(input.subSequence(at, m.start()).toString());
     }
-    if (at == 0 && l.isEmpty()) return new String[] {s.toString()};
-    l.add(s.subSequence(at, s.length()).toString());
+    if (at == 0 && l.isEmpty()) return new String[] {input.toString()};
+    l.add(input.subSequence(at, input.length()).toString());
     int n = l.size();
     if (limit == 0) while (n > 0 && l.get(n - 1).isEmpty()) n--;
     return l.subList(0, n).toArray(new String[0]);

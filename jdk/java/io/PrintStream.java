@@ -15,12 +15,12 @@ public class PrintStream extends FilterOutputStream implements Appendable, Close
 
   public PrintStream(OutputStream out) { this(out, false); }
   public PrintStream(OutputStream out, boolean flush) { super(java.util.Objects.requireNonNull(out, "Null output stream")); autoFlush = flush; in(Charset.defaultCharset()); }
-  public PrintStream(OutputStream out, boolean flush, String enc) throws UnsupportedEncodingException { this(out, flush); in(Charset.named(enc)); }
-  public PrintStream(OutputStream out, boolean flush, Charset c) { this(out, flush); in(c); }
-  public PrintStream(String name) throws FileNotFoundException { this(new BufferedOutputStream(new FileOutputStream(name))); }
-  public PrintStream(String name, String enc) throws FileNotFoundException, UnsupportedEncodingException { this(name); in(Charset.named(enc)); }
-  public PrintStream(File f) throws FileNotFoundException { this(new BufferedOutputStream(new FileOutputStream(f))); }
-  public PrintStream(File f, String enc) throws FileNotFoundException, UnsupportedEncodingException { this(f); in(Charset.named(enc)); }
+  public PrintStream(OutputStream out, boolean flush, String encoding) throws UnsupportedEncodingException { this(out, flush); in(Charset.named(encoding)); }
+  public PrintStream(OutputStream out, boolean flush, Charset charset) { this(out, flush); in(charset); }
+  public PrintStream(String fileName) throws FileNotFoundException { this(new BufferedOutputStream(new FileOutputStream(fileName))); }
+  public PrintStream(String fileName, String csn) throws FileNotFoundException, UnsupportedEncodingException { this(fileName); in(Charset.named(csn)); }
+  public PrintStream(File file) throws FileNotFoundException { this(new BufferedOutputStream(new FileOutputStream(file))); }
+  public PrintStream(File file, String csn) throws FileNotFoundException, UnsupportedEncodingException { this(file); in(Charset.named(csn)); }
 
   private void failed(IOException e) { if (e instanceof InterruptedIOException) Thread.currentThread().interrupt(); else trouble = true; }
   private void open() throws IOException { if (out == null) throw new IOException("Stream closed"); }
@@ -30,7 +30,7 @@ public class PrintStream extends FilterOutputStream implements Appendable, Close
   protected void setError() { trouble = true; }
   protected void clearError() { trouble = false; }
   public void write(int b) { try { synchronized (this) { open(); out.write(b); if (b == '\n' && autoFlush) out.flush(); } } catch (IOException e) { failed(e); } }
-  public void write(byte[] b, int off, int n) { try { synchronized (this) { open(); out.write(b, off, n); if (autoFlush) out.flush(); } } catch (IOException e) { failed(e); } }
+  public void write(byte[] buf, int off, int n) { try { synchronized (this) { open(); out.write(buf, off, n); if (autoFlush) out.flush(); } } catch (IOException e) { failed(e); } }
   public void write(byte[] buf) throws IOException { write(buf, 0, buf.length); }
 
   private void text(String s) { try { synchronized (this) { open(); textOut.write(s); textOut.flushBuffer(); charOut.flushBuffer(); if (autoFlush && s.indexOf('\n') >= 0) out.flush(); } } catch (IOException e) { failed(e); } }
@@ -43,9 +43,9 @@ public class PrintStream extends FilterOutputStream implements Appendable, Close
   public void print(long v) { text(String.valueOf(v)); }
   public void print(float v) { text(String.valueOf(v)); }
   public void print(double v) { text(String.valueOf(v)); }
-  public void print(char[] v) { text(v); }
-  public void print(String v) { text(String.valueOf(v)); }
-  public void print(Object v) { text(String.valueOf(v)); }
+  public void print(char[] s) { text(s); }
+  public void print(String s) { text(String.valueOf(s)); }
+  public void print(Object obj) { text(String.valueOf(obj)); }
   public void println() { line(""); }
   // One write for the whole line, unless a subclass wants to see its parts.
   private boolean plain() { return getClass() == PrintStream.class; }
@@ -55,13 +55,13 @@ public class PrintStream extends FilterOutputStream implements Appendable, Close
   public void println(long v) { if (plain()) line(String.valueOf(v)); else synchronized (this) { print(v); line(""); } }
   public void println(float v) { if (plain()) line(String.valueOf(v)); else synchronized (this) { print(v); line(""); } }
   public void println(double v) { if (plain()) line(String.valueOf(v)); else synchronized (this) { print(v); line(""); } }
-  public void println(char[] v) { if (plain()) line(v); else synchronized (this) { print(v); line(""); } }
-  public void println(String v) { if (plain()) line(String.valueOf(v)); else synchronized (this) { print(v); line(""); } }
-  public void println(Object v) { String s = String.valueOf(v); if (plain()) line(s); else synchronized (this) { print(s); line(""); } }
-  public PrintStream printf(String f, Object... a) { return format(f, a); }
-  public PrintStream printf(Locale l, String f, Object... a) { return format(l, f, a); }
-  public PrintStream format(String f, Object... a) { synchronized (this) { if (out == null) trouble = true; else new java.util.Formatter(this).format(f, a); } return this; }
-  public PrintStream format(Locale l, String f, Object... a) { synchronized (this) { if (out == null) trouble = true; else new java.util.Formatter(this, l).format(f, a); } return this; }
+  public void println(char[] x) { if (plain()) line(x); else synchronized (this) { print(x); line(""); } }
+  public void println(String x) { if (plain()) line(String.valueOf(x)); else synchronized (this) { print(x); line(""); } }
+  public void println(Object x) { String s = String.valueOf(x); if (plain()) line(s); else synchronized (this) { print(s); line(""); } }
+  public PrintStream printf(String f, Object... args) { return format(f, args); }
+  public PrintStream printf(Locale l, String f, Object... args) { return format(l, f, args); }
+  public PrintStream format(String format, Object... args) { synchronized (this) { if (out == null) trouble = true; else new java.util.Formatter(this).format(format, args); } return this; }
+  public PrintStream format(Locale l, String format, Object... args) { synchronized (this) { if (out == null) trouble = true; else new java.util.Formatter(this, l).format(format, args); } return this; }
   public PrintStream append(CharSequence s) { print(String.valueOf(s)); return this; }
   public PrintStream append(CharSequence s, int a, int b) { return append((s == null ? "null" : s).subSequence(a, b)); }
   public PrintStream append(char c) { print(c); return this; }

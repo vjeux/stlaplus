@@ -14,7 +14,7 @@ public class IntSummaryStatistics implements IntConsumer {
     this.count = count; this.min = min; this.max = max; this.sum = sum;
   }
   public void accept(int v) { count++; sum += v; min = Math.min(min, v); max = Math.max(max, v); }
-  public void combine(IntSummaryStatistics o) { count += o.count; sum += o.sum; min = Math.min(min, o.min); max = Math.max(max, o.max); }
+  public void combine(IntSummaryStatistics other) { count += other.count; sum += other.sum; min = Math.min(min, other.min); max = Math.max(max, other.max); }
   public final long getSum() { return sum; }
   public final long getCount() { return count; }
   public final int getMin() { return min; }

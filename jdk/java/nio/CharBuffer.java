@@ -6,9 +6,9 @@ public final class CharBuffer extends Buffer implements CharSequence, Readable {
   private CharBuffer(char[] b, int pos, int limit, boolean fixed) { super(b.length, pos, limit); this.b = b; this.fixed = fixed; }
   private void open() { if (fixed) throw new ReadOnlyBufferException(); }
   public static CharBuffer allocate(int n) { if (n < 0) throw new IllegalArgumentException("capacity < 0: (" + n + " < 0)"); return new CharBuffer(new char[n], 0, n, false); }
-  public static CharBuffer wrap(CharSequence s) { char[] c = s.toString().toCharArray(); return new CharBuffer(c, 0, c.length, true); }
-  public static CharBuffer wrap(char[] c) { return new CharBuffer(c, 0, c.length, false); }
-  public static CharBuffer wrap(char[] c, int off, int n) { if (off < 0 || n < 0 || n > c.length - off) throw new IndexOutOfBoundsException(); return new CharBuffer(c, off, off + n, false); }
+  public static CharBuffer wrap(CharSequence csq) { char[] c = csq.toString().toCharArray(); return new CharBuffer(c, 0, c.length, true); }
+  public static CharBuffer wrap(char[] array) { return new CharBuffer(array, 0, array.length, false); }
+  public static CharBuffer wrap(char[] array, int off, int n) { if (off < 0 || n < 0 || n > array.length - off) throw new IndexOutOfBoundsException(); return new CharBuffer(array, off, off + n, false); }
   public boolean hasArray() { return !fixed; }
   public char[] array() { if (fixed) throw new UnsupportedOperationException(); return b; }
   public int arrayOffset() { if (fixed) throw new UnsupportedOperationException(); return 0; }
@@ -20,10 +20,10 @@ public final class CharBuffer extends Buffer implements CharSequence, Readable {
   public char get(int i) { return b[java.util.Objects.checkIndex(i, limit)]; }
   public CharBuffer compact() { open(); int n = remaining(); System.arraycopy(b, pos, b, 0, n); pos = n; limit = b.length; return this; }
   @Override public CharBuffer limit(int n) { super.limit(n); return this; }
-  public CharBuffer get(char[] to, int off, int n) { if (n > remaining()) throw new BufferUnderflowException(); System.arraycopy(b, pos, to, off, n); pos += n; return this; }
+  public CharBuffer get(char[] dst, int off, int n) { if (n > remaining()) throw new BufferUnderflowException(); System.arraycopy(b, pos, dst, off, n); pos += n; return this; }
   public CharBuffer put(char c) { open(); if (pos >= limit) throw new BufferOverflowException(); b[pos++] = c; return this; }
-  public CharBuffer put(char[] from, int off, int n) { open(); if (n > remaining()) throw new BufferOverflowException(); System.arraycopy(from, off, b, pos, n); pos += n; return this; }
-  public int read(CharBuffer to) { if (!hasRemaining()) return -1; int n = Math.min(remaining(), to.remaining()); to.put(b, pos, n); pos += n; return n; }
+  public CharBuffer put(char[] src, int off, int n) { open(); if (n > remaining()) throw new BufferOverflowException(); System.arraycopy(src, off, b, pos, n); pos += n; return this; }
+  public int read(CharBuffer target) { if (!hasRemaining()) return -1; int n = Math.min(remaining(), target.remaining()); target.put(b, pos, n); pos += n; return n; }
   public int length() { return remaining(); }
   public char charAt(int i) { if (i < 0 || i >= remaining()) throw new IndexOutOfBoundsException(); return b[pos + i]; }
   public CharSequence subSequence(int from, int to) { if (from < 0 || to < from || to > remaining()) throw new IndexOutOfBoundsException(); return new CharBuffer(b, pos + from, pos + to, fixed); }

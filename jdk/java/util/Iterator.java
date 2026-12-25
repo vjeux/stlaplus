@@ -6,5 +6,5 @@ public interface Iterator<E> {
   boolean hasNext();
   E next();
   default void remove() { throw new UnsupportedOperationException("remove"); }
-  default void forEachRemaining(Consumer<? super E> f) { while (hasNext()) f.accept(next()); }
+  default void forEachRemaining(Consumer<? super E> action) { while (hasNext()) action.accept(next()); }
 }

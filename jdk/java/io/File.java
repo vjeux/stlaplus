@@ -19,17 +19,17 @@ public class File implements Serializable, Comparable<File> {
   }
   private static String join(String a, String b) { return b.isEmpty() ? a : b.charAt(0) == '/' ? a.equals("/") ? b : a + b : a.equals("/") ? a + b : a + "/" + b; }
 private static String known(String p) { if (p == null) throw new NullPointerException(); return p; }
-public File(String p) { path = clean(known(p)); }
-public File(String dir, String p) { known(p); path = dir == null ? clean(p) : dir.isEmpty() ? join("/", clean(p)) : join(clean(dir), clean(p)); }
-  public File(File dir, String p) { known(p); path = dir == null ? clean(p) : dir.path.isEmpty() ? join("/", clean(p)) : join(dir.path, clean(p)); }
-  public File(URI u) {
-    String p = u.getPath(), k = u.getScheme();
+public File(String pathname) { path = clean(known(pathname)); }
+public File(String parent, String child) { known(child); path = parent == null ? clean(child) : parent.isEmpty() ? join("/", clean(child)) : join(clean(parent), clean(child)); }
+  public File(File parent, String child) { known(child); path = parent == null ? clean(child) : parent.path.isEmpty() ? join("/", clean(child)) : join(parent.path, clean(child)); }
+  public File(URI uri) {
+    String p = uri.getPath(), k = uri.getScheme();
     if (k == null) throw new IllegalArgumentException("URI is not absolute");
     if (p == null) throw new IllegalArgumentException("URI is not hierarchical");
     if (!k.equalsIgnoreCase("file")) throw new IllegalArgumentException("URI scheme is not \"file\"");
-    if (u.getHost() != null) throw new IllegalArgumentException("URI has an authority component");
-    if (u.getFragment() != null) throw new IllegalArgumentException("URI has a fragment component");
-    if (u.getQuery() != null) throw new IllegalArgumentException("URI has a query component");
+    if (uri.getHost() != null) throw new IllegalArgumentException("URI has an authority component");
+    if (uri.getFragment() != null) throw new IllegalArgumentException("URI has a fragment component");
+    if (uri.getQuery() != null) throw new IllegalArgumentException("URI has a query component");
     if (p.isEmpty()) throw new IllegalArgumentException("URI path component is empty");
     path = clean(p);
   }
@@ -99,7 +99,7 @@ public File(String dir, String p) { known(p); path = dir == null ? clean(p) : di
     File p = getAbsoluteFile().getParentFile();
     return p != null && (p.mkdirs() || p.exists()) && mkdir();
   }
-  public boolean renameTo(File o) { if (o == null) throw new NullPointerException(); return Sys.rename(zero(path), zero(o.path)) == 0; }
+  public boolean renameTo(File dest) { if (dest == null) throw new NullPointerException(); return Sys.rename(zero(path), zero(dest.path)) == 0; }
   public boolean setReadOnly() { long[] s = stat(); return s != null && Sys.chmod(zero(path), (int) s[0] & 07555) == 0; }
   public boolean setWritable(boolean w) { long[] s = stat(); return s != null && Sys.chmod(zero(path), (int) (w ? s[0] | 0200 : s[0] & ~0222) & 07777) == 0; }
   public boolean setExecutable(boolean w) { long[] s = stat(); return s != null && Sys.chmod(zero(path), (int) (w ? s[0] | 0100 : s[0] & ~0111) & 07777) == 0; }
@@ -111,34 +111,34 @@ public File(String dir, String p) { known(p); path = dir == null ? clean(p) : di
     for (int i = 0; i < a.length; i++) a[i] = Host.textOf(l.get(i));
     return a;
   }
-  public String[] list(FilenameFilter f) {
+  public String[] list(FilenameFilter filter) {
     String[] a = list();
-    if (a == null || f == null) return a;
+    if (a == null || filter == null) return a;
     List<String> l = new ArrayList<>();
-    for (String s : a) if (f.accept(this, s)) l.add(s);
+    for (String s : a) if (filter.accept(this, s)) l.add(s);
     return l.toArray(new String[0]);
   }
   private File[] files(String[] a) { if (a == null) return null; File[] r = new File[a.length]; for (int i = 0; i < r.length; i++) r[i] = new File(this, a[i]); return r; }
   public File[] listFiles() { return files(list()); }
-  public File[] listFiles(FilenameFilter f) { return files(list(f)); }
-  public File[] listFiles(FileFilter f) {
+  public File[] listFiles(FilenameFilter filter) { return files(list(filter)); }
+  public File[] listFiles(FileFilter filter) {
     File[] a = listFiles();
-    if (a == null || f == null) return a;
+    if (a == null || filter == null) return a;
     List<File> l = new ArrayList<>();
-    for (File x : a) if (f.accept(x)) l.add(x);
+    for (File x : a) if (filter.accept(x)) l.add(x);
     return l.toArray(new File[0]);
   }
 
-  public static File createTempFile(String a, String z) throws IOException { return createTempFile(a, z, null); }
-  public static File createTempFile(String a, String z, File dir) throws IOException {
-    if (a.length() < 3) throw new IllegalArgumentException("Prefix string \"" + a + "\" too short: length must be at least 3");
+  public static File createTempFile(String prefix, String suffix) throws IOException { return createTempFile(prefix, suffix, null); }
+  public static File createTempFile(String prefix, String suffix, File directory) throws IOException {
+    if (prefix.length() < 3) throw new IllegalArgumentException("Prefix string \"" + prefix + "\" too short: length must be at least 3");
     Random r = new Random();
     while (true) {
-      File f = new File(dir == null ? new File(System.temp()) : dir, a + Long.toUnsignedString(r.nextLong()) + (z == null ? ".tmp" : z));
+      File f = new File(directory == null ? new File(System.temp()) : directory, prefix + Long.toUnsignedString(r.nextLong()) + (suffix == null ? ".tmp" : suffix));
       if (f.createNewFile()) return f;
     }
   }
-  public int compareTo(File o) { return path.compareTo(o.path); }
-  public boolean equals(Object o) { return o instanceof File && path.equals(((File) o).path); }
+  public int compareTo(File pathname) { return path.compareTo(pathname.path); }
+  public boolean equals(Object obj) { return obj instanceof File && path.equals(((File) obj).path); }
   public int hashCode() { return path.hashCode() ^ 1234321; }
 }

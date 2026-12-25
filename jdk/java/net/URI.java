@@ -8,19 +8,19 @@ public final class URI implements Comparable<URI>, java.io.Serializable {
   private String part; // everything between the scheme and the fragment
   private int port = -1;
 
-  public URI(String s) throws URISyntaxException { this(s, false); }
+  public URI(String str) throws URISyntaxException { this(str, false); }
   private URI(String s, boolean strict) throws URISyntaxException { new Parser(s, strict).parse(this); }
   public URI(String scheme, String host, String path, String fragment) throws URISyntaxException { this(scheme, null, host, -1, path, null, fragment); }
   public URI(String scheme, String authority, String path, String query, String fragment) throws URISyntaxException { this(join(scheme, authority == null ? null : quote(authority, ALNUM + MARKS + PUNCT + "@[]"), path, query, fragment)); }
-  public URI(String scheme, String user, String host, int port, String path, String query, String fragment) throws URISyntaxException {
-    this(join(scheme, host == null ? null : (user == null ? "" : quote(user, ALNUM + MARKS + PUNCT) + "@") + (host.indexOf(':') >= 0 && !host.startsWith("[") && !host.endsWith("]") ? "[" + host + "]" : host) + (port < 0 ? "" : ":" + port), path, query, fragment), true);
+  public URI(String scheme, String userInfo, String host, int port, String path, String query, String fragment) throws URISyntaxException {
+    this(join(scheme, host == null ? null : (userInfo == null ? "" : quote(userInfo, ALNUM + MARKS + PUNCT) + "@") + (host.indexOf(':') >= 0 && !host.startsWith("[") && !host.endsWith("]") ? "[" + host + "]" : host) + (port < 0 ? "" : ":" + port), path, query, fragment), true);
   }
   private static String join(String scheme, String authority, String path, String query, String fragment) throws URISyntaxException {
     String s = (scheme == null ? "" : scheme + ":") + (authority == null ? "" : "//" + authority) + (path == null ? "" : quote(path, PATH)) + (query == null ? "" : "?" + quote(query, URIC)) + (fragment == null ? "" : "#" + quote(fragment, URIC));
     if (scheme != null && path != null && !path.isEmpty() && path.charAt(0) != '/') throw new URISyntaxException(s, "Relative path in absolute URI");
     return s;
   }
-  public static URI create(String s) { try { return new URI(s); } catch (URISyntaxException e) { throw new IllegalArgumentException(e.getMessage(), e); } }
+  public static URI create(String str) { try { return new URI(str); } catch (URISyntaxException e) { throw new IllegalArgumentException(e.getMessage(), e); } }
 
   // ---------------------------------------------------------------- characters
 
@@ -261,19 +261,19 @@ public final class URI implements Comparable<URI>, java.io.Serializable {
     for (int i = 0; i + 2 < b.length(); i++) if (b.charAt(i) == '%') { b.setCharAt(i + 1, Character.toUpperCase(b.charAt(i + 1))); b.setCharAt(i + 2, Character.toUpperCase(b.charAt(i + 2))); }
     return b.toString();
   }
-  public int compareTo(URI o) {
-    int c = compare(scheme, o.scheme, true);
+  public int compareTo(URI that) {
+    int c = compare(scheme, that.scheme, true);
     if (c != 0) return c;
-    if (isOpaque()) return !o.isOpaque() ? 1 : (c = compare(part, o.part, false)) != 0 ? c : compare(fragment, o.fragment, false);
-    if (o.isOpaque()) return -1;
-    if (host != null && o.host != null) { c = compare(user, o.user, false); if (c == 0) c = compare(host, o.host, true); if (c == 0) c = port - o.port; } else c = compare(authority, o.authority, false);
-    if (c == 0) c = compare(path, o.path, false);
-    if (c == 0) c = compare(query, o.query, false);
-    return c != 0 ? c : compare(fragment, o.fragment, false);
+    if (isOpaque()) return !that.isOpaque() ? 1 : (c = compare(part, that.part, false)) != 0 ? c : compare(fragment, that.fragment, false);
+    if (that.isOpaque()) return -1;
+    if (host != null && that.host != null) { c = compare(user, that.user, false); if (c == 0) c = compare(host, that.host, true); if (c == 0) c = port - that.port; } else c = compare(authority, that.authority, false);
+    if (c == 0) c = compare(path, that.path, false);
+    if (c == 0) c = compare(query, that.query, false);
+    return c != 0 ? c : compare(fragment, that.fragment, false);
   }
-  public boolean equals(Object x) {
-    if (!(x instanceof URI)) return false;
-    URI o = (URI) x;
+  public boolean equals(Object ob) {
+    if (!(ob instanceof URI)) return false;
+    URI o = (URI) ob;
     if (isOpaque() != o.isOpaque() || compare(scheme, o.scheme, true) != 0 || compare(folded(fragment), folded(o.fragment), false) != 0) return false;
     if (isOpaque()) return compare(folded(part), folded(o.part), false) == 0;
     boolean same = host != null && o.host != null ? compare(folded(user), folded(o.user), false) == 0 && compare(host, o.host, true) == 0 && port == o.port : compare(folded(authority), folded(o.authority), host != null) == 0;
@@ -287,10 +287,10 @@ public final class URI implements Comparable<URI>, java.io.Serializable {
     h = hash(hash(h, path), query);
     return host == null ? hash(h, authority) : foldedHash(hash(h, user), host) + 1949 * port;
   }
-  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = o.putFields(); f.put("string", (Object) text); o.writeFields(); }
-  private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException {
+  private void writeObject(java.io.ObjectOutputStream os) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = os.putFields(); f.put("string", (Object) text); os.writeFields(); }
+  private void readObject(java.io.ObjectInputStream is) throws java.io.IOException, ClassNotFoundException {
     port = -1;
-    String s = (String) i.readFields().get("string", (Object) null);
+    String s = (String) is.readFields().get("string", (Object) null);
     try { new Parser(s, false).parse(this); } catch (URISyntaxException e) { throw new java.io.InvalidObjectException("Invalid URI"); }
   }
 }

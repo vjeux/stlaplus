@@ -5,7 +5,7 @@ public class NullPointerException extends RuntimeException {
   private transient int site;
   private transient String found;
   public NullPointerException() {}
-  public NullPointerException(String m) { super(m); }
+  public NullPointerException(String s) { super(s); }
   NullPointerException(int site, String found) { this.site = site; this.found = found; }
   @Fx("gc") private static native String text(int site);
   @Override public String getMessage() { String m = super.getMessage(); return m != null ? m : site != 0 ? text(site) : found; }

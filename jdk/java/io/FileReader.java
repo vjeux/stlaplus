@@ -3,8 +3,8 @@ package java.io;
 import java.nio.charset.Charset;
 
 public class FileReader extends InputStreamReader {
-  public FileReader(String f) throws FileNotFoundException { super(new FileInputStream(f)); }
-  public FileReader(File f) throws FileNotFoundException { super(new FileInputStream(f)); }
-  public FileReader(File f, Charset c) throws IOException { super(new FileInputStream(f), c); }
-  public FileReader(String f, Charset c) throws IOException { super(new FileInputStream(f), c); }
+  public FileReader(String fileName) throws FileNotFoundException { super(new FileInputStream(fileName)); }
+  public FileReader(File file) throws FileNotFoundException { super(new FileInputStream(file)); }
+  public FileReader(File file, Charset charset) throws IOException { super(new FileInputStream(file), charset); }
+  public FileReader(String fileName, Charset charset) throws IOException { super(new FileInputStream(fileName), charset); }
 }

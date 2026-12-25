@@ -14,9 +14,9 @@ public class SimpleDateFormat extends DateFormat {
   private boolean given; // the words are those of `symbols`, which the program has set
   private Date first; // of the hundred years in which years with two digits are
   public SimpleDateFormat() { this(LocaleData.of(Locale.getDefault(Locale.Category.FORMAT)).date(SHORT, SHORT)); }
-  public SimpleDateFormat(String p) { this(p, Locale.getDefault(Locale.Category.FORMAT)); }
-  public SimpleDateFormat(String p, Locale l) {
-    if (p == null || l == null) throw new NullPointerException();
+  public SimpleDateFormat(String pattern) { this(pattern, Locale.getDefault(Locale.Category.FORMAT)); }
+  public SimpleDateFormat(String pattern, Locale l) {
+    if (pattern == null || l == null) throw new NullPointerException();
     locale = l;
     calendar = DateText.calendar(l);
     week = LocaleData.week(l);
@@ -24,11 +24,11 @@ public class SimpleDateFormat extends DateFormat {
     symbols = new DateFormatSymbols(l);
     numberFormat = NumberFormat.getIntegerInstance(l);
     numberFormat.setGroupingUsed(false);
-    alone = check(p);
-    this.p = p;
+    alone = check(pattern);
+    this.p = pattern;
     first = new Date(era());
   }
-  public SimpleDateFormat(String p, DateFormatSymbols s) { this(p, Locale.getDefault(Locale.Category.FORMAT)); symbols = (DateFormatSymbols) s.clone(); given = true; }
+  public SimpleDateFormat(String pattern, DateFormatSymbols formatSymbols) { this(pattern, Locale.getDefault(Locale.Category.FORMAT)); symbols = (DateFormatSymbols) formatSymbols.clone(); given = true; }
   /** Eighty years ago. */
   private long era() { long now = System.currentTimeMillis(); DateText d = new DateText(now, zone); long days = DateText.usualDays(d.year - 80, d.month, 1) + Math.min(d.day, 28 + (d.month != 2 ? 3 : (d.year - 80) % 4 == 0 && ((d.year - 80) % 100 != 0 || (d.year - 80) % 400 == 0) ? 1 : 0)) - 1, t = days * 86400000 + ((d.hour * 60 + d.minute) * 60 + d.second) * 1000 + d.milli; return t - zone.getOffset(t - zone.getOffset(t)); }
 
@@ -53,9 +53,9 @@ public class SimpleDateFormat extends DateFormat {
   }
 
   public String toPattern() { return p; }
-  public void applyPattern(String p) { alone = check(p); this.p = p; }
+  public void applyPattern(String pattern) { alone = check(pattern); this.p = pattern; }
   public String toLocalizedPattern() { return translate(LETTERS.substring(0, 19), symbols.getLocalPatternChars()); }
-  public void applyLocalizedPattern(String s) { String q = p; p = s; try { String r = translate(symbols.getLocalPatternChars(), LETTERS); alone = check(r); p = r; } catch (IllegalArgumentException e) { p = q; throw e; } }
+  public void applyLocalizedPattern(String pattern) { String q = p; p = pattern; try { String r = translate(symbols.getLocalPatternChars(), LETTERS); alone = check(r); p = r; } catch (IllegalArgumentException e) { p = q; throw e; } }
   private String translate(String from, String to) {
     StringBuilder b = new StringBuilder();
     boolean quoted = false;
@@ -69,9 +69,9 @@ public class SimpleDateFormat extends DateFormat {
     return b.toString();
   }
   public DateFormatSymbols getDateFormatSymbols() { return (DateFormatSymbols) symbols.clone(); }
-  public void setDateFormatSymbols(DateFormatSymbols s) { symbols = (DateFormatSymbols) s.clone(); given = true; }
+  public void setDateFormatSymbols(DateFormatSymbols newFormatSymbols) { symbols = (DateFormatSymbols) newFormatSymbols.clone(); given = true; }
   public Date get2DigitYearStart() { return (Date) first.clone(); }
-  public void set2DigitYearStart(Date d) { first = new Date(d.getTime()); }
+  public void set2DigitYearStart(Date startDate) { first = new Date(startDate.getTime()); }
 
   private char zero() { return numberFormat instanceof DecimalFormat ? ((DecimalFormat) numberFormat).getDecimalFormatSymbols().getZeroDigit() : '0'; }
   private void digits(StringBuilder b, int v, int n, char zero) { digits(b, v, n, zero, Integer.MAX_VALUE); }
@@ -304,7 +304,7 @@ public class SimpleDateFormat extends DateFormat {
     return at;
   }
   private static int digit(char c) { return c >= '0' && c <= '9' ? c - '0' : -1; }
-  public boolean equals(Object o) { return o != null && getClass() == o.getClass() && p.equals(((SimpleDateFormat) o).p) && symbols.equals(((SimpleDateFormat) o).symbols) && zone.equals(((SimpleDateFormat) o).zone); }
+  public boolean equals(Object obj) { return obj != null && getClass() == obj.getClass() && p.equals(((SimpleDateFormat) obj).p) && symbols.equals(((SimpleDateFormat) obj).symbols) && zone.equals(((SimpleDateFormat) obj).zone); }
   public int hashCode() { return p.hashCode(); }
   public Object clone() { SimpleDateFormat f = (SimpleDateFormat) super.clone(); f.symbols = (DateFormatSymbols) symbols.clone(); f.numberFormat = (NumberFormat) numberFormat.clone(); return f; }
 }

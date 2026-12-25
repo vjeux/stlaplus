@@ -11,8 +11,8 @@ public class Manifest {
   private int at;
 
   public Manifest() {}
-  public Manifest(InputStream in) throws IOException {
-    b = in.readAllBytes();
+  public Manifest(InputStream is) throws IOException {
+    b = is.readAllBytes();
     section(main);
     for (String l; (l = line()) != null; ) {
       if (l.isEmpty()) continue;

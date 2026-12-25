@@ -16,13 +16,13 @@ public final class MethodHandle {
     if (!Modifier.isStatic(m.getModifiers())) { all = new Class<?>[t.length + 1]; all[0] = m.getDeclaringClass(); System.arraycopy(t, 0, all, 1, t.length); }
     return new MethodHandle(m, all, null, all.length);
   }
-  public MethodHandle asSpreader(Class<?> array, int n) {
+  public MethodHandle asSpreader(Class<?> arrayType, int n) {
     int from = types.length - n;
     Class<?>[] t = types.clone();
     boolean ok = true;
-    for (int i = from; i < t.length; i++) { t[i] = array.getComponentType(); ok &= fits(t[i], types[i]); }
+    for (int i = from; i < t.length; i++) { t[i] = arrayType.getComponentType(); ok &= fits(t[i], types[i]); }
     if (!ok) throw new WrongMethodTypeException("cannot convert " + this + " to " + type(t, m.getReturnType()));
-    return new MethodHandle(m, types, array, from);
+    return new MethodHandle(m, types, arrayType, from);
   }
   public MethodHandle asFixedArity() { return this; }
 
@@ -71,23 +71,23 @@ public final class MethodHandle {
   }
   private static boolean widens(int from, int to) { return from == to || to < 6 && (from < to || from == 6 && to > 1); }
 
-  public Object invokeWithArguments(Object... a) throws Throwable {
+  public Object invokeWithArguments(Object... arguments) throws Throwable {
     if (spread != null) {
-      Object[] v = (Object[]) a[front];
+      Object[] v = (Object[]) arguments[front];
       if (v == null && types.length > front) throw new NullPointerException("null array reference");
       if ((v == null ? 0 : v.length) != types.length - front) throw new IllegalArgumentException("array is not of length " + (types.length - front));
-      if (front == 0) a = v == null ? new Object[0] : v; else { Object[] all = java.util.Arrays.copyOf(a, types.length, Object[].class); System.arraycopy(v, 0, all, front, v.length); a = all; }
+      if (front == 0) arguments = v == null ? new Object[0] : v; else { Object[] all = java.util.Arrays.copyOf(arguments, types.length, Object[].class); System.arraycopy(v, 0, all, front, v.length); arguments = all; }
     }
-    if (a.length != types.length) { Class<?>[] t = new Class<?>[a.length]; java.util.Arrays.fill(t, Object.class); throw new WrongMethodTypeException("cannot convert " + this + " to " + type(t, Object.class)); }
+    if (arguments.length != types.length) { Class<?>[] t = new Class<?>[arguments.length]; java.util.Arrays.fill(t, Object.class); throw new WrongMethodTypeException("cannot convert " + this + " to " + type(t, Object.class)); }
     // Java converts the last argument first.
-    for (int i = a.length - 1; i >= 0; i--) {
-      Object o = a[i];
+    for (int i = arguments.length - 1; i >= 0; i--) {
+      Object o = arguments[i];
       Class<?> t = types[i];
       if (o != null && o.getClass() != t) if (t.isPrimitive()) number(o, t); else t.cast(o);
     }
-    if (isStatic) return Reflection.invokeDirect(number, null, a);
-    if (a[0] == null) throw new NullPointerException();
-    return Reflection.invokeDirect(number, a[0], java.util.Arrays.copyOfRange(a, 1, a.length));
+    if (isStatic) return Reflection.invokeDirect(number, null, arguments);
+    if (arguments[0] == null) throw new NullPointerException();
+    return Reflection.invokeDirect(number, arguments[0], java.util.Arrays.copyOfRange(arguments, 1, arguments.length));
   }
   // Numbers may become longer, but not shorter.
   private static final Class<?>[] PRIMITIVES = {byte.class, short.class, int.class, long.class, float.class, double.class, char.class, boolean.class};

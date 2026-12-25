@@ -14,8 +14,8 @@ public final class Boolean implements java.io.Serializable, Comparable<Boolean> 
   public static String toString(boolean v) { return v ? "true" : "false"; }
   public int hashCode() { return hashCode(value); }
   public static int hashCode(boolean v) { return v ? 1231 : 1237; }
-  public boolean equals(Object o) { return o instanceof Boolean && ((Boolean) o).value == value; }
-  public int compareTo(Boolean o) { return compare(value, o.value); }
+  public boolean equals(Object obj) { return obj instanceof Boolean && ((Boolean) obj).value == value; }
+  public int compareTo(Boolean b) { return compare(value, b.value); }
   public static int compare(boolean a, boolean b) { return a == b ? 0 : a ? 1 : -1; }
   public static boolean logicalAnd(boolean a, boolean b) { return a & b; }
   public static boolean logicalOr(boolean a, boolean b) { return a | b; }

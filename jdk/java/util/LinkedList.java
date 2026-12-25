@@ -44,8 +44,8 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
   public boolean addAll(Collection<? extends E> c) { for (Object e : c.toArray()) { @SuppressWarnings("unchecked") E x = (E) e; before(null, x); } return c.size() > 0; }
   public void clear() { first = last = null; n = 0; modCount++; }
   public E get(int i) { check(i); return node(i).item; }
-  public E set(int i, E e) { check(i); Node<E> x = node(i); E o = x.item; x.item = e; return o; }
-  public void add(int i, E e) { if (i < 0 || i > n) throw new IndexOutOfBoundsException("Index: " + i + ", Size: " + n); before(i == n ? null : node(i), e); }
+  public E set(int i, E element) { check(i); Node<E> x = node(i); E o = x.item; x.item = element; return o; }
+  public void add(int i, E element) { if (i < 0 || i > n) throw new IndexOutOfBoundsException("Index: " + i + ", Size: " + n); before(i == n ? null : node(i), element); }
   public E remove(int i) { check(i); return unlink(node(i)); }
   public E peek() { return first == null ? null : first.item; }
   public E element() { return getFirst(); }
@@ -82,6 +82,6 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
     ListIterator<E> i = listIterator(n);
     return new Iterator<E>() { public boolean hasNext() { return i.hasPrevious(); } public E next() { return i.previous(); } public void remove() { i.remove(); } };
   }
-  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { o.defaultWriteObject(); o.writeInt(n); for (Object x : this) o.writeObject(x); }
-  @SuppressWarnings("unchecked") private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { i.defaultReadObject(); for (int k = i.readInt(); k > 0; k--) before(null, (E) i.readObject()); }
+  private void writeObject(java.io.ObjectOutputStream s) throws java.io.IOException { s.defaultWriteObject(); s.writeInt(n); for (Object x : this) s.writeObject(x); }
+  @SuppressWarnings("unchecked") private void readObject(java.io.ObjectInputStream s) throws java.io.IOException, ClassNotFoundException { s.defaultReadObject(); for (int k = s.readInt(); k > 0; k--) before(null, (E) s.readObject()); }
 }

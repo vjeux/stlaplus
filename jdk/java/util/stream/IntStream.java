@@ -11,9 +11,9 @@ public final class IntStream implements BaseStream<Integer> {
   private void take() { if (used) throw new IllegalStateException("stream has already been operated upon or closed"); used = true; }
   public void close() {}
   private static final class At { int i; long l; long n; int v; boolean ready, on; }
-  public static IntStream of(int... a) { At s = new At(); return new IntStream(() -> s.i < a.length, () -> a[s.i++]); }
+  public static IntStream of(int... values) { At s = new At(); return new IntStream(() -> s.i < values.length, () -> values[s.i++]); }
   public static IntStream empty() { return of(new int[0]); }
-  public static IntStream generate(IntSupplier f) { return new IntStream(() -> true, f); }
+  public static IntStream generate(IntSupplier s) { return new IntStream(() -> true, s); }
   public static IntStream iterate(int a, IntUnaryOperator f) { At s = new At(); return new IntStream(() -> true, () -> { s.v = s.on ? f.applyAsInt(s.v) : a; s.on = true; return s.v; }); }
   public static IntStream concat(IntStream a, IntStream b) { a.take(); b.take(); return new IntStream(() -> a.more.getAsBoolean() || b.more.getAsBoolean(), () -> a.more.getAsBoolean() ? a.get.getAsInt() : b.get.getAsInt()); }
   public static IntStream range(int a, int b) { At s = new At(); s.l = a; return new IntStream(() -> s.l < b, () -> (int) s.l++); }
@@ -23,7 +23,7 @@ public final class IntStream implements BaseStream<Integer> {
   public IntStream filter(IntPredicate f) { take(); At s = new At(); return pull(() -> { while (more.getAsBoolean()) { s.v = get.getAsInt(); if (f.test(s.v)) return true; } return false; }, s); }
   public IntStream limit(long n) { take(); At s = new At(); return new IntStream(() -> s.n < n && more.getAsBoolean(), () -> { s.n++; return get.getAsInt(); }); }
   public IntStream skip(long n) { take(); At s = new At(); return new IntStream(() -> { while (s.n < n && more.getAsBoolean()) { get.getAsInt(); s.n++; } return more.getAsBoolean(); }, get); }
-  public IntStream takeWhile(IntPredicate f) { take(); At s = new At(); return pull(() -> { if (s.on || !more.getAsBoolean()) return false; s.v = get.getAsInt(); s.on = !f.test(s.v); return !s.on; }, s); }
+  public IntStream takeWhile(IntPredicate predicate) { take(); At s = new At(); return pull(() -> { if (s.on || !more.getAsBoolean()) return false; s.v = get.getAsInt(); s.on = !predicate.test(s.v); return !s.on; }, s); }
   public IntStream peek(IntConsumer f) { return map(v -> { f.accept(v); return v; }); }
   public IntStream map(IntUnaryOperator f) { take(); return new IntStream(more, () -> f.applyAsInt(get.getAsInt())); }
   public LongStream mapToLong(IntToLongFunction f) { take(); return new LongStream(more, () -> f.applyAsLong(get.getAsInt())); }

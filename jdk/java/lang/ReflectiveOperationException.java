@@ -2,7 +2,7 @@ package java.lang;
 
 public class ReflectiveOperationException extends Exception {
   public ReflectiveOperationException() {}
-  public ReflectiveOperationException(String m) { super(m); }
-  public ReflectiveOperationException(String m, Throwable t) { super(m, t); }
-  public ReflectiveOperationException(Throwable t) { super(t); }
+  public ReflectiveOperationException(String message) { super(message); }
+  public ReflectiveOperationException(String message, Throwable cause) { super(message, cause); }
+  public ReflectiveOperationException(Throwable cause) { super(cause); }
 }

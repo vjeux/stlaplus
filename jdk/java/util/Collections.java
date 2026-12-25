@@ -16,64 +16,64 @@ public final class Collections {
 
   public static <T extends Comparable<? super T>> void sort(List<T> list) { list.sort(null); }
   public static <T> void sort(List<T> list, Comparator<? super T> c) { list.sort(c); }
-  public static <T> int binarySearch(List<? extends Comparable<? super T>> l, T k) {
-    int lo = 0, hi = l.size() - 1;
-    while (lo <= hi) { int m = lo + hi >>> 1, r = l.get(m).compareTo(k); if (r < 0) lo = m + 1; else if (r > 0) hi = m - 1; else return m; }
+  public static <T> int binarySearch(List<? extends Comparable<? super T>> list, T key) {
+    int lo = 0, hi = list.size() - 1;
+    while (lo <= hi) { int m = lo + hi >>> 1, r = list.get(m).compareTo(key); if (r < 0) lo = m + 1; else if (r > 0) hi = m - 1; else return m; }
     return -(lo + 1);
   }
-  public static <T> int binarySearch(List<? extends T> l, T k, Comparator<? super T> c) {
-    int lo = 0, hi = l.size() - 1;
-    while (lo <= hi) { int m = lo + hi >>> 1, r = c.compare(l.get(m), k); if (r < 0) lo = m + 1; else if (r > 0) hi = m - 1; else return m; }
+  public static <T> int binarySearch(List<? extends T> list, T key, Comparator<? super T> c) {
+    int lo = 0, hi = list.size() - 1;
+    while (lo <= hi) { int m = lo + hi >>> 1, r = c.compare(list.get(m), key); if (r < 0) lo = m + 1; else if (r > 0) hi = m - 1; else return m; }
     return -(lo + 1);
   }
-  public static void reverse(List<?> l) { @SuppressWarnings("unchecked") List<Object> x = (List<Object>) l; for (int i = 0, j = x.size() - 1; i < j; i++, j--) swap(x, i, j); }
-  public static void swap(List<?> l, int i, int j) { @SuppressWarnings("unchecked") List<Object> x = (List<Object>) l; x.set(i, x.set(j, x.get(i))); }
-  public static void shuffle(List<?> l) { shuffle(l, new Random()); }
-  public static void shuffle(List<?> l, Random r) {
-    int n = l.size();
-    if (n < 5 || l instanceof RandomAccess) { for (int i = n; i > 1; i--) swap(l, i - 1, r.nextInt(i)); return; }
-    Object[] a = l.toArray();
-    for (int i = n; i > 1; i--) { int j = r.nextInt(i); Object t = a[i - 1]; a[i - 1] = a[j]; a[j] = t; }
-    @SuppressWarnings("unchecked") ListIterator<Object> it = (ListIterator<Object>) l.listIterator();
+  public static void reverse(List<?> list) { @SuppressWarnings("unchecked") List<Object> x = (List<Object>) list; for (int i = 0, j = x.size() - 1; i < j; i++, j--) swap(x, i, j); }
+  public static void swap(List<?> list, int i, int j) { @SuppressWarnings("unchecked") List<Object> x = (List<Object>) list; x.set(i, x.set(j, x.get(i))); }
+  public static void shuffle(List<?> list) { shuffle(list, new Random()); }
+  public static void shuffle(List<?> list, Random rnd) {
+    int n = list.size();
+    if (n < 5 || list instanceof RandomAccess) { for (int i = n; i > 1; i--) swap(list, i - 1, rnd.nextInt(i)); return; }
+    Object[] a = list.toArray();
+    for (int i = n; i > 1; i--) { int j = rnd.nextInt(i); Object t = a[i - 1]; a[i - 1] = a[j]; a[j] = t; }
+    @SuppressWarnings("unchecked") ListIterator<Object> it = (ListIterator<Object>) list.listIterator();
     for (Object e : a) { it.next(); it.set(e); }
   }
-  public static <T> void fill(List<? super T> l, T v) { for (int i = 0; i < l.size(); i++) l.set(i, v); }
-  public static <T extends Object & Comparable<? super T>> T min(Collection<? extends T> c) { Iterator<? extends T> i = c.iterator(); T r = i.next(); while (i.hasNext()) { T e = i.next(); if (e.compareTo(r) < 0) r = e; } return r; }
-  public static <T> T min(Collection<? extends T> c, Comparator<? super T> k) { Iterator<? extends T> i = c.iterator(); T r = i.next(); while (i.hasNext()) { T e = i.next(); if (k.compare(e, r) < 0) r = e; } return r; }
-  public static <T extends Object & Comparable<? super T>> T max(Collection<? extends T> c) { Iterator<? extends T> i = c.iterator(); T r = i.next(); while (i.hasNext()) { T e = i.next(); if (e.compareTo(r) > 0) r = e; } return r; }
-  public static <T> T max(Collection<? extends T> c, Comparator<? super T> k) { Iterator<? extends T> i = c.iterator(); T r = i.next(); while (i.hasNext()) { T e = i.next(); if (k.compare(e, r) > 0) r = e; } return r; }
+  public static <T> void fill(List<? super T> list, T obj) { for (int i = 0; i < list.size(); i++) list.set(i, obj); }
+  public static <T extends Object & Comparable<? super T>> T min(Collection<? extends T> coll) { Iterator<? extends T> i = coll.iterator(); T r = i.next(); while (i.hasNext()) { T e = i.next(); if (e.compareTo(r) < 0) r = e; } return r; }
+  public static <T> T min(Collection<? extends T> coll, Comparator<? super T> comp) { Iterator<? extends T> i = coll.iterator(); T r = i.next(); while (i.hasNext()) { T e = i.next(); if (comp.compare(e, r) < 0) r = e; } return r; }
+  public static <T extends Object & Comparable<? super T>> T max(Collection<? extends T> coll) { Iterator<? extends T> i = coll.iterator(); T r = i.next(); while (i.hasNext()) { T e = i.next(); if (e.compareTo(r) > 0) r = e; } return r; }
+  public static <T> T max(Collection<? extends T> coll, Comparator<? super T> comp) { Iterator<? extends T> i = coll.iterator(); T r = i.next(); while (i.hasNext()) { T e = i.next(); if (comp.compare(e, r) > 0) r = e; } return r; }
   public static int frequency(Collection<?> c, Object o) { int n = 0; for (Object e : c) if (Objects.equals(o, e)) n++; return n; }
-  public static boolean disjoint(Collection<?> a, Collection<?> b) { for (Object e : a) if (b.contains(e)) return false; return true; }
-  @SafeVarargs public static <T> boolean addAll(Collection<? super T> c, T... a) { boolean r = false; for (T e : a) r |= c.add(e); return r; }
-  public static <T> List<T> nCopies(int n, T v) {
+  public static boolean disjoint(Collection<?> c1, Collection<?> c2) { for (Object e : c1) if (c2.contains(e)) return false; return true; }
+  @SafeVarargs public static <T> boolean addAll(Collection<? super T> c, T... elements) { boolean r = false; for (T e : elements) r |= c.add(e); return r; }
+  public static <T> List<T> nCopies(int n, T o) {
     if (n < 0) throw new IllegalArgumentException("List length = " + n);
-    return new AbstractList<T>() { public int size() { return n; } public T get(int i) { if (i < 0 || i >= n) throw new IndexOutOfBoundsException("Index: " + i + ", Size: " + n); return v; } };
+    return new AbstractList<T>() { public int size() { return n; } public T get(int i) { if (i < 0 || i >= n) throw new IndexOutOfBoundsException("Index: " + i + ", Size: " + n); return o; } };
   }
   @SuppressWarnings("unchecked") public static <T> Comparator<T> reverseOrder() { return (Comparator<T>) ReverseComparator.REVERSE_ORDER; }
-  @SuppressWarnings("unchecked") public static <T> Comparator<T> reverseOrder(Comparator<T> c) { return c == null ? reverseOrder() : c == ReverseComparator.REVERSE_ORDER ? (Comparator<T>) Comparators.NaturalOrderComparator.INSTANCE : c == Comparators.NaturalOrderComparator.INSTANCE ? reverseOrder() : c instanceof ReverseComparator2 ? ((ReverseComparator2<T>) c).cmp : new ReverseComparator2<>(c); }
+  @SuppressWarnings("unchecked") public static <T> Comparator<T> reverseOrder(Comparator<T> cmp) { return cmp == null ? reverseOrder() : cmp == ReverseComparator.REVERSE_ORDER ? (Comparator<T>) Comparators.NaturalOrderComparator.INSTANCE : cmp == Comparators.NaturalOrderComparator.INSTANCE ? reverseOrder() : cmp instanceof ReverseComparator2 ? ((ReverseComparator2<T>) cmp).cmp : new ReverseComparator2<>(cmp); }
   public static <T> Enumeration<T> enumeration(Collection<T> c) { Iterator<T> i = c.iterator(); return new Enumeration<T>() { public boolean hasMoreElements() { return i.hasNext(); } public T nextElement() { return i.next(); } }; }
   public static <T> ArrayList<T> list(Enumeration<T> e) { ArrayList<T> l = new ArrayList<>(); while (e.hasMoreElements()) l.add(e.nextElement()); return l; }
 
   public static <T> List<T> singletonList(T o) { return new SingletonList<>(o); }
   public static <T> Set<T> singleton(T o) { return new SingletonSet<>(o); }
-  public static <K, V> Map<K, V> singletonMap(K k, V v) { return new SingletonMap<>(k, v); }
+  public static <K, V> Map<K, V> singletonMap(K key, V value) { return new SingletonMap<>(key, value); }
   @SuppressWarnings("unchecked") public static <T> Collection<T> unmodifiableCollection(Collection<? extends T> c) { return new UnmodifiableCollection<>((Collection<T>) c); }
-  @SuppressWarnings("unchecked") public static <T> Set<T> unmodifiableSet(Set<? extends T> c) { return new UnmodifiableSet<>((Set<T>) c); }
-  @SuppressWarnings("unchecked") public static <T> List<T> unmodifiableList(List<? extends T> c) { return UnmodifiableList.of((List<T>) c); }
+  @SuppressWarnings("unchecked") public static <T> Set<T> unmodifiableSet(Set<? extends T> s) { return new UnmodifiableSet<>((Set<T>) s); }
+  @SuppressWarnings("unchecked") public static <T> List<T> unmodifiableList(List<? extends T> list) { return UnmodifiableList.of((List<T>) list); }
   @SuppressWarnings("unchecked") public static <K, V> Map<K, V> unmodifiableMap(Map<? extends K, ? extends V> m) { return new UnmodifiableMap<>((Map<K, V>) m); }
   @SuppressWarnings("unchecked") public static <K, V> SortedMap<K, V> unmodifiableSortedMap(SortedMap<K, ? extends V> m) { return new TreeMap<>((SortedMap<K, V>) m); }
   public static <T> Collection<T> synchronizedCollection(Collection<T> c) { return new SynchronizedCollection<>(c, null); }
-  public static <T> Set<T> synchronizedSet(Set<T> c) { return new SynchronizedSet<>(c); }
-  public static <T> List<T> synchronizedList(List<T> c) { return SynchronizedList.of(c, null); }
+  public static <T> Set<T> synchronizedSet(Set<T> s) { return new SynchronizedSet<>(s); }
+  public static <T> List<T> synchronizedList(List<T> list) { return SynchronizedList.of(list, null); }
   public static <K, V> Map<K, V> synchronizedMap(Map<K, V> m) { return new SynchronizedMap<>(m); }
-  public static <E> Set<E> newSetFromMap(Map<E, Boolean> m) {
+  public static <E> Set<E> newSetFromMap(Map<E, Boolean> map) {
     return new AbstractSet<E>() {
-      public Iterator<E> iterator() { return m.keySet().iterator(); }
-      public int size() { return m.size(); }
-      public boolean contains(Object o) { return m.containsKey(o); }
-      public boolean add(E e) { return m.put(e, Boolean.TRUE) == null; }
-      public boolean remove(Object o) { return m.remove(o) != null; }
-      public void clear() { m.clear(); }
+      public Iterator<E> iterator() { return map.keySet().iterator(); }
+      public int size() { return map.size(); }
+      public boolean contains(Object o) { return map.containsKey(o); }
+      public boolean add(E e) { return map.put(e, Boolean.TRUE) == null; }
+      public boolean remove(Object o) { return map.remove(o) != null; }
+      public void clear() { map.clear(); }
     };
   }
 
@@ -103,7 +103,7 @@ public final class Collections {
 
   static final class ReverseComparator implements Comparator<Comparable<Object>>, java.io.Serializable {
     static final ReverseComparator REVERSE_ORDER = new ReverseComparator();
-    public int compare(Comparable<Object> a, Comparable<Object> b) { return b.compareTo(a); }
+    public int compare(Comparable<Object> c1, Comparable<Object> c2) { return c2.compareTo(c1); }
     public Comparator<Comparable<Object>> reversed() { return Comparator.naturalOrder(); }
     private Object readResolve() { return REVERSE_ORDER; }
   }

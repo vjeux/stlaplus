@@ -20,8 +20,8 @@ public final class Long extends Number implements Comparable<Long> {
   public String toString() { return toString(value); }
   public int hashCode() { return hashCode(value); }
   public static int hashCode(long v) { return (int) (v ^ v >>> 32); }
-  public boolean equals(Object o) { return o instanceof Long && ((Long) o).value == value; }
-  public int compareTo(Long o) { return compare(value, o.value); }
+  public boolean equals(Object obj) { return obj instanceof Long && ((Long) obj).value == value; }
+  public int compareTo(Long anotherLong) { return compare(value, anotherLong.value); }
   public static int compare(long a, long b) { return a < b ? -1 : a == b ? 0 : 1; }
   public static int compareUnsigned(long a, long b) { return compare(a + MIN_VALUE, b + MIN_VALUE); }
   public static int signum(long v) { return (int) (v >> 63 | -v >>> 63); }
@@ -79,7 +79,7 @@ public final class Long extends Number implements Comparable<Long> {
     if (s == null) throw new NumberFormatException("Cannot parse null string");
     return parse(s, radix, MIN_VALUE, MAX_VALUE);
   }
-  public static Long decode(String s) { return valueOf(decodeRange(s, MIN_VALUE, MAX_VALUE)); }
+  public static Long decode(String nm) { return valueOf(decodeRange(nm, MIN_VALUE, MAX_VALUE)); }
   static long decodeRange(String s, long min, long max) {
     if (s.isEmpty()) throw new NumberFormatException("Zero length string");
     int i = 0, radix = 10;
@@ -91,12 +91,12 @@ public final class Long extends Number implements Comparable<Long> {
     if (s.startsWith("-", i) || s.startsWith("+", i)) throw new NumberFormatException("Sign character in wrong position");
     return parse((neg ? "-" : "") + s.substring(i), radix, min, max);
   }
-  public static Long getLong(String name) { return getLong(name, null); }
-  public static Long getLong(String name, long dflt) { Long r = getLong(name, null); return r == null ? valueOf(dflt) : r; }
-  public static Long getLong(String name, Long dflt) {
-    String v = name == null || name.isEmpty() ? null : System.getProperty(name);
+  public static Long getLong(String nm) { return getLong(nm, null); }
+  public static Long getLong(String nm, long dflt) { Long r = getLong(nm, null); return r == null ? valueOf(dflt) : r; }
+  public static Long getLong(String nm, Long val) {
+    String v = nm == null || nm.isEmpty() ? null : System.getProperty(nm);
     if (v != null) try { return decode(v); } catch (NumberFormatException e) { }
-    return dflt;
+    return val;
   }
 
   public static int bitCount(long i) { return Integer.bitCount((int) i) + Integer.bitCount((int) (i >>> 32)); }

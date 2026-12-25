@@ -28,16 +28,16 @@ public class Thread implements Runnable {
   private static synchronized String nextName() { return "Thread-" + names++; }
   private static synchronized long nextId() { return ids++; }
   public Thread() { this(null, null, nextName()); }
-  public Thread(Runnable r) { this(null, r, nextName()); }
+  public Thread(Runnable task) { this(null, task, nextName()); }
   public Thread(String name) { this(null, null, name); }
-  public Thread(Runnable r, String name) { this(null, r, name); }
-  public Thread(ThreadGroup g, Runnable r) { this(g, r, nextName()); }
-  public Thread(ThreadGroup g, String name) { this(g, null, name); }
-  public Thread(ThreadGroup g, Runnable r, String name) { this(g, r, name, 0); }
-  public Thread(ThreadGroup g, Runnable r, String name, long stackSize) {
+  public Thread(Runnable task, String name) { this(null, task, name); }
+  public Thread(ThreadGroup group, Runnable task) { this(group, task, nextName()); }
+  public Thread(ThreadGroup group, String name) { this(group, null, name); }
+  public Thread(ThreadGroup group, Runnable task, String name) { this(group, task, name, 0); }
+  public Thread(ThreadGroup group, Runnable task, String name, long stackSize) {
     if (name == null) throw new NullPointerException("'name' is null");
     this.name = name;
-    target = r;
+    target = task;
     id = nextId();
     Thread parent = currentThread();
     daemon = parent != null && parent.daemon;
@@ -112,11 +112,11 @@ public class Thread implements Runnable {
   public StackTraceElement[] getStackTrace() { return new StackTraceElement[0]; }
   public static void dumpStack() { new Exception("Stack trace").printStackTrace(); }
   public ClassLoader getContextClassLoader() { return loader == null ? ClassLoader.getSystemClassLoader() : loader; }
-  public void setContextClassLoader(ClassLoader l) { loader = l; }
+  public void setContextClassLoader(ClassLoader cl) { loader = cl; }
   public UncaughtExceptionHandler getUncaughtExceptionHandler() { return handler != null ? handler : ThreadGroup.MAIN; }
-  public void setUncaughtExceptionHandler(UncaughtExceptionHandler h) { handler = h; }
+  public void setUncaughtExceptionHandler(UncaughtExceptionHandler ueh) { handler = ueh; }
   public static UncaughtExceptionHandler getDefaultUncaughtExceptionHandler() { return dflt; }
-  public static void setDefaultUncaughtExceptionHandler(UncaughtExceptionHandler h) { dflt = h; }
+  public static void setDefaultUncaughtExceptionHandler(UncaughtExceptionHandler ueh) { dflt = ueh; }
   public static Map<Thread, StackTraceElement[]> getAllStackTraces() { return new HashMap<>(); }
   public String toString() { return "Thread[#" + id + "," + name + "," + priority + ",main]"; }
 }

@@ -5,6 +5,9 @@ import java.util.Arrays;
 /**
  * Follows the values on the stack through the code of a method: which instruction put each of them there. A value that can come
  * from several places has none. This is how Java finds out what was null.
+ *
+ * Java goes through the code from the first instruction to the last, and each one that it has reached hands on what is known there. It does so again while some are
+ * still missing and new ones are reached, and stops when it comes to the instruction that failed. So what gets there later, from behind in a loop, does not count.
  */
 final class NullFlow {
   static final int MANY = -1;
@@ -16,22 +19,30 @@ final class NullFlow {
     + "11eexx111010xxxx1010" + "0001";
 
   private final byte[] file;
-  private final int[] at, handlers;
+  private final int[] at;
   final byte[] code;
   /** By the place of an instruction: where each value on the stack comes from. A long or double has two places. */
   final int[][] from;
   /** Local variables that were written before an instruction, one bit for each. */
   final long[] written;
-  private int[] todo = new int[16];
-  private int waiting;
+  private boolean news;
 
-  /** `file` is a class file, and `at` has the places of its constants. */
-  NullFlow(byte[] file, int[] at, byte[] code, int[] handlers) {
-    this.file = file; this.at = at; this.code = code; this.handlers = handlers;
+  /** `file` is a class file, and `at` has the places of its constants. `failed` is the instruction that met a null. */
+  NullFlow(byte[] file, int[] at, byte[] code, int[] handlers, int failed) {
+    this.file = file; this.at = at; this.code = code;
     from = new int[code.length][];
     written = new long[code.length];
     reach(0, new int[0], 0);
-    while (waiting > 0) step(todo[--waiting]);
+    // Where an exception is caught nothing is known, and of the exception only where it is.
+    for (int i = 2; i < handlers.length; i += 4) if (from[handlers[i]] == null) reach(handlers[i], new int[] {handlers[i]}, 0);
+    for (boolean missing = true; missing && news; ) {
+      missing = news = false;
+      for (int pc = 0; pc < code.length; ) {
+        if (from[pc] == null) missing = true; else step(pc);
+        pc += length(pc);
+        if (pc == failed && from[pc] != null) return;
+      }
+    }
   }
 
   int u1(int p) { return code[p] & 255; }
@@ -67,21 +78,18 @@ final class NullFlow {
   /** The instruction that put the value there which has so many places above it, or MANY. */
   int source(int pc, int above) { int[] s = from[pc]; return s == null || above >= s.length ? MANY : s[s.length - 1 - above]; }
 
-  private void reach(int pc, int[] s, long w) {
+  /** What is known here comes together with what was known there. The two stay together: the next place that the same instruction leads to gets both. */
+  private long reach(int pc, int[] s, long w) {
     int[] old = from[pc];
-    boolean news = old == null;
-    if (news) from[pc] = s.clone(); else for (int i = 0; i < old.length && i < s.length; i++) if (old[i] != s[i] && old[i] != MANY) { old[i] = MANY; news = true; }
-    if ((written[pc] | w) != written[pc]) { written[pc] |= w; news = true; }
-    if (!news) return;
-    if (waiting == todo.length) todo = Arrays.copyOf(todo, 2 * waiting);
-    todo[waiting++] = pc;
+    if (old == null) news = true; else for (int i = 0; i < old.length && i < s.length; i++) if (old[i] != s[i]) s[i] = MANY;
+    from[pc] = s.clone();
+    return written[pc] |= w;
   }
 
   private void step(int pc) {
     int op = u1(pc), next = pc + length(pc);
     long w = written[pc];
     int[] s = from[pc];
-    for (int i = 0; i < handlers.length; i += 4) if (pc >= handlers[i] && pc < handlers[i + 1]) reach(handlers[i + 2], new int[] {MANY}, w);
     boolean wide = op == 196;
     if (wide) op = u1(pc + 1);
     if (op >= 54 && op <= 78 || op == 132) {
@@ -91,14 +99,15 @@ final class NullFlow {
     }
     int[] r = result(op, pc, s);
     if (r == null) return;
+    r = r.clone();
+    if (op == 168 || op == 201) reach(next, s.clone(), w); else if (op < 167 || op > 171 && op < 200) w = reach(next, r, w);
     if (op >= 153 && op <= 168 || op == 198 || op == 199) reach(pc + s2(pc + 1), r, w);
     else if (op == 200 || op == 201) reach(pc + s4(pc + 1), r, w);
     else if (op == 170 || op == 171) {
       int p = pc + 4 & ~3, n = op == 170 ? s4(p + 8) - s4(p + 4) + 1 : s4(p + 4);
-      reach(pc + s4(p), r, w);
-      for (int i = 0; i < n; i++) reach(pc + s4(p + 12 + (op == 170 ? 4 : 8) * i), r, w);
+      w = reach(pc + s4(p), r, w);
+      for (int i = 0; i < n; i++) w = reach(pc + s4(p + 12 + (op == 170 ? 4 : 8) * i), r, w);
     }
-    if (op == 168 || op == 201) reach(next, s, w); else if (op < 167 || op > 171 && op < 200) reach(next, r, w);
   }
 
   /** The stack after an instruction, or null if none follows. */

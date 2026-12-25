@@ -2,7 +2,7 @@ package java.util;
 
 public class NoSuchElementException extends RuntimeException {
   public NoSuchElementException() {}
-  public NoSuchElementException(String m) { super(m); }
-  public NoSuchElementException(String m, Throwable t) { super(m, t); }
-  public NoSuchElementException(Throwable t) { super(t); }
+  public NoSuchElementException(String s) { super(s); }
+  public NoSuchElementException(String s, Throwable cause) { super(s, cause); }
+  public NoSuchElementException(Throwable cause) { super(cause); }
 }

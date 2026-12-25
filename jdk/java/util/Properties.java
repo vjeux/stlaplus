@@ -9,34 +9,34 @@ public class Properties extends Hashtable<Object, Object> {
   private ConcurrentHashMap<Object, Object> map = new ConcurrentHashMap<>(8);
   public Properties() { this(null); }
   public Properties(Properties d) { super(1); defaults = d; }
-  public synchronized Object setProperty(String k, String v) { return put(k, v); }
-  public String getProperty(String k) { Object v = map.get(k); return v instanceof String ? (String) v : defaults != null ? defaults.getProperty(k) : null; }
-  public String getProperty(String k, String d) { String v = getProperty(k); return v == null ? d : v; }
+  public synchronized Object setProperty(String key, String value) { return put(key, value); }
+  public String getProperty(String key) { Object v = map.get(key); return v instanceof String ? (String) v : defaults != null ? defaults.getProperty(key) : null; }
+  public String getProperty(String key, String defaultValue) { String v = getProperty(key); return v == null ? defaultValue : v; }
   public int size() { return map.size(); }
   public boolean isEmpty() { return map.isEmpty(); }
   public Enumeration<Object> keys() { return Collections.enumeration(map.keySet()); }
   public Enumeration<Object> elements() { return Collections.enumeration(map.values()); }
-  public boolean contains(Object v) { return map.containsValue(v); }
-  public boolean containsValue(Object v) { return map.containsValue(v); }
-  public boolean containsKey(Object k) { return map.containsKey(k); }
-  public Object get(Object k) { return map.get(k); }
-  public synchronized Object put(Object k, Object v) { return map.put(k, v); }
+  public boolean contains(Object value) { return map.containsValue(value); }
+  public boolean containsValue(Object value) { return map.containsValue(value); }
+  public boolean containsKey(Object key) { return map.containsKey(key); }
+  public Object get(Object key) { return map.get(key); }
+  public synchronized Object put(Object key, Object value) { return map.put(key, value); }
   public synchronized Object remove(Object key) { return map.remove(key); }
-  public synchronized void putAll(Map<?, ?> m) { map.putAll(m); }
+  public synchronized void putAll(Map<?, ?> t) { map.putAll(t); }
   public synchronized void clear() { map.clear(); }
   public synchronized String toString() { return map.toString(); }
   public Set<Object> keySet() { return map.keySet(); }
   public Collection<Object> values() { return map.values(); }
   public Set<Map.Entry<Object, Object>> entrySet() { return map.entrySet(); }
-  public Object getOrDefault(Object k, Object d) { return map.getOrDefault(k, d); }
+  public Object getOrDefault(Object key, Object defaultValue) { return map.getOrDefault(key, defaultValue); }
   public synchronized Object clone() { Properties p = new Properties(defaults); p.map.putAll(map); return p; }
   public Set<String> stringPropertyNames() { Map<String, String> m = new HashMap<>(); names(m); return Collections.unmodifiableSet(m.keySet()); }
   private void names(Map<String, String> m) { if (defaults != null) defaults.names(m); for (Map.Entry<Object, Object> e : map.entrySet()) if (e.getKey() instanceof String && e.getValue() instanceof String) m.put((String) e.getKey(), (String) e.getValue()); }
   public Enumeration<?> propertyNames() { return Collections.enumeration(stringPropertyNames()); }
 
-  public synchronized void load(InputStream in) throws IOException { load(new InputStreamReader(in, java.nio.charset.StandardCharsets.ISO_8859_1)); }
-  public synchronized void load(Reader r) throws IOException {
-    BufferedReader b = new BufferedReader(r);
+  public synchronized void load(InputStream inStream) throws IOException { load(new InputStreamReader(inStream, java.nio.charset.StandardCharsets.ISO_8859_1)); }
+  public synchronized void load(Reader reader) throws IOException {
+    BufferedReader b = new BufferedReader(reader);
     for (String l; (l = b.readLine()) != null; ) {
       l = l.stripLeading();
       if (l.isEmpty() || l.charAt(0) == '#' || l.charAt(0) == '!') continue;

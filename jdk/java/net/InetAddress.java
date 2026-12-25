@@ -32,37 +32,37 @@ public class InetAddress implements Serializable {
   public byte[] getAddress() { return bytes.clone(); }
   public boolean isLoopbackAddress() { if (bytes.length == 4) return bytes[0] == 127; for (int i = 0; i < 15; i++) if (bytes[i] != 0) return false; return bytes[15] == 1; }
   public boolean isAnyLocalAddress() { for (byte b : bytes) if (b != 0) return false; return true; }
-  @Override public boolean equals(Object o) { return o instanceof InetAddress && Arrays.equals(bytes, ((InetAddress) o).bytes); }
+  @Override public boolean equals(Object obj) { return obj instanceof InetAddress && Arrays.equals(bytes, ((InetAddress) obj).bytes); }
   @Override public int hashCode() { int h = 0; for (int i = 0; i < bytes.length; i += 4) h += (bytes[i] & 255) << 24 | (bytes[i + 1] & 255) << 16 | (bytes[i + 2] & 255) << 8 | bytes[i + 3] & 255; return h; }
   @Override public String toString() { return (host == null ? "" : host) + "/" + getHostAddress(); }
 
   public static InetAddress getLoopbackAddress() { return make("localhost", new byte[] {127, 0, 0, 1}); }
-  public static InetAddress getByAddress(byte[] b) throws UnknownHostException { return getByAddress(null, b); }
-  public static InetAddress getByAddress(String h, byte[] b) throws UnknownHostException { if (b.length != 4 && b.length != 16) throw new UnknownHostException("addr is of illegal length"); return make(h, b.clone()); }
+  public static InetAddress getByAddress(byte[] addr) throws UnknownHostException { return getByAddress(null, addr); }
+  public static InetAddress getByAddress(String host, byte[] addr) throws UnknownHostException { if (addr.length != 4 && addr.length != 16) throw new UnknownHostException("addr is of illegal length"); return make(host, addr.clone()); }
   public static InetAddress getLocalHost() throws UnknownHostException {
     String h;
     try (InputStream in = new FileInputStream("/proc/sys/kernel/hostname")) { h = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1).trim(); } catch (IOException e) { h = "localhost"; }
     if (h.equals("localhost")) return getLoopbackAddress();
     try { return getAllByName(h)[0]; } catch (UnknownHostException e) { throw new UnknownHostException(h + ": " + e.getMessage()); }
   }
-  public static InetAddress getByName(String h) throws UnknownHostException { return getAllByName(h)[0]; }
+  public static InetAddress getByName(String host) throws UnknownHostException { return getAllByName(host)[0]; }
   /** All addresses of a name, IPv4 first. */
-  public static InetAddress[] getAllByName(String h) throws UnknownHostException {
-    if (h == null || h.isEmpty()) return new InetAddress[] {getLoopbackAddress()};
-    if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
+  public static InetAddress[] getAllByName(String host) throws UnknownHostException {
+    if (host == null || host.isEmpty()) return new InetAddress[] {getLoopbackAddress()};
+    if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
     byte[] out = new byte[17 * 64];
-    int n = Sys.lookup(Host.zero(Host.bytes(h)), out);
-    if (n <= 0) throw new UnknownHostException(h + ": " + Sys.unknown(n));
-    boolean literal = h.indexOf(':') >= 0 || h.matches("[0-9.]+");
+    int n = Sys.lookup(Host.zero(Host.bytes(host)), out);
+    if (n <= 0) throw new UnknownHostException(host + ": " + Sys.unknown(n));
+    boolean literal = host.indexOf(':') >= 0 || host.matches("[0-9.]+");
     List<InetAddress> l = new ArrayList<>();
     for (int size : new int[] {4, 16}) for (int i = 0; i < n; i++) if (out[17 * i] == size) {
-      InetAddress a = make(literal ? null : h, Arrays.copyOfRange(out, 17 * i + 1, 17 * i + 1 + size));
+      InetAddress a = make(literal ? null : host, Arrays.copyOfRange(out, 17 * i + 1, 17 * i + 1 + size));
       if (!l.contains(a)) l.add(a);
     }
     return l.toArray(new InetAddress[0]);
   }
-  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = o.putFields(); int a = 0; if (bytes.length == 4) for (byte x : bytes) a = a << 8 | x & 255; f.put("address", a); f.put("family", 2); f.put("hostName", (Object) host); o.writeFields(); }
-  private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { java.io.ObjectInputStream.GetField f = i.readFields(); int a = f.get("address", 0); host = (String) f.get("hostName", (Object) null); bytes = new byte[] {(byte) (a >> 24), (byte) (a >> 16), (byte) (a >> 8), (byte) a}; }
+  private void writeObject(java.io.ObjectOutputStream s) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = s.putFields(); int a = 0; if (bytes.length == 4) for (byte x : bytes) a = a << 8 | x & 255; f.put("address", a); f.put("family", 2); f.put("hostName", (Object) host); s.writeFields(); }
+  private void readObject(java.io.ObjectInputStream s) throws java.io.IOException, ClassNotFoundException { java.io.ObjectInputStream.GetField f = s.readFields(); int a = f.get("address", 0); host = (String) f.get("hostName", (Object) null); bytes = new byte[] {(byte) (a >> 24), (byte) (a >> 16), (byte) (a >> 8), (byte) a}; }
   /** An address is an object of one of the two classes below. */
   private Object readResolve() { return getClass() == InetAddress.class ? new Inet4Address(host, bytes) : this; }
 }

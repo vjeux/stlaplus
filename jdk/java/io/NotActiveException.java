@@ -2,5 +2,5 @@ package java.io;
 
 public class NotActiveException extends ObjectStreamException {
   public NotActiveException() {}
-  public NotActiveException(String m) { super(m); }
+  public NotActiveException(String reason) { super(reason); }
 }

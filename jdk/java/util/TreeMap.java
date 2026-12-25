@@ -35,8 +35,8 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
     while (n != null) { int c = compare(k, n.key); if (c == 0) return n; n = c < 0 ? n.left : n.right; }
     return null;
   }
-  public boolean containsKey(Object k) { return find(k) != null; }
-  public V get(Object k) { Node<K, V> n = find(k); return n == null ? null : n.value; }
+  public boolean containsKey(Object key) { return find(key) != null; }
+  public V get(Object key) { Node<K, V> n = find(key); return n == null ? null : n.value; }
 
   // Where the last search for a new key ended: at this node, on which side of it.
   private transient Node<K, V> spot;
@@ -58,50 +58,50 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
     size++;
     modCount++;
   }
-  public V put(K k, V v) { Node<K, V> n = place(k); if (n != null) return n.setValue(v); hang(k, v); return null; }
-  public V putIfAbsent(K k, V v) { Node<K, V> n = place(k); if (n == null) { hang(k, v); return null; } V o = n.value; if (o == null) n.value = v; return o; }
+  public V put(K key, V value) { Node<K, V> n = place(key); if (n != null) return n.setValue(value); hang(key, value); return null; }
+  public V putIfAbsent(K key, V value) { Node<K, V> n = place(key); if (n == null) { hang(key, value); return null; } V o = n.value; if (o == null) n.value = value; return o; }
   /** A function of the user must leave the map alone. */
   private void same(int mc) { if (mc != modCount) throw new ConcurrentModificationException(); }
   private V change(Node<K, V> n, V v) { if (v == null) delete(n); else n.value = v; return v; }
-  public V computeIfAbsent(K k, java.util.function.Function<? super K, ? extends V> f) {
-    Objects.requireNonNull(f);
-    Node<K, V> n = place(k), at = spot;
+  public V computeIfAbsent(K key, java.util.function.Function<? super K, ? extends V> mappingFunction) {
+    Objects.requireNonNull(mappingFunction);
+    Node<K, V> n = place(key), at = spot;
     boolean side = before;
     if (n != null && n.value != null) return n.value;
     int mc = modCount;
-    V v = f.apply(k);
+    V v = mappingFunction.apply(key);
     same(mc);
-    if (n != null) n.value = v; else if (v != null) { spot = at; before = side; hang(k, v); }
+    if (n != null) n.value = v; else if (v != null) { spot = at; before = side; hang(key, v); }
     return v;
   }
-  public V computeIfPresent(K k, java.util.function.BiFunction<? super K, ? super V, ? extends V> f) {
-    Objects.requireNonNull(f);
-    Node<K, V> n = seek(k);
+  public V computeIfPresent(K key, java.util.function.BiFunction<? super K, ? super V, ? extends V> remappingFunction) {
+    Objects.requireNonNull(remappingFunction);
+    Node<K, V> n = seek(key);
     if (n == null || n.value == null) return null;
     int mc = modCount;
-    V v = f.apply(k, n.value);
+    V v = remappingFunction.apply(key, n.value);
     same(mc);
     return change(n, v);
   }
-  public V compute(K k, java.util.function.BiFunction<? super K, ? super V, ? extends V> f) {
-    Objects.requireNonNull(f);
-    Node<K, V> n = place(k), at = spot;
+  public V compute(K key, java.util.function.BiFunction<? super K, ? super V, ? extends V> remappingFunction) {
+    Objects.requireNonNull(remappingFunction);
+    Node<K, V> n = place(key), at = spot;
     boolean side = before;
     int mc = modCount;
-    V v = f.apply(k, n == null ? null : n.value);
+    V v = remappingFunction.apply(key, n == null ? null : n.value);
     same(mc);
     if (n != null) return change(n, v);
-    if (v != null) { spot = at; before = side; hang(k, v); }
+    if (v != null) { spot = at; before = side; hang(key, v); }
     return v;
   }
-  public V merge(K k, V v, java.util.function.BiFunction<? super V, ? super V, ? extends V> f) {
-    Objects.requireNonNull(f);
-    Objects.requireNonNull(v);
-    Node<K, V> n = place(k);
-    if (n == null) { hang(k, v); return v; }
-    if (n.value == null) return n.value = v;
+  public V merge(K key, V value, java.util.function.BiFunction<? super V, ? super V, ? extends V> remappingFunction) {
+    Objects.requireNonNull(remappingFunction);
+    Objects.requireNonNull(value);
+    Node<K, V> n = place(key);
+    if (n == null) { hang(key, value); return value; }
+    if (n.value == null) return n.value = value;
     int mc = modCount;
-    V r = f.apply(n.value, v);
+    V r = remappingFunction.apply(n.value, value);
     same(mc);
     return change(n, r);
   }
@@ -171,7 +171,7 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
     for (r = n.up; r != null && n == (up ? r.right : r.left); r = r.up) n = r;
     return r;
   }
-  public V remove(Object k) { Node<K, V> n = seek(k); if (n == null) return null; V v = n.value; delete(n); return v; }
+  public V remove(Object key) { Node<K, V> n = seek(key); if (n == null) return null; V v = n.value; delete(n); return v; }
   /** All entries at once, in order: a tree that is full except for its last level, which is red. */
   private void build(int n, Iterator<? extends Entry<? extends K, ? extends V>> it) { size = n; root = build(it, 0, 0, n - 1, 31 - Integer.numberOfLeadingZeros(n + 1), null); }
   private static <K, V> Node<K, V> build(Iterator<? extends Entry<? extends K, ? extends V>> it, int level, int a, int b, int last, Node<K, V> up) {
@@ -192,11 +192,11 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
     modCount++;
     build(c.size(), new Iterator<Entry<K, V>>() { public boolean hasNext() { return i.hasNext(); } public Entry<K, V> next() { return new SimpleEntry<>(i.next(), (V) Boolean.TRUE); } });
   }
-  public void putAll(Map<? extends K, ? extends V> m) {
-    if (size == 0 && m instanceof SortedMap && m.size() > 0 && Objects.equals(comparator, ((SortedMap<?, ?>) m).comparator())) { modCount++; build(m.size(), m.entrySet().iterator()); } else super.putAll(m);
+  public void putAll(Map<? extends K, ? extends V> map) {
+    if (size == 0 && map instanceof SortedMap && map.size() > 0 && Objects.equals(comparator, ((SortedMap<?, ?>) map).comparator())) { modCount++; build(map.size(), map.entrySet().iterator()); } else super.putAll(map);
   }
-  public void forEach(java.util.function.BiConsumer<? super K, ? super V> f) { Objects.requireNonNull(f); int mc = modCount; for (Entry<K, V> e : entrySet()) { f.accept(e.getKey(), e.getValue()); if (!shared && mc != modCount) throw new ConcurrentModificationException(); } }
-  public void replaceAll(java.util.function.BiFunction<? super K, ? super V, ? extends V> f) { Objects.requireNonNull(f); int mc = modCount; for (Entry<K, V> e : entrySet()) { e.setValue(f.apply(e.getKey(), e.getValue())); if (mc != modCount) throw new ConcurrentModificationException(); } }
+  public void forEach(java.util.function.BiConsumer<? super K, ? super V> action) { Objects.requireNonNull(action); int mc = modCount; for (Entry<K, V> e : entrySet()) { action.accept(e.getKey(), e.getValue()); if (!shared && mc != modCount) throw new ConcurrentModificationException(); } }
+  public void replaceAll(java.util.function.BiFunction<? super K, ? super V, ? extends V> function) { Objects.requireNonNull(function); int mc = modCount; for (Entry<K, V> e : entrySet()) { e.setValue(function.apply(e.getKey(), e.getValue())); if (mc != modCount) throw new ConcurrentModificationException(); } }
   public void clear() { root = null; size = 0; modCount++; }
   public Object clone() { TreeMap<K, V> m = new TreeMap<>(comparator, shared); m.build(size, entrySet().iterator()); return m; }
 
@@ -215,13 +215,13 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
   private Node<K, V> outermost(boolean first) { Node<K, V> n = root; if (n != null) while ((first ? n.left : n.right) != null) n = first ? n.left : n.right; return n; }
   private static <K, V> Map.Entry<K, V> export(Node<K, V> n) { return n == null ? null : new SimpleImmutableEntry<>(n); }
   private static <K> K key(Node<K, ?> n) { return n == null ? null : n.key; }
-  public Map.Entry<K, V> lowerEntry(K k) { return export(near(k, true, false)); }
+  public Map.Entry<K, V> lowerEntry(K key) { return export(near(key, true, false)); }
   public K lowerKey(K k) { return key(near(k, true, false)); }
-  public Map.Entry<K, V> floorEntry(K k) { return export(near(k, true, true)); }
+  public Map.Entry<K, V> floorEntry(K key) { return export(near(key, true, true)); }
   public K floorKey(K k) { return key(near(k, true, true)); }
-  public Map.Entry<K, V> ceilingEntry(K k) { return export(near(k, false, true)); }
+  public Map.Entry<K, V> ceilingEntry(K key) { return export(near(key, false, true)); }
   public K ceilingKey(K k) { return key(near(k, false, true)); }
-  public Map.Entry<K, V> higherEntry(K k) { return export(near(k, false, false)); }
+  public Map.Entry<K, V> higherEntry(K key) { return export(near(key, false, false)); }
   public K higherKey(K k) { return key(near(k, false, false)); }
   public Map.Entry<K, V> firstEntry() { return export(end(true)); }
   public Map.Entry<K, V> lastEntry() { return export(end(false)); }
@@ -409,12 +409,12 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
     public SortedSet<K> headSet(K b) { return headSet(b, false); }
     public SortedSet<K> tailSet(K a) { return tailSet(a, true); }
   }
-  public NavigableMap<K, V> subMap(K a, boolean ai, K b, boolean bi) { return new Part<>(this, true, a, ai, true, b, bi, false); }
-  public NavigableMap<K, V> headMap(K b, boolean bi) { return new Part<>(this, false, null, true, true, b, bi, false); }
-  public NavigableMap<K, V> tailMap(K a, boolean ai) { return new Part<>(this, true, a, ai, false, null, true, false); }
-  public SortedMap<K, V> subMap(K a, K b) { return subMap(a, true, b, false); }
-  public SortedMap<K, V> headMap(K b) { return headMap(b, false); }
-  public SortedMap<K, V> tailMap(K a) { return tailMap(a, true); }
+  public NavigableMap<K, V> subMap(K fromKey, boolean ai, K toKey, boolean bi) { return new Part<>(this, true, fromKey, ai, true, toKey, bi, false); }
+  public NavigableMap<K, V> headMap(K toKey, boolean bi) { return new Part<>(this, false, null, true, true, toKey, bi, false); }
+  public NavigableMap<K, V> tailMap(K fromKey, boolean ai) { return new Part<>(this, true, fromKey, ai, false, null, true, false); }
+  public SortedMap<K, V> subMap(K fromKey, K toKey) { return subMap(fromKey, true, toKey, false); }
+  public SortedMap<K, V> headMap(K toKey) { return headMap(toKey, false); }
+  public SortedMap<K, V> tailMap(K fromKey) { return tailMap(fromKey, true); }
   private transient NavigableMap<K, V> turned;
   public NavigableMap<K, V> descendingMap() { if (turned == null) turned = new Part<>(this, false, null, true, false, null, true, true); return turned; }
   public NavigableSet<K> navigableKeySet() { return new Names<>(this); }
@@ -423,6 +423,6 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
 
   Iterator<Entry<K, V>> walk(boolean up) { return new Walk<>(this, null, up); }
   public Set<Entry<K, V>> entrySet() { return new Entries<>(this, null); }
-  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { o.defaultWriteObject(); o.writeInt(size); for (Entry<K, V> e : entrySet()) { o.writeObject(e.getKey()); o.writeObject(e.getValue()); } }
-  @SuppressWarnings("unchecked") private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { i.defaultReadObject(); for (int n = i.readInt(); n > 0; n--) { K k = (K) i.readObject(); put(k, (V) i.readObject()); } }
+  private void writeObject(java.io.ObjectOutputStream s) throws java.io.IOException { s.defaultWriteObject(); s.writeInt(size); for (Entry<K, V> e : entrySet()) { s.writeObject(e.getKey()); s.writeObject(e.getValue()); } }
+  @SuppressWarnings("unchecked") private void readObject(java.io.ObjectInputStream s) throws java.io.IOException, ClassNotFoundException { s.defaultReadObject(); for (int n = s.readInt(); n > 0; n--) { K k = (K) s.readObject(); put(k, (V) s.readObject()); } }
 }

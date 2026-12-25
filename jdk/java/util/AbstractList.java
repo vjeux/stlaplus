@@ -6,8 +6,8 @@ public abstract class AbstractList<E> extends AbstractCollection<E> implements L
   protected AbstractList() {}
   public boolean add(E e) { add(size(), e); return true; }
   public abstract E get(int i);
-  public E set(int i, E e) { throw new UnsupportedOperationException(); }
-  public void add(int i, E e) { throw new UnsupportedOperationException(); }
+  public E set(int i, E element) { throw new UnsupportedOperationException(); }
+  public void add(int i, E element) { throw new UnsupportedOperationException(); }
   public E remove(int i) { throw new UnsupportedOperationException(); }
   public int indexOf(Object o) {
     for (ListIterator<E> i = listIterator(); i.hasNext(); ) { E e = i.next(); if (o == null ? e == null : o.equals(e)) return i.previousIndex(); }

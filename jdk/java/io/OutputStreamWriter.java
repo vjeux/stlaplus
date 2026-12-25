@@ -16,10 +16,10 @@ public class OutputStreamWriter extends Writer {
   private boolean closed;
 
   public OutputStreamWriter(OutputStream out) { this(out, Charset.defaultCharset()); }
-  public OutputStreamWriter(OutputStream out, String cs) throws UnsupportedEncodingException { this(Objects.requireNonNull(out), Charset.named(cs)); }
+  public OutputStreamWriter(OutputStream out, String charsetName) throws UnsupportedEncodingException { this(Objects.requireNonNull(out), Charset.named(charsetName)); }
   public OutputStreamWriter(OutputStream out, Charset cs) { this(out, Objects.requireNonNull(Objects.requireNonNull(out) == out ? cs : null, "charset"), Charset.REPLACE, Charset.REPLACE); }
   /** Reports what it can't write, unless the encoder says something else. */
-  public OutputStreamWriter(OutputStream out, CharsetEncoder e) { this(out, e.charset(), e.malformed(), e.unmappable()); }
+  public OutputStreamWriter(OutputStream out, CharsetEncoder enc) { this(out, enc.charset(), enc.malformed(), enc.unmappable()); }
   private OutputStreamWriter(OutputStream out, Charset cs, int bad, int none) { super(out); this.out = out; charset = cs; this.bad = bad; this.none = none; }
   public String getEncoding() { return closed ? null : charset.old(); }
   private void open() throws IOException { if (closed) throw new IOException("Stream closed"); }
@@ -31,17 +31,17 @@ private int encode(char[] c, int from, int to, boolean last) throws IOException 
   void flushBuffer() throws IOException { synchronized (lock) { open(); push(); } }
 
   @Override public void write(int c) throws IOException { write(new char[] {(char) c}, 0, 1); }
-  @Override public void write(String s, int off, int n) throws IOException { if (n < 0) throw new IndexOutOfBoundsException(); char[] c = new char[n]; s.getChars(off, off + n, c, 0); write(c, 0, n); }
+  @Override public void write(String str, int off, int n) throws IOException { if (n < 0) throw new IndexOutOfBoundsException(); char[] c = new char[n]; str.getChars(off, off + n, c, 0); write(c, 0, n); }
   @Override public Writer append(CharSequence s) throws IOException { write(String.valueOf(s)); return this; }
-  @Override public void write(char[] c, int off, int len) throws IOException {
+  @Override public void write(char[] cbuf, int off, int len) throws IOException {
     synchronized (lock) {
       open();
-      if (off < 0 || len < 0 || len > c.length - off) throw new IndexOutOfBoundsException();
+      if (off < 0 || len < 0 || len > cbuf.length - off) throw new IndexOutOfBoundsException();
       if (len == 0) return;
       int end = off + len;
       // The waiting half goes out together with the next character, before anything else.
       while (high != 0 && off < end) {
-        char[] two = {high, c[off++]};
+        char[] two = {high, cbuf[off++]};
         char next = 0;
         int k = 0;
         while ((k += encode(two, k, 2, false)) < 2) {
@@ -55,9 +55,9 @@ private int encode(char[] c, int from, int to, boolean last) throws IOException 
       int want = (int) Math.min((long) (end - off) * charset.most(), MOST);
       if (want > b.length) { push(); b = new byte[want]; }
       while (true) {
-        off += encode(c, off, end, false);
+        off += encode(cbuf, off, end, false);
         if (off == end) return;
-        if (off == end - 1 && waits(c[off])) { high = c[off]; return; }
+        if (off == end - 1 && waits(cbuf[off])) { high = cbuf[off]; return; }
         push();
       }
     }

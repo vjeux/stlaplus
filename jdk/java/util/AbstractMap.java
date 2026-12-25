@@ -4,12 +4,12 @@ public abstract class AbstractMap<K, V> implements Map<K, V> {
   protected AbstractMap() {}
   public int size() { return entrySet().size(); }
   public boolean isEmpty() { return size() == 0; }
-  public boolean containsValue(Object v) { for (Entry<K, V> e : entrySet()) if (Objects.equals(v, e.getValue())) return true; return false; }
-  public boolean containsKey(Object k) { for (Entry<K, V> e : entrySet()) if (Objects.equals(k, e.getKey())) return true; return false; }
-  public V get(Object k) { for (Entry<K, V> e : entrySet()) if (Objects.equals(k, e.getKey())) return e.getValue(); return null; }
-  public V put(K k, V v) { throw new UnsupportedOperationException(); }
-  public V remove(Object k) {
-    for (Iterator<Entry<K, V>> i = entrySet().iterator(); i.hasNext(); ) { Entry<K, V> e = i.next(); if (Objects.equals(k, e.getKey())) { V v = e.getValue(); i.remove(); return v; } }
+  public boolean containsValue(Object value) { for (Entry<K, V> e : entrySet()) if (Objects.equals(value, e.getValue())) return true; return false; }
+  public boolean containsKey(Object key) { for (Entry<K, V> e : entrySet()) if (Objects.equals(key, e.getKey())) return true; return false; }
+  public V get(Object key) { for (Entry<K, V> e : entrySet()) if (Objects.equals(key, e.getKey())) return e.getValue(); return null; }
+  public V put(K key, V value) { throw new UnsupportedOperationException(); }
+  public V remove(Object key) {
+    for (Iterator<Entry<K, V>> i = entrySet().iterator(); i.hasNext(); ) { Entry<K, V> e = i.next(); if (Objects.equals(key, e.getKey())) { V v = e.getValue(); i.remove(); return v; } }
     return null;
   }
   public void putAll(Map<? extends K, ? extends V> m) { for (Entry<? extends K, ? extends V> e : m.entrySet()) put(e.getKey(), e.getValue()); }

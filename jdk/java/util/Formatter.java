@@ -13,7 +13,7 @@ public final class Formatter implements java.io.Closeable, java.io.Flushable {
   public Formatter(Locale l) { this(new StringBuilder(), l); }
   public Formatter(Appendable a) { this(a, here()); }
   public Formatter(Appendable a, Locale l) { out = a == null ? new StringBuilder() : a; locale = l; }
-  public Formatter(java.io.PrintStream p) { this(Objects.requireNonNull(p), here()); }
+  public Formatter(java.io.PrintStream ps) { this(Objects.requireNonNull(ps), here()); }
   public Appendable out() { return out; }
   public Locale locale() { return locale; }
   public String toString() { return out.toString(); }
@@ -64,36 +64,36 @@ public final class Formatter implements java.io.Closeable, java.io.Flushable {
   /** The number from i to k, or the least one if it is too large. */
   private static int number(String f, int i, int k) { try { return Integer.parseInt(f.substring(i, k)); } catch (NumberFormatException e) { return Integer.MIN_VALUE; } }
   /** All of the format is checked before anything is written. */
-  private static List<Part> parse(String f) {
+  private static List<Part> parse(String s) {
     List<Part> l = new ArrayList<>();
-    int n = f.length();
+    int n = s.length();
     for (int i = 0; i < n; ) {
-      int p = f.indexOf('%', i);
+      int p = s.indexOf('%', i);
       if (p != i) { Part x = new Part(); x.from = i; x.to = p < 0 ? n : p; l.add(x); if (p < 0) break; }
       Part x = new Part();
       x.from = p;
       i = p + 1;
       // %[index$][flags][width][.precision]conversion
       int first = i, k = i, w, r = -1;
-      while (digit(f, k)) k++;
-      if (k > i && k < n && f.charAt(k) == '$') i = k + 1;
+      while (digit(s, k)) k++;
+      if (k > i && k < n && s.charAt(k) == '$') i = k + 1;
       int marks = i;
-      while (i < n && FLAGS.indexOf(f.charAt(i)) >= 0) i++;
+      while (i < n && FLAGS.indexOf(s.charAt(i)) >= 0) i++;
       w = i;
-      while (digit(f, i)) i++;
+      while (digit(s, i)) i++;
       int end = i;
-      if (i < n && f.charAt(i) == '.') { r = ++i; while (digit(f, i)) i++; }
-      x.c = i < n && i != r ? f.charAt(i++) : 0;
-      if (x.c == 't' || x.c == 'T') { x.t = i < n ? f.charAt(i) : 0; if (x.t >= 'a' && x.t <= 'z' || x.t >= 'A' && x.t <= 'Z' || x.t == '%') i++; else x.t = 0; }
-      if (!(x.c >= 'a' && x.c <= 'z' || x.c >= 'A' && x.c <= 'Z' || x.c == '%')) throw new UnknownFormatConversionException(first < n ? f.substring(first, first + 1) : "%");
-      if (marks > first) { x.index = number(f, first, marks - 1); if (x.index <= 0) throw new IllegalFormatArgumentIndexException(x.index); }
+      if (i < n && s.charAt(i) == '.') { r = ++i; while (digit(s, i)) i++; }
+      x.c = i < n && i != r ? s.charAt(i++) : 0;
+      if (x.c == 't' || x.c == 'T') { x.t = i < n ? s.charAt(i) : 0; if (x.t >= 'a' && x.t <= 'z' || x.t >= 'A' && x.t <= 'Z' || x.t == '%') i++; else x.t = 0; }
+      if (!(x.c >= 'a' && x.c <= 'z' || x.c >= 'A' && x.c <= 'Z' || x.c == '%')) throw new UnknownFormatConversionException(first < n ? s.substring(first, first + 1) : "%");
+      if (marks > first) { x.index = number(s, first, marks - 1); if (x.index <= 0) throw new IllegalFormatArgumentIndexException(x.index); }
       if (w > marks) {
-        String flags = f.substring(marks, w);
+        String flags = s.substring(marks, w);
         for (int j = 0; j < flags.length(); j++) if (flags.indexOf(flags.charAt(j)) < j) throw new DuplicateFormatFlagsException(flags.substring(j, j + 1));
         if (flags.length() < 2) x.flags = flags; else for (int j = 0; j < FLAGS.length(); j++) if (flags.indexOf(FLAGS.charAt(j)) >= 0) x.flags += FLAGS.charAt(j);
       }
-      if (end > w) { x.width = number(f, w, end); if (x.width < 0) throw new IllegalFormatWidthException(x.width); }
-      if (r >= 0) { x.precision = number(f, r, x.t != 0 ? i - 2 : i - 1); if (x.precision < 0) throw new IllegalFormatPrecisionException(x.precision); }
+      if (end > w) { x.width = number(s, w, end); if (x.width < 0) throw new IllegalFormatWidthException(x.width); }
+      if (r >= 0) { x.precision = number(s, r, x.t != 0 ? i - 2 : i - 1); if (x.precision < 0) throw new IllegalFormatPrecisionException(x.precision); }
       if ("bBhHsScCdoxXeEfgGaAtTn%".indexOf(x.c) < 0 || (x.c == 't' || x.c == 'T') && x.t == 0) throw new UnknownFormatConversionException(String.valueOf(x.c));
       x.check();
       x.to = i;
@@ -103,10 +103,10 @@ public final class Formatter implements java.io.Closeable, java.io.Flushable {
   }
 
   public Formatter format(String f, Object... args) { return format(locale, f, args); }
-  public Formatter format(Locale l, String f, Object... args) {
+  public Formatter format(Locale l, String format, Object... args) {
     int ordinary = 0, last = -1;
-    for (Part x : parse(f)) {
-      if (x.c == 0) { put(f.substring(x.from, x.to)); continue; }
+    for (Part x : parse(format)) {
+      if (x.c == 0) { put(format.substring(x.from, x.to)); continue; }
       if (x.c == 'n') { put(System.lineSeparator()); continue; }
       if (x.c == '%') { pad("%", x); continue; }
       int at = x.has('<') ? last : x.index > 0 ? x.index - 1 : ordinary++;

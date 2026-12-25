@@ -19,6 +19,6 @@ public class Level implements java.io.Serializable {
   public String getLocalizedName() { return java.util.LocaleData.level(name); }
   public final int intValue() { return value; }
   public final String toString() { return name; }
-  public boolean equals(Object o) { return o instanceof Level && ((Level) o).value == value; }
+  public boolean equals(Object ox) { return ox instanceof Level && ((Level) ox).value == value; }
   public int hashCode() { return value; }
 }
