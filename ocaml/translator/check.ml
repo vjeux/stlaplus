@@ -455,6 +455,9 @@ let compare_places fs =
 let stand_ins = ref 0
 let texts = ref 0
 
+(** What OCaml's compiler makes in advance for recursive values, by unit. *)
+let by_unit : (string * string list) list ref = ref []
+
 (** Units that are the same only without the cases that are never reached. *)
 let without_cases = ref 0
 
@@ -540,6 +543,7 @@ let compare_code ~imports name tree ~literals ~exceptions bodies =
     let translated s = let found = ref false in for n = from to until do match Hashtbl.find_opt made n with Some { d = Const (Cstr t); _ } when t = s -> found := true | _ -> () done; !found in
     Hashtbl.iter (fun s () -> if not (Hashtbl.mem there s || Hashtbl.mem labels s || Hashtbl.mem said s || translated s) then say "%s: the text %S is in OCaml's code, but not here" name s) (Compiler.texts ~used:true code);
     Hashtbl.iter (fun s () -> if not (Hashtbl.mem known s || Hashtbl.mem !all_texts s || Hashtbl.mem said s) then say "%s: the text %S is here, but not in OCaml's code" name s) there;
+    if theirs <> [] && not (List.mem_assoc name !by_unit) then by_unit := (name, theirs) :: !by_unit;
     !wrong, List.length theirs, Hashtbl.length known
   in
   let nothing () = Hashtbl.create 1 in
@@ -861,6 +865,7 @@ let finish ~verbose =
     Printf.eprintf "%d expressions and patterns; of %d nodes of the inner tree %d arrived, %d are in functions that nobody uses" !numbers (Hashtbl.length all) !arrived !unused;
     Hashtbl.iter (fun why n -> Printf.eprintf ", %d %s" n why) excuses;
     prerr_newline ();
+    List.iter (fun (u, l) -> Printf.eprintf "    in %s: %s\n" u (String.concat ", " l)) (List.sort compare !by_unit);
     Printf.eprintf "  %d values are put into a block that stands for them, each into one of its own\n" !filled;
     Printf.eprintf "  OCaml's own code has %d blocks that stand for recursive values and %d texts, counted by unit: all are here%s\n" !stand_ins !texts
       (if !without_cases = 0 then "" else Printf.sprintf " (in %d units without what is in cases that are never reached)" !without_cases);
