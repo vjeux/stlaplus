@@ -68,7 +68,8 @@ public final class Run {
   public boolean stored() { return in != null && in.used(); }
   public boolean seen(long fp, TLCState s) throws java.io.IOException { return in.seen(fp, s); }
   public boolean wrote(TLCState s) throws java.io.IOException { if (!stored()) return false; in.wrote(s); return true; }
-  private static Run of(Tool tool, tlc2.util.IStateWriter all) { return !ON || all.isConstrained() || TLCGlobals.Coverage.isEnabled() || tool.getMode() != Tool.Mode.MC ? null : new Run(tool); }
+  // With a small `-maxSetSize`, TLC refuses sets that the code would make. A set of at most 63 members never gets there if the limit is 64 or more.
+  private static Run of(Tool tool, tlc2.util.IStateWriter all) { return !ON || TLCGlobals.setBound < 64 || all.isConstrained() || TLCGlobals.Coverage.isEnabled() || tool.getMode() != Tool.Mode.MC ? null : new Run(tool); }
 
   /** The search, if it takes fingerprints instead of states. */
   private Worker plain;

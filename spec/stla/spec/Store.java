@@ -202,7 +202,7 @@ final class Store {
       int level = level(me);
       alone = EVERY > 0 && ++turn % EVERY == 0;
       if (made != pack) if (lessons > 0) { lessons--; alone = true; } else if (!make()) { leave(); return; }
-      if (queue.wanted || level >= DEEP || LEAVE > 0 && ++count > LEAVE) { leave(); return; }
+      if (queue.wanted() || level >= DEEP || LEAVE > 0 && ++count > LEAVE) { leave(); return; }
       int n = width, p = 0, end = 0;
       if (!alone) {
         if (me - ahead >= lists) expand(me, Math.min(AHEAD, size - me));
@@ -319,9 +319,13 @@ final class Store {
   /** Takes over what TLC has. Null if it can't: then TLC still has everything, in the same order. `done` has the states that are not in the queue
    *  any more, or is null if nobody knows them. */
   static Store enter(Run r, Engine e, Worker h, Set s, Queue q, Trace f, List<TLCState> done) throws IOException {
+    // Whoever wants to stop the workers waits here until the store has all states or none.
+    synchronized (q) { return begin(r, e, h, s, q, f, done); }
+  }
+  private static Store begin(Run r, Engine e, Worker h, Set s, Queue q, Trace f, List<TLCState> done) throws IOException {
     if (!e.ready()) throw new IllegalStateException("no code for these forms");
     for (Shape x : e.shapes) if (x.holds()) return null;
-    long all = q.tlc.size(); if (q.wanted || all == 0 || all > 1 << 28) return null;
+    long all = q.tlc.size(); if (q.wanted() || all == 0 || all > 1 << 28) return null;
     long most = Runtime.getRuntime().maxMemory() / 4; if (s.tlc.size() * 4 > most / 8) { r.full = true; return null; } // each state takes four words at least
     Store t = new Store(r, e, h, s, q, f, most);
     int n = e.words + 1; List<long[]> w = new ArrayList<>(); Pack.Seen seen = new Pack.Seen(e.words); // the words of the states, and their levels in front of them
@@ -351,14 +355,15 @@ final class Store {
     for (long[] a : w) { if (!t.pack.pack(a, 1, row, 0)) throw new IllegalStateException("a state without a place"); long k = t.pack.hash(row, 0); if (t.find(row, 0, k) >= 0) throw new IllegalStateException("a state that is there twice"); t.put(row, 0, k, -1, (int) a[0]); }
     if (Run.MACHINE == 2) { long[] x = t.prints(0); for (int i = 0; i < x.length; i++) if (e.state(w.get(i), 0).fingerPrint() != x[i] || !s.tlc.contains(x[i])) throw wrong("a state that TLC does not know\n" + e.state(w.get(i), 0)); }
     t.roots = w.size(); t.head = first;
-    s.store = t; q.store = t; f.store = t; return t;
+    s.store = t; f.store = t; q.store = t; return t;
   }
 
   /**
    * Gives everything to TLC: fingerprints, where each state came from, and the states that are still to be done, in order. The records in the
    * file are the same ones, at the same places, as if TLC had written them itself.
    */
-  private void leave() throws IOException {
+  private void leave() throws IOException { try { give(); } finally { set.store = null; trace.store = null; free(); queue.left(); } } // once, also if the disk is full
+  private void give() throws IOException {
     long[] at = Arrays.copyOf(rootAt, size), fp = prints(roots); int me = host.myGetId();
     for (int i = roots; i < size; i++) {
       int from = parent(i); if (from == -2) continue;
@@ -367,7 +372,6 @@ final class Store {
     if (mine != null) { mine.uid = at[mineRow]; mine.workerId = (short) (mineRow < roots ? rootBy[mineRow] : me); }
     if (fresh != null) { long x = fresh.fingerPrint(); set.tlc.put(x); fresh.uid = host.record(mine.uid, mine.workerId, x); fresh.workerId = (short) me; }
     for (int i = head; i < size; i++) if (!ghost(i)) queue.tlc.sEnqueue(state(i, at[i], i < roots ? rootBy[i] : me));
-    set.store = null; queue.store = null; trace.store = null; free();
   }
 
   private Print printer; private long[] printed;
@@ -453,7 +457,7 @@ final class Store {
     public void addThread() throws IOException { tlc.addThread(); }
     public void exit(boolean cleanup) throws IOException { tlc.exit(cleanup); }
     public long checkFPs() throws IOException { Store s = store; return s != null ? s.distance(bits) : tlc.checkFPs(); }
-    public void beginChkpt() throws IOException { tlc.beginChkpt(); }
+    public void beginChkpt() throws IOException { complete(); tlc.beginChkpt(); }
     public void commitChkpt() throws IOException { tlc.commitChkpt(); }
     public void recover(TLCTrace t) throws IOException { tlc.recover(t); }
     public void recoverFP(long fp) throws IOException { tlc.recoverFP(fp); }
@@ -475,9 +479,14 @@ final class Store {
     @Override public void printTrace(TLCState a, TLCState b) throws IOException, WorkerException { complete(); super.printTrace(a, b); }
   }
 
-  /** The queue. Whoever stops the workers makes the store hand over everything first. */
+  /**
+   * The queue. Whoever stops the workers makes the store hand over everything first, also if it is for good: TLC may write a checkpoint afterwards, and
+   * its queue can't take many states any more after its own `finishAll`, because the thread that writes them to the disk has ended. So that comes last.
+   */
   static final class Queue implements IStateQueue {
-    final IStateQueue tlc; volatile Store store; volatile boolean wanted;
+    final IStateQueue tlc; volatile Store store; private volatile boolean suspended, finished;
+    /** Whether the workers shall stop. */
+    boolean wanted() { return suspended || finished; }
     private Queue(IStateQueue q) { tlc = q; }
     static IStateQueue of(IStateQueue q) { return q.getClass() == DiskStateQueue.class ? new Queue(q) : q; }
     public void enqueue(TLCState s) { tlc.enqueue(s); }
@@ -488,13 +497,22 @@ final class Store {
     public TLCState sDequeue() { Store t = store; TLCState s = t == null ? null : t.take(); return s != null ? s : tlc.sDequeue(); }
     public TLCState sPeek() { return tlc.sPeek(); }
     public TLCState[] sDequeue(int n) { return tlc.sDequeue(n); }
-    public void finishAll() { wanted = true; tlc.finishAll(); }
-    public boolean suspendAll() { wanted = true; return tlc.suspendAll(); }
-    public void resumeAll() { wanted = false; tlc.resumeAll(); }
+    public void finishAll() {
+      Store s;
+      // As long as there is a store, only the worker ends TLC's queue: when it sees `finished`, or itself with the last state. See `left`.
+      synchronized (this) { finished = true; s = store; if (s != null && Thread.currentThread() != s.host) return; }
+      // In the middle of a state more states may come, so TLC gets everything then, too.
+      try { if (s != null && (s.open() > 0 || s.mine != null)) s.leave(); } catch (IOException e) { throw new java.io.UncheckedIOException(e); } finally { tlc.finishAll(); }
+    }
+    /** The store has given everything to TLC. */
+    private void left() { boolean f; synchronized (this) { store = null; f = finished; } if (f) tlc.finishAll(); }
+    private void complete() throws IOException { Store s = store; if (s != null) s.leave(); }
+    public boolean suspendAll() { synchronized (this) { suspended = true; } return tlc.suspendAll(); }
+    public void resumeAll() { synchronized (this) { suspended = false; } tlc.resumeAll(); }
     public void resumeAllStuck() { tlc.resumeAllStuck(); }
     public long size() { Store s = store; return s != null ? s.open() : tlc.size(); }
     public boolean isEmpty() { return size() < 1; }
-    public void beginChkpt() throws IOException { tlc.beginChkpt(); }
+    public void beginChkpt() throws IOException { complete(); tlc.beginChkpt(); }
     public void commitChkpt() throws IOException { tlc.commitChkpt(); }
     public void recover() throws IOException { tlc.recover(); }
     public void delete() throws IOException { ((DiskStateQueue) tlc).delete(); }

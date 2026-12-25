@@ -477,7 +477,7 @@ final class Compiler implements ToolGlobals {
     if (k == 2) return code.op(Code.EQ, str(a), str(b));
     if (k == 3) return code.op(Code.EQ, mod(a), mod(b));
     if (k == 4) return code.op(Code.EQ, bool(a), bool(b));
-    if (k == 5 && interval(a) && interval(b)) { V.Range x = range(a), y = range(b); int none = code.op(Code.LT, x.hi, x.lo); return code.pick(none, code.op(Code.LT, y.hi, y.lo), code.and(code.op(Code.EQ, x.lo, y.lo), code.op(Code.EQ, x.hi, y.hi))); }
+    if (k == 5 && interval(a) && interval(b)) { V.Range x = range(a), y = range(b); countable(x); countable(y); int none = code.op(Code.LT, x.hi, x.lo); return code.pick(none, code.op(Code.LT, y.hi, y.lo), code.and(code.op(Code.EQ, x.lo, y.lo), code.op(Code.EQ, x.hi, y.hi))); }
     if (k == 5) { V.Set s = set(a), t = set(b); if (s == null || t == null) throw ask("sets that don't fit"); Value[] j = Shape.join(s.list, t.list); if (j == null) throw ask("sets that don't fit"); return code.op(Code.EQ, move(s, j), move(t, j)); }
     if (a instanceof V.Seq || b instanceof V.Seq) {
       V.Seq s = seq(a), t = seq(b); int r = code.op(Code.EQ, s.len, t.len);
@@ -491,6 +491,8 @@ final class Compiler implements ToolGlobals {
     for (int i = 0; i < f.vals.length; i++) { int j = i; int q = r; r = lazily(q, () -> equal(f.vals[j], g.vals[j]), 0); }
     return r;
   }
+  /** TLC counts the members of an interval in 32 bits, and fails if there are more. */
+  void countable(V.Range r) { code.need(code.op(Code.LT, code.op(Code.SUB, r.hi, r.lo), code.constant(Integer.MAX_VALUE)), "an interval that TLC finds too long"); }
   V pack(V.Fcn f) { for (V v : f.vals) if (!(v instanceof V.Known)) return f; return known(V2.build(f, null, null)); }
   V.Fcn fcn(V v) { if (v instanceof V.Fcn) return (V.Fcn) v; V.Fcn f = v instanceof V.Known ? V2.open(((V.Known) v).v) : null; if (f == null) throw ask("not a function that is known"); return f; }
 
