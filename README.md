@@ -23,7 +23,7 @@ A class name works too: `./stla tlc2.TLC MySpec`. The options of `java` go befor
 
 Without `--lto=thin` you do not need LLD, and the program needs about 40% more time (25.2 s instead of 18.1 s for nine models). Blood also leaves this step out, without a message, when it finds no `ld.lld`. `readelf -p .comment stla` names LLD if it was done.
 
-Your own Java classes work: operators that a `.class` file beside the module or a jar in `-cp` overrides, and the Java part of the [CommunityModules](https://github.com/tlaplus/CommunityModules), for example. An interpreter for Java bytecode runs them. They can use the classes of the tools and the parts of the Java library that are in `jdk/`; for anything else you get a `NoClassDefFoundError` or `NoSuchMethodError`.
+Your own Java classes work, as long as they need only a small part of the Java library: operators that a `.class` file beside the module or a jar in `-cp` overrides, and the Java part of the [CommunityModules](https://github.com/tlaplus/CommunityModules), for example. An interpreter for Java bytecode runs them. They can use the classes of the tools and the parts of the Java library that are in `jdk/`; that is about a third of the library, see [below](#what-is-missing). For anything else you get a `NoClassDefFoundError` or `NoSuchMethodError`.
 
 ## In the browser
 
@@ -87,9 +87,11 @@ They have been compared with the originals one by one, and all together: with on
 - Memory: objects and the stacks of threads share 16 GiB of addresses, so `-Xmx` gives at most 15 GiB. With an `-Xss` of more than 16 MB it is less, down to 12 GiB from 64 MB on.
 - Options of `java` that need a Java virtual machine: agents and modules are refused, and `-Xlog`, `-XX:+HeapDumpOnOutOfMemoryError` and `-XX:+PrintFlagsFinal` do nothing.
 - Started without `-XX:+UseParallelGC`, TLC says in Java that this would be faster. There is only one collector here, so that warning does not come, unless you name another one, such as `-XX:+UseSerialGC`.
+- TLC's usage statistics are not sent: they need HTTPS.
 - Mail with the result (`-Dresult.mail.address`): the name server is only asked over TCP, and only the first one. Where it does not answer that way, no mail is sent and the exit code is 1. The mail itself has the same text and files, but another encoding.
 - `-suppressMessages` and `-messagesAsErrors` with several codes in common: the message lists them in another order.
-- For your own Java classes: names of languages and countries (`Locale.getDisplayLanguage`), currencies, and sorting by the rules of a language (`Collator`).
+- For your own Java classes: most of the Java library. 490 of the 1,268 public classes of its module `java.base` are there, with 4,588 of 12,629 public methods. Missing are, among others, `WeakReference`, `ForkJoinPool`, `MessageDigest`, `LocalDate` and most of `java.time`, parallel streams, most of `java.util.concurrent`, names of languages and countries, currencies, and `Collator`.
+- Regular expressions of your own, also in `CSVRead` of the CommunityModules: some wrong ones are accepted (`a**`), a few right ones are not (`\X`), and `\b`, `^` with MULTILINE and CASE_INSENSITIVE differ in rare cases. 1.5% of 120,000 random ones gave another result.
 - Speed: it starts faster than Java, but long runs of the model checker take mostly two to four times as long. With 4 workers, the eight slowest of 64 models took 1.5 to 4.1 times as long; with one worker, one of them took four times as long, 263 to 296 seconds instead of 62 to 93. The difference lies in evaluating expressions: Java's compiler does that four to six times as fast for the simplest ones.
 - The proof manager and its provers in the browser.
 - The Toolbox, which is an Eclipse application.
