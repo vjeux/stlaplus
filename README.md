@@ -82,6 +82,9 @@ They have been compared with the originals one by one, and all together: with on
 
 - HTTPS, line editing in the REPL, and stack traces.
 - `-Xss` only changes the stack of the main thread, up to 100 MB. The workers of the model checker always have 7 MB, so a specification with deep recursion can end with a `StackOverflowError` where Java with a larger `-Xss` goes on.
+- If nobody reads the output any more, as with `| head -3`, the program ends at once. Java checks on to the end.
+- Mail with the result (`-Dresult.mail.address`): the name server is only asked over TCP, and only the first one. Where it does not answer that way, no mail is sent and the exit code is 1. The mail itself has the same text and files, but another encoding.
+- `-suppressMessages` and `-messagesAsErrors` with several codes in common: the message lists them in another order.
 - For your own Java classes: names of languages and countries (`Locale.getDisplayLanguage`), currencies, and sorting by the rules of a language (`Collator`).
 - Speed: it starts faster than Java, but long runs of the model checker take two to three times as long.
 - The proof manager and its provers in the browser.
