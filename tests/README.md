@@ -35,9 +35,10 @@ java tests/compare/Compare.java --java java --jar tla2tools.jar --port ./stla --
 ## The compiler for specifications
 
 ```
-javac -d /tmp/spec -cp tla2tools.jar spec/stla/spec/*.java spec/tlc2/tool/impl/*.java overlay/tlc2/tool/Worker.java tests/spec/*.java tests/spec/stla/spec/*.java
+javac -d /tmp/spec -cp tla2tools.jar spec/stla/spec/*.java spec/tlc2/tool/impl/*.java overlay/tlc2/tool/*.java tests/spec/*.java tests/spec/stla/spec/*.java
 java tests/spec/Gen.java /tmp/random 1 600                                          # 600 specifications, seed 1
 java tests/spec/Gen.java /tmp/checks 1 600 checks                                   # with invariants, constraints, properties of steps
+java tests/spec/Many.java /tmp/many 1 600                                           # with more states, and values that change their form late
 java tests/spec/All.java tla2tools.jar:/tmp/spec /tmp/out 2000 /tmp/random DIR...    # each step beside TLC's evaluator
 java tests/spec/Onoff.java /tmp/out 1 bin:./stla '-Dstla.compile.after=5 -Dstla.compile.machine=2' /tmp/random DIR...
 ```
@@ -45,7 +46,12 @@ java tests/spec/Onoff.java /tmp/out 1 bin:./stla '-Dstla.compile.after=5 -Dstla.
 - `All.java` runs `Check` on every model below some directories: a search by TLC's evaluator, and for each state the next states by the compiler. Their order, texts and fingerprints and the invariants must be the same. It also counts how often the code asks, and why.
 - `Onoff.java` runs sTLA+ without and with the compiler and compares what it prints. With more than one worker, TLC itself prints other traces and depths from run to run, and with a limit on `TLCGet("level")` other numbers of states (tlaplus/tlaplus#1569). Compare such runs with several of Java.
 - `PrintT.java` compares the steps of eight and four bytes in `Print` with TLC's `FP64`, for all of its polynomials.
-- `MachT.java` writes random code and what the interpreter makes of it; `macht.c` runs the machine code and compares: `java -cp ... stla.spec.MachT /tmp/m 1 20000 && macht /tmp/m/cases`.
+- `MachT.java` writes random code and what the interpreter makes of it; `macht.c` runs the machine code and compares: `java -cp ... stla.spec.MachT /tmp/m 1 20000 && macht /tmp/m/cases.bin`.
+- `WholeT.java` compares the code for a whole state with the code of the single actions, for the first states of a model, with layouts that are too narrow on purpose.
+- `InJava.java` runs the compiler and its machine code inside of Java's TLC, with `machine.c` for the three functions that need the system. So a change can be tried without building the port.
+- `model/Store.tla` describes how several workers could share the store: levels, one table in which a place changes only once, and one worker that gets all rows for itself. TLC finds no error for two workers and all graphs with three nodes (52,167,076 states). The program does not do this yet.
+
+Options that make rare things frequent, for `Onoff.java`: `-Dstla.compile.after=N` compiles after N states, `.leave=N` hands everything to TLC after N states and `.again=N` comes back after N, `.hand=N` hands over in the middle of a state, `.every=N` lets TLC do every n-th state, `.narrow=SEED` begins with a layout that is too narrow, `.ahead=N` looks N states ahead, `.machine=2` checks each state against the interpreter, the single actions and TLC.
 
 ## Java itself
 

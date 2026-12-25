@@ -52,10 +52,21 @@ How threads take blocks from each other and stop for a collection is checked by 
 
 - It learns from the first states which form the value of each variable has, and follows TLC's evaluator (`Tool`) method by method, in the same order.
 - The code of an action either ends or asks. If it asks, nothing that it did counts, and TLC's evaluator does this action for this state. That happens where TLC would report an error, and for everything that the compiler does not know. So errors, warnings and traces are always TLC's own.
-- Without temporal properties, symmetry, a view, or a dump of the states, the fingerprint is made from the numbers of the code (`Print`, eight bytes at a time), and the state itself only if it is new. `Worker` has two more methods for that; all other counting, checking and queueing is TLC's.
+- With several workers, and without temporal properties, symmetry, a view, or a dump of the states, the fingerprint is made from the numbers of the code (`Print`, eight bytes at a time), and the state itself only if it is new. `Worker` has two more methods for that; all other counting, checking and queueing is TLC's.
 - Constraints, invariants and implied actions are compiled too, once for each form that a next state can have, after 50 such states. The code only says "holds", "does not hold" or that it asks. Where an invariant or an implied action is not certain to hold, TLC looks at the state itself, so a violation is always TLC's own.
 - A worker writes machine code only between two states. While it holds one, the others go on and may reach what lies behind that state on longer ways. That is so in TLC too, and it matters for `TLCGet("level")`: see `README.md`.
+- With one worker, and under the same conditions, the search does not make states at all (`Store`, see below).
 - `-Dstla.compile.machine=2` runs an interpreter for the same code beside it, makes every state and fingerprint in TLC's way too, and stops if anything differs. How it is tested: `tests/README.md`.
+
+### The search on plain numbers
+
+With one worker, TLC's queue, its set of fingerprints and its trace file stand still while `Store` searches, in the same order: first in, first out.
+
+- A state is a row of 64-bit words. Each part of its value has a place in the row with as many bits as it needs (`Pack`). A value that has no place gives all rows a wider layout, and one of another form gives them new forms. Rows are never dropped.
+- Whether a state is known is decided by its whole row, not by a fingerprint. So here two states can never be taken for the same one. TLC's fingerprints are made at the end, for what it says about them, and whenever TLC gets the states.
+- One piece of code makes all next states of a state, in TLC's order, with row and hash (`Whole`). It keeps values in processor registers (`Mach`). The next states of up to 64 states ahead are made at once and their places in the table are read together, because most of the time goes into waiting for memory. They are looked at one after the other, so the order does not change.
+- Where an action asks, or a constraint, invariant or implied action is not certain, TLC's `Worker` gets the state from the queue as always and does what is left of it: `overlay/tlc2/tool/Worker.java` is TLC's file with a few marked lines. What it finds goes back to the store.
+- Whoever needs TLC's own files gets them: before a trace is printed, before a checkpoint, when the memory is not enough (a quarter of the heap), and at the level at which TLC's queue on disk gives up, the store hands everything over, with the same records at the same places in the files. Then TLC goes on, as if there had never been a store.
 
 ## Threads
 
