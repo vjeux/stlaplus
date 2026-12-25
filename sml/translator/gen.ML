@@ -1119,8 +1119,8 @@ fun function c =
     val stmts' = if looping then copies @ [Loop (poll @ way_out @ stmts)] else poll @ stmts;
   in
     (case quick of
-      SOME b => head_line (code_name c) :: block_lines (with_memory b) @ ["}", "@inline(never) " ^ head_line (code_name c ^ "_rest")]
-    | NONE => [head_line (code_name c)]) @ block_lines (with_memory stmts') @ ["}"]
+      SOME b => head_line (code_name c) :: block_lines c (with_memory b) @ ["}", "@inline(never) " ^ head_line (code_name c ^ "_rest")]
+    | NONE => [head_line (code_name c)]) @ block_lines c (with_memory stmts') @ ["}"]
   end
 
 and changed_params c =
@@ -1140,6 +1140,27 @@ and changed_params c =
     val vs = go (code_body c) [];
   in filter (fn v => exists (fn w => eq_var (v, w)) vs) params end
 
-and block_lines b = Blood.block 4 b;
+(*A call at the end of a function needs no stack in ML, and there are searches that rely on this. Blood makes a jump of a call that
+  can fail only if it is the last expression of the function itself or has a `return`: at the end of a branch the function would keep
+  its frame. So such calls get a `return`.*)
+and returns c branch b =
+  let
+    val none = (code_ret c = RU);  (*no answer: then the call is a statement*)
+    fun both (x, y) = (returns c true x, returns c true y);
+  in
+    (case try split_last b of
+      SOME (bs, Val (If (t, x, y))) => let val (x', y') = both (x, y) in bs @ [Val (If (t, x', y'))] end
+    | SOME (bs, Do (If (t, x, y), 0)) => let val (x', y') = both (x, y) in bs @ [Do (If (t, x', y'), 0)] end
+    | SOME (bs, Loop b') => bs @ [Loop (returns c true b')]
+    | SOME (bs, Val (x as Call (_, _, true))) => if branch then bs @ [Ret x] else b
+    | SOME (bs, Do (x as Call (_, _, true), 0)) => if branch andalso none then bs @ [Ret x] else b
+    | SOME (bs, Return) =>
+        (case try split_last bs of
+          SOME (bs', Do (x as Call (_, _, true), 0)) => if none then bs' @ [Ret x] else b
+        | _ => b)
+    | _ => b)
+  end
+
+and block_lines c b = Blood.block 4 (returns c false b);
 
 end;
