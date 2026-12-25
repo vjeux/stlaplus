@@ -4,7 +4,7 @@
 
 The tools are 678 Java files with about 117,000 lines of code. Their results depend on details that are easy to lose when code is retyped: the order in which strings are interned, the order of a `HashSet`, integer overflow, which exception wins. The translator takes these from the Java compiler instead of from a reader's memory.
 
-Two of the files have no Blood counterpart because they have no code: `util/ByteArrayInputStream.java` is empty and `tlc2/tool/TLCStateMutSource.java` is one long comment. `overlay/` adds three small files that hold the default values of annotations.
+Two of the files have no Blood counterpart because they have no code: `util/ByteArrayInputStream.java` is empty and `tlc2/tool/TLCStateMutSource.java` is one long comment. `overlay/` adds three small files that hold the default values of annotations, and has copies of some of TLC's files with a few lines that differ, each marked with `sTLA+`: `Context`, `FP64`, `TLCState` and `TLCStateMut` give the same answers with less work, the others know the compiler for specifications.
 
 ## Objects
 
