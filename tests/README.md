@@ -35,10 +35,11 @@ java tests/compare/Compare.java --java java --jar tla2tools.jar --port ./stla --
 ## The compiler for specifications
 
 ```
-javac -d /tmp/spec -cp tla2tools.jar spec/stla/spec/*.java spec/tlc2/tool/impl/*.java overlay/tlc2/tool/*.java tests/spec/*.java tests/spec/stla/spec/*.java
+javac -d /tmp/spec -cp tla2tools.jar spec/stla/spec/*.java spec/tlc2/tool/*/*.java overlay/tlc2/tool/*.java overlay/tlc2/tool/liveness/*.java tests/spec/*.java tests/spec/stla/spec/*.java
 java tests/spec/Gen.java /tmp/random 1 600                                          # 600 specifications, seed 1
 java tests/spec/Gen.java /tmp/checks 1 600 checks                                   # with invariants, constraints, properties of steps
 java tests/spec/Many.java /tmp/many 1 600                                           # with more states, and values that change their form late
+java tests/spec/Temporal.java /tmp/temporal 1 600                                   # with temporal properties and fairness
 java tests/spec/All.java tla2tools.jar:/tmp/spec /tmp/out 2000 /tmp/random DIR...    # each step beside TLC's evaluator
 java tests/spec/Onoff.java /tmp/out 1 bin:./stla '-Dstla.compile.after=5 -Dstla.compile.machine=2' /tmp/random DIR...
 ```
@@ -49,6 +50,9 @@ java tests/spec/Onoff.java /tmp/out 1 bin:./stla '-Dstla.compile.after=5 -Dstla.
 - `MachT.java` writes random code and what the interpreter makes of it; `macht.c` runs the machine code and compares: `java -cp ... stla.spec.MachT /tmp/m 1 20000 && macht /tmp/m/cases.bin`.
 - `WholeT.java` compares the code for a whole state with the code of the single actions, for the first states of a model, with layouts that are too narrow on purpose.
 - `InJava.java` runs the compiler and its machine code inside of Java's TLC, with `machine.c` for the three functions that need the system. So a change can be tried without building the port.
+- `Temporal.java` writes random specifications with temporal properties and fairness. About 40 % of them have a counterexample, which has to be the same as in TLC. With `-Dstla.compile.prove=true` TLC gets everything and checks again when the compiler has found nothing. `-Dstla.compile.peek=N`, which works without the compiler, too, checks after every N-th state, so what TLC would do after a minute can be compared as well.
+- `Graphs.java` is like `InJava.java`, and at the end it prints a checksum of TLC's files with behavior graphs. With `-Dstla.compile.prove=true` they are the same as without the compiler, byte by byte.
+- `Often.java` is like `InJava.java`, but a second thread stops the worker again and again, checks, and writes checkpoints. How such a run ends must not depend on that.
 - `model/Store.tla` describes how several workers could share the store: levels, one table in which a place changes only once, and one worker that gets all rows for itself. TLC finds no error for two workers and all graphs with three nodes (52,167,076 states). The program does not do this yet.
 
 An independent review in December 2026 found 18 mistakes that the tests above had not shown. Its cases and tools are here, too:
@@ -57,7 +61,7 @@ An independent review in December 2026 found 18 mistakes that the tests above ha
 - `stla/spec/Matrix.java` runs every action of a module beside TLC's evaluator, and says where the code answers although TLC fails, prints, makes new names, or has another value or another class of value. `review/Mx.java` and `Mx2.java` write modules whose actions are all combinations of operators and kinds of values. `-Dmach=LIBRARY` runs the machine code as well.
 - `review/G.java`, `G2.java` to `G5.java` write random specifications with what the others lack: values that TLC sorts or lists later, functions that it keeps without their values, printing, many kinds of lines in the configuration.
 
-Options that make rare things frequent, for `Onoff.java`: `-Dstla.compile.after=N` compiles after N states, `.leave=N` hands everything to TLC after N states and `.again=N` comes back after N, `.hand=N` hands over in the middle of a state, `.every=N` lets TLC do every n-th state, `.narrow=SEED` begins with a layout that is too narrow, `.ahead=N` looks N states ahead, `.machine=2` checks each state against the interpreter, the single actions and TLC.
+Options that make rare things frequent, for `Onoff.java`: `-Dstla.compile.after=N` compiles after N states, `.leave=N` hands everything to TLC after N states and `.again=N` comes back after N, `.hand=N` hands over in the middle of a state, `.every=N` lets TLC do every n-th state, `.narrow=SEED` begins with a layout that is too narrow, `.ahead=N` looks N states ahead, `.store=false` leaves the states to TLC, `.live=false` the temporal properties, `.machine=2` checks each state against the interpreter, the single actions and TLC.
 
 ## Java itself
 

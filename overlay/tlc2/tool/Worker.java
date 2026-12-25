@@ -124,10 +124,12 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 					if (this.compiled != null) this.compiled.next(this.tool, this, curState); else // sTLA+: with `-Dstla.compile=true` the next states come from compiled code
 					this.tool.getNextStates(this, curState);
 				} catch (final WrappingRuntimeException e) {
+					if (this.live != null) { this.live.failed(); } // sTLA+
 					// The next-state relation couldn't be evaluated. If doNextFailed itself throws
 					// a Throwable, the catch block below will handle it.
 					this.tlc.doNextFailed(curState, e.unwrapState(), e.unwrapExp());
 				} catch (final Throwable notExpectedToHappen) {
+					if (this.live != null) { this.live.failed(); } // sTLA+
 					this.tlc.doNextFailed(curState, null, notExpectedToHappen);
 				}
 				
@@ -151,6 +153,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 				
 				this.outDegree.addSample(unseenSuccessorStates);
 				unseenSuccessorStates = 0;
+				if (stla.spec.Run.PEEK > 0) { this.peek(); } // sTLA+: for tests
 			}
 		} catch (Throwable e) {
 			// Something bad happened. Quit ...
@@ -575,6 +578,15 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		this.outDegree.addSample(unseen);
 	}
 	public final boolean checksDeadlock() { return this.checkDeadlock; }
+	/** For tests: what {@link ModelChecker#doPeriodicWork()} does for temporal properties, after a certain number of states instead of a certain time. */
+	public final void peek() {
+		if (++this.peeked % stla.spec.Run.PEEK != 0 || !this.checkLiveness || this.tlc.errState != null) { return; }
+		final boolean force = this.peeked / stla.spec.Run.PEEK % 2 == 0;
+		int result = EC.NO_ERROR;
+		try { if (force || this.tlc.liveCheck.doLiveCheck()) { result = this.tlc.liveCheck.check(this.tool.noDebug(), force); } } catch (final Exception e) { throw new IllegalStateException(e); }
+		if (result != EC.NO_ERROR) { System.exit(EC.ExitStatus.errorConstantToExitStatus(result)); }
+	}
+	private int peeked;
 	/** With temporal properties: how large the next set of next states will be, in units of {@link #INITIAL_CAPACITY}. */
 	public final int places() { return this.multiplier; }
 	public final void places(final int n) { this.multiplier = n; }

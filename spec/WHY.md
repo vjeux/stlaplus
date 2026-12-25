@@ -41,7 +41,7 @@ There is no compiler at all
 - with typed model values (`T_a`): what TLC compares, and so whether it fails, depends on whether a set is sorted already. M14
 - with `-maxSetSize` below 64, because TLC would refuse sets that the code makes. M3
 - with `-coverage`, `-simulate`, `-dfid` and `-dump dot,constrained`, because there TLC counts or prints the single steps.
-- with constraints, if the code does not make the fingerprints (liveness, `VIEW`, `SYMMETRY`, `-dump`). M7
+- with constraints, if the code does not make the fingerprints (`VIEW`, `SYMMETRY`, `-dump`, and temporal properties outside of the store). M7
 - with less than 10 MB of heap for each worker, or with so many actions that their code would need a large part of the heap. M5, M19
 
 `-terse` needs no rule of its own: it changes only the texts of functions that were kept without their values and of unlisted sets, and both ask.
@@ -66,7 +66,8 @@ TLC keeps the rest of a conjunction in a list and goes on with it when a part is
 | definitions and arguments with primes | worked out again for each use | Same. |
 | `LET`, labels, `INSTANCE` with substitutions | no effect of their own | Same. |
 | `f[x]` as an action | with an action in the body: only the value for `x` | Asks if there is an action in it. |
-| recursive operators, `\cdot`, `ENABLED`, theorem names | | Ask. |
+| `ENABLED` | | See section 10. |
+| recursive operators, `\cdot`, theorem names | | Ask. |
 | the end | all variables need a value | A variable without one asks. So does a state with an unlisted value (M12), or one with a char above U+00FF in a string (M8). |
 
 TLC looks at the constraints before the fingerprint, and the fingerprint sorts the values. So a constraint that asks has to see TLC's own state, not one that was made from words, and the next states of one action can share values. `Store.tell` and `Run.clear` therefore decide the constraints for **all** next states of an action before the first one counts. If one of them asks, or if one is outside and its invariants or implied actions are not certain, TLC does the whole action. M7, M18
@@ -131,7 +132,37 @@ Left side first, then the right one, then `left.equals(right)`.
 - TLC takes the low 8 bits of each char for the fingerprint, so `"a"` and `"š"` are one string there. Such strings have no place in a row. M8
 - When the store gives up (memory, a form that has no place, a checkpoint, the end of the time), TLC gets the fingerprints, the records of the trace file at the same places, and the open states in the same order. M4, M10, M20
 
-## 10. Evidence
+## 10. Temporal properties
+
+TLC keeps a behavior graph (`LiveCheck.addNextState`, `DiskGraph`, `TableauDiskGraph`) and looks for counterexamples in it (`LiveWorker`). `Live` and `Cycle` do the same with numbers, as long as there is none.
+
+| What | TLC | Here |
+|---|---|---|
+| Which state is it | its fingerprint | Its place in the order in which TLC finds the states. One worker takes them from the queue in the same order, so the state with number `n` is done after `n` others. If one comes out of turn, TLC goes on alone. |
+| Next states of a state | all inside of the constraints, in a `SetOfStates`, and at last the state itself | Their numbers, each once, in the order in which they are found. |
+| Order of the edges. It decides which counterexample TLC finds. | the order of the places in that set: the fingerprint modulo its size. It begins with 16 times `multiplier`, and grows to 2n + 1 places when it is half full, whatever comes next. `multiplier` is one higher after a state whose set has grown. | The same table with numbers (`Live.order`). A state that comes twice can only make the set grow earlier, not in another way, because the state itself comes after it in any case. |
+| What the predicates say | for each order of solution: the tests of steps for each next state, the tests of the state, then each node of the tableau for each next state. The graph changes after that. An error comes for each order of solution when it has its turn. | If TLC has the states, it does exactly that. If it fails, TLC's graph gets the state for the orders of solution in front, as in TLC. In the store the code does it; where it asks, TLC's evaluator does it in this order; if that fails, TLC does the whole state again and fails in its own way. |
+| A state gets a node of the tableau after it was done | its next states are made and evaluated again: first the step to itself, then the others in the order of the actions | The edges are known already. So with a tableau something is evaluated less often than in TLC. That is only done if nobody can notice (`Pure`), and without a view or symmetry, because there TLC would evaluate another state with the same fingerprint. |
+| TLC ends the search | when a state that is done gets a node, and a node from which on everything is allowed can come next and is consistent with the same state; only for formulas without fairness and the like (`hasEmptyPEM`) | `Live.reach` keeps the nodes of each state for these formulas. In this case TLC gets all states before this one, and does it itself. |
+| The next states of a state are not complete, because something is violated or fails | with a tableau, it may work them out again when it puts the state into the graph, and find also those behind the error, or the same error | Such a state is up to TLC (`Live.failed`). |
+| Counterexample | a component of the graph without the edges that a `<>[]` forbids; more than one node, or a step to itself; each `[]<>` holds somewhere in it; each promise is kept somewhere in it | The same question. A component without some edges lies inside of one with all edges. So all components are found once, and only those that can still satisfy a model are divided further. States that are not done are not in the graph, in TLC neither. |
+| `N total distinct states` | the sum over the orders of solution: all states that are done, with a tableau also those that have got a node | The same (`Live.size`). |
+| When it checks | at the end, and every minute if a graph has more than a tenth new nodes, see `-lncheck` | TLC's own `doPeriodicWork`. `Live.doLiveCheck` only knows bounds while the worker goes on, so it may stop the worker once more than TLC does; then `check` decides with the exact number. |
+
+`Live` is not used with several workers, with `-dump`, with `-coverage` (TLC counts there how often something is evaluated), with `-dfid`, or with more than 64 nodes or promises in a tableau.
+
+**`ENABLED`** (`Compiler.can`) was compared with `enabled`, `enabledAppl` and `enabledUnchanged` line by line. They are like those for next states (section 3), with these differences:
+
+| Form | TLC | The code |
+|---|---|---|
+| `A \/ B`, `\E x \in S : A`, `x' \in S` | the first way that leads to a next state ends it, so an error behind it never comes | Same: what stands behind is only worked out if there was none. |
+| a variable that gets no value | no error: `ENABLED` is true as soon as all parts are done | Same. If its value is asked for: asks. |
+| `<<A>>_v`, `WF_v(A)`, `SF_v(A)` | `A`, then the rest, then `v` in the state and in the next state; the same value: this is no way | Same. Fairness with `[A]_v` and `v`: always true, without evaluating anything. |
+| `UNCHANGED e` | a variable: its value, or a warning if it has another one already; a tuple: the first part, then from the last one to the second; else both values | Same. Where there would be a warning, it asks. |
+| variables of an instance | `x'` is the variable `x` of the instance itself, by its name, and not what the instance puts in its place | Same (`Scope.near`), up to 8 such variables. |
+| `ENABLED` inside of `ENABLED`, functions with actions in them, recursive operators | | Ask. |
+
+## 11. Evidence
 
 - **Matrix.** 677 modules with about 2 million actions: every operator with all pairs of 107 (and in a second set 109) kinds of values, and 53 forms of actions, on 3 states each, beside TLC's evaluator. 646,078 answers of the code are the same as TLC's: number and order of the next states, their texts, the classes of the values, new names, prints and errors. 5,386,559 times the code asked. This ran with the classes in Java, on the sources of 18:47; since then only the limit of 2^20 members for intervals was added. For each answer the fingerprint, the row, and the value read back from the row were compared, too. In 58 places the code answers with an interval that is too long for TLC; TLC's error comes when the state is stored, at the same place.
 - **Machine code against the interpreter** for the same actions: 5,845,455 runs, no difference.
@@ -140,7 +171,7 @@ Left side first, then the right one, then `left.equals(right)`.
 
 What the matrix does not cover: values that are nested deeper than three levels, sets with more than 63 members except a few, and more than three operators inside of each other. Only the random models do that.
 
-## 11. The mistakes behind the rules
+## 12. The mistakes behind the rules
 
 | | What was wrong | Rule |
 |---|---|---|

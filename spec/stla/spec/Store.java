@@ -264,6 +264,7 @@ final class Store implements States {
         mine = state(me, at, by); mineRow = me; mineLevel = level; place = p; last = end; given = true; return;
       }
       host.done(generated, unseen, unseen > 0 ? level + 1 : 0);
+      if (Run.PEEK > 0) { host.peek(); if (!used()) return; }
     }
   }
 

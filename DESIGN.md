@@ -58,7 +58,7 @@ What it must not do, and how it avoids it. An independent review in December 202
 - With several workers, and without temporal properties, symmetry, a view, or a dump of the states, the fingerprint is made from the numbers of the code (`Print`, eight bytes at a time), and the state itself only if it is new. `Worker` has two more methods for that; all other counting, checking and queueing is TLC's.
 - Constraints, invariants and implied actions are compiled too, once for each form that a next state can have, after 50 such states. The code only says "holds", "does not hold" or that it asks. Where an invariant or an implied action is not certain to hold, TLC looks at the state itself, so a violation is always TLC's own.
 - A worker writes machine code only between two states. While it holds one, the others go on and may reach what lies behind that state on longer ways. That is so in TLC too, and it matters for `TLCGet("level")`: see `README.md`.
-- With one worker, and under the same conditions, the search does not make states at all (`Store`, see below).
+- With one worker, and under the same conditions but also with temporal properties, the search does not make states at all (`Store`, see below).
 - `-Dstla.compile.machine=2` runs an interpreter for the same code beside it, makes every state and fingerprint in TLC's way too, and stops if anything differs. How it is tested: `tests/README.md`.
 
 ### The search on plain numbers
@@ -70,6 +70,16 @@ With one worker, TLC's queue, its set of fingerprints and its trace file stand s
 - One piece of code makes all next states of a state, in TLC's order, with row and hash (`Whole`). It keeps values in processor registers (`Mach`). The next states of up to 64 states ahead are made at once and their places in the table are read together, because most of the time goes into waiting for memory. They are looked at one after the other, so the order does not change.
 - Where an action asks, or a constraint, invariant or implied action is not certain, TLC's `Worker` gets the state from the queue as always and does what is left of it: `overlay/tlc2/tool/Worker.java` is TLC's file with a few marked lines. What it finds goes back to the store.
 - Whoever needs TLC's own files gets them: before a trace is printed, before a checkpoint, when the memory is not enough (a quarter of the heap), and at the level at which TLC's queue on disk gives up, the store hands everything over, with the same records at the same places in the files. Then TLC goes on, as if there had never been a store.
+
+### Temporal properties
+
+For temporal properties and fairness TLC keeps a behavior graph on the disk: each state with its next states, and what the predicates in the formulas say about the state and about each step. When it checks, it goes through these files once for each way in which a behavior could be a counterexample. In many models this takes most of the time.
+
+- `Live` keeps the same graph for one worker, as numbers and bits in memory. It does not matter who has the states: either TLC, which then evaluates the predicates as always, or the store. There, the predicates are code on rows, too (`Tests`), also `ENABLED`.
+- At the moments when TLC checks, `Cycle` looks for a component of the graph that is a counterexample. If there is none, that was all, and TLC's messages come with the same numbers.
+- If there is one, TLC's own graph gets all nodes and edges, in the order in which TLC would have written them. Then TLC checks, and finds and prints the same counterexample as ever. The same happens before a checkpoint, when the memory is not enough (a quarter of the heap), and where TLC ends the search because a behavior has reached a point from which on nothing matters any more.
+- With the store, TLC has not evaluated anything until it gets the graph, and it may evaluate something again afterwards. So the store only takes models in which nobody can notice how often something is evaluated: nothing in the next-state relation, the constraints and the formulas prints, stores, draws by chance, or asks for the time or the level (`Pure`).
+- While TLC checks in the middle of the search, the worker waits between two states, and the store keeps them.
 
 ## Threads
 

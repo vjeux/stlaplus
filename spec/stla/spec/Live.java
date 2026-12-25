@@ -184,7 +184,8 @@ public final class Live implements ILiveCheck {
   /** What `size` tests of a side say, from number `test` on: about the state `x`, or for steps about the one to number `x` of the list. */
   void tell(Side s, int kind, int test, int size, int x, long bits) { if (kind == STEP) steps.set(at + x, s.stepAt + test, size, bits); else rows.set(x, (kind == NODE ? s.nodeAt : s.stateAt) + test, size, bits); }
   /** All of this has been said. False if TLC ends the search here, because a behavior has come to a point from which on nothing matters. */
-  boolean added(int me) { for (Side s : sides) if (s.stops && !reach(s, me)) { stopped = true; return false; } close(me); return true; }
+  boolean added(int me) { if (stopped) return false; for (Side s : sides) if (s.stops && !reach(s, me)) { stopped = true; return false; } close(me); return true; }
+  /** Whether TLC has to put the present state into its own graph. */
   private boolean stopped;
   private void close(int me) { if (own) rows.set(me, OWN, 1, 1); top = succ.size; places = more(n, own, places); done = me + 1; }
 
@@ -239,6 +240,9 @@ public final class Live implements ILiveCheck {
   }
   /** For `Worker`: it begins with a state. Whoever has given it that state has said so already. */
   public void next() { if (states == null) begin(); }
+  /** For `Worker`: it could not find all next states of the present state, because something is violated or fails. With a tableau, TLC may look for them again when it puts the state into its graph, and find the others, too. */
+  public void failed() { stopped = true; }
+  boolean stopped() { return stopped; }
   /** For `Worker`: it puts a next state into its set. */
   public void saw(long fp) throws IOException {
     if (!used) return;
@@ -381,7 +385,7 @@ public final class Live implements ILiveCheck {
   @Override public void close() throws IOException { tlc.close(); }
   @Override public void beginChkpt() throws IOException { complete(); tlc.beginChkpt(); }
   @Override public void commitChkpt() throws IOException { tlc.commitChkpt(); }
-  @Override public void flushWritesToDiskFiles() throws IOException { tlc.flushWritesToDiskFiles(); }
+  @Override public void flushWritesToDiskFiles() throws IOException { complete(); tlc.flushWritesToDiskFiles(); }
   @Override public void recover() throws IOException { end(); tlc.recover(); }
   @Override public IBucketStatistics calculateInDegreeDiskGraphs(IBucketStatistics s) throws IOException { complete(); return tlc.calculateInDegreeDiskGraphs(s); }
   @Override public IBucketStatistics calculateOutDegreeDiskGraphs(IBucketStatistics s) throws IOException { complete(); return tlc.calculateOutDegreeDiskGraphs(s); }
