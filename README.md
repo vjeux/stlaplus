@@ -6,10 +6,10 @@ The reference is tlaplus commit [`7c00e6c4f`](https://github.com/tlaplus/tlaplus
 
 ## Use
 
-You need Linux on x86-64 with the GNU C library, Clang, LLD and Blood 0.0.22. The program reserves 64 GB of addresses, not memory, so `ulimit -v` must not be lower.
+You need Linux on x86-64 with the GNU C library, Clang 23, LLD and Blood 0.0.22. The program reserves 64 GB of addresses, not memory, so `ulimit -v` must not be lower.
 
 ```
-blood build --lto=thin -o stla
+blood build --lto=thin --pgo use=stla.profdata -o stla
 ./stla tlc MySpec          # model checker, same options as tlc2.TLC
 ./stla sany MySpec.tla     # parser
 ./stla pcal MySpec.tla     # PlusCal translator
@@ -21,7 +21,9 @@ blood build --lto=thin -o stla
 
 A class name works too: `./stla tlc2.TLC MySpec`. The options of `java` go before it, and mean the same: `-Xmx4g`, `-Xss16m`, `-Dname=value`, `-ea:tlc2...`, `-cp lib/*`, `-jar FILE`, `@FILE`, the variables `JDK_JAVA_OPTIONS`, `JAVA_TOOL_OPTIONS` and `CLASSPATH`, and so on. Options that only tune Java's machine, such as `-XX:+UseParallelGC`, are read and checked, but do nothing.
 
-Without `--lto=thin` you do not need LLD, and the program needs about 40% more time (25.2 s instead of 18.1 s for nine models). Blood also leaves this step out, without a message, when it finds no `ld.lld`. `readelf -p .comment stla` names LLD if it was done.
+`stla.profdata` says how often each part of the program runs, so that Clang can arrange the code for it. It comes from runs of TLC's own test models and changes nothing but the speed: five examples that were not among them take 88 instead of 133 seconds with one worker (Java: 52). An older Clang can't read the file; then leave `--pgo use=stla.profdata` out. Clang warns that many functions have no profile: those are the ones that none of the runs needed.
+
+Without `--lto=thin` you do not need LLD, and the program needs about 40% more time (25.2 s instead of 18.1 s for nine models, both without the profile). Blood also leaves this step out, without a message, when it finds no `ld.lld`. `readelf -p .comment stla` names LLD if it was done.
 
 Your own Java classes work, as long as they need only a small part of the Java library: operators that a `.class` file beside the module or a jar in `-cp` overrides, and the Java part of the [CommunityModules](https://github.com/tlaplus/CommunityModules), for example. An interpreter for Java bytecode runs them. They can use the classes of the tools and the parts of the Java library that are in `jdk/`; that is about a third of the library, see [below](#what-is-missing). For anything else you get a `NoClassDefFoundError` or `NoSuchMethodError`.
 
@@ -92,7 +94,7 @@ They have been compared with the originals one by one, and all together: with on
 - `-suppressMessages` and `-messagesAsErrors` with several codes in common: the message lists them in another order.
 - For your own Java classes: most of the Java library. 490 of the 1,268 public classes of its module `java.base` are there, with 4,588 of 12,629 public methods. Missing are, among others, `WeakReference`, `ForkJoinPool`, `MessageDigest`, `LocalDate` and most of `java.time`, parallel streams, most of `java.util.concurrent`, names of languages and countries, currencies, and `Collator`.
 - Regular expressions of your own, also in `CSVRead` of the CommunityModules: some wrong ones are accepted (`a**`), a few right ones are not (`\X`), and `\b`, `^` with MULTILINE and CASE_INSENSITIVE differ in rare cases. 1.5% of 120,000 random ones gave another result.
-- Speed: it starts faster than Java, but long runs of the model checker take mostly two to four times as long. With 4 workers, the eight slowest of 64 models took 1.5 to 4.1 times as long; with one worker, one of them took four times as long, 263 to 296 seconds instead of 62 to 93. The difference lies in evaluating expressions: Java's compiler does that four to six times as fast for the simplest ones.
+- Speed: it starts faster than Java, but long runs of the model checker take 1.6 to 2.6 times as long (13 examples between 9 and 70 seconds in Java, one worker, built with the profile), and almost four times where most of the work is putting sets in order. Without the profile it was two to four times as long. The difference lies in evaluating expressions: Java's compiler does that four to six times as fast for the simplest ones.
 - The proof manager and its provers in the browser.
 - The Toolbox, which is an Eclipse application.
 
