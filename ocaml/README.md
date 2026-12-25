@@ -84,20 +84,20 @@ the text says something else:
 |---|---|---|
 | the 579 modules, and the same twice | yes | yes |
 | with SANY as the parser | yes | yes |
-| the 97 modules with other sets of options | yes | still running |
+| the 97 modules with other sets of options | yes | yes, except for the order with `--threads 8`, see above |
 | with all other provers asked first; the four largest modules | yes | still running |
 | provers that never answer | yes | 20 of 21 the same in the first run; which one differed, and why, is not known yet. They are running again. |
 | the 378 small modules, the modules with random damage | yes | yes |
 | the 129 situations of `tlapm` | yes, 125 of them | yes |
-| the situations of Zenon and of the server | yes | still running |
+| the situations of Zenon and of the server | yes | yes |
 | sessions with 579 modules | yes | 97 of them; the rest is still running |
 | the sessions over TCP, the damaged ones | yes | yes |
 | the 521 obligations of Zenon | yes | yes |
 | the 521 obligations with ordinary tables | yes | no |
 | `translate`, the 231 formulas | yes | yes |
 | the small programs | yes | yes |
-| programs made at random with recursive values | 3 new sets, 16,012 lines | 1 new set, 4,784 lines; more are running |
-| tlapm's own tests | yes | still running |
+| programs made at random with recursive values | 3 new sets, 16,012 lines | 2 new sets, 12,486 lines |
+| tlapm's own tests | yes | yes |
 
 Only an older port was compared with the 6,000 answers of SANY with damage, with real provers, with the changed proofs of Zenon, with its
 inputs with random damage, with the 2,000 random formulas and with the tests of tla-ts.
@@ -459,7 +459,7 @@ directories it wants.
 - `tests/proofs.ml` runs tlapm and its port on modules and compares everything. `tests/prover.ml` stands in for the provers:
   it notes the calls and keeps the answers of the real ones. `tests/steady.c` stops the clock.
 - `tests/sessions.ml` talks to the language server and to its port in the same way and compares their messages.
-- `tests/commands.ml` lets provers hang and sends commands and signals to tlapm.
+- `tests/commands.ml` lets provers hang and sends commands and signals to tlapm. It says what differs in a scene.
 - `tests/inline` has what it takes to translate and run the tests that stand in tlapm's sources, and its test programs: small
   modules in place of the libraries for tests.
 - `tests/sany_answers.ml` damages what SANY answers and compares what tlapm and its port say about it.

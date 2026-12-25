@@ -2,8 +2,10 @@
    its port with provers that never answer (see STLA_HANG in `prover.ml`), does something when a certain message appears,
    and compares what they write, how they end, and whether they stopped the provers.
 
-   commands [-w DIR] [-k] REFERENCE PORT
+   commands [-w DIR] [-k] REFERENCE PORT [SCENE...]
 
+   When a scene is not the same, the first lines that differ are printed. Some scenes depend on how busy the machine is, so the reference
+   compared with itself says how often that happens without the port.
    The variables of `prover.ml` have to be set. *)
 
 let dir = ref "commands.out"
@@ -124,11 +126,23 @@ let plain program s =
   |> r "tlapm_[0-9a-f]+" "tlapm_X"
   |> r "^\\(Raised at\\|Re-raised at\\|Called from\\|Raised by primitive operation at\\) .*\n" ""
 
+(** The first lines that are not the same. *)
+let difference a b =
+  let rec go n = function
+    | x :: a, y :: b when x = y -> go (n + 1) (a, b)
+    | a, b ->
+        let show = function [] -> "the end" | x :: _ -> Printf.sprintf "%S" x in
+        Printf.sprintf "   line %d: %s in the reference, %s in the port" n (show a) (show b)
+  in
+  go 1 (String.split_on_char '\n' a, String.split_on_char '\n' b)
+
 let () =
   Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
   let rec options = function "-w" :: d :: l -> dir := d; options l | "-k" :: l -> keep := true; options l | l -> l in
   match options (List.tl (Array.to_list Sys.argv)) with
-  | [ reference; port ] ->
+  | reference :: port :: names ->
+      let scenes = if names = [] then scenes else List.filter (fun (n, _, _) -> List.mem n names) scenes in
+      if List.length scenes < List.length names then failwith "there is no such scene";
       if Filename.is_relative !dir then dir := Filename.concat (Sys.getcwd ()) !dir;
       if not (Sys.file_exists !dir) then Sys.mkdir !dir 0o755;
       let same = ref 0 in
@@ -138,9 +152,10 @@ let () =
           let a = go "ref" reference in
           let b = go "prt" port in
           if a = b then incr same;
-          Printf.printf "%-7s %s: %s%s\n%!" (if a = b then "same" else "DIFFERS") name (snd a) (if snd a = snd b then "" else " / " ^ snd b))
+          Printf.printf "%-7s %s: %s%s\n%!" (if a = b then "same" else "DIFFERS") name (snd a) (if snd a = snd b then "" else " / " ^ snd b);
+          if fst a <> fst b then print_endline (difference (fst a) (fst b)))
         scenes;
       Printf.printf "%d scenes, %d the same\n" (List.length scenes) !same;
       if not !keep then remove !dir;
       exit (if !same = List.length scenes then 0 else 1)
-  | _ -> prerr_endline "commands [-w DIR] [-k] REFERENCE PORT"; exit 2
+  | _ -> prerr_endline "commands [-w DIR] [-k] REFERENCE PORT [SCENE...]"; exit 2
