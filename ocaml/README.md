@@ -239,13 +239,16 @@ and compares two things that do not depend on any rule of the translator:
 
 - The blocks for recursive values: how many there are, of which kind and of which size. In the units that the four programs use
   there are 49, and the compiled original has the same number in each of its files.
-- All texts, among them the names of exceptions, functions and source files, 12,657 when they are counted by unit, and all 926 places in a source file that an `Assert_failure` or a `Match_failure` names. Each one in
-  OCaml's code has to be in the translation and the other way round.
+- All texts, among them the names of exceptions, functions and source files, and all places in a source file that an `Assert_failure` or a
+  `Match_failure` names: 13,520 when they are counted by unit. Each one in OCaml's code has to be in the translation and the other way
+  round.
 
 The finished port was compared with the finished originals as well. Of the 8,369 texts in the port, 21 are in none of the four
 original files: 15 from the replacements in `own`, the directory where Zenon looks for its files, one for Windows, and 4 in code of
-`isabelle.ml` that OCaml throws away because its list is always empty. And a build that stops when something is written into constant data, which includes the block of
-the empty arrays, gave the same results for all 579 modules and for 97 sessions of the language server.
+`isabelle.ml` that OCaml throws away because its list is always empty. And a build that stops when something is written into constant
+data, which includes the block of the empty arrays, did not stop in 579 modules, 97 sessions of the language server, 231 formulas and
+130 obligations of Zenon. The modules, sessions and formulas gave the same as the original. Of the 130 obligations 115 did, 14 have other
+names of bound variables, and 1 did not end within 60 seconds with either program. This build was made before the new collector.
 
 **Modules of the libraries.** Only the ones that the programs refer to start in the port: 614 of the 971 modules in the original
 `tlapm_lsp` do not, 256 of 426 in `tlapm`, and one each in `zenon` and `ptl_to_trp`. In all four, one of these is the module that ends
