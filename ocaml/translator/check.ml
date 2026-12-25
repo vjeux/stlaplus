@@ -595,6 +595,25 @@ let order fs =
   let rec anywhere e =
     match List.concat_map (fun (x : exp) -> Hashtbl.find_all times x.n) (Hashtbl.find_all became (number_of e)) with [] -> List.concat_map anywhere (children e) | l -> l
   in
+  let rec go at = function
+    | a :: rest ->
+        let first = where at a in
+        List.iter
+          (fun b ->
+            List.iter
+              (fun (_, from, _, acts, reads) ->
+                List.iter
+                  (fun (_, _, until, acts', reads') ->
+                    if (acts && (acts' || reads')) || (reads && acts') then begin
+                      incr pairs;
+                      if until >= from then complain "%s: %s is evaluated after %s" (place a.Typedtree.exp_loc) (shape a) (shape b)
+                    end)
+                  first)
+              (where at b))
+          rest;
+        go at rest
+    | [] -> ()
+  in
   let one (e : Typedtree.expression) =
     (match e.exp_desc with
     | Texp_match (({ exp_desc = Texp_tuple _; _ } as a), cases, _, _) when List.for_all (fun (c : Typedtree.computation Typedtree.case) -> snd (Typedtree.split_pattern c.c_lhs) = None) cases ->
@@ -608,30 +627,51 @@ let order fs =
         if own <> [] then List.map (fun (f, a, b, _, _) -> f, a, b) own
         else List.sort_uniq compare (List.map (fun (f, _, _, _, _) -> f, 0, max_int) (List.concat_map (List.concat_map anywhere) l))
       in
-      let rec go at = function
-        | a :: rest ->
-            let first = where at a in
-            List.iter
-              (fun b ->
-                List.iter
-                  (fun (_, from, _, acts, reads) ->
-                    List.iter
-                      (fun (_, _, until, acts', reads') ->
-                        if (acts && (acts' || reads')) || (reads && acts') then begin
-                          incr pairs;
-                          if until >= from then complain "%s: %s is evaluated after %s" (place a.Typedtree.exp_loc) (shape a) (shape b)
-                        end)
-                      first)
-                  (where at b))
-              rest;
-            go at rest
-        | [] -> ()
-      in
       List.iter (fun at -> List.iter (go at) l) at
     end
   in
-  let it = iter_typed one in
+  (* Recursive values at the toplevel are in no expression. *)
+  let item sub (i : Typedtree.structure_item) =
+    (match i.str_desc with
+    | Tstr_value (Recursive, l) ->
+        let l = List.map (fun (b : Typedtree.value_binding) -> b.vb_expr) (Compiler.order l) in
+        List.iter (fun at -> go at l) (List.sort_uniq compare (List.map (fun (f, _, _, _, _) -> f, 0, max_int) (List.concat_map anywhere l)))
+    | _ -> ());
+    Tast_iterator.default_iterator.structure_item sub i
+  in
+  let it = { (iter_typed one) with structure_item = item } in
   List.iter (fun t -> it.structure it t) !trees
+
+(* ---------------------------------------------------------------- where results go *)
+
+let filled = ref 0
+
+(** A result that is put into a block that is there already: the block has to be one that [StandIn] made in the same function, for this
+    value and for nothing else, and each of them gets one value, after it was made. So no value can get into a block that others have
+    too, like the one that all empty arrays share. That the sizes and the tags are OCaml's own is what [compare_code] says; when the
+    program runs, `vm.update` looks at them once more. *)
+let targets fs =
+  let name e = match e.d with Var v -> Printf.sprintf "the variable %s (%d)" v.vname v.vid | Glob g -> "the global " ^ g.gunit ^ "." ^ g.gname | _ -> "an expression" in
+  let all f body = ignore (map (fun e -> f e; e) body) in
+  List.iter
+    (fun (f : fn) ->
+      let blocks = Hashtbl.create 5 and named = Hashtbl.create 5 and got = Hashtbl.create 5 in
+      let block at (x : exp) = match x.d with StandIn _ -> Hashtbl.replace named x.n (); Hashtbl.add blocks (name at) x.n | _ -> () in
+      all (fun e -> match e.d with Let (v, x, _) -> block (mk V (Var v)) x | SetGlob (g, x) -> block (mk V (Glob g)) x | _ -> ()) f.body;
+      let time n = match Hashtbl.find_all times n with [ (_, from, until, _, _) ] -> from, until | _ -> complain "%s: a block for a recursive value is made twice" f.fname; 0, 0 in
+      all
+        (fun e ->
+          match e.d with
+          | StandIn _ when not (Hashtbl.mem named e.n) -> complain "%s: a block for a recursive value has no name" (place e.loc)
+          | Op ({ name = "update"; _ }, [ at; x ]) -> (
+              Hashtbl.add got (name at) ();
+              match Hashtbl.find_all blocks (name at) with
+              | [ n ] -> if snd (time n) >= fst (time e.n) then complain "%s: a value is put into %s before there is a block for it" (place x.loc) (name at)
+              | l -> complain "%s: a value is put into %s, for which there are %d blocks in %s" (place x.loc) (name at) (List.length l) f.fname)
+          | _ -> ())
+        f.body;
+      Hashtbl.iter (fun n _ -> incr filled; let k = List.length (Hashtbl.find_all got n) in if k <> 1 then complain "%s in %s stands for a recursive value and gets %d values" n f.fname k) blocks)
+    fs
 
 (* ---------------------------------------------------------------- the text *)
 
@@ -740,6 +780,7 @@ let finish ~verbose =
     Printf.eprintf "%d expressions and patterns; of %d nodes of the inner tree %d arrived, %d are in functions that nobody uses" !numbers (Hashtbl.length all) !arrived !unused;
     Hashtbl.iter (fun why n -> Printf.eprintf ", %d %s" n why) excuses;
     prerr_newline ();
+    Printf.eprintf "  %d values are put into a block that stands for them, each into one of its own\n" !filled;
     Printf.eprintf "  OCaml's own code has %d blocks that stand for recursive values and %d texts, counted by unit: all are here\n" !stand_ins !texts;
     prerr_endline ("  the same in what is left out: " ^ String.concat ", " (List.sort compare (Hashtbl.fold (fun what n l -> Printf.sprintf "%s: %d" what n :: l) left_counts [])));
     prerr_endline ("  found again at their places: " ^ String.concat ", " (List.sort compare (Hashtbl.fold (fun what n l -> Printf.sprintf "%s: %d" what n :: l) counts [])))

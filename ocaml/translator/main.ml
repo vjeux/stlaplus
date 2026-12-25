@@ -251,6 +251,7 @@ let main () =
   phase "roots";
   Program.number live;
   Check.order live;
+  Check.targets live;
   phase "order";
   (* Constants that something uses. *)
   let named = Hashtbl.create 1000 in
