@@ -211,11 +211,15 @@ two programs by turns:
 
 | | this program | original |
 |---|---|---|
-| building the two sessions; the original also compiles its own ML code then, which takes most of the time for Pure | 5.0 s | 22 s |
+| the theories of the two sessions Pure and TLA+ | 5.0 s | 6 to 7 s |
 | 941 theories from `tlapm`, together | 712 s | 873 s |
 | the 54 of them for which the original needs more than two seconds | 616 s | 685 s |
 | the largest of them, 7 MB (middle of five runs) | 17 s, 2.4 GB | 24 s, 2.8 GB |
 | a module of 3.9 MB (middle of five runs) | 28 s, 1.8 GB | 34 s, 1.8 GB |
+
+The first line is the time for the theories alone, since that is what both programs do. When the original builds these two sessions
+it needs 22 seconds, but about 15 of them are for compiling its own ML code, which this program has inside already. An earlier
+version of this text compared 30 seconds with 5.9 seconds and did not say that.
 
 It starts in 20 milliseconds, and 937 of the 941 theories are checked faster than by the original. Long proofs took about ten
 percent less time than there on this machine, and as long as there on another one (AMD EPYC 9D64). The original sometimes ended
