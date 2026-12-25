@@ -58,10 +58,10 @@ The memory is one array of 4 GiB of addresses, so the memory and the swap space 
 and `ulimit -v` must not be less than 7 GB. With less than 64 GB of it the stacks are smaller, a 64th for each thread: with 32 GB
 two modules of 7 and 7.8 MB are refused here, while the original accepts the larger one. With less than about 24 GB the original
 does not start. The limit for the stack (`ulimit -s`) makes no difference; it was tried down to 128 KB. What is not needed is never
-touched: half of the 941 theories below need less than 0.1 GB, long proofs with 8 threads about 1.1 GB, more than with the original,
-and a module of 7 MB 2.4 GB. When the array is full, the proof that needs so much is interrupted, as Poly/ML does it, but there it
-can have 16 GB before that happens. A function that walks along a very long list does not ask for a collection on its way; if the
-array is used up in such a place, the program ends with a message and exit code 1.
+touched: half of the 941 theories below need less than 0.1 GB, long proofs about 0.2 GB, and a module of 7 MB 2.5 GB. When the array
+is full, the proof that needs so much is interrupted, as Poly/ML does it, but there it can have 16 GB before that happens. A
+function that walks along a very long list does not ask for a collection on its way; if the array is used up in such a place, the
+program ends with a message and exit code 1.
 
 **Very large theory files.** 11.7 MB of text were tried and work, 15.6 MB do not: the program ends with an interrupt at the start,
 since the function that takes a text apart calls itself once for each character, and the stack is too small for that. The original
@@ -91,19 +91,18 @@ must refuse, `--options FROM TO` makes `etc/options.yxml` from `etc/options`.
 
 ## How it is checked
 
-**Which runs belong to this version.** The last change is about stacks: the first thread has one of its own, like the others.
-Before, it had the one of the process, and when the hard limit of that was 8 MB (`ulimit -Hs 8192`), this program refused proofs
-that the original accepts with that limit: long ones with one thread, and a text of 7.8 MB with several. All checks are made again
-with each version, and not all of them are finished for this one.
+**Which runs belong to this version.** The last change is about memory: a collection comes after fewer new objects than before when
+few objects are alive (see [Speed](#speed)). All checks are made again with each version, and not all of them are finished for this
+one.
 
 - Finished: the comparison of all constants, axioms and theorems, with 8 threads and with one; `--threads` and `--refusals`; the
-  theories with a mistake; the 941 theories with forced collections; five theories with one and with 8 threads when the hard limit
-  of the stack is 8 MB.
-- Not finished, so these numbers are from the version before (commit `9d846a52`): the 941 theories as they are, and all times; too
-  little memory; the broken theories; the programs of the table under [Whether something got lost](#whether-something-got-lost);
-  `tests/memory.ML`; what fits into 4 GiB; the lines that come by chance; the search under [Threads](#threads); the largest theory
-  files; the eight theories that need more than 4 GiB. And from earlier ones: the 118 theories for which the original needs more
-  than a minute (the commits are named there), and what the profile saves (commit `0f000603`).
+  theories with a mistake; the 941 theories as they are, and with forced collections; too little memory; `tests/memory.ML`; all
+  times; the largest theory files; the search under [Threads](#threads); what fits into 4 GiB, except for its last line.
+- Not finished, so these numbers are from earlier versions, all with the same rule for equal objects: the broken theories, the
+  programs of the table under [Whether something got lost](#whether-something-got-lost), the lines that come by chance, the last
+  line of the table of what fits into 4 GiB, and the eight theories that need more than that (commit `9d846a52`). And from before
+  that: the 118 theories for which the original needs more than a minute (the commits are named there), and what the profile saves
+  (commit `0f000603`).
 
 - **The theories.** `--facts` writes every constant with its type, every axiom and every theorem of the 15 theories with its
   statement as text, a hash of the term behind it, and its hypotheses and oracles. The same ML code writes them in the
@@ -121,7 +120,9 @@ with each version, and not all of them are finished for this one.
   and the same text; 26 of these fail because the stack is full, in both. 65 end in neither, with no difference in the text so far.
   14 end only here, and are refused because the memory or the stack is full. 3 end only in the original, and are refused there
   because the stack is full. That was with commit `4876933e`. With commit `68b3bae0` these 17 ran again: 6 of them end in neither
-  program any more within ten minutes, 3 only in the original, and 8 only here, because the memory is full (see [Use](#use)).
+  program any more within ten minutes, 3 only in the original, and 8 only here, because the memory is full (see [Use](#use)). With
+  commit `9d846a52` 87 of the 118 have run once more, ten minutes each: 21 end the same in both, 60 in neither, and 3 only here and
+  3 only in the original; the text is the same in all.
 - **One thread and several.** The facts are identical with `-o threads=1` and with 8 threads, build after build. `--threads`
   runs 17 checks of locks, waiting, timeouts, interrupts, cancelled proofs and deep or endless recursion; the original prints
   the same.
@@ -131,8 +132,8 @@ with each version, and not all of them are finished for this one.
   object that has moved at once with numbers that are no references, and does not use its place again before most of the memory is
   used up. It stops when it finds such a number, and after collections of everything it checks every reference in the memory. All
   941 theories were run in this way, with 1, 2 or 8 threads and a collection after 32 to 3,000 kilobytes (16,384 for the two
-  largest): 1.7 million collections moved 2.0 billion new objects and 158 million old ones, filled 3.3 million gaps, and made 91
-  million objects one with an equal one. No object was lost, and all theories ended as in the original. In 95 of them a line was
+  largest): 1.7 million collections moved 2.2 billion new objects and 149 million old ones, filled 4.5 million gaps, and made 91
+  million objects one with an equal one. No object was lost, and all theories ended as in the original. In 111 of them a line was
   there or missing that comes only in some runs of the original, too. The same was done with 2,040 broken theories, others than
   those below: both programs refuse the same 1,347 and accept the same 643, with the same text. Three of them had not ended after
   ten minutes and ran again with a collection only after every 4 megabytes. The other 50 were left out, because the original did not
@@ -146,7 +147,7 @@ with each version, and not all of them are finished for this one.
   of references apart when it moves objects, and four when it puts equal ones together. When it forgets one of them on purpose, this
   test fails, for eleven of them; the other two, references in the saved state, were found with theories.
 - **Too little memory.** `SML_STORE=N` limits the memory to N megabytes. In 2,400 runs of theories that take more than a quarter of
-  a second, with 60 to 900 MB, 2,378 gave the normal result and 13 ended with the messages of Poly/ML. The other nine ended with a
+  a second, with 60 to 900 MB, 2,372 gave the normal result and 20 ended with the messages of Poly/ML. The other eight ended with a
   message of this program and exit code 1: their memory was used up in a function that walks along a list with one element for each
   character of the text and does not ask for a collection on its way, so nothing can interrupt it.
 
@@ -217,33 +218,40 @@ two programs by turns:
 | | this program | original |
 |---|---|---|
 | the theories of the two sessions Pure and TLA+ | 5.0 s | 6 to 7 s |
-| 941 theories from `tlapm`, together | 717 s | 874 s |
-| the 54 of them for which the original needs more than two seconds | 621 s | 686 s |
-| the largest of them, 7 MB (middle of five runs) | 17 s, 2.4 GB | 23 s, 2.7 GB |
-| a module of 3.9 MB (middle of five runs) | 28 s, 1.8 GB | 34 s, 1.7 GB |
+| 941 theories from `tlapm`, together | 727 s | 877 s |
+| the 54 of them for which the original needs more than two seconds | 631 s | 688 s |
+| the largest of them, 7 MB (middle of five runs) | 17 s, 2.5 GB | 22 s, 2.7 GB |
+| a module of 3.9 MB (middle of five runs) | 28 s, 1.7 GB | 34 s, 1.8 GB |
 
 The first line is the time for the theories alone, since that is what both programs do. When the original builds these two sessions
 it needs 22 seconds, but about 15 of them are for compiling its own ML code, which this program has inside already. An earlier
 version of this text compared 30 seconds with 5.9 seconds and did not say that.
 
-It starts in 20 milliseconds, and 936 of the 941 theories are checked faster than by the original. Long proofs took about ten
+It starts in 20 milliseconds, and 931 of the 941 theories are checked faster than by the original. Long proofs took about ten
 percent less time than there on this machine, and as long as there on another one (AMD EPYC 9D64). The original sometimes ended
-after five seconds with "Run out of store", although there was enough; such runs were repeated. On this machine it also aborted in 5
-of 1,840 runs of three theories. The message was kept once: a check in its own collector had failed (`gc_mark_phase.cpp`, line 248).
+after five seconds with "Run out of store", although there was enough; such runs were repeated. On this machine it also aborted in 8
+of 2,240 runs of four theories. The message was kept once: a check in its own collector had failed (`gc_mark_phase.cpp`, line 248).
+In the last run over the 941 theories it aborted once as well, for a theory that it proved in three more runs.
 
-**Long proofs take more memory here.** For proofs of more than a second it is 1.1 GB in the middle, and 0.1 to 0.2 GB in the
-original. With 8 threads this program collects only after 1 GB of new objects. Less would do: with 256 MB instead of 1 GB seven long
-proofs needed 4.1 GB together instead of 9.6 GB, and took 1 percent more time. With one thread it is 128 MB now; with 32 MB they
-needed 2.0 GB together instead of 2.4 GB, and took 5 percent more time. The program does not do this yet.
+**Memory of long proofs.** For proofs of more than a second it is 0.2 GB in the middle, and 0.16 GB in the original. A collection
+comes after twice as many new objects as are alive, but not before 128 MB and not after 1 GB, or a 32nd of the memory of the machine
+if that is less. Before (commit `e04a7d64`) it came after 128 MB for each of up to 8 threads, and these proofs needed 1.1 GB. Seven
+long proofs with 8 threads need 4.8 GB together now instead of 9.6 GB, and took 0.7 percent more time. With one thread they need
+more than before, 3.9 GB instead of 2.4 GB, and took 1 percent less time.
+
+Neither the time nor the number of threads matters for this rule. Two runs with one thread still do not always collect at exactly
+the same places, because Isabelle keeps times, and these numbers are not equally long. With a clock that moves by fixed steps, two
+runs of three proofs collected at the same places. And when the 4 GiB are nearly full it depends on the number of threads, because
+each of them has some room in hand.
 
 How many things a program can keep in 4 GiB, in millions, when it makes others between them that it does not need:
 
 | | this program | original |
 |---|---:|---:|
 | cells of a list, all of them kept | 344 | 268 |
-| one of 2, one of 4, one of 10, one of 30 | 329, 327, 334, 331 | 268 each |
-| entries of a table that grows | 199 | 153 |
-| terms of Isabelle, all different: all kept, one of 3, one of 10 | 61, 60, 60 | 43, 42, 42 |
+| one of 2, one of 4, one of 10, one of 30 | 335, 334, 328, 324 | 268 each |
+| entries of a table that grows | 194 | 153 |
+| terms of Isabelle, all different: all kept, one of 3, one of 10 | 62, 61, 60 | 43, 42, 42 |
 | the same with only 1,000 different terms | 294, 293, 292 | at least 254, 249, 252 |
 
 In the last line the original was stopped after 25 minutes, before its memory was full; this program needed 17 to 20 minutes until
@@ -318,9 +326,9 @@ each step needs more stack and more memory. So many steps were done with one thr
 
 | memory | this program | original |
 |---|---:|---:|
-| 1,000 MB | 1,131,552 steps, 86 s | 899,128 steps, 670 s |
-| 2,000 MB | 2,273,580 steps, 169 s | 1,805,020 steps, 1,450 s |
-| 4,096 MB | 2,621,435 steps, 95 s | 3,575,316 steps and no end after 1,500 s |
+| 1,000 MB | 1,184,684 steps, 93 s | 899,128 steps, 670 s |
+| 2,000 MB | 2,319,967 steps, 149 s | 1,805,020 steps, 1,450 s |
+| 4,096 MB | 2,621,256 steps, 79 s | 3,575,316 steps and no end after 1,500 s |
 | no limit (on another machine) | | 9,159,064 steps and no end after 903 s, with 17 GB |
 
 With 4,096 MB the stack of this program was full, with less the memory. With 1,000 and 2,000 MB it gets further than the original
