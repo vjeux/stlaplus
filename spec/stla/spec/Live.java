@@ -41,30 +41,37 @@ public final class Live implements ILiveCheck {
     final OrderOfSolution o; final ILiveChecker checker; final int number;
     /** A tableau can also have no nodes at all, if the formula contradicts itself. Then no behavior is a counterexample. */
     final boolean tableau;
-    /** Nodes of the tableau, 0 without one; tests of states and steps, and how many words they take. */
-    final int nodes, states, steps, stateWords, stepWords;
+    /** Nodes of the tableau, 0 without one. */
+    final int nodes;
+    /** The numbers of its tests of states and of steps in `stateTests` and `stepTests`; and those that no order of solution in front of it has. */
+    int[] state, step, newState, newStep;
+    /** For each node of the tableau what has to hold in a state. */
+    Parts[][] nodeTests;
     /** For each node of the tableau those that can come next, and the promises that it keeps; and all promises. */
     final long[] next, keeps; final long promised;
     /** Whether TLC ends the search as soon as a behavior has reached a node after which everything is allowed; those nodes. */
     final boolean stops; final long ends;
-    final Group[] groups;
-    /** Where its bits stand in the record of a state, and in that of a step. */
-    int nodeAt, startAt, stateAt, reachAt, stepAt;
+    Group[] groups;
+    /** Where its bits stand in the record of a state. */
+    int nodeAt, startAt, reachAt;
     /** How many of TLC's entries for initial states have been looked at. */
     private int begun;
     /** How many nodes TLC's graph had at the last check. */
     private long last = 1;
     Side(ILiveChecker c, int number) {
-      checker = c; o = c.getSolution(); this.number = number; TBGraph g = o.getTableau(); tableau = g != null; nodes = g == null ? 0 : g.size(); states = o.getCheckState().length; steps = o.getCheckAction().length; stateWords = states + 63 >> 6; stepWords = steps + 63 >> 6;
+      checker = c; o = c.getSolution(); this.number = number; TBGraph g = o.getTableau(); tableau = g != null; nodes = g == null ? 0 : g.size();
       int p = Parts.promises(o); promised = p == 0 ? 0 : -1L >>> 64 - Math.min(p, 64); next = new long[nodes]; keeps = new long[nodes]; long e = 0;
       if (small()) for (int i = 0; i < nodes; i++) {
         TBGraphNode n = g.getNode(i); for (int j = 0; j < n.nextSize(); j++) next[i] |= 1L << n.nextAt(j).getIndex();
         for (int j = 0; j < p; j++) if (Parts.fulfills(o, j, n)) keeps[i] |= 1L << j; if (n.isAccepting()) e |= 1L << i;
       }
       ends = e; stops = nodes > 0 && o.hasEmptyPEM() && e != 0;
-      Map<List<Long>, List<int[][]>> m = new LinkedHashMap<>();
-      for (PossibleErrorModel x : o.getPems()) { int[][] k = Parts.model(x); List<Long> l = new ArrayList<>(); for (long w : words(k[0], stepWords)) l.add(w); m.computeIfAbsent(l, y -> new ArrayList<>()).add(k); }
-      groups = new Group[m.size()]; int i = 0; for (Map.Entry<List<Long>, List<int[][]>> x : m.entrySet()) { long[] all = new long[stepWords]; for (int j = 0; j < all.length; j++) all[j] = x.getKey().get(j); groups[i++] = new Group(all, x.getValue(), stateWords, stepWords); }
+    }
+    /** Makes the groups, when all tests have their numbers. */
+    private void group(int stateWords, int stepWords) {
+      Map<List<Long>, List<long[][]>> m = new LinkedHashMap<>();
+      for (PossibleErrorModel x : o.getPems()) { int[][] k = Parts.model(x); long[][] w = {words(k[0], step, stepWords), words(k[1], state, stateWords), words(k[2], step, stepWords)}; List<Long> l = new ArrayList<>(); for (long y : w[0]) l.add(y); m.computeIfAbsent(l, y -> new ArrayList<>()).add(w); }
+      groups = new Group[m.size()]; int i = 0; for (List<long[][]> x : m.values()) groups[i++] = new Group(x);
     }
     /** The nodes that can come next, in TLC's order. */
     private int[] ways(int t) { TBGraphNode n = o.getTableau().getNode(t); int[] r = new int[n.nextSize()]; for (int i = 0; i < r.length; i++) r[i] = n.nextAt(i).getIndex(); return r; }
@@ -72,14 +79,14 @@ public final class Live implements ILiveCheck {
     private long after(long m) { long r = 0; for (; m != 0; m &= m - 1) r |= next[Long.numberOfTrailingZeros(m)]; return r; }
     private boolean small() { return nodes <= 64 && Parts.promises(o) <= 64; }
   }
-  private static long[] words(int[] l, int n) { long[] r = new long[n]; for (int i : l) r[i >> 6] |= 1L << (i & 63); return r; }
+  private static long[] words(int[] l, int[] number, int n) { long[] r = new long[n]; for (int i : l) r[number[i] >> 6] |= 1L << (number[i] & 63); return r; }
 
   /** Possible error models with the same <>[]. */
   static final class Group {
     /** The tests of steps that have to hold on every edge; for each model those that have to hold for one state, and on one edge. */
     private final long[] all; private final long[][] state, step; final boolean free;
-    Group(long[] all, List<int[][]> models, int stateWords, int stepWords) { this.all = all; state = new long[models.size()][]; step = new long[state.length][]; boolean f = true; for (long x : all) f &= x == 0; free = f; for (int i = 0; i < state.length; i++) { state[i] = words(models.get(i)[1], stateWords); step[i] = words(models.get(i)[2], stepWords); } }
-    boolean allows(Live l, Side s, int edge) { for (int w = 0; w < all.length; w++) if (all[w] != 0 && (all[w] & ~l.step(s, edge, w)) != 0) return false; return true; }
+    Group(List<long[][]> models) { all = models.get(0)[0]; state = new long[models.size()][]; step = new long[state.length][]; boolean f = true; for (long x : all) f &= x == 0; free = f; for (int i = 0; i < state.length; i++) { state[i] = models.get(i)[1]; step[i] = models.get(i)[2]; } }
+    boolean allows(Live l, int edge) { for (int w = 0; w < all.length; w++) if (all[w] != 0 && (all[w] & ~l.step(edge, w)) != 0) return false; return true; }
     /** Whether a component with these tests, each of which holds somewhere in it, can satisfy a model. Without a <>[] it does then. */
     boolean may(long[] st, long[] sp) {
       if (!within(all, sp)) return false;
@@ -89,43 +96,52 @@ public final class Live implements ILiveCheck {
     private static boolean within(long[] a, long[] b) { for (int i = 0; i < a.length; i++) if ((a[i] & ~b[i]) != 0) return false; return true; }
   }
 
-  Live(LiveCheck l, Tool t) { tlc = l; tool = t; sides = new Side[l.getNumChecker()]; for (int i = 0; i < sides.length; i++) sides[i] = new Side(l.getChecker(i), i); possible = plan(); }
-
-  /** For each side its tests, by kind and number: all parts of a test have to hold, from the first one on. */
-  Parts[][][][] tests;
-  private boolean no(String s) { why = s; return false; }
-  private boolean plan() {
-    tests = new Parts[sides.length][3][][]; int at = 2, width = 0; boolean tableau = false;
-    for (Side s : sides) {
-      if (!s.small()) { used = false; return no("a large tableau: " + s.nodes + " nodes"); }
-      Parts[][] l = new Parts[s.nodes][]; for (int i = 0; i < l.length; i++) { LiveExprNode[] x = Parts.tests(s.o.getTableau().getNode(i)); l[i] = new Parts[x.length]; for (int j = 0; j < x.length; j++) l[i][j] = Parts.of(x[j]); }
-      tests[s.number][NODE] = l; tests[s.number][STATE] = one(s.o.getCheckState()); tests[s.number][STEP] = one(s.o.getCheckAction()); tableau |= s.tableau;
-      s.nodeAt = at; at += s.nodes; s.startAt = at; at += s.nodes; s.stateAt = at; at += s.states; s.reachAt = at; if (s.stops) at += s.nodes; s.stepAt = width; width += s.steps;
+  Live(LiveCheck l, Tool t) {
+    tlc = l; tool = t; sides = new Side[l.getNumChecker()]; boolean tableau = false; Parts[][] st = new Parts[sides.length][], sp = new Parts[sides.length][];
+    for (int i = 0; i < sides.length; i++) {
+      Side s = sides[i] = new Side(l.getChecker(i), i); tableau |= s.tableau; st[i] = parts(s.o.getCheckState()); sp[i] = parts(s.o.getCheckAction());
+      s.nodeTests = new Parts[s.nodes][]; for (int j = 0; j < s.nodes; j++) s.nodeTests[j] = parts(Parts.tests(s.o.getTableau().getNode(j)));
     }
-    rows = new Bits(at); steps = new Bits(width);
-    if (quiet()) return true;
+    possible = quiet(st, sp);
     // With a tableau, TLC evaluates the steps of a state again when it gets another node later. With a view or symmetry, it also evaluates the nodes for another state then.
-    used = !tableau; return false;
+    used &= possible || !tableau;
+    if (used) for (Side s : sides) {
+      s.state = new int[st[s.number].length]; s.newState = number(st[s.number], stateTests, s.state); s.step = new int[sp[s.number].length]; s.newStep = number(sp[s.number], stepTests, s.step);
+      if (possible) { for (Parts x : st[s.number]) Parts.number(x, ones, twos); for (Parts x : sp[s.number]) Parts.number(x, ones, twos); for (Parts[] y : s.nodeTests) for (Parts x : y) Parts.number(x, ones, twos); }
+    }
+    int at = STATES + stateTests.size(); stateWords = stateTests.size() + 63 >> 6; stepWords = stepTests.size() + 63 >> 6;
+    if (used) for (Side s : sides) { s.nodeAt = at; at += s.nodes; s.startAt = at; at += s.nodes; s.reachAt = at; if (s.stops) at += s.nodes; s.group(stateWords, stepWords); }
+    rows = new Bits(at); steps = new Bits(stepTests.size());
   }
-  private boolean quiet() {
+  /** Gives numbers to the tests of a side, and answers with those that are new. */
+  private int[] number(Parts[] l, List<Parts> all, int[] to) { int[] r = new int[l.length]; int n = 0; for (int i = 0; i < l.length; i++) { int k = all.size(); if (possible) to[i] = Parts.find(all, l[i]); else { all.add(l[i]); to[i] = k; } if (to[i] == k) r[n++] = k; } return Arrays.copyOf(r, n); }
+  private static Parts[] parts(LiveExprNode[] l) { Parts[] r = new Parts[l.length]; for (int i = 0; i < r.length; i++) r[i] = Parts.of(l[i]); return r; }
+
+  /** The different tests of states and of steps of all orders of solution, and how many words of 64 bits their answers take; and the parts that are evaluated for them and for the nodes, about one state and about a step. If somebody can
+   *  notice how often something is evaluated, no test and no part counts as equal to another one. */
+  final List<Parts> stateTests = new ArrayList<>(), stepTests = new ArrayList<>(), ones = new ArrayList<>(), twos = new ArrayList<>(); final int stateWords, stepWords;
+  private boolean no(String s) { why = s; return false; }
+  private boolean no(Parts x) { return no("a predicate that somebody notices" + (x == null ? "" : ": " + x.node)); }
+  /** Whether nobody can notice how often something is evaluated. */
+  private boolean quiet(Parts[][] st, Parts[][] sp) {
+    for (Side s : sides) if (!s.small()) { used = false; return no("a large tableau: " + s.nodes + " nodes"); }
     if (tool.hasSymmetry() || tool.getViewSpec() != null) return no("states that count as the same one");
     Pure p = new Pure(tool);
-    for (Parts[][][] s : tests) for (Parts[][] x : s) for (Parts[] y : x) for (Parts z : y) if (z == null || !pure(z, p)) return no("a predicate that somebody notices: " + (z == null ? "" : z.node));
+    for (Side s : sides) { for (Parts x : st[s.number]) if (!pure(x, p)) return no(x); for (Parts x : sp[s.number]) if (!pure(x, p)) return no(x); for (Parts[] y : s.nodeTests) for (Parts x : y) if (!pure(x, p)) return no(x); }
     for (Action a : tool.getActions()) if (!p.of(a.pred) || !p.all(a.con)) return no("an action that somebody notices: " + a.getName());
     for (tla2sany.semantic.ExprNode e : tool.getModelConstraints()) if (!p.of(e)) return no("a constraint that somebody notices");
     for (tla2sany.semantic.ExprNode e : tool.getActionConstraints()) if (!p.of(e)) return no("a constraint that somebody notices");
     return true;
   }
-  private static Parts[][] one(LiveExprNode[] l) { Parts[][] r = new Parts[l.length][]; for (int i = 0; i < r.length; i++) r[i] = new Parts[] {Parts.of(l[i])}; return r; }
-  private static boolean pure(Parts x, Pure p) { for (Parts y : x.of) if (!pure(y, p)) return false; return p.of(x.body) && p.of(x.sub) && (x.con == null || p.all(x.con)); }
+  private static boolean pure(Parts x, Pure p) { if (x == null) return false; for (Parts y : x.of) if (!pure(y, p)) return false; return p.of(x.body) && p.of(x.sub) && (x.con == null || p.all(x.con)); }
 
   // ---------------------------------------------------------------- the graph
 
   /** For each state where its next states stand in `succ`. There, first comes how many there are, then their numbers, each once, in the order in which TLC finds them. The state itself is one of them, the last one if no
    *  action leads to it. */
   Ints start = new Ints(), succ = new Ints();
-  /** For each state: whether it is known how it stands to the nodes of the tableaux, and whether an action leads from it to itself; then the bits of the sides. For each place in `succ`: the tests of steps. */
-  Bits rows, steps; private static final int KNOWN = 0, OWN = 1;
+  /** For each state: whether it is known how it stands to the nodes of the tableaux, whether an action leads from it to itself, the tests of states, and the bits of the sides. For each place in `succ`: the tests of steps. */
+  Bits rows, steps; private static final int KNOWN = 0, OWN = 1, STATES = 2;
   /** How many initial states there are. They have the first numbers. */
   int inits;
   /** How many states are in the graph, how many of them TLC's own graph has, too, and how many there are at all. */
@@ -141,8 +157,8 @@ public final class Live implements ILiveCheck {
   long consistent(Side s, int k) { return rows.get(k, s.nodeAt, s.nodes); }
   /** The nodes that a behavior can begin with in an initial state. */
   long begins(Side s, int k) { return rows.get(k, s.startAt, s.nodes); }
-  long state(Side s, int k, int word) { return rows.get(k, s.stateAt + word * 64, Math.min(64, s.states - word * 64)); }
-  long step(Side s, int edge, int word) { return steps.get(edge, s.stepAt + word * 64, Math.min(64, s.steps - word * 64)); }
+  long state(int k, int word) { return rows.get(k, STATES + word * 64, Math.min(64, stateTests.size() - word * 64)); }
+  long step(int edge, int word) { return steps.get(edge, word * 64, Math.min(64, stepTests.size() - word * 64)); }
   boolean used() { return used; }
   int count() { return count; }
 
@@ -181,8 +197,8 @@ public final class Live implements ILiveCheck {
   boolean own() { return own; }
   boolean known(int k) { return rows.get(k, KNOWN, 1) != 0; }
   void know(int k) { rows.set(k, KNOWN, 1, 1); }
-  /** What `size` tests of a side say, from number `test` on: about the state `x`, or for steps about the one to number `x` of the list. */
-  void tell(Side s, int kind, int test, int size, int x, long bits) { if (kind == STEP) steps.set(at + x, s.stepAt + test, size, bits); else rows.set(x, (kind == NODE ? s.nodeAt : s.stateAt) + test, size, bits); }
+  /** What `size` tests say, from number `test` on: about the state `x`, or for steps about the one to number `x` of the list. `s` is the side for nodes. */
+  void tell(Side s, int kind, int test, int size, int x, long bits) { if (kind == STEP) steps.set(at + x, test, size, bits); else rows.set(x, (kind == NODE ? s.nodeAt : STATES) + test, size, bits); }
   /** All of this has been said. False if TLC ends the search here, because a behavior has come to a point from which on nothing matters. */
   boolean added(int me) { if (stopped) return false; for (Side s : sides) if (s.stops && !reach(s, me)) { stopped = true; return false; } close(me); return true; }
   /** Whether TLC has to put the present state into its own graph. */
@@ -256,19 +272,35 @@ public final class Live implements ILiveCheck {
   /** TLC has the states again. `fp`: the fingerprints of all of them, also of the last one, which TLC's worker holds and has not put into its queue. */
   void back(long[] fp) { states = null; numbers = new Numbers(); for (long x : fp) { left -= numbers.needs(); numbers.add(x); } }
 
-  /** `LiveCheck.addNextState`: TLC evaluates all predicates, in its own order. What they say goes into the graph here. */
+  /** What TLC says to a test about the state `s`, or about the step to `y`. Each part is evaluated once for a state and a step, when it has its turn: `one` and `two` have 0 for a part that has not been evaluated, 1 for false, 2 for true. */
+  static boolean say(Parts x, ITool t, TLCState s, TLCState y, byte[] one, byte[] two) {
+    switch (x.kind) {
+      case Parts.BOOL: return x.value;
+      case Parts.NOT: return !say(x.of[0], t, s, y, one, two);
+      case Parts.AND: for (Parts z : x.of) if (!say(z, t, s, y, one, two)) return false; return true;
+      case Parts.OR: for (Parts z : x.of) if (say(z, t, s, y, one, two)) return true; return false;
+      default: { byte[] l = x.kind == Parts.STEP ? two : one; if (l[x.number] == 0) l[x.number] = (byte) (x.node.eval(t, s, y) ? 2 : 1); return l[x.number] == 2; }
+    }
+  }
+  /** `LiveCheck.addNextState`: TLC evaluates the predicates, in its own order. What they say goes into the graph here. */
   @Override public void addNextState(ITool t, TLCState s, long fp, SetOfStates next) throws IOException {
     if (states != null) throw new IllegalStateException("a state that TLC does not have");
     int me = used ? numbers.find(fp) : -1;
     if (used && (stopped || me != done || !add(me) || next.size() != n)) alone();
     if (!used) { tlc.addNextState(t, s, fp, next); return; }
     int[] in = new int[n]; for (int i = 0; i < n; i++) { int k = numbers.find(next.next().fingerPrint()); in[i] = place[find(k)]; if (list[in[i]] != k) throw new IllegalStateException("another next state"); } next.resetNext();
+    byte[] saysOne = null; byte[][] saysTwo = null, saysNode = null; if (possible) { saysOne = new byte[ones.size()]; saysTwo = new byte[n][twos.size()]; saysNode = new byte[n][ones.size()]; }
     for (Side x : sides) {
       try {
-        LiveExprNode[] l = x.o.getCheckAction();
-        for (int i = 0; i < n; i++) { TLCState y = next.next(); for (int j = 0; j < l.length; j++) if (l[j].eval(t, s, y)) steps.set(at + in[i], x.stepAt + j, 1, 1); } next.resetNext();
-        l = x.o.getCheckState(); for (int j = 0; j < l.length; j++) if (l[j].eval(t, s, null)) rows.set(me, x.stateAt + j, 1, 1);
-        for (int j = 0; j < x.nodes; j++) { TBGraphNode g = x.o.getTableau().getNode(j); for (int i = 0; i < n; i++) { TLCState y = next.next(); if (!known(list[in[i]]) && g.isConsistent(y, t)) rows.set(list[in[i]], x.nodeAt + j, 1, 1); } next.resetNext(); }
+        if (possible) {
+          for (int i = 0; i < n; i++) { TLCState y = next.next(); byte[] two = saysTwo[i]; for (int j : x.newStep) if (say(stepTests.get(j), t, s, y, saysOne, two)) steps.set(at + in[i], j, 1, 1); } next.resetNext();
+          for (int j : x.newState) if (say(stateTests.get(j), t, s, null, saysOne, null)) rows.set(me, STATES + j, 1, 1);
+          for (int j = 0; j < x.nodes; j++) { for (int i = 0; i < n; i++) { TLCState y = next.next(); if (known(list[in[i]])) continue; boolean r = true; for (Parts z : x.nodeTests[j]) if (!(r = say(z, t, y, null, saysNode[i], null))) break; if (r) rows.set(list[in[i]], x.nodeAt + j, 1, 1); } next.resetNext(); }
+        } else {
+          LiveExprNode[] l = x.o.getCheckAction();
+          for (int i = 0; i < n; i++) { TLCState y = next.next(); for (int j = 0; j < l.length; j++) if (l[j].eval(t, s, y)) steps.set(at + in[i], x.step[j], 1, 1); } next.resetNext();
+          l = x.o.getCheckState(); for (int j = 0; j < l.length; j++) if (l[j].eval(t, s, null)) rows.set(me, STATES + x.state[j], 1, 1);
+        }
       } catch (Throwable e) {
         // TLC has added the state for the orders of solution in front of this one.
         next.resetNext(); give(); int[] o = order(me, placesGiven); for (Side y : sides) if (y.number < x.number) give(y, me, o); end(); throw e;
@@ -296,33 +328,34 @@ public final class Live implements ILiveCheck {
   private void alone() throws IOException { complete(); end(); Run.count("alone after " + given); }
   private void end() { used = false; numbers = null; rows = steps = null; start = succ = null; }
 
-  private static boolean[] tests(Bits b, int record, int at, int n) { boolean[] r = new boolean[n]; for (int i = 0; i < n; i++) r[i] = b.get(record, at + i, 1) != 0; return r; }
-  private BitVector edge(Side s, int e) { BitVector r = new BitVector(s.steps); for (int i = 0; i < s.steps; i++) if (steps.get(e, s.stepAt + i, 1) != 0) r.set(i); return r; }
+  /** What the tests of a side say about a state, and about a step, as TLC writes them down. */
+  private boolean[] about(Side s, int k) { boolean[] r = new boolean[s.state.length]; for (int i = 0; i < r.length; i++) r[i] = rows.get(k, STATES + s.state[i], 1) != 0; return r; }
+  private BitVector edge(Side s, int e) { BitVector r = new BitVector(s.step.length); for (int i = 0; i < s.step.length; i++) if (steps.get(e, s.step[i], 1) != 0) r.set(i); return r; }
   /** `LiveChecker.addNextState` */
   private void plain(Side s, int k, int a, int[] o) throws IOException {
-    DiskGraph g = (DiskGraph) s.checker.getDiskGraph(); GraphNode x = g.getNode(numbers.get(k)); x.setCheckState(tests(rows, k, s.stateAt, s.states)); int left = o.length;
-    for (int i : o) { long f = numbers.get(succ.get(a + i)); if (g.getPtr(f) == -1 || !x.transExists(f, -1)) x.addTransition(f, -1, s.states, s.steps, edge(s, a + i), 0, left); left--; }
+    DiskGraph g = (DiskGraph) s.checker.getDiskGraph(); GraphNode x = g.getNode(numbers.get(k)); x.setCheckState(about(s, k)); int left = o.length;
+    for (int i : o) { long f = numbers.get(succ.get(a + i)); if (g.getPtr(f) == -1 || !x.transExists(f, -1)) x.addTransition(f, -1, s.state.length, s.step.length, edge(s, a + i), 0, left); left--; }
     x.realign(); g.addNode(x);
   }
   /** `TableauLiveChecker.addNextState`: what TLC does when it has done a state. */
   private void tableau(Side s, int k, int a, int[] o) throws IOException {
     TableauDiskGraph g = (TableauDiskGraph) s.checker.getDiskGraph(); int[] nodes = g.getNodesByLoc(g.setDone(numbers.get(k))); if (nodes == null) return;
-    boolean[] st = tests(rows, k, s.stateAt, s.states); int each = g.getElemLength(), left = nodes.length / each * o.length;
+    boolean[] st = about(s, k); int each = g.getElemLength(), left = nodes.length / each * o.length;
     for (int j = 2; j < nodes.length; j += each) {
       int[] ways = s.ways(nodes[j]); GraphNode x = g.getNode(numbers.get(k), nodes[j]); x.setCheckState(st);
       for (int i : o) {
         int to = succ.get(a + i); long f = numbers.get(to); boolean finished = g.isDone(f); BitVector b = edge(s, a + i);
-        for (int t : ways) { long p = g.getPtr(f, t); if ((consistent(s, to) >>> t & 1) != 0 && (p == -1 || !x.transExists(f, t))) { x.addTransition(f, t, s.states, s.steps, b, 0, left); if (p == -1) { g.recordNode(f, t); if (finished) late(s, g, to, t); } } left--; }
+        for (int t : ways) { long p = g.getPtr(f, t); if ((consistent(s, to) >>> t & 1) != 0 && (p == -1 || !x.transExists(f, t))) { x.addTransition(f, t, s.state.length, s.step.length, b, 0, left); if (p == -1) { g.recordNode(f, t); if (finished) late(s, g, to, t); } } left--; }
       }
       x.realign(); g.addNode(x);
     }
   }
   /** The other `addNextState` there: for a state that was done before it got this node. TLC makes the steps of the state again, in the order of the actions; first comes the one to the state itself. */
   private void late(Side s, TableauDiskGraph g, int k, int t) throws IOException {
-    GraphNode x = g.getNode(numbers.get(k), t); int had = x.succSize(), a = start.get(k) + 1, z = a + succ.get(a - 1), self = a; while (succ.get(self) != k) self++; x.setCheckState(tests(rows, k, s.stateAt, s.states)); int[] ways = s.ways(t); int left = ways.length;
+    GraphNode x = g.getNode(numbers.get(k), t); int had = x.succSize(), a = start.get(k) + 1, z = a + succ.get(a - 1), self = a; while (succ.get(self) != k) self++; x.setCheckState(about(s, k)); int[] ways = s.ways(t); int left = ways.length;
     for (int e = a - 1, i = self; ; i = e) {
       int to = succ.get(i); long f = numbers.get(to); boolean finished = g.isDone(f); BitVector b = edge(s, i);
-      for (int u : ways) { long p = g.getPtr(f, u); if ((consistent(s, to) >>> u & 1) != 0 && (p == -1 || !x.transExists(f, u))) { x.addTransition(f, u, s.states, s.steps, b, 0, left); if (p == -1) { g.recordNode(f, u); if (finished) late(s, g, to, u); } } left--; }
+      for (int u : ways) { long p = g.getPtr(f, u); if ((consistent(s, to) >>> u & 1) != 0 && (p == -1 || !x.transExists(f, u))) { x.addTransition(f, u, s.state.length, s.step.length, b, 0, left); if (p == -1) { g.recordNode(f, u); if (finished) late(s, g, to, u); } } left--; }
       if (++e >= z) break;
     }
     if (had < x.succSize()) { x.realign(); g.addNode(x); }

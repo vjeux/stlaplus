@@ -40,7 +40,7 @@ final class Cycle {
   private final class Search {
     /** The nodes that have no component yet, and those in work: the next edge, the ways of the tableau that are left for it, and the lowest number that can be reached. */
     private int[] open = new int[256], key = new int[64], edge = new int[64], low = new int[64]; private long[] left = new long[64]; private int opened, deep, count;
-    private final long[] state = new long[s.stateWords], step = new long[s.stepWords];
+    private final long[] state = new long[live.stateWords], step = new long[live.stepWords];
     void begin() { count = 0; }
 
     /** Goes on from one node. Answers whether it has found a counterexample. */
@@ -49,7 +49,7 @@ final class Cycle {
       while (deep > 0) {
         int d = deep - 1, k = key[d], e = edge[d], stop = last(k / nodes), l = low[d], next = -1, at = 0; long m = left[d], after = after(k);
         while (true) {
-          if (m == 0) { if (++e > stop) break; int to = succ.get(e); if (to < done && (g == null || g.allows(live, s, e))) m = ways(to, after); continue; }
+          if (m == 0) { if (++e > stop) break; int to = succ.get(e); if (to < done && (g == null || g.allows(live, e))) m = ways(to, after); continue; }
           int t = succ.get(e) * nodes + Long.numberOfTrailingZeros(m), i = t; m &= m - 1;
           if (g != null) { i = -1 - num[t] - lo; if (num[t] >= 0 || i < 0 || i >= hi - lo) continue; }
           int x = n[i]; if (x == 0) { next = t; at = i; break; }
@@ -82,12 +82,12 @@ final class Cycle {
       if (s.promised != 0) { long p = 0; for (int i = a; i < z && p != s.promised; i++) p |= s.keeps[list[i] % nodes]; if (p != s.promised) return false; }
       Arrays.fill(state, 0); Arrays.fill(step, 0); boolean loop = z - a > 1;
       for (int i = a; i < z; i++) {
-        int row = list[i] / nodes; long after = after(list[i]); for (int w = 0; w < state.length; w++) state[w] |= live.state(s, row, w);
+        int row = list[i] / nodes; long after = after(list[i]); for (int w = 0; w < state.length; w++) state[w] |= live.state(row, w);
         for (int e = start.get(row) + 1, stop = last(row); e <= stop; e++) {
-          int to = succ.get(e); if (to >= done || g != null && !g.allows(live, s, e)) continue;
+          int to = succ.get(e); if (to >= done || g != null && !g.allows(live, e)) continue;
           for (long m = ways(to, after); m != 0; m &= m - 1) {
             int x = -1 - num[to * nodes + Long.numberOfTrailingZeros(m)]; if (x < lo || x >= hi || g != null && part[x - lo] != mark) continue;
-            loop = true; for (int w = 0; w < step.length; w++) step[w] |= live.step(s, e, w); break;
+            loop = true; for (int w = 0; w < step.length; w++) step[w] |= live.step(e, w); break;
           }
         }
       }

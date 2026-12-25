@@ -15,7 +15,14 @@ public final class Parts {
   public boolean value;
   /** The formula or action, and v for <A>_v, [A]_v and ENABLED of these, else null. */
   public ExprNode body, sub; public boolean box; public Context con;
+  /** For the last three kinds: equal ones have the same number, see `number`. */
+  public int number = -1;
   private Parts(int kind, LiveExprNode node) { this.kind = kind; this.node = node; }
+
+  /** Gives numbers to the parts that are evaluated: `one` gets those that look at one state, `two` those that look at a step, each once. TLC finds two of them equal if they come from the same place of the formula. */
+  public static void number(Parts x, java.util.List<Parts> one, java.util.List<Parts> two) { for (Parts y : x.of) number(y, one, two); if (x.kind >= STATE) x.number = find(x.kind == STEP ? two : one, x); }
+  /** The number of an equal test in the list. If there is none, this one is added. */
+  public static int find(java.util.List<Parts> l, Parts x) { for (int i = 0; i < l.size(); i++) if (l.get(i).node == x.node || l.get(i).node.equals(x.node)) return i; l.add(x); return l.size() - 1; }
 
   /** Null if there is something else in it, a temporal operator for example. */
   public static Parts of(LiveExprNode n) {
