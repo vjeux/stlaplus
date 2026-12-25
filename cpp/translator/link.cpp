@@ -485,6 +485,9 @@ struct Linker {
   map<int, string> recName, constName, strName;
 
   void nameAll() {
+    // The parameters of the functions in gen/dispatch.blood that call others: no function has one of these names.
+    names.insert("f");
+    for (int k = 0; k < 40; k++) names.insert("a" + to_string(k));
     for (auto &r : runtime) names.insert(r.first);
     // Classes first, by their place in the source.
     vector<int> rs(usedRecs.begin(), usedRecs.end());

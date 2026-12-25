@@ -290,6 +290,8 @@ public:
   std::function<void()> between;
   const clang::CallExpr *callOf(const Expr *E);
   const Expr *valueOf(const Expr *E, bool act);      // the value behind casts, `std::move` and commas, or null
+  const Expr *chosen(const Expr *E);                 // the side of a `?:` whose condition is known, or null: GCC forgets the other one before it looks at the order
+  static bool isChoice(const Expr *E);               // `c ? x : y`, also behind a comma: GCC evaluates the right side of an assignment to it first
   static const Expr *folded(const Expr *E);          // the argument of `std::move` and the like, which are no calls for GCC when it optimizes
   bool padded(QualType T);                           // whether something else may lie in the last bytes of an object
   bool lateList = false;                             // the list that is evaluated next is assigned: its variables are read when all of it is evaluated

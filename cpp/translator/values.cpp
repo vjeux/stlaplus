@@ -405,7 +405,7 @@ LV Body::lv(const Expr *E) {
         LV from, p;
         bool placed = false;
         if (V) valueOf(R, true);
-        const bool direct = M->isTrivial() && !padded(T);
+        const bool direct = M->isTrivial() && !padded(T) && !isChoice(O);
         auto *L = V && direct ? dyn_cast<InitListExpr>(V->IgnoreImpCasts()) : nullptr;
         if (auto *F = V && direct && !L ? dyn_cast<CXXFunctionalCastExpr>(V) : nullptr) L = dyn_cast<InitListExpr>(F->getSubExpr()->IgnoreImpCasts());
         if (L && !(L->isSemanticForm() ? L : L->getSemanticForm())->isTransparent()) {

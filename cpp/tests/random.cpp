@@ -593,7 +593,7 @@ struct Gen {
     switch (R(d > 0 ? 9 : 5)) {
       case 0: case 1: return w + ".make<" + T + ">(" + id() + ", (int)" + I(0) + ")";
       case 5: return "(" + go() + ", " + worth(w, k, d - 1, false) + ")";
-      case 6: return "(" + C(1) + " ? " + worth(w, k, d - 1, false) + " : " + worth(w, k, d - 1, false) + ")";
+      case 6: return "(" + (one(3) ? pick<string>({"true", "2 <= 5", "sizeof(int) > 1"}) : C(1)) + " ? " + worth(w, k, d - 1, false) + " : " + worth(w, k, d - 1, false) + ")";
       case 7: return "(" + w + "." + array[k] + "[2] = " + worth(w, k, d - 1, false) + ")";
       case 8: return w + "." + array[k] + "[" + go() + " & 3]";
       default: break;
@@ -622,8 +622,11 @@ struct Gen {
       case 4: to = one(2) ? "*(" + w + ".p" + x + " + 1)" : "*&*" + w + ".p" + x; break;
       default: to = "*" + w + ".p" + x; break;
     }
+    // The place is one of two; the condition can be one that the compiler knows.
+    const bool two = one(6);
+    if (two) to = "(" + pick<string>({"true", "2 <= 5", "sizeof(int) == 4", w + ".at < 2", C(1)}) + " ? *" + w + ".p" + x + " : " + w + "." + x + "[" + S(R(4)) + "])";
     if (k == 3 && one(3)) { k = 0; to = w + (one(2) ? ".pn->in" : ".n[" + w + ".at & 3].in"); }
-    return to + (k == 6 ? pick<string>({" = ", " = ", " += ", " ^= "}) : " = ") + worth(w, k, 2, true) + ";";
+    return to + (k == 6 ? pick<string>({" = ", " = ", " += ", " ^= "}) : " = ") + worth(w, k, 2, !two || to[0] != '(') + ";";
   }
   /// The elements of a list come from left to right, but GCC reads a variable in it only when all of them are evaluated.
   void lists() {

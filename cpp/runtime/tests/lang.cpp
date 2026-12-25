@@ -254,6 +254,12 @@ static int walk(const std::vector<std::vector<int>> &g, int start, std::vector<i
   }
   return steps;
 }
+// Functions with names that the translator uses for parameters, called through pointers.
+static int f(int x) { return x + 1; } static int a0(int x) { return x * 2; } static int a1(int x, int y) { return x - y; } static int mem(int x) { return x ^ 5; } static int fp(int x, int y) { return x * y; } static int sp(int x) { return x - 9; }
+static void pointers(int n) {
+  int (*one[])(int) = {f, a0, mem, sp}; int (*two[])(int, int) = {a1, fp};
+  for (auto p : one) printf("%d ", p(n)); for (auto p : two) printf("%d ", p(n, 3)); printf("\n");
+}
 static void switches() {
   for (int k = 0; k < 5; k++) printf("%d %d %d %d %d\n", inner(k), after(k), again(k), rounds(k), leaps(k));
   std::vector<std::vector<int>> g = {{1, 2}, {3}, {3, 4}, {}, {}}; std::vector<int> o;
@@ -272,4 +278,4 @@ static void numbers() {
 static void variadic() { printf("%.2f\n", sum(5, 1, 2.5, 3, 4.25, 5)); note("line %u, expected '%s' %c %ld", 7u, "and", 'x', -5l); note("%5.1f|%-6s|%06d|%x|%%", 3.14159, "ab", 42, 255); }
 
 int counter = 5; static Noisy global("global"); int later = counter * 2 + rec(5);
-int main() { integers(); floats(); structures(); classes(); exceptions(); control(); switches(); say("into", into(3, false)); say("into", into(3, true)); say("into", into(7, true)); say("into", into(500, true)); for (int n = 1; n < 4; n++) say("branch", caught(n)); variadic(); numbers(); say("later", later); return 3; }
+int main() { integers(); floats(); structures(); classes(); exceptions(); control(); switches(); pointers(7); pointers(-2); say("into", into(3, false)); say("into", into(3, true)); say("into", into(7, true)); say("into", into(500, true)); for (int n = 1; n < 4; n++) say("branch", caught(n)); variadic(); numbers(); say("later", later); return 3; }

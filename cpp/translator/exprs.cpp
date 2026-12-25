@@ -418,6 +418,8 @@ Val Body::arith(BinaryOperatorKind op, Val a, Val b, QualType T, SourceLocation 
 bool Body::isVariable(const Expr *E) {
   while (true) {
     E = E->IgnoreParens();
+    if (auto *X = chosen(E)) { E = X; continue; }
+    if (auto *B = dyn_cast<BinaryOperator>(E); B && B->getOpcode() == BO_Comma && !B->getLHS()->HasSideEffects(C)) { E = B->getRHS(); continue; }
     auto *K = dyn_cast<CastExpr>(E);
     if (!K) break;
     QualType T = E->getType(), S = K->getSubExpr()->getType();
@@ -540,9 +542,8 @@ LV Body::assign(const BinaryOperator *E, bool used) {
 /// Evaluates both sides of an assignment, the right one first. Two cases are different in GCC: `*p = f()` reads `p` before `f`
 /// is called, and `(c ? x : y) = v` looks at `c` first if evaluating `v` changes nothing.
 Val Body::sides(const BinaryOperator *E, LV &l) {
-  const Expr *L = E->getLHS(), *R = E->getRHS(), *X = L->IgnoreParens();
-  while (auto *B = dyn_cast<BinaryOperator>(X)) { if (B->getOpcode() != BO_Comma) break; X = B->getRHS()->IgnoreParens(); }
-  if (isa<ConditionalOperator>(X) && !hasEffects(R)) {
+  const Expr *L = E->getLHS(), *R = E->getRHS();
+  if (isChoice(L) && !hasEffects(R)) {
     l = lv(L);
     std::optional<Pend> pl;
     if (l.k != LV::Reg) { pl.emplace(*this, l.a); spill(l.a); }
@@ -551,7 +552,7 @@ Val Body::sides(const BinaryOperator *E, LV &l) {
   bool placed = false;
   // `*p = (f(), g())` calls `f`, then it is `*p = g()`.
   if (auto *V = valueOf(R, false)) { valueOf(R, true); R = V; }
-  if (callOf(R) && !hasEffects(L)) between = [&] { l = lv(L); placed = true; this->placed(l, L); };
+  if (callOf(R) && !hasEffects(L) && !isChoice(L)) between = [&] { l = lv(L); placed = true; this->placed(l, L); };
   Val v = rv(R);
   between = nullptr;
   if (placed) return v;

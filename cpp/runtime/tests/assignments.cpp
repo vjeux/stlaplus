@@ -9,7 +9,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <string>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -186,6 +188,49 @@ static void all(int c) { each<Wide>("Wide", c); each<Two>("Two", c); each<Solo>(
 #undef A
 }  // namespace of_parts
 
+// The compiler knows the condition of a `?:`: GCC forgets the other side before it looks at the order.
+namespace with_known_conditions {
+struct A { int a, b; }; struct Big { int v[6]; }; struct Pad { int a; char c; Pad() : a(0), c(0) {} Pad(int x, int y) : a(x), c(char(y)) {} }; struct C { int a, b; C() : a(0), b(0) {} C(int x, int y) : a(x), b(y) {} };
+static int n; static const int four = 4; static constexpr bool yes = true; static int zero; enum { E = 1 };
+template <class T> struct Row {
+  T x[6], *at = x;
+  Row() { memset(static_cast<void *>(x), 0, sizeof x); }
+  T f(int k) { at++; n++; T r = T(); memcpy(static_cast<void *>(&r), &k, 4); return r; }
+  int go() { at++; n++; return 1; }
+  void out(const char *s) { printf("%-56s", s); for (auto &y : x) { int v; memcpy(&v, &y, 4); printf(" %d", v); } printf(" | %d\n", int(at - x)); }
+};
+#define P(...) { Row<T> r; T *const x = r.x; (void)x; __VA_ARGS__; r.out(#__VA_ARGS__); }
+template <class T, int N> static void each(const char *s) {
+  printf("---- %s\n", s); n = 0;
+  P(*r.at = (2 <= 5) ? r.f(3) : r.f(4)) P(*(r.at + 1) = (2 <= 5) ? r.f(3) : r.f(4)) P(*r.at = true ? r.f(3) : r.f(4)) P(*r.at = false ? r.f(3) : r.f(4)) P(*r.at = four == 4 ? r.f(3) : r.f(4)) P(*r.at = yes ? r.f(3) : r.f(4)) P(*r.at = N ? r.f(3) : r.f(4))
+  P(*r.at = sizeof(T) > 1 ? r.f(3) : r.f(4)) P(*r.at = std::is_same<T, int>::value ? r.f(3) : r.f(4)) P(*r.at = std::is_same_v<T, int> ? r.f(3) : r.f(4)) P(*r.at = E ? r.f(3) : r.f(4)) P(*r.at = !zero ? r.f(3) : r.f(4)) P(*r.at = (true && yes) ? r.f(3) : r.f(4)) P(*r.at = (yes || zero) ? r.f(3) : r.f(4))
+  P(*r.at = (zero, true) ? r.f(3) : r.f(4)) P(*r.at = (r.go(), true) ? r.f(3) : r.f(4)) P(*r.at = true ? (r.go(), r.f(3)) : r.f(4)) P(*r.at = (r.go(), true ? r.f(3) : r.f(4))) P(*r.at = true ? (false ? r.f(2) : r.f(3)) : r.f(4)) P(*r.at = true ? std::move(r.f(3)) : r.f(4)) P(*r.at = std::move(true ? r.f(3) : r.f(4)))
+  P(*r.at = true ? x[2] = r.f(3) : r.f(4)) P(*r.at = true ? x[r.go()] : r.f(4)) P(*r.at = true ? r.f(3) : x[1]) P(r.at[1] = true ? T(r.f(3)) : r.f(4)) P(*r.at = T(true ? r.f(3) : r.f(4))) P(*r.at = static_cast<T>(true ? r.f(3) : r.f(4))) P(*r.at = true ? static_cast<T>(r.f(3)) : r.f(4))
+  P(*(true ? r.at : x) = r.f(3)) P((true ? *r.at : *x) = r.f(3)) P(x[true ? n & 1 : 0] = r.f(3)) P(*(false ? x : r.at) = r.f(3)) P(T *q = r.at; *(yes ? q : r.at) = r.f(3))
+}
+static void all() { each<int, 1>("int"); each<long, 1>("long"); each<A, 1>("A"); each<Big, 1>("Big"); each<Pad, 1>("Pad"); each<C, 1>("C"); each<std::pair<int, int>, 1>("pair"); 
+  int k = 0; int r = (true ? k : 0) + k++; printf("%d %d\n", r, k); k = 0; r = (yes ? k++ : 0) + k; printf("%d %d\n", r, k); int l[4] = {0, 1, 2, 3}; k = 0; l[k] = true ? ++k : 5; printf("%d %d %d\n", l[0], l[1], k); k = 0; l[true ? k : 1] = k++; printf("%d %d %d\n", l[0], l[1], k); }
+#undef P
+}  // namespace with_known_conditions
+
+// `c ? x : y` everywhere else: classes with destructors, arguments, initializers, references, exceptions.
+namespace of_choices {
+static int k, n; static bool go_ = true;
+static int g(int v) { k++; n++; printf("g%d ", v); return v; }
+struct Loud { int v; Loud(int v) : v(v) { printf("+%d ", v); } Loud(const Loud &o) : v(o.v) { printf("c%d ", v); } Loud(Loud &&o) : v(o.v) { printf("m%d ", v); } Loud &operator=(const Loud &o) { v = o.v; printf("=%d ", v); return *this; } ~Loud() { printf("-%d ", v); } };
+static Loud make(int v) { g(v); return Loud(v); } static int use(const Loud &a, int b) { printf("use "); return a.v + b; } static int two(int a, int b) { return a * 100 + b; }
+static std::string s(int v) { g(v); return std::string(v, 'x'); }
+#define T(...) { __VA_ARGS__; printf("| k=%d %s\n", k, #__VA_ARGS__); k = n = 0; }
+static void all() {
+  T(Loud a = true ? make(1) : make(2)) T(Loud a = go_ ? make(1) : make(2)) T(Loud a(true ? Loud(1) : make(2))) T(Loud a(0); a = true ? make(1) : make(2)) T(Loud a(0); a = go_ ? make(1) : make(2)) T(Loud a(0), b(5); a = true ? b : make(2)) T(Loud a(0), b(5); a = go_ ? b : make(2)) T(Loud a(0), b(5); (go_ ? a : b) = make(3)) T(Loud a(0), b(5); (true ? a : b) = make(3)) T(Loud a(0), b(5); (go_ ? a : b) = go_ ? make(3) : make(4))
+  T(use(true ? make(1) : make(2), g(3))) T(use(go_ ? make(1) : make(2), g(3))) T(two(true ? g(1) : g(2), g(3))) T(two(g(3), true ? g(1) : g(2))) T(two(go_ ? k : 0, g(3))) T(two(true ? k : 0, g(3))) T(two(g(3), true ? k : 0)) T(two(g(3), go_ ? k : 0)) T(int r = (true ? make(1) : make(2)).v + g(3); printf("%d ", r)) T(int r = g(3) + (true ? make(1) : make(2)).v; printf("%d ", r))
+  T(std::string a = true ? s(2) : s(3); printf("%zu ", a.size())) T(std::string a; a = true ? s(2) : s(3); printf("%zu ", a.size())) T(std::string a; a = go_ ? s(2) : "abc"; printf("%zu ", a.size())) T(std::string a = (true ? s(2) : s(3)) + (true ? s(1) : s(4)); printf("%zu ", a.size())) T(std::string a = "q"; a += true ? s(2) : s(3); printf("%zu ", a.size()))
+  T(std::vector<int> v = {true ? g(1) : 0, g(2), k}; printf("%d ", v[2])) T(int a[3] = {k, true ? g(1) : 0, k}; printf("%d %d ", a[0], a[2])) T(if (true ? g(1) : g(0)) printf("yes ")) T(while (true ? n < 2 && g(1) : g(0)) {}) T(switch (true ? g(1) : g(0)) { case 1: printf("one "); }) T(for (int i = 0; true ? i < g(2) : true; i++) printf("%d ", i)) T(true ? (void)g(1) : (void)g(2)) T(go_ ? (void)g(1) : (void)g(2)) T(true ? g(1) : throw 5) T(int r = false ? throw 5 : g(2); printf("%d ", r)) T(try { int r = true ? throw 5 : g(2); printf("%d ", r); } catch (int e) { printf("caught %d ", e); })
+  T(auto l = [](int x) { return true ? g(x) : 0; }; l(4)) T(const Loud &r = true ? make(1) : make(2); printf("%d ", r.v)) T(Loud &&r = go_ ? make(1) : make(2); printf("%d ", r.v)) T(int *p = true ? &k : nullptr; *p = g(1)) T(int *p = &n; *(true ? p : &k) = g(3)) T(int x = 5; int &r = true ? x : k; r = g(2); printf("%d ", x)) T(int x = 5; int r = true ? x++ : 0; printf("%d %d ", x, r)) T(int x = 5; int r = (true ? x++ : 0) + x; printf("%d ", r)) T(int x = 5; int r = x + (true ? x++ : 0); printf("%d ", r)) T(int x = 5; int r = (true ? x : 0) + x++; printf("%d ", r)) T(unsigned char c = true ? 300 : 0; printf("%d ", c)) T(double d = true ? 1 : 2.5; printf("%g ", d)) T(long d = true ? 1u : -1; printf("%ld ", d)) T(long d = false ? 1u : -1; printf("%ld ", d))
+}
+#undef T
+}  // namespace of_choices
+
 // The place comes through a reference, a constructor or `new`.
 namespace through_references {
 struct A { int a, b; }; struct S { A m; S(); };
@@ -259,6 +304,8 @@ int main(int n, char **) {
   printf("==== with_free_bytes\n"); with_free_bytes::all();
   printf("==== of_pairs\n"); of_pairs::all();
   printf("==== of_parts\n"); of_parts::all(n);
+  printf("==== with_known_conditions\n"); with_known_conditions::all();
+  printf("==== of_choices\n"); of_choices::all();
   printf("==== through_references\n"); through_references::all();
   printf("==== with_exceptions\n"); with_exceptions::all();
   printf("==== through_move\n"); through_move::all();

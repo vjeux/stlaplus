@@ -61,8 +61,22 @@ const Expr *Body::valueOf(const Expr *E, bool act) {
     else if (auto *K = dyn_cast<CastExpr>(X); K && (K->getCastKind() == CK_NoOp || (K->getCastKind() == CK_LValueToRValue && !T->isRecordType())) && C.hasSameUnqualifiedType(K->getType(), T) && C.hasSameUnqualifiedType(K->getSubExpr()->getType(), T)) E = K->getSubExpr();
     else if (auto *A = folded(X); A && !(comma && T->isRecordType()) && C.hasSameUnqualifiedType(A->getType(), T)) E = A;
     else if (auto *B = dyn_cast<BinaryOperator>(X); B && B->getOpcode() == BO_Comma) { comma = true; if (act) effect(B->getLHS()); E = B->getRHS(); }
+    else if (auto *S = T->isRecordType() || X->isGLValue() ? nullptr : chosen(X); S && !S->isGLValue()) E = S;
     else return X->isGLValue() ? nullptr : X;
   }
+}
+
+const Expr *Body::chosen(const Expr *E) {
+  auto *K = dyn_cast<ConditionalOperator>(E);
+  Expr::EvalResult R;
+  if (!K || !K->getCond()->EvaluateAsRValue(R, C) || !R.Val.isInt() || R.HasSideEffects) return nullptr;
+  return R.Val.getInt().getBoolValue() ? K->getTrueExpr() : K->getFalseExpr();
+}
+
+bool Body::isChoice(const Expr *E) {
+  E = E->IgnoreParens();
+  while (auto *B = dyn_cast<BinaryOperator>(E)) { if (B->getOpcode() != BO_Comma) break; E = B->getRHS()->IgnoreParens(); }
+  return isa<ConditionalOperator>(E);
 }
 
 /// A variable in it is read later, after the right side, but what is computed or read from memory comes before that.
@@ -93,6 +107,7 @@ const CallExpr *Body::callOf(const Expr *E) {
     E = E->IgnoreParens();
     if (auto *M = dyn_cast<MaterializeTemporaryExpr>(E)) { E = M->getSubExpr(); continue; }
     if (auto *A = folded(E)) { E = A; continue; }
+    if (auto *X = E->isGLValue() || E->getType()->isRecordType() ? nullptr : chosen(E); X && !X->isGLValue()) { E = X; continue; }
     auto *K = dyn_cast<CastExpr>(E);
     if (!K) break;
     auto k = K->getCastKind();
