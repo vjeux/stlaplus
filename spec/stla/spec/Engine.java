@@ -28,6 +28,8 @@ public final class Engine {
   }
   /** Instructions that all code may have together, and that may be written for it: code must not take a large part of the memory, or of the time. */
   private static final long ROOM = Math.max(5000, Math.min(500000, Runtime.getRuntime().maxMemory() / 10000)); private long left = ROOM, tries = 4 * ROOM;
+  /** More actions than this get no code: each of them needs some memory of its own, however short it is. */
+  static final long ACTIONS = ROOM / 20;
   /** What `Whole` may write for a state. */
   static final int MOST = (int) (2 * ROOM);
   /** Words that the next states of one state may take, and the lists of those that are made ahead. */

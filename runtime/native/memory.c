@@ -1,6 +1,9 @@
 // The memory of the heap, and what Blood cannot say about it: large pieces at once, and parts of words. All numbers are
 // positions in the heap. The Blood side is in memory.blood.
 #define _GNU_SOURCE
+#include <dlfcn.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -14,6 +17,7 @@ enum { PAGE = 65536 }; // at least a page, on all machines
 extern void *__libc_calloc(size_t n, size_t size);
 static char *heap;
 static int given; // whether the program has the heap already
+static size_t whole; // addresses that belong to it
 
 /// A block of addresses. The system gives memory for a part of it when that is used first, and does not compare its size with the
 /// memory that there is: without this, Linux refuses blocks as large as the machine's memory if there is no swap space.
@@ -40,10 +44,35 @@ void *calloc(size_t n, size_t size) {
 
 /// Takes the addresses for the heap, of which the program uses the first `bytes`. Where the system limits addresses (`ulimit -v`), it
 /// takes no more than these. Then a wrong index, which only a mistake in the runtime could make, is not sure to stop the program.
-int stla_reserve(size_t whole, size_t bytes) {
-  heap = block(whole, PROT_NONE);
-  if (!heap) heap = block((bytes + PAGE - 1) & -(size_t) PAGE, PROT_NONE);
+int stla_reserve(size_t most, size_t bytes) {
+  heap = block(whole = most, PROT_NONE);
+  if (!heap) heap = block(whole = (bytes + PAGE - 1) & -(size_t) PAGE, PROT_NONE);
   return heap ? 0 : -1;
+}
+/// Gives memory behind the part that the program uses. Both numbers are multiples of a page.
+int stla_extend(size_t at, size_t bytes) { return at + bytes <= whole ? mprotect(heap + at, bytes, PROT_READ | PROT_WRITE) : -1; }
+
+/// The native stack of threads that start from now on. Blood asks for 8 MiB for each, and it asks this function, which stands in front of the one of the
+/// C library.
+static size_t stacks;
+int pthread_attr_setstacksize(pthread_attr_t *a, size_t n) {
+  static int (*real)(pthread_attr_t *, size_t);
+  if (!real) real = (int (*)(pthread_attr_t *, size_t)) dlsym(RTLD_NEXT, "pthread_attr_setstacksize");
+  return real(a, n < stacks ? stacks : n);
+}
+void stla_stacks(size_t bytes) { stacks = bytes; }
+
+/// Java ignores two signals: who writes to a pipe or a socket that nobody reads any more, or more into a file than the system allows (`ulimit -f`), gets an
+/// error and goes on. With a function that does nothing, programs that this one starts do not inherit that, as with Java.
+static void quiet(int s) { (void) s; }
+void stla_pipes(void) {
+  struct sigaction a;
+  memset(&a, 0, sizeof a);
+  a.sa_handler = quiet;
+  a.sa_flags = SA_RESTART;
+  sigemptyset(&a.sa_mask);
+  sigaction(SIGPIPE, &a, 0);
+  sigaction(SIGXFSZ, &a, 0);
 }
 
 /// How many addresses the program may use; 0 if there is no limit.

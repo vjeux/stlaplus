@@ -16,14 +16,24 @@ pub fn VM.acquire(vm: VM, g: u32, nanos: i64) -> bool needs { Os } {
 
 /// The address of something on the native stack.
 pub fn here() -> u64 needs { Os } { let b: [u8; 1] = [0]; Os.find(b, 0, 1) }
-/// Native stack that a thread may use: tasks get 8 MiB.
+/// Native stack that a thread may use, unless `-Xss` says more: tasks get 8 MiB.
 pub const NATIVE_STACK: u64 = 7000000
-/// Lowest address that the native stack of a new thread may reach.
-@overflow(wrap) pub fn lowest() -> u64 needs { Os } { here() - NATIVE_STACK }
+/// Lowest address that the native stack of a new thread may reach, if it may use so many bytes.
+@overflow(wrap) pub fn lowest(deep: u64) -> u64 needs { Os } { here() - deep }
 
 /// What this thread wrote so far comes before what it writes next, also for others: they may find a new object without any lock,
 /// and must not see it half finished.
 @inline(always) pub fn published() { std.sync.fence(std.sync.Ordering.Release) }
+
+/// Room for the shadow stack of a thread behind the heap, or 0. Stacks do not count as heap in Java, so many threads fit beside a small one.
+@overflow(wrap) pub fn VM.outer(vm: VM, words: u32) -> u32 needs { Os } {
+    loop {
+        let s = vm.ldv(G_STACKS)
+        let from: u64 = if s == 0 { (vm.size.to_u64() + 16383) / 16384 * 16384 } else { s.to_u64() }
+        if from + words.to_u64() > 4294967295 { return 0 }
+        if vm.cas(G_STACKS, s, (from + words.to_u64()).to_u32()) { return if Os.extend(from * 4, words.to_u64() * 4) == 0 { from.to_u32() } else { 0 } }
+    }
+}
 
 /// Whether there is room for more calls: `here` says that already.
 @inline(always) pub fn Th.room(th: Th) -> bool needs { Os } { true }

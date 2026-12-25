@@ -16,7 +16,7 @@ final class Mach {
   /** Registers for values: first those that a function may change, then those that it has to give back as they were. rax, rcx and rdx are for the
    *  work of one instruction, r15 has the word 0 of the array for next states. */
   private static final int[] POOL = {8, 9, 10, 11, 3, 5, 12, 13, 14}; private static final int FREE = 4;
-  private byte[] b = new byte[4096]; int n;
+  private byte[] b = new byte[512]; int n;
   private final Map<Integer, Long> consts;
   /** For each register of the code: a processor register, or 16 and the place in the array, or -1. */
   private int[] place; private Clean life;

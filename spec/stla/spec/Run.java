@@ -74,7 +74,7 @@ public final class Run {
   /** Which of them TLC compares, and so whether it fails, depends on whether a set of them is sorted already. */
   private static boolean typed() { if (tlc2.value.impl.ModelValue.mvs != null) for (tlc2.value.impl.ModelValue m : tlc2.value.impl.ModelValue.mvs) if (m.type != 0) return true; return false; }
   // With a small `-maxSetSize`, TLC refuses sets that the code would make. A set of at most 63 members never gets there if the limit is 64 or more.
-  private static Run of(Tool tool, tlc2.util.IStateWriter all) { return !ON || typed() || TLCGlobals.setBound < 64 || all.isConstrained() || TLCGlobals.Coverage.isEnabled() || tool.getMode() != Tool.Mode.MC ? null : new Run(tool); }
+  private static Run of(Tool tool, tlc2.util.IStateWriter all) { return !ON || tool.getActions().length > Engine.ACTIONS || typed() || TLCGlobals.setBound < 64 || all.isConstrained() || TLCGlobals.Coverage.isEnabled() || tool.getMode() != Tool.Mode.MC ? null : new Run(tool); }
 
   /** The search, if it takes fingerprints instead of states. */
   private Worker plain;
