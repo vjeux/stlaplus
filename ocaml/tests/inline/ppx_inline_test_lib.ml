@@ -1,6 +1,9 @@
 (* Runs the tests that stand between the functions of tlapm and of its language server (let%test). It stands for the library
    ppx_inline_test and has only what the preprocessor writes: a test runs as soon as the program comes to it. *)
 
+type config = (module Inline_test_config.S)
+type 'a test_function_args = config:config -> descr:string Lazy.t -> tags:string list -> filename:string -> line_number:int -> start_pos:int -> end_pos:int -> 'a
+
 let library = ref ""
 let count = ref 0
 let failed = ref 0

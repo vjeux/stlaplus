@@ -69,6 +69,7 @@ let same_types file uname others (own : Types.signature) =
           Some (Types.Sig_type (id, mine, r, v))
       | Sig_value (id, d, _), Some (Sig_value (_, mine, _)) when List.mem (Ident.name id) others ->
           if parameters d.val_type <> parameters mine.val_type then failwith (file ^ ": " ^ Ident.name id ^ " has other parameters than in " ^ uname);
+          incr compared;
           None
       | _ -> incr compared; Some x) original in
   let original = (Cmi_format.read_cmi (Load_path.find_normalized (uname ^ ".cmi"))).cmi_sign in

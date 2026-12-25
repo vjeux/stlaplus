@@ -2,12 +2,13 @@
    names of those that fail are printed, and how many there were. *)
 
 type test_ctxt = unit
-type test = Case of string * (test_ctxt -> unit) | Group of string * test list
+type test_fun = test_ctxt -> unit
+type test = Case of string * test_fun | Group of string * test list
 
 exception Failed of string
 exception Skipped of string
 
-let ( >:: ) name f = Case (name, f)
+let ( >:: ) name (f : test_fun) = Case (name, f)
 let ( >::: ) name l = Group (name, l)
 let assert_failure text = raise (Failed text)
 let assert_bool text b = if not b then assert_failure text

@@ -1,6 +1,6 @@
 (* Stands for the library sexplib: what the tests call. *)
 
-type t = Atom of string | List of t list
+type t = Sexplib0.Sexp.t = Atom of string | List of t list
 
 module Std = struct
   let sexp_of_string s = Atom s
