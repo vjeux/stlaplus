@@ -137,7 +137,7 @@ public abstract class AbstractChecker
 			if (LIVENESS_TESTING_IMPLEMENTATION) {
 				this.liveCheck = new AddAndCheckLiveCheck(this.tool, this.metadir, stats);
 			} else {
-				this.liveCheck = stla.spec.Run.live(new LiveCheck(this.tool, this.metadir, stats, stateWriter), this.tool); // sTLA+: as it is, unless `-Dstla.compile=true`
+				this.liveCheck = stla.spec.Run.live(new LiveCheck(this.tool, this.metadir, stats, stateWriter), this.tool, stateWriter); // sTLA+: as it is, unless `-Dstla.compile=true`
 			}
             report("liveness checking initialized");
         } else {

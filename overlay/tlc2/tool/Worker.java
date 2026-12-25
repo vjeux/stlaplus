@@ -59,6 +59,8 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	private final BufferedRandomAccessFile raf;
 	private final boolean checkDeadlock;
 	private final stla.spec.Run compiled;
+	/** sTLA+: the behavior graph, if it is not TLC's own. */
+	private final stla.spec.Live live;
 
 	private long lastPtr;
 	private long statesGenerated;
@@ -78,6 +80,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		this.squeue = this.tlc.theStateQueue;
 		this.theFPSet = this.tlc.theFPSet;
 		this.allStateWriter = this.tlc.allStateWriter;
+		this.live = this.tlc.liveCheck instanceof stla.spec.Live ? (stla.spec.Live) this.tlc.liveCheck : null;
 		// Without temporal properties and a dump of the states, only tests that can be compiled look at a next state.
 		this.compiled = stla.spec.Run.of(this.tool, this.allStateWriter, this, !this.checkLiveness && this.allStateWriter.isNoop(), this.tlc.liveCheck);
 		this.outDegree = new FixedSizedBucketStatistics(this.getName(), 32); // maximum outdegree of 32 appears sufficient for now.
@@ -113,6 +116,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 				if (this.checkLiveness || mode == Mode.MC_DEBUG) {
 					// Allocate iff liveness is checked.
 					setOfStates = createSetOfStates();
+					if (this.live != null) this.live.next(); // sTLA+
 				}
 				
 				final long preNext = this.statesGenerated;
@@ -138,7 +142,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	            if (this.checkLiveness)
 	            {
 	            	try {
-	            		if (this.compiled == null || !this.compiled.lived()) // sTLA+: the store has a behavior graph of its own
+	            		if (this.compiled == null || !this.compiled.lived()) // sTLA+: the store may have done this already
 	            		doNextCheckLiveness(curState, setOfStates);
 					} catch (final Throwable e) {
 						this.tlc.doNextFailed(curState, null, e);
@@ -552,7 +556,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		this.statesGenerated++;
 		try {
 			this.writeState(curState, 0L, succState);
-			if (this.checkLiveness) { this.setOfStates.put(succState, tool); }
+			if (this.checkLiveness && !this.compiled.counts()) { this.live.saw(succState.fingerPrint()); this.setOfStates.put(succState.fingerPrint(), succState, tool); }
 			if (this.doNextCheckInvariants(curState, succState)) {
 				throw new InvariantViolatedException();
 			}
@@ -574,14 +578,8 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	/** With temporal properties: how large the next set of next states will be, in units of {@link #INITIAL_CAPACITY}. */
 	public final int places() { return this.multiplier; }
 	public final void places(final int n) { this.multiplier = n; }
-	/** The next states of the present state that were found so far. If TLC has already put `last` into its own set, it belongs to them, too. */
-	public final void successors(final SetOfStates next, final TLCState last) {
-		if (last != null && this.setOfStates != null) {
-			for (int i = this.setOfStates.size(); i > 0; i--) { if (this.setOfStates.next() == last) { next.put(last.fingerPrint(), last, tool); } }
-			this.setOfStates.resetNext();
-		}
-		this.setOfStates = next;
-	}
+	/** The next states of the present state that were found so far. */
+	public final void successors(final SetOfStates next) { this.setOfStates = next; }
 	/** What was written is in the file now, for those who read it. */
 	public final synchronized void flush() throws IOException { this.raf.flush(); }
 
@@ -628,7 +626,10 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		// For liveness checking:
 		if (this.checkLiveness || mode == Mode.MC_DEBUG)
 		{
+			if (this.compiled == null || !this.compiled.counts()) { // sTLA+: else the store has them
+			if (this.live != null) { this.live.saw(fp); }
 			this.setOfStates.put(fp, succState, tool);
+			}
 		}
 		return seen;
 	}

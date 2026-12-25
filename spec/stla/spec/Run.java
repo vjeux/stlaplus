@@ -33,15 +33,19 @@ public final class Run {
     if (r == null) return r;
     r.constrained = tool.getModelConstraints().length + tool.getActionConstraints().length > 0;
     // With temporal properties, the store can have the states. Outside of it all of them are up to TLC, which needs them for its graph.
-    if (live instanceof Live && all.isNoop() && tool.getViewSpec() == null && !tool.hasSymmetry() && TLCState.Empty instanceof TLCStateMut && r.done != null) { r.live = (Live) live; r.host = w; r.alone = r.constrained; return r; }
+    if (live instanceof Live && ((Live) live).possible && all.isNoop() && TLCState.Empty instanceof TLCStateMut && r.done != null) { r.live = (Live) live; r.host = w; r.alone = r.constrained; return r; }
     // Where the code does not make the fingerprints, TLC would look at the constraints of states that the code has made, with sorted values.
     if (!plain || tool.getViewSpec() != null || tool.hasSymmetry() || !(TLCState.Empty instanceof TLCStateMut)) return r.constrained ? null : r;
     r.plain = r.host = w; r.implied = tool.getImpliedActions().length > 0; r.checked = tool.getInvariants().length > 0; r.tested = r.constrained || r.implied || r.checked;
     return r;
   }
-  /** TLC's check of temporal properties. The store has a graph of its own, if it can do them at all. */
-  public static tlc2.tool.liveness.ILiveCheck live(tlc2.tool.liveness.LiveCheck c, ITool tool) { if (!ON || !STORE || LIVE.equals("false") || TLCGlobals.getNumWorkers() != 1 || c.getNumChecker() == 0 || !(tool instanceof Tool) || Boolean.getBoolean("tlc2.tool.liveness.statistics")) return c; Live l = new Live(c, (Tool) tool); return l.possible() ? l : c; }
-  /** `-Dstla.compile.live=false`: models with temporal properties do not get a store. */
+  /** TLC's check of temporal properties, or one that keeps the graph itself, see {@link Live}. That is for one worker, if nobody wants to see TLC's own graph. */
+  public static tlc2.tool.liveness.ILiveCheck live(tlc2.tool.liveness.LiveCheck c, ITool tool, tlc2.util.IStateWriter all) {
+    if (!ON || LIVE.equals("false") || TLCGlobals.getNumWorkers() != 1 || TLCGlobals.DFIDMax != -1 || c.getNumChecker() == 0 || !all.isNoop() || !(tool instanceof Tool) || ((Tool) tool).getMode() != Tool.Mode.MC) return c;
+    if (Boolean.getBoolean("tlc2.tool.liveness.statistics") || Boolean.getBoolean("tlc2.tool.liveness.LiveCheck.debug")) return c;
+    Live l = new Live(c, (Tool) tool); if (!l.possible) count("no store: " + l.why); return l.used() ? l : c;
+  }
+  /** `-Dstla.compile.live=false`: TLC keeps its own graph, and all states of models with temporal properties stay with it. */
   private static final String LIVE = System.getProperty("stla.compile.live", "");
   Live live; private Worker host;
   /** With constraints and temporal properties, only the store may use the code: see `of`. */
@@ -89,6 +93,7 @@ public final class Run {
       out();
     }
     if (in == null) {
+      if (live != null && !live.used()) full = true;
       if (!machine || !engine.ready() || seen < enter || full) return;
       in = Store.enter(this, engine, w, (Store.Set) s, (Store.Queue) q, f, done);
       if (in == null) { out(); return; }
@@ -100,6 +105,8 @@ public final class Run {
   private void out() { if (in != null) { done = null; full |= in.full || live != null; } in = null; enter = seen + wait; if (!Store.TEST && wait < 1 << 24) wait *= 4; }
   /** For `Worker`: whether the store has put the present state into its behavior graph. */
   public boolean lived() throws java.io.IOException { return stored() && live != null && in.lived(); }
+  /** For `Worker`: whether the store keeps the next states of the present state, so that TLC does not need its own set of them. */
+  public boolean counts() { if (!stored()) return false; in.counts(); return true; }
   /** For `Worker`: whether the store is in use; whether it has a state; and that it writes down where a new state came from. */
   public boolean stored() { return in != null && in.used(); }
   public boolean seen(long fp, TLCState s) throws java.io.IOException { return in.seen(fp, s); }

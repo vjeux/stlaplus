@@ -11,7 +11,7 @@ import java.util.Arrays;
  * come next and that the state is consistent with. States that are not done yet are not in the graph: TLC leaves them out, too.
  */
 final class Cycle {
-  private final Live live; private final Live.Side s; private final int done, nodes; private final Ints succ, first;
+  private final Live live; private final Live.Side s; private final int done, nodes; private final Ints succ, start;
   /** 0 for a node that nobody has seen; its number, from 1 on, while it is on the stack; -1 - its place in `all` when its component is complete. */
   private int[] num;
   /** The nodes of all complete components, one component behind the other. */
@@ -20,20 +20,18 @@ final class Cycle {
   private int[] part = new int[0]; private int parts;
   private final Search outer, inner;
 
-  /** States that are not done, but have a node. */
-  private final java.util.BitSet beyond = new java.util.BitSet();
-  int beyond() { return beyond.cardinality(); }
+  Cycle(Live l, Live.Side s) { live = l; this.s = s; done = l.done; nodes = Math.max(1, s.nodes); succ = l.succ; start = l.start; outer = new Search(); inner = new Search(); }
 
-  Cycle(Live l, Live.Side s, int done) { live = l; this.s = s; this.done = done; nodes = Math.max(1, s.nodes); succ = l.succ; first = l.first; outer = new Search(); inner = new Search(); }
-
-  /** Whether there is one in the graph of the first `done` states. */
+  /** Whether there is one in the graph of the states that are done. */
   boolean bad() {
+    if (s.tableau && s.nodes == 0) return false;
     if ((long) done * nodes > Integer.MAX_VALUE - 16) throw new OutOfMemoryError();
     num = new int[done * nodes];
-    if (s.nodes > 0) for (int r : live.inits) if (r >= done && (live.consistent(s, r) & s.start) != 0) beyond.set(r);
-    for (int r : live.inits) if (r < done) for (long m = s.nodes == 0 ? 1 : live.consistent(s, r) & s.start; m != 0; m &= m - 1) { int k = r * nodes + Long.numberOfTrailingZeros(m); if (num[k] == 0 && outer.from(k, 0, 0, null)) return true; }
+    for (int r = 0; r < done && r < live.inits; r++) for (long m = s.nodes == 0 ? 1 : live.begins(s, r); m != 0; m &= m - 1) { int k = r * nodes + Long.numberOfTrailingZeros(m); if (num[k] == 0 && outer.from(k, 0, 0, null)) return true; }
     return false;
   }
+  /** Where the steps of a state end. They begin behind `start`. */
+  private int last(int row) { int a = start.get(row); return a + succ.get(a); }
   /** The nodes of the tableau that can come after the one of `k`, as bits. */
   private long after(int k) { return s.nodes == 0 ? 1 : s.next[k % nodes]; }
   private long ways(int to, long after) { return s.nodes == 0 ? 1 : live.consistent(s, to) & after; }
@@ -49,9 +47,9 @@ final class Cycle {
     boolean from(int root, int lo, int hi, Live.Group g) {
       int[] n = g == null ? num : part; opened = deep = 0; push(root, n, g == null ? root : -1 - num[root] - lo);
       while (deep > 0) {
-        int d = deep - 1, k = key[d], e = edge[d], stop = first.get(k / nodes + 1), l = low[d], next = -1, at = 0; long m = left[d], after = after(k);
+        int d = deep - 1, k = key[d], e = edge[d], stop = last(k / nodes), l = low[d], next = -1, at = 0; long m = left[d], after = after(k);
         while (true) {
-          if (m == 0) { if (++e >= stop) break; int to = succ.get(e); if (to >= done) { if (g == null && ways(to, after) != 0) beyond.set(to); } else if (g == null || g.allows(live, s, e)) m = ways(to, after); continue; }
+          if (m == 0) { if (++e > stop) break; int to = succ.get(e); if (to < done && (g == null || g.allows(live, s, e))) m = ways(to, after); continue; }
           int t = succ.get(e) * nodes + Long.numberOfTrailingZeros(m), i = t; m &= m - 1;
           if (g != null) { i = -1 - num[t] - lo; if (num[t] >= 0 || i < 0 || i >= hi - lo) continue; }
           int x = n[i]; if (x == 0) { next = t; at = i; break; }
@@ -66,7 +64,7 @@ final class Cycle {
     private void push(int k, int[] n, int at) {
       if (deep == key.length) { key = Arrays.copyOf(key, deep * 2); edge = Arrays.copyOf(edge, deep * 2); low = Arrays.copyOf(low, deep * 2); left = Arrays.copyOf(left, deep * 2); }
       if (opened == open.length) open = Arrays.copyOf(open, opened * 2);
-      n[at] = ++count; open[opened++] = k; key[deep] = k; edge[deep] = first.get(k / nodes) - 1; low[deep] = count; left[deep++] = 0;
+      n[at] = ++count; open[opened++] = k; key[deep] = k; edge[deep] = start.get(k / nodes); low[deep] = count; left[deep++] = 0;
     }
     /** The nodes on the stack from `k` on are a component. */
     private boolean component(int k, int lo, int hi, Live.Group g) {
@@ -85,7 +83,7 @@ final class Cycle {
       Arrays.fill(state, 0); Arrays.fill(step, 0); boolean loop = z - a > 1;
       for (int i = a; i < z; i++) {
         int row = list[i] / nodes; long after = after(list[i]); for (int w = 0; w < state.length; w++) state[w] |= live.state(s, row, w);
-        for (int e = first.get(row), stop = first.get(row + 1); e < stop; e++) {
+        for (int e = start.get(row) + 1, stop = last(row); e <= stop; e++) {
           int to = succ.get(e); if (to >= done || g != null && !g.allows(live, s, e)) continue;
           for (long m = ways(to, after); m != 0; m &= m - 1) {
             int x = -1 - num[to * nodes + Long.numberOfTrailingZeros(m)]; if (x < lo || x >= hi || g != null && part[x - lo] != mark) continue;

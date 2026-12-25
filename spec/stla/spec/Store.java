@@ -219,9 +219,9 @@ final class Store implements States {
     if (in == 1 && k < 0 && old != null && old.contains(print(w, p))) { put(r, q, h, -2, level + 1); k = 0; }
     if (in == 1 && k >= 0) { if (!holds) return 1; generated++; if (live != null) live.saw(k); return 0; }
     boolean valid = test[VALID] == null || look(VALID, w, p) == 1;
-    if (!holds || !valid) return in == 1 ? 2 : 1;
+    if (!holds || !valid) { if (in == 1 && live != null) live.saw(size); return in == 1 ? 2 : 1; }
     generated++;
-    if (in == 1) { put(r, q, h, me, level + 1); unseen++; if (live != null) live.saw(size - 1); }
+    if (in == 1) { if (live != null) live.saw(size); put(r, q, h, me, level + 1); unseen++; }
     return 0;
   }
 
@@ -269,53 +269,19 @@ final class Store implements States {
 
   // ---------------------------------------------------------------- temporal properties
 
-  /** All next states of a state have been found: it goes into the behavior graph. False if TLC has to do that, on its own graph. */
+  /** All next states of a state have been found: it goes into the behavior graph. False if TLC has to do that. */
   private boolean live(int me, TLCState s) { return live.add(me) && said.tell(this, me, s) && live.added(me); }
-  /** TLC's worker has done the rest of its state. False if it also has to put it into the graph; then TLC goes on alone. */
+  /** TLC's worker has found all next states of its state. False if it also has to put the state into the graph; then it has all states again. */
   boolean lived() throws IOException { if (!refused && live(mineRow, mine)) return true; leave(); return false; }
-  /** Whether the code has done the state, but could not put it into the graph. */
+  /** Whether the code has done the present state, but could not put it into the graph. */
   private boolean refused;
-  /** For the states that TLC had done before: their next states, once more. False if one of them is not known. */
-  private boolean again(int me) {
-    live.begin(); expand(me, 1); if (lists != 1) return false;
-    int n = width, end = at[1]; long[] l = out; TLCState s = null; tlc2.tool.Action[] a = engine.tool.getActions(); System.arraycopy(rows[me >> BITS], (me & PART - 1) * n, now, 1, n); boolean[] all = {true};
-    for (int p = at[0]; p < end; ) {
-      if (l[p] >= 0) {
-        int in = test[STATE] == null ? 1 : look(STATE, l, p + 1); if (in == 1 && test[STEP] != null) in = look(STEP, l, p + 1);
-        if (in == 2) { if (s == null) s = state(me); TLCState t = engine.next(s, a[actions.get((int) l[p])], unpacked(l, p + 1)); try { in = engine.tool.isInModel(t) && engine.tool.isInActions(s, t) ? 1 : 0; } catch (RuntimeException | StackOverflowError e) { return false; } }
-        if (in == 1) { int k = find(l, p + 1, l[p + n + 1]); if (k < 0) return false; live.saw(k); }
-        p += n + 2; continue;
-      }
-      if (s == null) s = state(me); TLCState from = s;
-      try {
-        engine.tool.getNextStates(new INextStateFunctor() {
-          @Override public Object addElement(TLCState x, tlc2.tool.Action y, TLCState t) {
-            if (!engine.tool.isGoodState(t)) { all[0] = false; return this; } if (!engine.tool.isInModel(t) || !engine.tool.isInActions(from, t)) return this;
-            t.fingerPrint(); long[] w = engine.read(t), r = new long[width]; if (w == null || !pack.fits(w, 1)) { all[0] = false; return this; }
-            pack.pack(w, 1, r, 0); int k = find(r, 0, pack.hash(r, 0)); if (k < 0) all[0] = false; else live.saw(k); return this;
-          }
-        }, s, a[(int) (-1 - l[p])]);
-      } catch (RuntimeException | StackOverflowError e) { return false; }
-      if (!all[0]) return false; p += 2;
-    }
-    return live(me, s);
-  }
-  /** Begins with the graph: what TLC has done so far is worked out again. */
-  private boolean begin(int first) {
-    int n = 0; while (n < size && levelOf(n) == TLCState.INIT_LEVEL) n++; int[] l = new int[n]; for (int i = 0; i < n; i++) l[i] = i;
-    if (made != pack && !make()) return false; live.enter(this, l, first); if (!live.room()) return false;
-    for (int k : l) if (!said.nodes(this, k)) return false; live.start();
-    for (int k = 0; k < first; k++) if (!again(k)) return false;
-    lists = 0; return true;
-  }
-  @Override public int count() { return size; }
-  @Override public long[] fingerprints() { return prints(0); }
-  @Override public boolean take(long words) { if (left < words) { full = true; return false; } left -= words; return true; }
-  @Override public Worker host() { return host; }
-  /** The row of a state, into an array from a place on; its words, from 1 on; the state as an object of TLC, and as the next state of another one. */
-  void row(int k, long[] to, int at) { long[] r = rows[k >> BITS]; for (int j = 0, o = (k & PART - 1) * width; j < width; j++) to[at + j] = r[o + j]; }
+  /** TLC would put a next state into its own set for temporal properties now. This matters for `fresh`, if somebody wants this set before the state is in the queue. */
+  void counts() { counts = true; }
+  private boolean counts;
   Pack layout() { return pack; }
   int width() { return width; }
+  /** The row of a state, into an array from a place on; its words, from 1 on; the state as an object of TLC, and as the next state of another one. */
+  void row(int k, long[] to, int at) { long[] r = rows[k >> BITS]; for (int j = 0, o = (k & PART - 1) * width; j < width; j++) to[at + j] = r[o + j]; }
   long[] words(int k) { long[] w = new long[engine.words + 1]; pack.unpack(rows[k >> BITS], (k & PART - 1) * width, w, 1); return w; }
   TLCState state(int k) { return state(k, LATER, host.myGetId()); }
   TLCState next(TLCState s, int k) { return engine.next(s, null, words(k)); }
@@ -342,7 +308,7 @@ final class Store implements States {
       if (k == 0) to.some(generated, unseen, mineLevel + 1);
       else {
         q.unpack(l, p + 1, w, 1); TLCState t = engine.next(s, a[i], w);
-        if (k == 1) to.addElement(s, a[i], t); else { fresh = t; fresh.uid = LATER; freshRow = Arrays.copyOfRange(r, o, o + width); freshHash = h; to.finish(s, a[i], t); }
+        if (k == 1) to.addElement(s, a[i], t); else { fresh = t; counts = false; fresh.uid = LATER; freshRow = Arrays.copyOfRange(r, o, o + width); freshHash = h; to.finish(s, a[i], t); }
       }
     }
     if (rest != null) { List<TLCState> n = rest; place = end; for (int j = 0; j < n.size(); j++) if (n.get(j) == null) tool.getNextStates(to, s, a[restOf.get(j)]); else to.addElement(s, a[restOf.get(j)], n.get(j)); rest = null; }
@@ -360,7 +326,8 @@ final class Store implements States {
     long[] r = new long[width]; pack.pack(w, 1, r, 0); long h = pack.hash(r, 0);
     int k = find(r, 0, h); if (k >= 0) { if (live != null) live.saw(k); return true; }
     if (old != null && old.contains(fp)) { put(r, 0, h, -2, mineLevel + 1); return true; }
-    fresh = s; freshRow = r; freshHash = h; fresh.uid = LATER; return false;
+    if (live != null) live.saw(size); // it will get this number
+    fresh = s; counts = false; freshRow = r; freshHash = h; fresh.uid = LATER; return false;
   }
   /** TLC would write into its file now that `s` comes from the state that it does. */
   void wrote(TLCState s) throws IOException {
@@ -371,7 +338,7 @@ final class Store implements States {
   private void append(TLCState s) throws IOException {
     if (s != fresh) throw new IllegalStateException("a state in the queue that nobody has found");
     if (!room(1)) { leave(); queue.tlc.sEnqueue(s); return; }
-    fresh = null; put(freshRow, 0, freshHash, mineRow, mineLevel + 1); if (live != null) live.saw(size - 1);
+    fresh = null; put(freshRow, 0, freshHash, mineRow, mineLevel + 1);
   }
 
   /** Gives all rows a layout in which `w` has a place. The code comes later: what it has written stays as it is. */
@@ -435,11 +402,12 @@ final class Store implements States {
     int n = e.words + 1; List<long[]> w = new ArrayList<>(); Pack.Seen seen = new Pack.Seen(e.words); // the words of the states, and their levels in front of them
     if (done != null && done.size() + all == s.tlc.size()) for (TLCState x : done) { long[] a = e.read(x); if (a == null) break; a[0] = x.getLevel(); w.add(a); seen.add(a, 1); }
     int first = w.size();
+    if (r.live != null && (done == null || first + all != s.tlc.size())) return null; // for temporal properties, all states have to be here
     if (done == null || first + all != s.tlc.size()) { // some are only known by their fingerprints
       w.clear(); first = 0; h.flush(); t.old = new Table(t.left); TLCTrace.Enumerator known = f.elements();
       try { long k = 0; while (known.nextPos() != -1) { long fp = known.nextFP(); k++; if (!t.old.room(1)) { r.full = true; return null; } if (!t.old.add(fp)) return null; } if (k != s.tlc.size()) return null; } finally { known.close(); }
     }
-    if (all * n > t.left || t.live != null && t.old != null) { r.full = true; return null; }
+    if (all * n > t.left) { r.full = true; return null; }
     t.rootAt = new long[first + (int) all]; t.rootBy = new int[first + (int) all];
     for (long i = 0; i < all; i++) {
       TLCState x = q.tlc.sDequeue();
@@ -459,9 +427,8 @@ final class Store implements States {
     for (long[] a : w) { if (!t.pack.pack(a, 1, row, 0)) throw new IllegalStateException("a state without a place"); long k = t.pack.hash(row, 0); if (t.find(row, 0, k) >= 0) throw new IllegalStateException("a state that is there twice"); t.put(row, 0, k, -1, (int) a[0]); }
     if (Run.MACHINE == 2) { long[] x = t.prints(0); for (int i = 0; i < x.length; i++) if (e.state(w.get(i), 0).fingerPrint() != x[i] || !s.tlc.contains(x[i])) throw wrong("a state that TLC does not know\n" + e.state(w.get(i), 0)); }
     t.roots = w.size(); t.head = first;
-    s.store = t; f.store = t; q.store = t;
-    if (t.live != null && !t.begin(first)) { t.leave(); r.full = true; return null; }
-    return t;
+    if (r.live != null) { if (Run.MACHINE == 2 && !r.live.same(t.prints(0))) throw wrong("other states than those of the behavior graph"); if (!r.live.take(t, first, t.size)) throw new IllegalStateException("a behavior graph of other states"); }
+    s.store = t; f.store = t; q.store = t; return t;
   }
 
   /**
@@ -470,19 +437,21 @@ final class Store implements States {
    */
   @Override public void leave() throws IOException { try { give(); } finally { set.store = null; trace.store = null; free(); queue.left(); } } // once, also if the disk is full
   private void give() throws IOException {
-    long[] at = Arrays.copyOf(rootAt, size), fp = prints(roots), all = live != null ? prints(0) : null; int me = host.myGetId();
+    int a = live != null ? 0 : roots, me = host.myGetId(); long[] at = Arrays.copyOf(rootAt, size), fp = prints(a); long x = 0;
     for (int i = roots; i < size; i++) {
       int from = parent(i); if (from == -2) continue;
-      set.tlc.put(fp[i - roots]); at[i] = host.record(at[from], from < roots ? rootBy[from] : me, fp[i - roots]);
+      set.tlc.put(fp[i - a]); at[i] = host.record(at[from], from < roots ? rootBy[from] : me, fp[i - a]);
     }
     if (mine != null) { mine.uid = at[mineRow]; mine.workerId = (short) (mineRow < roots ? rootBy[mineRow] : me); }
-    if (fresh != null) { long x = fresh.fingerPrint(); set.tlc.put(x); fresh.uid = host.record(mine.uid, mine.workerId, x); fresh.workerId = (short) me; }
+    if (fresh != null) { x = fresh.fingerPrint(); set.tlc.put(x); fresh.uid = host.record(mine.uid, mine.workerId, x); fresh.workerId = (short) me; }
     for (int i = head; i < size; i++) if (!ghost(i)) queue.tlc.sEnqueue(state(i, at[i], i < roots ? rootBy[i] : me));
     if (live == null) return;
-    boolean open = mine != null && live.done <= mineRow; live.give(all); if (!open) return;
+    if (fresh != null) { fp = Arrays.copyOf(fp, size + 1); fp[size] = x; }
+    live.back(fp); host.places(live.places()); if (mine == null || live.done > mineRow) return;
     // In the middle of a state: TLC gets the next states that were found so far.
-    tlc2.util.SetOfStates l = new tlc2.util.SetOfStates(live.places() * 16); for (int i = 0; i < live.found(); i++) l.put(all[live.list[i]], next(mine, live.list[i]), engine.tool);
-    host.successors(l, fresh);
+    tlc2.util.SetOfStates l = new tlc2.util.SetOfStates(live.places() * 16);
+    for (int i = 0; i < live.found(); i++) { int k = live.list[i]; if (k < size) l.put(fp[k], next(mine, k)); else if (counts) l.put(x, fresh); }
+    host.successors(l);
   }
 
   private Print printer; private long[] printed;

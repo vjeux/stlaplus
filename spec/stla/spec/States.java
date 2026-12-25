@@ -1,20 +1,11 @@
 package stla.spec;
 
-import java.io.IOException;
-
 /**
- * What {@link Live} has to know about the states of a search: they are numbers from 0 on, in the order in which TLC finds them, and they are done in this order. Whoever has the states also works
- * out what the tests say about them, see `Live.add`.
+ * Whoever has the states of a search instead of TLC, as {@link Live} sees it. They are numbers from 0 on, in the order in which TLC finds them, and they are done in this order. For each state, whoever has
+ * them calls `Live.begin`, `saw` for each next state that is inside of the constraints, as TLC finds it, then `add`, `tell` for what the tests say, and `added`. If one of these can't be done, everything goes
+ * to TLC, and TLC does this part of the state itself.
  */
 interface States {
-  /** How many there are. */
-  int count();
-  /** TLC's fingerprint of each of them. */
-  long[] fingerprints();
-  /** Takes some words of memory off what the search may use; false if there are not so many. */
-  boolean take(long words);
-  /** Hands everything over to TLC. Nobody works on a state at the same time. */
-  void leave() throws IOException;
-  /** TLC's worker, for the size that its set of next states begins with. */
-  tlc2.tool.Worker host();
+  /** TLC goes on alone from here on: it gets all states, and `Live.back` their fingerprints. Nobody works on a state at the same time. */
+  void leave() throws java.io.IOException;
 }

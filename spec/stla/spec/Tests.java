@@ -114,14 +114,6 @@ final class Tests {
     for (int i = 0; i < n; i++) live.know(list[i]);
     return true;
   }
-  /** Finds out how a state stands to the nodes, before it is a next state of another one. False if that fails. */
-  boolean nodes(Store t, int k) {
-    if (live.known(k)) return true;
-    TLCState s = null; ready = made == t.layout();
-    for (Live.Side x : live.sides) for (Batch b : batches[x.number][Live.NODE]) { t.row(k, regs, 1); ask(b, 0); if (b.says[0] < 0) try { if (s == null) s = t.state(k); b.says[0] = tlc(b, s, null); } catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { return false; } live.tell(x, Live.NODE, b.from, b.size, k, b.says[0]); }
-    live.know(k); return true;
-  }
-
   /** What TLC says to one test. */
   private boolean tlc(Batch b, int i, TLCState s, TLCState t) {
     i += b.from;
