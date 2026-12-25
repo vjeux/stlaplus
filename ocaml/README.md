@@ -84,10 +84,10 @@ the text says something else:
 |---|---|---|
 | the 579 modules, and the same twice | yes | yes |
 | with SANY as the parser | yes | yes |
-| the 97 modules with other sets of options | yes | yes, except for the order with `--threads 8`, see above |
+| the 97 modules with other sets of options | yes | not yet, they run again |
 | with all other provers asked first; the four largest modules | yes | yes |
 | provers that never answer | yes | yes, except for one scene that depends on time, see below |
-| the 378 small modules, the modules with random damage | yes | yes |
+| the 378 small modules, the modules with random damage | yes | not yet, they run again |
 | the 129 situations of `tlapm` | yes, 125 of them | yes |
 | the situations of Zenon and of the server | yes | yes |
 | sessions with 579 modules | yes | yes |
@@ -97,7 +97,7 @@ the text says something else:
 | `translate`, the 231 formulas | yes | yes |
 | the small programs | yes | yes |
 | programs made at random with recursive values | 3 new sets, 16,012 lines | 2 new sets, 12,486 lines |
-| tlapm's own tests | yes | yes |
+| tlapm's own tests | yes; the 24 of `lsp/test` with a port that is not known | the 93 inline tests and the 442 of the parser: yes; the others not yet |
 
 In the first run with the jumps 20 of the 21 scenes with provers that never answer were the same, and the test did not say which one was
 not. After that, 17 more runs of all scenes gave the same each time, and so did 15 runs of the original against itself. When
