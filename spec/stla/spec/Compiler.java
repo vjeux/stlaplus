@@ -981,7 +981,19 @@ final class Compiler implements ToolGlobals {
   static V.Fcn tuple(V v) { V.Fcn f = v instanceof V.Fcn ? (V.Fcn) v : v instanceof V.Known && ((V.Known) v).v instanceof TupleValue ? V2.open(((V.Known) v).v) : null; return f != null && f.kind == V.TUPLE ? f : null; }
   V.Seq seq(int len, V[] vals) { if (vals.length > 16) throw ask("a long sequence"); if (code.known(len) == null) code.most.merge(len, vals.length, Math::min); return new V.Seq(len, vals); }
   /** Any tuple as a sequence. */
-  V.Seq seq(V v) { if (v instanceof V.Seq) { V.Seq s = (V.Seq) v; code.most.merge(s.len, s.vals.length, Math::min); return s; } V.Fcn f = tuple(v); if (f == null) throw ask("a sequence"); return seq(code.constant(f.vals.length), f.vals); }
+  V.Seq seq(V v) { return seq(v, null); }
+  /**
+   * The same for a value that may stand behind the end of another sequence: `there` says whether it does not; null if that is certain. What stands behind an end has only zeros, whatever its form is, and that has to stay so when it gets
+   * another form: a tuple of two that is not there is a sequence of length 0, not of length 2. Else a state could have two rows, and would count twice.
+   */
+  private V.Seq seq(V v, Reg there) {
+    if (v instanceof V.Seq) { V.Seq s = (V.Seq) v; code.most.merge(s.len, s.vals.length, Math::min); return s; } V.Fcn f = tuple(v); if (f == null) throw ask("a sequence");
+    int n = code.constant(f.vals.length); return seq(there == null ? n : code.pick(there.get(), n, code.constant(0)), f.vals);
+  }
+  /** Whether a place of a sequence is before its end. */
+  private Reg before(V.Seq s, int i) { return () -> i < s.vals.length ? code.op(Code.LT, code.constant(i), s.len) : code.constant(0); }
+  /** The number of a value, 0 if it is not there. */
+  private int box(V v, Reg there) { return there == null || v instanceof V.Any ? box(v) : lazily(there.get(), () -> box(v), 0); }
   /** What stands behind the end of a sequence with elements of this form. */
   V zero(V v) {
     int k = kind(v);
@@ -1021,10 +1033,12 @@ final class Compiler implements ToolGlobals {
     V[] l = v instanceof V.Seq ? ((V.Seq) v).vals : functions(v) == null ? null : functions(v).vals; if (l == null) return false; for (V x : l) if (!zeros(x)) return false; return true;
   }
   /** One description for two values. Constants stand outside of the branches, so they have been written before. */
-  V merge(V a, V b, Two f) {
+  V merge(V a, V b, Two f) { return merge(a, b, f, null, null); }
+  /** `x` and `y`: whether `a` and `b` are there, see `seq`. */
+  private V merge(V a, V b, Two f, Reg x, Reg y) {
     if (a == b) return a;
-    if (a instanceof V.Known && b instanceof V.Known) { Value x = ((V.Known) a).v, y = ((V.Known) b).v; if (x == y || Shape.atom(x) != 0 && Shape.atom(x) == Shape.atom(y) && x.equals(y)) return a; }
-    if (!merges(a, b) || a instanceof V.Any) { int x = f.first(() -> box(a)), y = f.second(() -> box(b)); return new V.Any(f.of(x, y)); }
+    if (a instanceof V.Known && b instanceof V.Known) { Value c = ((V.Known) a).v, d = ((V.Known) b).v; if (c == d || Shape.atom(c) != 0 && Shape.atom(c) == Shape.atom(d) && c.equals(d)) return a; }
+    if (!merges(a, b) || a instanceof V.Any) { int c = f.first(() -> box(a, x)), d = f.second(() -> box(b, y)); return new V.Any(f.of(c, d)); }
     if (isInt(a)) return new V.Int(f.of(num(a), num(b)));
     if (isBool(a)) return new V.Bool(f.of(bool(a), bool(b)));
     if (str(a) >= 0) return new V.Str(f.of(str(a), str(b)));
@@ -1032,14 +1046,14 @@ final class Compiler implements ToolGlobals {
     if (interval(a)) { V.Range[] r = new V.Range[2]; f.first(() -> { r[0] = range(a); return 0; }); f.second(() -> { r[1] = range(b); return 0; }); return new V.Range(f.of(r[0].lo, r[1].lo), f.of(r[0].hi, r[1].hi)); }
     if (a instanceof V.Seq || b instanceof V.Seq || tuple(a) != null && tuple(b) != null && tuple(a).vals.length != tuple(b).vals.length) {
       V.Seq[] q = new V.Seq[2];
-      f.first(() -> { q[0] = seq(a); return 0; }); f.second(() -> { q[1] = seq(b); return 0; });
+      f.first(() -> { q[0] = seq(a, x); return 0; }); f.second(() -> { q[1] = seq(b, y); return 0; });
       V[] l = new V[Math.max(q[0].vals.length, q[1].vals.length)];
-      for (int i = 0; i < l.length; i++) { int j = i; V[] p = new V[2]; f.first(() -> { p[0] = nth(q[0], j, q[1].vals.length > j ? q[1].vals[j] : null); return 0; }); f.second(() -> { p[1] = nth(q[1], j, q[0].vals.length > j ? q[0].vals[j] : null); return 0; }); l[i] = merge(p[0], p[1], f); }
+      for (int i = 0; i < l.length; i++) { int j = i; V[] p = new V[2]; f.first(() -> { p[0] = nth(q[0], j, q[1].vals.length > j ? q[1].vals[j] : null); return 0; }); f.second(() -> { p[1] = nth(q[1], j, q[0].vals.length > j ? q[0].vals[j] : null); return 0; }); l[i] = merge(p[0], p[1], f, before(q[0], j), before(q[1], j)); }
       return seq(f.of(q[0].len, q[1].len), l);
     }
     V.Set s = kind(a) == 5 ? set(a) : null, t = s != null ? set(b) : null;
     if (s != null) { Value[] l = terms.lists.join(s.list, t.list); int[][] m = {null, null}; f.first(() -> { m[0] = move(s, l); return 0; }); f.second(() -> { m[1] = move(t, l); return 0; }); int[] w = new int[m[0].length]; for (int i = 0; i < w.length; i++) w[i] = f.of(m[0][i], m[1][i]); return new V.Set(l, w); }
-    V.Fcn g = functions(a), h = functions(b); V[] v = new V[g.vals.length]; for (int i = 0; i < v.length; i++) v[i] = merge(g.vals[i], h.vals[i], f); return new V.Fcn(g.kind, g.dom, v);
+    V.Fcn g = functions(a), h = functions(b); V[] v = new V[g.vals.length]; for (int i = 0; i < v.length; i++) v[i] = merge(g.vals[i], h.vals[i], f, x, y); return new V.Fcn(g.kind, g.dom, v);
   }
   V.Range range(V v) { if (v instanceof V.Range) return (V.Range) v; IntervalValue i = (IntervalValue) ((V.Known) v).v; return new V.Range(code.constant(i.low), code.constant(i.high)); }
   static boolean interval(V v) { return v instanceof V.Range || v instanceof V.Known && ((V.Known) v).v instanceof IntervalValue; }
@@ -1800,7 +1814,7 @@ final class Compiler implements ToolGlobals {
   private V change(V f, V[] path, int i, V v) {
     if (f instanceof V.Seq) { // `at` has looked whether the place is there
       V.Seq s = (V.Seq) f; int n = num(path[i]); V[] w = s.vals.clone();
-      for (int j = 0; j < w.length; j++) { int k = code.op(Code.EQ, n, code.constant(j + 1)); if (!code.is(k, 0)) { V x = put(w[j], path, i + 1, v), y = w[j]; if (!merges(x, y) || !zeros(x)) throw ask("a sequence of such values"); w[j] = merge(x, y, (a, b) -> code.pick(k, a, b)); } }
+      for (int j = 0; j < w.length; j++) { int k = code.op(Code.EQ, n, code.constant(j + 1)); if (!code.is(k, 0)) { V x = put(w[j], path, i + 1, v), y = w[j]; if (!merges(x, y) || !zeros(x)) throw ask("a sequence of such values"); w[j] = merge(x, y, (a, b) -> code.pick(k, a, b), null, before(s, j)); } }
       return seq(s.len, w);
     }
     V.Fcn g = fcn(f); V[] w = g.vals.clone(); int[] is = which(path[i], g.dom);
@@ -1904,12 +1918,13 @@ final class Compiler implements ToolGlobals {
       case "Concat": if (a[0] instanceof V.Seq || a[1] instanceof V.Seq) {
         V.Seq s = seq(a[0]), t = seq(a[1]); V[] w = new V[s.vals.length + t.vals.length];
         if (w.length > 16) throw ask("a long sequence"); for (V x : s.vals) for (V y : t.vals) if (!alike(x, y) || !zeros(x) || !zeros(y)) throw ask("a sequence of such values");
+        int whole = code.op(Code.ADD, s.len, t.len);
         for (int i = 0; i < w.length; i++) {
-          V r = null;
-          for (int n = s.vals.length; n >= 0; n--) { V x = i < n ? s.vals[i] : i - n < t.vals.length ? t.vals[i - n] : null; if (x == null) x = zero(t.vals.length > 0 ? t.vals[0] : s.vals[0]); if (r == null) { r = x; continue; } int k = code.op(Code.EQ, s.len, code.constant(n)); r = merge(x, r, (p, q) -> code.pick(k, p, q)); }
+          V r = null; int j = i; Reg there = () -> code.op(Code.LT, code.constant(j), whole);
+          for (int n = s.vals.length; n >= 0; n--) { V x = i < n ? s.vals[i] : i - n < t.vals.length ? t.vals[i - n] : null; if (x == null) x = zero(t.vals.length > 0 ? t.vals[0] : s.vals[0]); if (r == null) { r = x; continue; } int k = code.op(Code.EQ, s.len, code.constant(n)); r = merge(x, r, (p, q) -> code.pick(k, p, q), there, there); }
           w[i] = r;
         }
-        return seq(code.op(Code.ADD, s.len, t.len), w);
+        return seq(whole, w);
       } { V.Fcn f = fcn(a[0]), g = fcn(a[1]); if (f.kind != V.TUPLE || g.kind != V.TUPLE) throw ask("a sequence"); V[] v = Arrays.copyOf(f.vals, f.vals.length + g.vals.length); System.arraycopy(g.vals, 0, v, f.vals.length, g.vals.length); return pack(new V.Fcn(V.TUPLE, V2.numbers(1, v.length), v)); }
       case "Cardinality": { if (a[0] instanceof V.Range) { V.Range r = (V.Range) a[0]; return in(code.pick(code.op(Code.LT, r.hi, r.lo), code.constant(0), code.op(Code.ADD, code.op(Code.SUB, r.hi, r.lo), code.constant(1)))); } if (a[0] instanceof V.One) return known(IntValue.gen(1)); V.Set s = set(a[0]); if (s == null) throw ask("a set that is not known"); int n = code.constant(0); for (int w : s.w) n = code.op(Code.ADD, n, code.op(Code.COUNT, w, w)); if (code.known(n) == null) code.span(n, 0, s.list.length); return new V.Int(n); }
       case "Len": if (a[0] instanceof V.Seq) return new V.Int(seq(a[0]).len); { V.Fcn f = fcn(a[0]); if (f.kind != V.TUPLE) throw ask("a sequence"); return known(IntValue.gen(f.vals.length)); }
@@ -1917,7 +1932,7 @@ final class Compiler implements ToolGlobals {
       case "Tail": if (a[0] instanceof V.Seq) { V.Seq s = seq(a[0]); int n = s.vals.length; if (n == 0) throw ask("an empty sequence", true); code.need(code.op(Code.LT, code.constant(0), s.len), "an empty sequence"); V[] w = Arrays.copyOfRange(s.vals, 1, n); int l = code.op(Code.SUB, s.len, code.constant(1)); return seq(l, w); } { V.Fcn f = fcn(a[0]); if (f.kind != V.TUPLE || f.vals.length == 0) throw ask("a sequence"); return pack(new V.Fcn(V.TUPLE, V2.numbers(1, f.vals.length - 1), Arrays.copyOfRange(f.vals, 1, f.vals.length))); }
       case "Append": if (a[0] instanceof V.Seq) {
         V.Seq s = seq(a[0]); V[] w = Arrays.copyOf(s.vals, s.vals.length + 1); if (!zeros(a[1])) throw ask("a sequence of such values"); for (V x : s.vals) if (!alike(x, a[1])) throw ask("a sequence of such values");
-        for (int i = 0; i < w.length; i++) { int k = code.op(Code.EQ, s.len, code.constant(i)); w[i] = merge(a[1], i < s.vals.length ? s.vals[i] : zero(a[1]), (x, y) -> code.pick(k, x, y)); }
+        for (int i = 0; i < w.length; i++) { int k = code.op(Code.EQ, s.len, code.constant(i)); w[i] = merge(a[1], i < s.vals.length ? s.vals[i] : zero(a[1]), (x, y) -> code.pick(k, x, y), null, before(s, i)); }
         return seq(code.op(Code.ADD, s.len, code.constant(1)), w);
       } { V.Fcn f = fcn(a[0]); if (f.kind != V.TUPLE) throw ask("a sequence"); V[] v = Arrays.copyOf(f.vals, f.vals.length + 1); v[v.length - 1] = a[1]; return pack(new V.Fcn(V.TUPLE, V2.numbers(1, v.length), v)); }
       case "DotDot": return new V.Range(num(a[0]), num(a[1]));
@@ -1928,7 +1943,7 @@ final class Compiler implements ToolGlobals {
         int len = code.pick(none, code.constant(0), code.op(Code.ADD, code.op(Code.SUB, n, m), code.constant(1))); V[] w = new V[s.vals.length];
         for (int i = 0; i < w.length; i++) {
           V r = zero(s.vals[i]); int used = code.op(Code.LT, code.constant(i), len);
-          for (int j = 0; i + j < w.length; j++) { int k = code.and(used, code.op(Code.EQ, m, code.constant(j + 1))); r = merge(s.vals[i + j], r, (p, q) -> code.pick(k, p, q)); }
+          for (int j = 0; i + j < w.length; j++) { int k = code.and(used, code.op(Code.EQ, m, code.constant(j + 1))); r = merge(s.vals[i + j], r, (p, q) -> code.pick(k, p, q), null, () -> used); }
           w[i] = r;
         }
         return seq(len, w);
