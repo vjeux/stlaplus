@@ -127,6 +127,18 @@ struct Linker {
     return r;
   }
 
+  /// A type has a name from Clang's mangler, which is its key here, and one from Clang's printer. Each has to belong to one of the other,
+  /// in all files together. Otherwise one class would count as two, and a `dynamic_cast` to it would find no object.
+  std::unordered_map<string, string> textOf, keyOf;
+  int mixups = 0;
+  void mixed(const string &what) { std::cerr << "link: " << what << std::endl; mixups++; }
+  void one(const string &key, const string &text, const string &file) {
+    if (text.empty()) return;
+    auto a = textOf.try_emplace(key, text), b = keyOf.try_emplace(text, key);
+    if (a.first->second != text) mixed("the class " + key + " has two names, " + a.first->second + " and " + text + ", in " + file);
+    if (b.first->second != key) mixed("two classes have the name " + text + ": " + b.first->second + " and " + key + ", in " + file);
+  }
+
   void load(const string &file, int unit) {
     std::ifstream in(file, std::ios::binary);
     if (!in) die("cannot read " + file);
@@ -138,6 +150,8 @@ struct Linker {
     ir::read(u, i);
     Maps m;
     m.rec.resize(u.recs.size());
+    for (auto &r : u.recs) one(r.key, r.text, file);
+    for (auto &t : u.types) one(t.key, t.text, file);
     for (size_t k = 0; k < u.recs.size(); k++) {
       auto r = recIdx.try_emplace(u.recs[k].key, recs.size());
       m.rec[k] = r.first->second;
@@ -168,10 +182,17 @@ struct Linker {
       for (int f : u.ftypes[i].casts) if (std::find(casts.begin(), casts.end(), m.sym[f]) == casts.end()) casts.push_back(m.sym[f]);
     }
     for (auto &s : u.strings) { auto r = strIdx.try_emplace(s, strings.size()); m.str.push_back(r.first->second); if (r.second) strings.push_back(s); }
-    for (auto &c : u.consts) { auto r = constIdx.try_emplace(c.key, consts.size()); m.con.push_back(r.first->second); if (r.second) consts.push_back(c); }
+    for (auto &c : u.consts) {
+      auto r = constIdx.try_emplace(c.key, consts.size());
+      m.con.push_back(r.first->second);
+      if (r.second) consts.push_back(c); else if (consts[r.first->second].value != c.value) mixed("the constant " + c.key + " is " + consts[r.first->second].value + " and " + c.value + ", in " + file);
+    }
+    // A class that several files know has to be the same in all of them.
+    auto shape = [](const ir::Rec &r) { string s = to_string(r.size) + " bytes"; for (auto &f : r.fields) s += ", " + f.name + " at " + to_string(f.offset); for (auto &b : r.bases) s += ", a base class at " + to_string(b.offset); return s; };
     for (size_t k = 0; k < u.recs.size(); k++) {
       ir::Rec r = u.recs[k];
       ir::Rec &g = recs[m.rec[k]];
+      if (g.size && r.size && shape(g) != shape(r)) mixed("the class " + r.key + " has " + shape(g) + ", and " + shape(r) + " in " + file);
       if (g.key.empty() || (g.size == 0 && r.size) || (g.vtable.empty() && !r.vtable.empty())) {
         for (auto &b : r.bases) b.rec = m.rec[b.rec];
         for (auto &f : r.fields) { if (f.rec >= 0) f.rec = m.rec[f.rec]; f.type = remap(f.type, early); }
@@ -933,7 +954,7 @@ struct Linker {
     for (auto &f : funcs) walk(f.body, [&](const Node &n) { if (n.k == 'I') asked.insert(n.a); });
     set<int> named = asked;
     int exception = -1;
-    for (size_t i = 0; i < types.size(); i++) if (types[i].key == "class std::exception") { exception = int(i); asked.insert(exception); }
+    for (size_t i = 0; i < types.size(); i++) if (types[i].key == "_ZTSSt9exception") { exception = int(i); asked.insert(exception); }
     s += "/// Where the part of type `to` lies in an object of type `from`, or -1.\npub fn rt.class_part(from_: u64, to: u64) -> i64 {\n    if from_ == to { return 0 }\n    match to {\n";
     for (int to : asked) {
       if (types[to].rec < 0) continue;
@@ -948,19 +969,18 @@ struct Linker {
       if (at.empty()) continue;
       s += "        " + to_string(to + 1) + " => match from_ { ";
       for (auto &q : at) s += q.second + " => " + to_string(q.first) + ", ";
-      s += "_ => -1 },  // " + clean(types[to].key) + "\n";
+      s += "_ => -1 },  // " + clean(types[to].name) + "\n";
     }
     s += "        _ => -1,\n    }\n}\n";
     // The name of a type as GNU's C++ library prints it when nobody catches an exception.
     s += "/// What the C++ library says when nobody catches this exception.\n@cold pub fn rt.thrown(e: u64, mem: [u8]) -> str needs { Os } {\n    let n = match mem.u64(e - 32) {\n";
     for (int t : named) {
-      string n = clean(types[t].key);
-      for (const char *w : {"class ", "struct ", "union ", "enum "}) for (size_t at = 0; (at = n.find(w, at)) != string::npos;) if (at && (isalnum((unsigned char)n[at - 1]) || n[at - 1] == '_')) at++; else n.erase(at, strlen(w));
+      string n = clean(types[t].name);
       if (n.find_first_of("\"\\$") == string::npos) s += "        " + to_string(t + 1) + " => \"" + n + "\",\n";
     }
     s += "        t => \"$t\",\n    }\n    let m = \"terminate called after throwing an instance of '$n'\\n\"\n";
     bool what = false;
-    for (auto &p : virt) what |= p.second.name == "cxx.exception.what.v";
+    for (auto &p : virt) what |= syms[p.first].key == "_ZNKSt9exception4whatEv";
     if (what && exception >= 0) s += "    let k = rt.class_part(mem.u64(e - 32), " + to_string(exception + 1) + ")\n    if k >= 0 { let w = mem.text(cxx.exception.what.v(e + k.to_u64(), mem)); return \"$m  what():  $w\\n\" }\n";
     s += "    m\n}\n";
     return s;
@@ -1070,6 +1090,7 @@ struct Linker {
     for (auto &r : runtimeFiles) loadRuntime(r);
     int k = 0;
     for (auto &f : unitFiles) load(f, k++);
+    if (mixups) die("files do not agree about names, see above");
     for (size_t i = 0; i < syms.size(); i++) {
       // Whether the first parameter is the place of the result.
       auto it = funcOf.find(i);
@@ -1083,11 +1104,12 @@ struct Linker {
     emitAll();
     if (!absentFile.empty()) std::ofstream(absentFile) << absentKeys;
     if (!namesFile.empty()) {
-      // For tests/audit.cpp: the C++ name of each function, its name in Blood, and what it is.
+      // For tests/audit.cpp: the C++ name of each function and variable, its name in Blood, and what it is.
       std::ofstream o(namesFile);
       for (auto &f : funcs) o << syms[f.f.sym].key << "\t" << symName.at(f.f.sym) << "\t" << (f.f.value ? "value" : syms[f.f.sym].isVirtual ? "virtual" : "function") << "\t" << f.f.file << ":" << f.f.line << "\n";
       for (int s : stubs) o << syms[s].key << "\t" << symName.at(s) << "\tstub\n";
       for (int i : inits) o << syms[i].key << "\t" << symName.at(i) << "\tinit\t" << initIn[i] << "\n";
+      for (auto &v : vars) o << syms[v.sym].key << "\t" << symName.at(v.sym) << "\tvariable\n";
       for (auto &p : strName) { for (unsigned char c : strings[p.first]) o << "0123456789abcdef"[c >> 4] << "0123456789abcdef"[c & 15]; o << "\t" << p.second << "\ttext\n"; }
     }
     long marks = 0, came = 0;

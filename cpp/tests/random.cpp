@@ -52,6 +52,7 @@ extern long total;
 extern int early[200000];
 extern int earlies;
 void show(int id, long long v);
+#include "zoo.h"
 void showd(int id, double v);
 void tick();
 
@@ -178,6 +179,93 @@ template <class T> ALONE T cut(double d) { return T(d); }
 template <class T> ALONE T cut(float d) { return T(d); }
 )";
 
+/// The file zoo.h: classes that all files use. main.cpp instantiates some of them by hand, by the short names that hold there, makes
+/// objects of them and throws them. Other names stand for something else in another namespace, function or file.
+static const char *const zoo = R"(// Written by random.cpp.
+#pragma once
+#include <typeinfo>
+void show(int id, long long v);
+namespace farm { struct cat { int a, b, c; static int n(int k) { return k + 11; } }; }
+namespace zoo {
+struct cat { short a; static int n(int k) { return k * 3; } };
+class dog { public: char a; static int n(int k) { return k ^ 9; } };
+template <class T> constexpr bool small_v = sizeof(T) < 4;
+template <class T> inline constexpr int size_v = int(sizeof(T)) * 7;
+struct animal { int k; animal(int k) : k(k) {} virtual ~animal() { show(9070, k); } virtual int sound(int z) const { return z - k; } int plain(int z) const { return z ^ k; } };
+struct tail { long len = 4; virtual ~tail() { show(9071, len); } virtual int wag(int z) { return int(len += z); } };
+template <class K> struct pet : animal {
+  static int made; static constexpr int tag = int(sizeof(K)); enum { twice = tag * 2 };
+  pet(int k) : animal(k) { made++; }
+  int sound(int z) const override { return K::n(z) + k; }
+  virtual int extra(int z) const { return tag * z + twice; }
+};
+template <class K> int pet<K>::made = 0;
+template <class K, int S> struct owned : tail, pet<K> {
+  int s = S; owned(int k) : pet<K>(k) {}
+  int sound(int z) const override { return pet<K>::sound(z) * S; }
+  int wag(int z) override { return s += z; }
+};
+using first = pet<cat>;
+typedef int (*keeper)(first &, int);
+typedef int (animal::*voice)(int) const;
+// All of this is in main.cpp.
+animal *make(int kind, int k);
+void lose(int kind, int k);
+int which(const animal *a);
+keeper keep(int kind);
+voice speak(int kind);
+int counting(int k);
+// Two classes with one name.
+inline int twin1(int k, int (*g)(int)) { struct twin { long a; int b; int get() const { return int(a) * 2 + b; } }; try { if (k & 1) throw twin{k, 5}; return g(k); } catch (twin &t) { return t.get(); } }
+inline int twin2(int k) { struct twin { char c; int a, b; int get() const { return c - a + b; } }; try { if (k & 2) throw twin{'x', k, 9}; } catch (const twin &t) { if (k & 4) throw; return t.get(); } return k + 1; }
+template <class T> int held(int k) { struct in { T a; int b; in(int k) : a(T(k)), b(k) {} virtual ~in() {} virtual int get(int z) const { return b * z + (a ? 1 : 2); } }; in x(k); const in *p = &x; return p->get(k) + int(sizeof(in)); }
+template <class F> int twice(F f, int k) { int r = f(k); return r * 5 + f(k + 1); }
+inline int lambdas(int k) { auto f = [&](int z) { return z * 2 + k; }; auto g = [=](int z) { return z - k; }; int r = twice(f, k); return r * 3 + twice(g, 2); }
+// Every file has these two for itself, with a variable of its own.
+static inline int counted(int k) { static int n = 0; return n += k; }
+static inline int more(int k) { auto f = [&](int z) { return z ^ k; }; auto g = [=](int z) { return counted(z) + k; }; int r = twice(g, k); return r * 3 + twice(f, 2); }
+}
+)";
+/// What main.cpp has of it.
+static const char *const keepers = R"(#include "zoo.h"
+namespace { struct hidden { long x[3]; hidden(int k) : x{k, 1, k * 3l} {} static int n(int k) { return k - 40; } int get() const { return int(x[2]); } }; }
+namespace zoo {
+template struct pet<dog>;
+template struct pet<cat>;
+template struct owned<cat, 2>;
+template struct pet<farm::cat>;
+animal *make(int kind, int k) {
+  switch (kind) {
+    case 0: return new pet<cat>(k); case 1: return new pet<dog>(k); case 2: return new owned<cat, 2>(k); case 3: return new owned<dog, 3>(k);
+    case 4: return new pet<farm::cat>(k); case 5: return new pet<hidden>(k); case 6: return new owned<farm::cat, 2>(k); default: return new animal(k);
+  }
+}
+void lose(int kind, int k) {
+  switch (kind) {
+    case 0: throw pet<cat>(k); case 1: throw pet<dog>(k); case 2: throw owned<cat, 2>(k); case 3: throw owned<dog, 3>(k);
+    case 4: throw pet<farm::cat>(k); case 5: throw hidden(k); case 6: throw owned<farm::cat, 2>(k); default: throw pet<hidden>(k);
+  }
+}
+int which(const animal *a) {
+  int r = 0;
+  if (dynamic_cast<const pet<cat> *>(a)) r += 1;
+  if (dynamic_cast<const pet<dog> *>(a)) r += 2;
+  if (dynamic_cast<const owned<cat, 2> *>(a)) r += 4;
+  if (dynamic_cast<const owned<dog, 3> *>(a)) r += 8;
+  if (dynamic_cast<const pet<farm::cat> *>(a)) r += 16;
+  if (dynamic_cast<const pet<hidden> *>(a)) r += 32;
+  if (dynamic_cast<const tail *>(a)) r += 64;
+  if (typeid(*a) == typeid(pet<cat>)) r += 128;
+  return r;
+}
+static int feed(pet<cat> &p, int z) { return p.sound(z) + p.extra(1); }
+template <class K> int groom(pet<K> &p, int z) { return p.k * z - pet<K>::tag; }
+keeper keep(int kind) { return kind & 1 ? &feed : &groom<cat>; }
+voice speak(int kind) { return kind & 1 ? &animal::sound : &animal::plain; }
+int counting(int k) { int r = lambdas(k); return more(k) + r + counted(1); }
+}
+)";
+
 /// Everything about one program.
 struct Gen {
   std::ostream &o;
@@ -233,7 +321,11 @@ struct Gen {
         default: return place(0);
       }
     }
-    switch (R(62)) {
+    switch (R(66)) {
+      case 62: return "zoo::" + pick<string>({"size_v<", "small_v<"}) + kinds() + ">";
+      case 63: return "zoo::pet<" + pick<string>({"zoo::cat", "farm::cat", "zoo::dog", "hidden"}) + ">::" + pick<string>({"tag", "twice", "made"});
+      case 64: return "zoo::held<" + kinds(true) + ">((int)" + I(d - 1) + ")";
+      case 65: return "zoo::" + pick<string>({"counted", "counting", "more", "lambdas"}) + "((int)" + I(d - 1) + ")";
       case 50: return "sum(" + id() + ", " + I(d - 1) + ", " + I(d - 1) + ", " + I(d - 1) + ")";
       case 51: return "times<" + S(1 + R(5)) + ">(" + I(d - 1) + ")";
       case 52: return "list(" + id() + ", {(int)" + I(d - 1) + ", (int)" + I(d - 1) + ", (int)" + I(d - 1) + "})";
@@ -293,6 +385,16 @@ struct Gen {
       case 32: return shapes.empty() ? "bump(" + id() + ", " + place(0) + ")" : one(3) ? pick(shapes) + "->grow((int)" + I(d - 1) + ").w" : pick(shapes) + pick<string>({"->area(", "->twice("}) + "(int)" + I(d - 1) + ")";
       default: return "Box<int>((int)" + I(d - 1) + ").as<" + type(kind()) + ">(" + id() + ")";
     }
+  }
+  /// A type whose name is short for something else elsewhere.
+  static string kinds(bool number = false) { return pick<string>(number ? std::vector<string>{"int", "long", "signed char", "short", "bool"} : std::vector<string>{"int", "long", "short", "zoo::cat", "farm::cat", "zoo::dog", "hidden", "zoo::first", "zoo::pet<hidden>"}); }
+  static string animal(bool made = false) { static const std::vector<string> v = {"zoo::pet<zoo::cat>", "zoo::first", "zoo::pet<zoo::dog>", "zoo::owned<zoo::cat, 2>", "zoo::owned<zoo::dog, 3>", "zoo::pet<farm::cat>", "zoo::owned<farm::cat, 2>", "zoo::pet<hidden>", "zoo::owned<hidden, 5>", "zoo::animal", "zoo::tail"}; return v[R(v.size() - made)]; }
+  /// Asks which class an object has, here and in main.cpp.
+  void asks(const string &p) {
+    for (int i = 1 + R(4); i > 0; i--) { string x = animal(); line("if (auto *z = dynamic_cast<" + x + " *>(" + p + ")) show(" + id() + ", " + (x == "zoo::tail" ? "z->wag(3)" : x == "zoo::animal" || one(2) ? "z->sound(7)" : "z->extra(2)") + ");"); }
+    line("show(" + id() + ", zoo::which(" + p + ") * 2 + (typeid(*" + p + ") == typeid(" + animal() + ")) * 1000);");
+    if (one(2)) line("show(" + id() + ", (" + p + "->*zoo::speak((int)" + I(1) + "))(5));");
+    if (one(2)) line("if (auto *z = dynamic_cast<zoo::first *>(" + p + ")) { zoo::keeper f = zoo::keep((int)" + I(1) + "); show(" + id() + ", f(*z, 3) + dynamic_cast<zoo::pet<zoo::cat> &>(*" + p + ").k); }");
   }
   /// A place that holds an `int`.
   string ints(int d) {
@@ -412,7 +514,10 @@ struct Gen {
 
   void declare() { still = true; variable(); still = false; }
   void variable() {
-    switch (R(45)) {
+    switch (R(48)) {
+      case 45: { string n = name("an"); line("zoo::animal *" + n + " = zoo::make((int)" + I(1) + " & 7, (int)" + I(1) + ");"); asks(n); line("delete " + n + ";"); break; }
+      case 46: { string n = name("ow"), c = animal(true); line(c + " " + n + "((int)" + I(1) + "); zoo::animal *" + n + "p = &" + n + ";"); asks(n + "p"); break; }
+      case 47: { string n = name("hi"); line("hidden " + n + "((int)" + I(1) + "); show(" + id() + ", " + n + ".get() + hidden::n(2) + (int)sizeof(hidden));"); break; }
       case 39: { string n = name("sl"); line("Square " + n + "(" + id() + ", (int)" + I(1) + ", 3); Shape " + n + "b = " + n + "; " + n + "b = " + n + ".grow((int)" + I(1) + "); show(" + id() + ", " + n + "b.area(2) + " + n + "b.twice(1));"); break; }
       case 40: { string n = name("gr"); line("int " + n + "[2][3] = {{1, (int)" + I(1) + "}, {(int)" + I(1) + ", 5, 6}}; " + n + "[(" + I(1) + ") & 1][1] += " + n + "[1][(" + I(1) + ") & 1]--; show(" + id() + ", grid(" + id() + ", " + n + ", (int)" + I(1) + ") + " + n + "[0][1] * 7 + " + n + "[1][2]);"); break; }
       case 41: { string n = name("df"); line("Deft " + n + "[2] = {{" + id() + ", (int)" + I(1) + "}, {" + id() + "}}; Deft " + n + "c = " + n + "[" + S(R(2)) + "]; " + n + "[1] = " + n + "c; show(" + id() + ", " + n + "[0].b + " + n + "[1].c + " + n + "c.n.v);"); vars.push_back({n + "c.b", 'i'}); objects.push_back(n + "[1].n"); break; }
@@ -498,7 +603,17 @@ struct Gen {
   void statement() {
     if (nest > 3) { unused(); return; }
     nest++;
-    switch (R(31)) {
+    switch (R(34)) {
+      case 31: case 32: {     // something of main.cpp is thrown, or something of this file with the same name
+        line("try {"); line(one(3) ? "  throw " + pick<string>({"hidden((int)" + I(0) + ")", "zoo::pet<hidden>((int)" + I(0) + ")", animal(true) + "((int)" + I(0) + ")"}) + ";" : "  zoo::lose((int)" + I(1) + " & 7, (int)" + I(1) + ");");
+        std::vector<string> h;
+        for (int i = 0; i < 9; i++) { string x = animal(); h.push_back("} catch (" + string(one(3) ? "const " : "") + x + (one(4) ? " " : " &") + "e) { show(" + id() + ", " + (x == "zoo::tail" ? "e.len" : one(2) ? "e.k" : "e.sound(4)") + ");"); }
+        h.push_back("} catch (hidden &e) { show(" + id() + ", e.get());"); h.push_back("} catch (const hidden &e) { show(" + id() + ", e.get() + 1);");
+        for (int i = 1 + R(5); i > 0; i--) { size_t k = R(h.size()); line(h[k]); h.erase(h.begin() + k); }
+        line("} catch (...) { show(" + id() + ", 0); }");
+        break;
+      }
+      case 33: line("try { show(" + id() + ", zoo::twin1((int)" + I(1) + ", zoo::twin2)); show(" + id() + ", zoo::twin1((int)" + I(1) + " & 7, [](int k) { return zoo::twin1(k + 1, zoo::twin2) + 3; })); } catch (...) { show(" + id() + ", 1); }"); break;
       case 30: { string n = name("br"); line("if (" + C(1) + ") {"); line("{"); block(1); line("}"); line(n + ":"); line("{"); block(1); line("}"); line("return " + I(1) + ";"); line("} else {"); line("{"); block(1); line("}"); line("if (" + C(1) + ") goto " + n + ";"); line("}"); break; }
       case 22: { string n = name("out"); line("{"); outs.push_back(n); block(2 + R(3)); outs.pop_back(); line("}"); line(n + ":;"); break; }
       case 23: { string n = name("again"); line("{ int " + n + "c = 0; " + n + ": " + n + "c++; {"); block(1 + R(3)); line("}"); line("if (" + n + "c < 3 && " + C(1) + ") goto " + n + "; }"); break; }
@@ -632,7 +747,12 @@ struct Gen {
     functions.push_back(f);
   }
   void program(const string &p) {
-    o << prelude << "\nnamespace p" << p << " {\n";
+    o << prelude;
+    // A class that only this file knows; the others have one with the same name.
+    string f, g, h;
+    for (int i = 0, n = 1 + R(4); i < n; i++) { char k = "iulmch"[R(6)]; string m = "x" + S(i); f += type(k) + " " + m + "; "; g += (i ? ", " : "") + m + "((" + type(k) + ")(k * " + S(R(9) + 1) + "))"; h += (i ? " ^ " : "") + ("(int)" + m); }
+    o << "namespace { struct hidden { " << f << "hidden(int k) : " << g << " {} static int n(int k) { return k * " << R(20) + 2 << "; } int get() const { return " << h << "; } }; }\n";
+    o << "\nnamespace p" << p << " {\n";
     globals(p);
     grab = "[&]";
     int n = 2 + R(3);
@@ -653,6 +773,7 @@ int main(int argc, char **argv) {
   if (argc < 3) { std::cerr << "random DIRECTORY COUNT [SEED [RUNTIME]]\n"; return 2; }
   string d = argv[1];
   std::filesystem::create_directories(d);
+  std::ofstream(d + "/zoo.h") << zoo;
   int n = std::stoi(argv[2]);
   uint64_t seed = argc > 3 ? std::stoull(argv[3]) : 1;
   for (int i = 0; i < n; i++) {
@@ -690,6 +811,7 @@ void show(int id, long long v) { if (quiet) return; if (!started) { if (earlies 
 void showd(int id, double v) { long long k; if (v != v) v = 0.0 / 0.0 > 1 ? 0 : 7777; memcpy(&k, &v, 8); show(id, k); }
 void tick() { if (--budget < 0) { printf("enough\n"); quiet = true; exit(3); } }
 )";
+  o << keepers;
   for (int i = 0; i < n; i++) o << "namespace p" << i << " { void run(); }\n";
   o << "int main(int argc, char **argv) {\n  started = true;\n  if (argc < 2) return 2;\n  if (!strcmp(argv[1], \"init\")) { for (int i = 0; i < earlies; i += 2) printf(\"%d %d\\n\", early[i], early[i + 1]); return 0; }\n  switch (atoi(argv[1])) {\n";
   for (int i = 0; i < n; i++) o << "    case " << i << ": p" << i << "::run(); break;\n";

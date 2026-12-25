@@ -9,6 +9,12 @@
 // translator writes: the C++ name of each function and its name in Blood. The same things are then counted in the Blood
 // code, and every call, throw, handler or text that is there less often than in Clang's code is printed.
 //
+// With -flto -fvisibility=hidden -fwhole-program-vtables Clang also writes down for each virtual call which class the
+// object belongs to, and for each table of virtual functions which classes it is for. Then a third thing is checked: whether
+// each `dynamic_cast`, `typeid`, `throw`, handler and virtual call asks for the class that it asks for in C++. In Blood a class is a
+// number there. What a number means is not taken from the translator, but from the places where the numbers stand. The
+// program ends with 1 when one of them asks for another class, or when a class has two numbers.
+//
 //   clang++ -std=c++20 -O1 audit.cpp $(llvm-config --cxxflags --ldflags --libs core irreader support demangle) -o audit
 
 #include "llvm/Demangle/Demangle.h"
@@ -18,6 +24,7 @@
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/Operator.h"
 #include "llvm/IRReader/IRReader.h"
 #include "llvm/Support/SourceMgr.h"
 #include <filesystem>
@@ -47,7 +54,33 @@ struct Does {
   std::map<int, std::set<string>> late;     // the late blocks that calls in other late blocks refer to
   bool dispatchFails = false;               // whether an exception can come out of a call through a pointer or table
   bool seen = false, fails = false;
+  bool ends = false;                        // whether it calls something that never returns, except for `throw`
+  // Which classes it asks for: `c` for dynamic_cast, `h` for a handler, `i` for typeid, `t` for throw. In Blood the class is a number.
+  struct Ask { char kind; string what; int slot; bool late; std::set<string> from; };
+  std::vector<Ask> asks, methods;           // methods: virtual calls, the class of the method and its place in the table
+  std::vector<std::pair<string, int>> made; // the tables that it puts into objects
+  std::vector<std::pair<string, int>> dispatchers;
+  // Global variables, and functions that are used as a value: how often, without what only an exception comes to. `idle`: how often only as an
+  // argument of a function that may change nothing.
+  struct Use { int sure = 0; std::vector<std::set<string>> late; std::map<string, int> argument; };
+  std::map<string, Use> uses;
 };
+
+/// The tables of virtual functions as Clang writes them.
+struct Tables {
+  struct Base { string type; long at; bool usable; };
+  std::map<string, std::vector<Base>> bases;                // from `_ZTI...`: the direct base classes
+  struct Point { string table; uint64_t at; };
+  std::map<string, std::vector<string>> entries;            // numbers, types (`_ZTI...`) and functions, with what a small function adds to `this`
+  std::map<string, std::vector<Point>> of;                  // for each class: at which places of which tables its functions begin
+};
+/// `_ZThn40_N1A1fEv` is a small function that subtracts 40 from `this` and calls `_ZN1A1fEv`; `_ZTc` also changes the result.
+static string withoutThunk(const string &s, string &adjust) {
+  if (s.compare(0, 4, "_ZTh") != 0 && s.compare(0, 4, "_ZTc") != 0) return s;
+  size_t i = s[3] == 'c' ? 4 : 3;
+  for (int k = s[3] == 'c' ? 2 : 1; k; k--) { size_t e = s.find('_', i); string n = s.substr(i + 1, e - i - 1); if (n[0] == 'n') n[0] = '-'; adjust += (adjust.empty() ? "" : " ") + n; i = e + 1; }
+  return "_Z" + s.substr(i);
+}
 
 /// Clang has several copies of a constructor and of a destructor, which do the same when there are no virtual base classes.
 static string canonical(string s) {
@@ -131,6 +164,73 @@ static void texts(const llvm::Value *v, std::map<string, int> &out) {
   if (d && d->isString()) out[d->getAsString().str()]++;
 }
 
+/// The arguments of a call in Blood's code; `i` is where its `(` stands.
+static std::vector<string> arguments(const string &t, size_t i) {
+  std::vector<string> r(1);
+  int depth = 0;
+  for (; i < t.size(); i++) {
+    if (t[i] == '"') { size_t e = i + 1; while (e < t.size() && t[e] != '"') e += t[e] == '\\' ? 2 : 1; r.back() += t.substr(i, e - i + 1); i = e; continue; }
+    if (t[i] == '(' || t[i] == '{' || t[i] == '[') { if (depth++) r.back() += t[i]; continue; }
+    if (t[i] == ')' || t[i] == '}' || t[i] == ']') { if (!--depth) break; r.back() += t[i]; continue; }
+    if (t[i] == ',' && depth == 1) { r.emplace_back(); while (i + 1 < t.size() && t[i + 1] == ' ') i++; continue; }
+    r.back() += t[i];
+  }
+  return r;
+}
+
+/// The tables in Blood, which are lists of numbers, and the functions that look a number up and call what it stands for.
+struct Numbers {
+  std::map<string, uint64_t> address;                        // T_...
+  std::map<uint64_t, std::vector<long>> tables;
+  struct Look { long slot = -1; std::map<long, std::pair<string, string>> calls; };      // number -> function, and what is added to `this` and to the result
+  std::map<string, Look> looks;
+  std::map<string, long> functions;                          // F_...
+  std::map<long, std::map<long, long>> parts;                // class that is asked for -> class of the object -> where the part is
+  void read(const string &statics, const string &dispatch) {
+    string l;
+    for (std::ifstream in(statics); std::getline(in, l);) {
+      if (l.compare(0, 12, "pub const T_") == 0) { size_t c = l.find(':'); address[l.substr(10, c - 10)] = std::strtoull(l.c_str() + l.find('=') + 1, nullptr, 10); continue; }
+      if (l.compare(0, 12, "pub const F_") == 0) { size_t c = l.find(':'); functions[l.substr(12, c - 12)] = std::strtol(l.c_str() + l.find('=') + 1, nullptr, 10); continue; }
+      if (l.compare(0, 19, "pub const rt.TABLES") != 0) continue;
+      size_t i = l.find('"') + 1;
+      while (i < l.size() && l[i] != '"') {
+        size_t e = l.find("\\n", i);
+        std::istringstream w(l.substr(i, e - i));
+        uint64_t at; long n;
+        w >> at;
+        while (w >> n) tables[at].push_back(n);
+        i = e + 2;
+      }
+    }
+    Look *k = nullptr;
+    const std::regex one(R"( *([0-9]+) => (?:\{ let r = )?([\w.]+)\((.*))"), minus(R"(^a[0-9]+ ([-+]) ([0-9]+)$)"), result(R"(else \{ r \+ ([0-9]+) \})");
+    bool inParts = false;
+    for (std::ifstream in(dispatch); std::getline(in, l);) {
+      if (l.compare(0, 24, "pub fn rt.class_part(fro") == 0) { inParts = true; continue; }
+      if (inParts) {
+        if (l == "}") { inParts = false; continue; }
+        size_t a = l.find(" => match from_ { ");
+        if (a == string::npos) continue;
+        auto &to = parts[std::atol(l.c_str())];
+        std::istringstream w(l.substr(a + 18));
+        std::vector<long> from;
+        for (string x; w >> x && x != "_";) if (x == "=>") { w >> x; for (long f : from) to[f] = std::atol(x.c_str()); from.clear(); } else if (x != "|") from.push_back(std::atol(x.c_str()));
+        continue;
+      }
+      if (size_t f = l.find("pub fn "); f != string::npos) { k = &looks[l.substr(f + 7, l.find('(', f + 7) - f - 7)]; continue; }
+      if (!k) continue;
+      if (size_t m = l.find("match mem.u64(mem.u64("); m != string::npos) { k->slot = std::atol(l.c_str() + l.find("), ", m) + 3) / 8; continue; }
+      std::smatch m;
+      if (!std::regex_search(l, m, one, std::regex_constants::match_continuous)) continue;
+      string add, back;
+      std::smatch x;
+      for (auto &a : arguments(l, size_t(m.position(3)) - 1)) if (std::regex_match(a, x, minus)) { add = (x[1] == "-" ? "-" : "") + x[2].str(); break; }
+      if (std::regex_search(l, x, result)) back = (add.empty() ? "0 " : " ") + x[1].str();
+      k->calls[std::stol(m[1])] = {m[2], add + back};
+    }
+  }
+};
+
 int main(int argc, char **argv) {
   if (argc < 5) { std::cerr << "audit NAMES BLOOD-DIRECTORY SOURCE-DIRECTORY FILE.bc...\n"; return 2; }
   string root = string(argv[3]) + "/";
@@ -140,6 +240,8 @@ int main(int argc, char **argv) {
   std::unordered_map<string, string> key;                 // by Blood name
   std::unordered_map<string, string> textOf;              // of a constant S_...
   std::unordered_map<string, string> inits;               // initializers of variables, and the source file that has them
+  std::unordered_map<string, string> variables, variable; // of global variables: C++ name by Blood name, and the other way round
+  std::unordered_map<string, string> headerVariable;      // of a variable that a header defines for each file and that never changes
   // Clang numbers lambdas in the order in which it comes to them, and so does the translator, but these are not the same.
   // So they are known by file and line, and by their name without the number.
   std::unordered_map<string, std::vector<string>> lambdas;
@@ -159,6 +261,7 @@ int main(int argc, char **argv) {
         continue;
       }
       if (w == "init") { inits[n] = at; key[n] = k; continue; }
+      if (w == "variable") { variables[n] = k; variable[k] = n; if (k[0] == '@') headerVariable[k.substr(k.find('|') + 1)] = k; continue; }
       // Destructors that share a function of their own belong to the function whose variables they destroy.
       if (size_t p = k.find("$cleanup"); p != string::npos) { key[n] = k.substr(0, p); continue; }
       if (k.find("$_") != string::npos) {
@@ -174,6 +277,9 @@ int main(int argc, char **argv) {
     for (auto &p : lambdas) if (p.first.find('?') != string::npos) sortLambdas(p.second, linesOf[p.first.substr(0, p.first.find('|'))], [](const string &k) { return k; });
   }
   // ---- Clang's code
+  Tables theirs;
+  std::set<string> constant;                // variables that never change; Clang often takes only their value
+  std::set<string> lists;                   // arrays; Clang names one several times for one loop over it
   std::unordered_map<string, Does> cxx;
   std::unordered_map<string, std::set<string>> filesOf;
   std::map<string, int> instructions;      // what Clang has instructions of its own for
@@ -199,6 +305,14 @@ int main(int argc, char **argv) {
     tu.resize(tu.size() - 3);
     for (char &c : tu) if (c == '!') c = '/';
     known.clear();
+    std::unordered_map<const llvm::Metadata *, int> unnamed;
+    auto ofFile = [&](const llvm::GlobalValue *g) { return (g->hasLocalLinkage() ? tu + "|" : "") + g->getName().str(); };
+    /// A class in the notes about types: its name, or for a class that only this file knows a number.
+    auto classOf = [&](const llvm::Metadata *m) {
+      if (auto *s = llvm::dyn_cast<llvm::MDString>(m)) return s->getString().str();
+      return tu + "#" + std::to_string(unnamed.try_emplace(m, unnamed.size()).first->second);
+    };
+    auto typeOf = [&](const llvm::Value *v) { auto *g = llvm::dyn_cast<llvm::GlobalVariable>(v->stripPointerCasts()); return g && g->getName().starts_with("_ZTI") ? ofFile(g) : string(); };
     Lines lines;
     for (auto &F : *M) if (auto *P = F.getSubprogram()) if (string n = lambdaOf(canonical(F.getName().str())); !n.empty()) remember(lines, n, P->getLine());
     std::map<string, std::vector<std::pair<int, const llvm::Function *>>> here;
@@ -212,6 +326,37 @@ int main(int argc, char **argv) {
       auto it = lambdas.find(p.first);
       if (it != lambdas.end()) for (size_t k = 0; k < p.second.size() && k < it->second.size(); k++) known[p.second[k].second] = it->second[k];
     }
+    for (auto &G : M->globals()) if (G.getName().starts_with("_ZTI") && G.hasInitializer()) {
+      auto *I = llvm::dyn_cast<llvm::ConstantStruct>(G.getInitializer());
+      auto r = theirs.bases.try_emplace(ofFile(&G));
+      if (!I || !r.second) continue;
+      auto number = [&](unsigned i) { return long(llvm::cast<llvm::ConstantInt>(I->getOperand(i))->getSExtValue()); };
+      if (I->getNumOperands() == 3) { if (string b = typeOf(I->getOperand(2)); !b.empty()) r.first->second.push_back({b, 0, true}); }
+      else for (unsigned i = 4; i + 1 < I->getNumOperands(); i += 2) r.first->second.push_back({typeOf(I->getOperand(i)), number(i + 1) >> 8, (number(i + 1) & 3) == 2});     // public, and not virtual
+    }
+    for (auto &G : M->globals()) {
+      if (!G.getName().starts_with("_ZTV") || !G.hasInitializer()) continue;
+      string name = ofFile(&G);
+      if (theirs.entries.count(name)) continue;
+      auto &es = theirs.entries[name];
+      std::function<void(const llvm::Constant *)> add = [&](const llvm::Constant *c) {
+        if (llvm::isa<llvm::ConstantAggregate>(c)) { for (auto &o : c->operands()) add(llvm::cast<llvm::Constant>(o)); return; }
+        if (auto *z = llvm::dyn_cast<llvm::ConstantAggregateZero>(c)) { for (unsigned i = 0; i < z->getElementCount().getFixedValue(); i++) add(z->getElementValue(i)); return; }
+        if (c->isNullValue()) { es.push_back("0"); return; }
+        if (auto *E = llvm::dyn_cast<llvm::ConstantExpr>(c); E && E->getOpcode() == llvm::Instruction::IntToPtr) { es.push_back(std::to_string(llvm::cast<llvm::ConstantInt>(E->getOperand(0))->getSExtValue())); return; }
+        if (string t = typeOf(c); !t.empty()) { es.push_back(t); return; }
+        auto *F = target(c);
+        if (!F) { es.push_back("?"); return; }
+        string adjust, n = withoutThunk(canonical(F->getName().str()), adjust);
+        if (n == F->getName().str() || adjust.empty()) n = keyOf(F, tu); else if (!bloodName.count(n) && bloodName.count(tu + "|" + n)) n = tu + "|" + n;
+        es.push_back(n + (adjust.empty() ? "" : " " + adjust));
+      };
+      add(G.getInitializer());
+      llvm::SmallVector<llvm::MDNode *, 8> notes;
+      G.getMetadata(llvm::LLVMContext::MD_type, notes);
+      for (auto *n : notes) theirs.of[classOf(n->getOperand(1).get())].push_back({name, llvm::cast<llvm::ConstantInt>(llvm::cast<llvm::ConstantAsMetadata>(n->getOperand(0))->getValue())->getZExtValue() / 8});
+    }
+    for (auto &G : M->globals()) if (G.isConstant()) constant.insert(G.hasLocalLinkage() ? tu + "|" + G.getName().str() : G.getName().str());
     for (auto &F : *M) {
       if (F.isDeclaration()) continue;
       string k = keyOf(&F, tu);
@@ -264,12 +409,60 @@ int main(int argc, char **argv) {
         }
       }
       for (auto &p : from) d.late[late(p.first)] = p.second;
+      const llvm::Instruction *at = nullptr;
+      std::function<void(const llvm::Value *, bool, const string &)> look = [&](const llvm::Value *v, bool called, const string &callee) {
+        auto use = [&](const string &n) {
+          auto &u = d.uses[n];
+          if (!normal.count(at->getParent())) { u.late.push_back(from[at->getParent()]); return; }
+          u.sure++;
+          if (!callee.empty()) u.argument[callee]++;
+        };
+        if (auto *A = llvm::dyn_cast<llvm::GlobalAlias>(v)) v = A->getAliaseeObject();
+        if (auto *E = llvm::dyn_cast<llvm::ConstantExpr>(v)) { for (auto &o : E->operands()) look(o.get(), false, ""); return; }
+        if (auto *g = llvm::dyn_cast<llvm::Function>(v)) { if (!called) use("f " + keyOf(g, tu)); return; }
+        auto *g = llvm::dyn_cast<llvm::GlobalVariable>(v);
+        if (!g) return;
+        string n = g->getName().str();
+        if (size_t dot = n.find('.'); dot != string::npos && n.compare(0, 2, "_Z") == 0) n.erase(dot);
+        for (const char *w : {"_ZTI", "_ZTV", "_ZTS", "_ZGV", ".str"}) if (n.compare(0, strlen(w), w) == 0) return;
+        // The parts of a list without a name, and what belongs to the C library.
+        if (g->hasPrivateLinkage()) { if (g->hasInitializer()) for (auto &o : g->getInitializer()->operands()) look(o.get(), false, ""); return; }
+        if (n == "__dso_handle" || n == "stdin" || n == "stdout" || n == "stderr") return;
+        if (!variable.count(n)) { if (variable.count(tu + "|" + n)) n = tu + "|" + n; else if (auto h = headerVariable.find(n); h != headerVariable.end()) n = h->second; }
+        if (g->isConstant()) constant.insert(n);
+        if (g->getValueType()->isArrayTy()) lists.insert(n);
+        use("v " + n);
+      };
       for (auto &I : llvm::instructions(F)) {
+        auto *Call = llvm::dyn_cast<llvm::CallBase>(&I);
+        auto *Callee = Call ? target(Call->getCalledOperand()) : nullptr;
+        const string callee = Callee && !Callee->getName().starts_with("__cxa_") && !Callee->getName().starts_with("llvm.") ? keyOf(Callee, tu) : "";
+        at = &I;
+        if (!llvm::isa<llvm::LandingPadInst>(I)) for (auto &op : I.operands()) look(op.get(), Call && &op == &Call->getCalledOperandUse(), callee);
         if (normal.count(I.getParent())) for (auto &op : I.operands()) texts(op.get(), d.texts);
         else { std::map<string, int> t; for (auto &op : I.operands()) texts(op.get(), t); for (auto &x : t) d.textsLate[x.first].insert(from[I.getParent()].begin(), from[I.getParent()].end()); }
         auto *B = llvm::dyn_cast<llvm::CallBase>(&I);
+        {
+          bool late = !normal.count(I.getParent());
+          auto why = [&]() { return late ? from[I.getParent()] : std::set<string>(); };
+          auto *T = B ? target(B->getCalledOperand()) : nullptr;
+          string n = T ? T->getName().str() : "";
+          if (n == "__dynamic_cast") d.asks.push_back({'c', typeOf(B->getArgOperand(2)), 0, late, why()});
+          else if (n == "__cxa_throw") d.asks.push_back({'t', typeOf(B->getArgOperand(1)), 0, late, why()});
+          else if (n.compare(0, 18, "llvm.eh.typeid.for") == 0) d.asks.push_back({'h', typeOf(B->getArgOperand(0)), 0, late, why()});
+          else if (n == "llvm.type.test") {
+            int slot = -1;
+            for (auto *U : B->getArgOperand(0)->users()) if (auto *G = llvm::dyn_cast<llvm::GetElementPtrInst>(U)) if (auto *C = llvm::dyn_cast<llvm::ConstantInt>(G->getOperand(1))) slot = int(C->getSExtValue());
+            d.methods.push_back({'v', classOf(llvm::cast<llvm::MetadataAsValue>(B->getArgOperand(1))->getMetadata()), slot, late, why()});
+          } else if (!llvm::isa<llvm::LandingPadInst>(I)) for (auto &op : I.operands()) if (string t = typeOf(op.get()); !t.empty()) d.asks.push_back({'i', t, 0, late, why()});
+          if (auto *St = llvm::dyn_cast<llvm::StoreInst>(&I)) if (auto *E = llvm::dyn_cast<llvm::GEPOperator>(St->getValueOperand())) if (auto *V = llvm::dyn_cast<llvm::GlobalVariable>(E->getPointerOperand()); V && V->getName().starts_with("_ZTV")) {
+            llvm::APInt at(64, 0);
+            if (E->accumulateConstantOffset(M->getDataLayout(), at)) d.made.push_back({ofFile(V), int(at.getSExtValue())});
+          }
+        }
         if (!B) continue;
         auto *T = target(B->getCalledOperand());
+        if (B->doesNotReturn() && !(T && T->getName().starts_with("__c"))) d.ends = true;
         if (!T) { if (!B->isInlineAsm()) { d.indirect++; if (!normal.count(I.getParent())) d.lateIndirect.push_back(from[I.getParent()]); } continue; }
         string n = T->getName().str();
         if (n.compare(0, 5, "llvm.") == 0 && !own.count(n)) { if (normal.count(I.getParent())) instructions[n]++; continue; }
@@ -290,6 +483,7 @@ int main(int argc, char **argv) {
   for (auto &p : std::filesystem::recursive_directory_iterator(argv[2])) if (p.path().extension() == ".blood" && p.path().string().find("/.blood/") == string::npos && p.path().string().find("/runtime/") == string::npos) files.push_back(p.path().string());
   auto word = [](char c) { return isalnum((unsigned char)c) || c == '_' || c == '.'; };
   std::unordered_map<string, string> bodies;
+  std::unordered_map<string, std::set<string>> params;
   std::unordered_set<string> canFail, dispatchers, nothing;
   for (auto &f : files) {
     std::ifstream in(f);
@@ -308,6 +502,7 @@ int main(int argc, char **argv) {
         else if (l.find("mut ") == string::npos && l.find("move mem") == string::npos && l.find("needs {") == string::npos) nothing.insert(name);
         if (f.size() > 15 && f.compare(f.size() - 15, 15, "/dispatch.blood") == 0) dispatchers.insert(name);
         bodies[name] += l.substr(open == string::npos ? b : open) + "\n";
+        for (size_t c = b; (c = l.find(": ", c + 1)) != string::npos && (open == string::npos || c < open);) { size_t s = c; while (s > b && word(l[s - 1])) s--; params[name].insert(l.substr(s, c - s)); }
         if (l.size() > 1 && l.back() == '}' && std::count(l.begin(), l.end(), '{') == std::count(l.begin(), l.end(), '}')) name.clear();
         continue;
       }
@@ -332,6 +527,9 @@ int main(int argc, char **argv) {
     d.seen = true;
     d.fails |= canFail.count(name) != 0;
     const string &t = p.second;
+    // A variable of the function can have the name of a global one.
+    std::set<string> locals = params[name];
+    for (const char *w : {"let ", "for "}) for (size_t at = 0; (at = t.find(w, at)) != string::npos;) { at += 4; size_t e = at; while (e < t.size() && word(t[e])) e++; locals.insert(t.substr(at, e - at)); }
     for (size_t i = 0; i < t.size();) {
       if (t[i] == '"') { i++; while (i < t.size() && t[i] != '"') i += t[i] == '\\' ? 2 : 1; i++; continue; }
       if (t[i] == '\'') { size_t e = t[i + 1] == '\\' ? t.find('\'', i + 3) : i + 2; if (e < t.size() && t[e] == '\'') { i = e + 1; continue; } }
@@ -340,6 +538,16 @@ int main(int argc, char **argv) {
       while (j < t.size() && word(t[j])) j++;
       string w = t.substr(i, j - i);
       if (w.compare(0, 2, "S_") == 0) if (auto x = textOf.find(w); x != textOf.end()) d.texts[x->second]++;
+      if (w.compare(0, 2, "F_") == 0) { auto f = key.find(w.substr(2)); d.uses["f " + (f == key.end() ? w.substr(2) : f->second)].sure++; }
+      else if (auto v = variables.find(w); v != variables.end() && !locals.count(w)) d.uses["v " + v->second].sure++;
+      if (w.compare(0, 2, "T_") == 0) { size_t e = j; while (e < t.size() && (t[e] == ' ' || t[e] == '+')) e++; d.made.push_back({w, std::atoi(t.c_str() + e)}); }
+      if (j < t.size() && t[j] == '(') {
+        // A handler asks with `if`; for its variable the same call stands there once more.
+        const char k = w == "rt.dyn_cast" || w == "rt.dyn_ref" ? 'c' : w == "rt.catch_as" ? (i >= 3 && t.compare(i - 3, 3, "if ") == 0 ? 'h' : 0) : w == "rt.exception" ? 't' : w.compare(0, 14, "cxx.type_info.") == 0 ? 'i' : 0;
+        // The class is the second argument; `==` of two `type_info` can have it on both sides.
+        if (k) { auto v = arguments(t, j); for (size_t n = 0; n < v.size(); n++) if ((n == 1 || k == 'i') && !v[n].empty() && v[n].find_first_not_of("0123456789") == string::npos) d.asks.push_back({k, v[n], 0, false, {}}); }
+        if (dispatchers.count(w)) d.dispatchers.push_back({w, 0});
+      }
       if (w == "fail" ) d.throws++;
       if (w == "rt.begin_catch") d.handlers++;
       if (w == "rt.absent" && t.compare(j, 17, "(\"an exception in") == 0) d.throws++;
@@ -353,6 +561,8 @@ int main(int argc, char **argv) {
       i = j;
     }
   }
+  Numbers ours;
+  ours.read(string(argv[2]) + "/gen/static.blood", string(argv[2]) + "/gen/dispatch.blood");
   // ---- the comparison
   long functions = 0, calls = 0, throws = 0, handlers = 0, indirect = 0, missing = 0, only = 0, unwinding = 0, needless = 0, resolved = 0, uses = 0, lostTexts = 0, needlessHandlers = 0, without = 0, tables = 0;
   std::map<string, std::pair<int, string>> lost;
@@ -427,6 +637,14 @@ int main(int argc, char **argv) {
     if (b.handlers < a.handlers && b.handlers + idly(a.caught) >= a.handlers) needlessHandlers += a.handlers - b.handlers;
     else if (b.handlers < a.handlers) list << "handler\t" << show(p.first) << "\t\t" << a.handlers << "\t" << b.handlers << "\n";
   }
+  // Functions that only Blood has: nobody calls them, except for others of them.
+  long extra = 0;
+  std::map<string, string> called;
+  std::set<string> justBlood;
+  for (auto &p : blood) if (!cxx.count(p.first) && kind.count(p.first)) justBlood.insert(p.first);
+  for (auto &p : cxx) if (auto it = blood.find(p.first); it != blood.end()) for (auto &c : it->second.calls) if (justBlood.count(c.first)) called.try_emplace(c.first, p.first);
+  for (auto &f : justBlood) { extra++; list << "function only in Blood\t" << f << "\t" << show(f) << "\t" << (called.count(f) ? "called by " + show(called[f]) : "") << "\n"; }
+  std::cout << "  only in Blood: " << extra << " functions, " << called.size() << " of them called by a function that both have\n";
   // Functions that only Clang has.
   std::map<string, int> why;
   std::set<string> inStart;
@@ -455,4 +673,240 @@ int main(int argc, char **argv) {
   int all = 0, wrong = 0;
   for (string l; std::getline(stubs, l);) if (l.compare(0, 7, "pub fn ") == 0) { all++; if (!std::regex_match(l, stops)) { wrong++; std::cout << "does more than stop: " << l << "\n"; } }
   std::cout << all << " functions that are not ported, " << all - wrong << " of them only stop the program with their name\n";
+
+  // ---- which class each of them asks for
+  int bad = 0;
+  auto wrongly = [&](const string &what) { if (bad++ < 40) std::cout << "  WRONG: " << what << "\n"; list << "class\t" << what << "\n"; };
+  auto plainly = [&](const string &k) { size_t at = k.find("_Z"); return at == string::npos ? k : k.substr(0, at) + llvm::demangle(k.substr(at)); };
+  // One thing in C++, one in Blood: the first place counts, and every other place has to say the same.
+  struct Pairs { std::map<string, std::map<string, string>> there, back; void add(const string &a, const string &b, const string &where) { there[a].try_emplace(b, where); back[b].try_emplace(a, where); } };
+  Pairs tableOf, types, numbers;
+  auto once = [&](Pairs &p, const char *what) {
+    for (auto *m : {&p.there, &p.back}) for (auto &x : *m) if (x.second.size() > 1) { string t = string(what) + " " + plainly(x.first) + " is"; for (auto &y : x.second) t += " " + plainly(y.first) + " (" + y.second + ")"; wrongly(t); }
+  };
+  auto line = [&](const string &t) -> const std::vector<long> * { auto a = ours.address.find(t); if (a == ours.address.end()) return nullptr; auto l = ours.tables.find(a->second); return l == ours.tables.end() ? nullptr : &l->second; };
+  long filled = 0;
+  std::map<string, string> unwritten;       // tables that Clang does not write, because nobody makes an object of the class
+  std::map<string, string> tableNamed;      // by the name of the class
+  for (auto &t : theirs.entries) { size_t bar = t.first.rfind('|'); string n = show(t.first); if (n.compare(0, 11, "vtable for ") == 0) tableNamed[(bar == string::npos ? "" : t.first.substr(0, bar + 1)) + n.substr(11)] = t.first; }
+  for (auto &p : cxx) {
+    auto it = blood.find(p.first);
+    if (it == blood.end()) continue;
+    // Not every `T_...` is a table, a variable can have such a name.
+    auto &tables = it->second.made;
+    tables.erase(std::remove_if(tables.begin(), tables.end(), [&](auto &x) { return !ours.address.count(x.first); }), tables.end());
+    // A destructor without anything to do needs no table; the port puts it into the object all the same.
+    if (p.second.made.empty()) {
+      const size_t bar = p.first.rfind('|');
+      const string whole = show(p.first), file = bar == string::npos ? "" : p.first.substr(0, bar + 1), c = whole.substr(0, whole.rfind("::~"));
+      for (auto &x : tables) {
+        auto t = tableNamed.find(file + c);
+        if (whole.rfind("::~") == string::npos) wrongly(whole + ": only Blood puts the table " + x.first + " into an object");
+        else if (t != tableNamed.end()) tableOf.add(t->second, x.first, whole), filled++;
+        else if (auto u = unwritten.try_emplace(file + c, x.first); !u.second && u.first->second != x.first) wrongly("the table of " + c + " is " + u.first->second + " and " + x.first);
+      }
+      continue;
+    }
+    // Clang puts a table into an object twice if a base class gets something of the object itself; the first one is overwritten.
+    auto first = [](const std::vector<std::pair<string, int>> &v) { std::vector<std::pair<string, int>> r; for (auto &x : v) if (std::find(r.begin(), r.end(), x) == r.end()) r.push_back(x); return r; };
+    const auto a = first(p.second.made), b = first(it->second.made);
+    if (a.size() != b.size()) { wrongly(show(p.first) + ": Clang puts " + std::to_string(a.size()) + " tables into objects, Blood " + std::to_string(b.size())); continue; }
+    for (size_t i = 0; i < a.size(); i++) { filled++; if (a[i].second != b[i].second) wrongly(show(p.first) + ": another place of the table " + a[i].first); tableOf.add(a[i].first, b[i].first, show(p.first)); }
+  }
+  once(tableOf, "the table");
+  // The tables, entry by entry.
+  long places = 0;
+  for (auto &p : tableOf.there) for (auto &q : p.second) {
+    auto *l = line(q.first);
+    auto t = theirs.entries.find(p.first);
+    if (!l || t == theirs.entries.end()) { wrongly("no table " + q.first + " for " + p.first); continue; }
+    if (l->size() != t->second.size()) { wrongly("the table " + p.first + " has another length"); continue; }
+    for (size_t i = 0; i < l->size(); i++) {
+      const string &e = t->second[i], where = p.first + " at " + std::to_string(i);
+      places++;
+      if (e.find("_ZTI") != string::npos && e.compare(e.find("_ZTI"), 4, "_ZTI") == 0 && e.find("_ZTI") == (e.find('|') == string::npos ? 0 : e.find('|') + 1)) types.add(e, std::to_string((*l)[i]), "in its table");
+      else if (e.compare(0, 6, "__cxa_") == 0) { if ((*l)[i]) wrongly(where + ": a pure function has a number"); }
+      else if (e.find_first_not_of("-0123456789") == string::npos) { if (std::stol(e) != (*l)[i]) wrongly(where + ": " + e + " and " + std::to_string((*l)[i])); }
+      else numbers.add(e, std::to_string((*l)[i]), where);
+    }
+  }
+  once(numbers, "the function");
+  // Classes that nobody makes an object of: Clang writes nothing for them, the port has their tables all the same.
+  std::set<string> unused;
+  std::set<long> never;
+  for (auto &t : ours.address) if (!tableOf.back.count(t.first)) { unused.insert(t.first); if (auto *l = line(t.first)) for (long n : *l) if (!numbers.back.count(std::to_string(n))) never.insert(n); }
+  for (auto &t : unused) list << "table only in Blood\t" << t << "\n";
+  // The numbers in the functions that look them up have to call what the tables say.
+  long entries = 0;
+  for (auto &k : ours.looks) for (auto &c : k.second.calls) {
+    auto n = numbers.back.find(std::to_string(c.first));
+    if (n == numbers.back.end()) { if (k.second.slot >= 0 && !never.count(c.first)) wrongly(k.first + ": no table has " + std::to_string(c.first)); continue; }
+    entries++;
+    auto f = key.find(c.second.first);
+    string is = (f == key.end() ? "?" : f->second) + (c.second.second.empty() ? "" : " " + c.second.second), has = n->second.begin()->first;
+    if (is != has && !(c.second.first.compare(0, 2, "c.") == 0 || c.second.first.compare(0, 3, "rt.") == 0)) wrongly(k.first + ": " + std::to_string(c.first) + " calls " + is + " and stands for " + has);
+  }
+  // The same for functions that are used as a value, and which of them, and which global variables, each function uses.
+  long values = 0, looked = 0, more = 0;
+  std::map<long, string> isFunction;
+  for (auto &f : ours.functions) if (!isFunction.try_emplace(f.second, f.first).second) wrongly("two functions have the number " + std::to_string(f.second));
+  for (auto &k : ours.looks) if (k.second.slot < 0) for (auto &c : k.second.calls) {
+    auto f = isFunction.find(c.first);
+    if (f == isFunction.end()) continue;
+    values++;
+    if (f->second != c.second.first) wrongly(k.first + ": " + std::to_string(c.first) + " calls " + c.second.first + " and stands for " + f->second);
+  }
+  std::set<string> begun, everywhere, begins;
+  for (auto &p : cxx) for (auto &x : p.second.uses) if (x.first[0] == 'v') everywhere.insert(x.first.substr(2));
+  for (auto &i : inits) if (auto k = key.find(i.first); k != key.end() && k->second.size() > 5) begins.insert(k->second.substr(0, k->second.rfind("$init")));
+  for (auto &p : blood) if (p.first.compare(0, 6, "start ") == 0) for (auto &x : p.second.uses) begun.insert(x.first);
+  for (auto &p : cxx) {
+    auto it = blood.find(p.first);
+    if (it == blood.end()) continue;
+    here = &p.second;
+    through = it->second.dispatchFails;
+    string missing, added;
+    for (auto &x : p.second.uses) {
+      const Does::Use &u = x.second;
+      const string n = x.first.substr(2);
+      looked += u.sure;
+      auto b = it->second.uses.find(x.first);
+      const int has = b == it->second.uses.end() ? 0 : b->second.sure;
+      // Of a variable that never changes its value is enough, but then everywhere in the function. An argument of functions that change
+      // nothing, such as `lock` for a program without threads, is left out.
+      int need = x.first[0] == 'v' && constant.count(n) && !has ? 0 : u.sure;
+      for (auto &w : u.argument) if (auto k = bloodName.find(w.first); need && k != bloodName.end() && nothing.count(k->second)) need -= w.second;
+      if (lists.count(n) && need > 1) need = 1;
+      if (!need && !has) for (auto &f : u.late) for (auto &w : f) if (comes(w) && !constant.count(n)) need = 1;
+      // What a header defines for each file begins once in the port.
+      if (has >= need || (p.first.compare(0, 6, "start ") == 0 && begun.count(x.first) && n[0] == '@')) continue;
+      missing += " " + plainly(x.first) + " (" + std::to_string(need) + "/" + std::to_string(has) + ")";
+    }
+    // More than Clang has: a variable whose value Clang knows, whether a static variable has its value yet, or it stands behind something
+    // that never returns, or behind a `return`. Then Blood also has calls there that Clang has nowhere in this function.
+    bool rest = p.second.ends;
+    for (auto &c : it->second.calls) rest |= key.size() && c.first.find("_Z") != string::npos && !p.second.calls.count(c.first) && !p.second.unwinding.count(c.first);
+    // Two that never change: one in Clang's code, another one in Blood.
+    string mine, his;
+    for (auto &x : p.second.uses) if (x.first[0] == 'v' && constant.count(x.first.substr(2)) && x.second.sure && !it->second.uses.count(x.first)) his += " " + plainly(x.first);
+    for (auto &x : it->second.uses) if (x.first[0] == 'v' && constant.count(x.first.substr(2)) && !p.second.uses.count(x.first)) mine += " " + plainly(x.first);
+    if (!mine.empty() && !his.empty()) wrongly(show(p.first) + ": Clang uses" + his + ", Blood" + mine);
+    for (auto &x : it->second.uses) {
+      if (p.second.uses.count(x.first)) continue;
+      const string n = x.first.substr(2);
+      more += x.second.sure;
+      if (const size_t g = n.find("$guard"); g != string::npos && p.second.uses.count("v " + n.substr(0, g))) continue;
+      // A constant that Clang has nowhere as a variable, only as a number. Static variables of functions and what begins with a call are none.
+      const bool folded = !everywhere.count(n) && n.find("_ZZ") == string::npos && !begins.count(n);
+      if (rest || (x.first[0] == 'v' && (constant.count(n) || folded))) continue;
+      added += " " + plainly(x.first);
+    }
+    if (!missing.empty() || !added.empty()) wrongly(show(p.first) + ":" + (missing.empty() ? "" : " Clang uses more often" + missing) + (added.empty() ? "" : " only Blood uses" + added));
+  }
+  // Casts, handlers, typeid and throw. First where a function has only one class, then the rest, with what is known by then.
+  std::map<char, long> count;
+  std::vector<std::pair<const string *, std::pair<std::vector<string>, std::vector<string>>>> later;
+  long behind = 0;
+  for (auto &p : cxx) {
+    auto it = blood.find(p.first);
+    if (it == blood.end()) continue;
+    here = &p.second;
+    through = it->second.dispatchFails;
+    for (char kind : {'c', 'h', 'i', 't'}) {
+      std::vector<string> a, b, idle;
+      for (auto &x : p.second.asks) if (x.kind == kind) { bool can = !x.late; for (auto &w : x.from) can |= comes(w); (can ? a : idle).push_back(x.what); }
+      for (auto &x : it->second.asks) if (x.kind == kind) b.push_back(x.what);
+      if (a.empty() && b.empty()) continue;
+      count[kind] += a.size();
+      if (b.size() == a.size() + idle.size()) a.insert(a.end(), idle.begin(), idle.end());
+      if (a.size() > b.size()) { wrongly(show(p.first) + ": Clang asks for " + std::to_string(a.size()) + " classes, Blood for " + std::to_string(b.size()) + " (" + kind + ")"); continue; }
+      if (a.size() == b.size() && std::set<string>(a.begin(), a.end()).size() == 1 && std::set<string>(b.begin(), b.end()).size() == 1) types.add(a[0], b[0], show(p.first)); else later.push_back({&p.first, {a, b}});
+    }
+  }
+  for (auto &p : later) {
+    auto &a = p.second.first, &b = p.second.second;
+    for (size_t i = 0; i < b.size();) {
+      auto k = types.back.find(b[i]);
+      auto f = k == types.back.end() ? a.end() : std::find_if(a.begin(), a.end(), [&](const string &x) { return k->second.count(x); });
+      if (f == a.end()) { i++; continue; }
+      a.erase(f), b.erase(b.begin() + i);
+    }
+    // What is left in Blood stands behind something that never returns, such as `UNREACHABLE()`: Clang leaves that out.
+    if (a.empty()) { behind += b.size(); continue; }
+    if (a.size() == 1 && b.size() == 1) { types.add(a[0], b[0], show(*p.first)); continue; }
+    string t = show(*p.first) + ": in Blood nothing asks for";
+    for (auto &x : a) t += " " + plainly(x);
+    wrongly(t);
+  }
+  once(types, "the type");
+  // What a class is derived from, for each class that something asks for and each that an object can have.
+  long kinds = 0, unsaid = 0;
+  bool unknown = false;
+  std::function<void(const string &, long, std::vector<long> &, const string &)> search = [&](const string &from, long at, std::vector<long> &found, const string &to) {
+    if (from == to) { found.push_back(at); return; }
+    auto b = theirs.bases.find(from);
+    // Clang writes this where the class has its first virtual function. The file for that may not be in the port.
+    if (b == theirs.bases.end()) { unknown |= from.compare(0, 5, "_ZTIN") == 0 || (from.size() > 6 && isdigit((unsigned char)from[4])); return; }
+    for (auto &x : b->second) if (x.usable) search(x.type, at + x.at, found, to);
+  };
+  std::set<string> wanted;
+  for (auto &p : cxx) if (blood.count(p.first)) for (auto &x : p.second.asks) if (x.kind == 'c' || x.kind == 'h') wanted.insert(x.what);
+  for (auto &to : wanted) {
+    auto t = types.there.find(to);
+    if (t == types.there.end()) continue;
+    const long number = std::atol(t->second.begin()->first.c_str());
+    for (auto &from : types.there) {
+      const long k = std::atol(from.second.begin()->first.c_str());
+      if (from.first == to) continue;
+      std::vector<long> found;
+      unknown = false;
+      search(from.first, 0, found, to);
+      if (unknown) { unsaid++; continue; }
+      const long is = found.size() == 1 ? found[0] : -1;
+      long has = -1;
+      if (auto p = ours.parts.find(number); p != ours.parts.end()) if (auto q = p->second.find(k); q != p->second.end()) has = q->second;
+      kinds++;
+      if (is != has) wrongly("a " + plainly(from.first) + " has the part " + plainly(to) + " at " + std::to_string(is) + ", in Blood at " + std::to_string(has));
+    }
+  }
+  // Virtual calls: every function that the tables have at this place for this class has to be among those that the call can come to, and no other.
+  long methods = 0, idle = 0, alone = 0, pointers = 0, nobody = 0;
+  for (auto &p : cxx) {
+    auto it = blood.find(p.first);
+    if (it == blood.end() || p.second.methods.empty()) continue;
+    here = &p.second;
+    through = it->second.dispatchFails;
+    std::map<std::pair<long, std::set<long>>, std::vector<string>> need;
+    std::map<std::pair<long, std::set<long>>, int> have;
+    for (auto &x : it->second.dispatchers) { auto k = ours.looks.find(x.first); if (k == ours.looks.end() || k->second.slot < 0) continue; std::set<long> s; for (auto &c : k->second.calls) if (!never.count(c.first)) s.insert(c.first); have[{k->second.slot, s}]++; }
+    for (auto &x : p.second.methods) {
+      bool can = !x.late;
+      for (auto &w : x.from) can |= comes(w);
+      if (x.slot < 0) { pointers++; continue; }
+      if (!can) { idle++; continue; }
+      std::set<long> s;
+      if (auto o = theirs.of.find(x.what); o != theirs.of.end()) for (auto &q : o->second) { auto t = tableOf.there.find(q.table); if (t == tableOf.there.end()) continue; auto *l = line(t->second.begin()->first); if (l && q.at + x.slot < l->size() && (*l)[q.at + x.slot]) s.insert((*l)[q.at + x.slot]); }
+      if (s.empty()) { nobody++; continue; }
+      need[{x.slot, s}].push_back(x.what);
+      methods++;
+    }
+    for (auto &n : need) {
+      int k = int(n.second.size()) - (have.count(n.first) ? have[n.first] : 0);
+      if (k <= 0) continue;
+      // Only one function can be meant: it is called directly.
+      if (n.first.second.size() == 1) if (auto f = numbers.back.find(std::to_string(*n.first.second.begin())); f != numbers.back.end()) {
+        const string &g = f->second.begin()->first;
+        auto c = it->second.calls.find(g); auto had = p.second.calls.find(g);
+        if (c != it->second.calls.end() && c->second - (had == p.second.calls.end() ? 0 : had->second) >= k) { alone += k; continue; }
+      }
+      string t = show(p.first) + ": a virtual call of " + plainly(n.second[0]) + " at " + std::to_string(n.first.first) + ", which can come to " + std::to_string(n.first.second.size()) + " functions; Blood has at this place";
+      bool any = false;
+      for (auto &h : have) if (h.first.first == n.first.first) { any = true; t += " " + std::to_string(h.first.second.size()); }
+      wrongly(t + (any ? "" : " nothing"));
+    }
+  }
+  std::cout << "which class is asked for: " << count['c'] << " dynamic_cast, " << count['i'] << " typeid, " << count['t'] << " throw, "  << count['h'] << " handlers (" << behind << " more in Blood behind calls that never return), " << types.there.size() << " classes; " << methods << " virtual calls (" << alone << " of them direct, "
+             << idle << " more only behind an exception that does not come, " << nobody << " for classes that have no object, " << pointers << " through pointers to members), " << filled << " places that put a table into an object, " << tableOf.there.size() << " tables with " << places << " entries (" << unused.size() << " more for classes that nobody uses), " << entries << " numbers in the functions that look them up, " << values << " in those for calls through pointers, " << looked << " uses of a global variable or of a function as a value (" << more << " more in Blood), " << kinds << " pairs of a class that is asked for and a class of an object (" << unsaid << " more of which these files do not say what the class is derived from): "
+            << (bad ? std::to_string(bad) + " WRONG" : "all like in Clang's code") << "\n";
+  return bad ? 1 : 0;
 }

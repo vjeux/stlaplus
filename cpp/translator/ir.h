@@ -33,7 +33,7 @@ struct Sym {
   std::string key;                // mangled name, unique in the program
   std::string name, suffix;       // name to show, and what to add if several functions share it
   int parent = -1;                // class of a member
-  std::string type;               // canonical type of a function, to find the candidates of a call through a pointer
+  std::string type;               // key of the type of a function, to find the candidates of a call through a pointer
   bool func = false, isVirtual = false, pure = false, internal = false;
   int slot = -1;                  // index in the table of virtual functions
   bool noexcept_ = false;
@@ -65,7 +65,8 @@ struct Base { int rec; uint64_t offset; bool isPublic; };
 struct VEntry { int kind = 0; int sym = -1; int64_t value = 0; int64_t thisAdj = 0; int64_t retAdj = 0; };   // kind 0: number, 1: function, 2: type
 
 struct Rec {
-  std::string key, name;
+  std::string key, name;          // what Clang calls the class, and the name in Blood
+  std::string text;               // as Clang prints it, if that says which class it is
   std::string file; uint32_t offset = 0;
   std::string kind;               // struct, class, union
   uint64_t size = 0, align = 1;
@@ -92,7 +93,8 @@ struct Var {
 
 struct Const { std::string key, name, type, value, file; uint32_t offset = 0; int parent = -1; };
 
-struct TypeId { std::string key; int rec = -1; };
+struct TypeId { std::string key, name, text; int rec = -1; };   // name: for messages
+
 
 struct FType { std::string key; std::vector<std::string> ptypes; std::string rtype; std::vector<int> casts; };  // casts: functions of another type that are cast to this one
 

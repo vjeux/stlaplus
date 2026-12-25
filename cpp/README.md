@@ -5,8 +5,6 @@ The proof manager of TLA+ starts other programs to do its proofs. Two of them ar
 - `ls4/`: [LS4](https://github.com/quickbeam123/ls4) 1.0, for temporal logic, with the patch that tlapm applies. The proof manager runs `ptl_to_trp -i FILE | ls4`.
 - `z3/`: [Z3](https://github.com/Z3Prover/z3) 5.4.1, everything that a file of the proof manager can reach. It runs `z3 -smt2 -v:0 AUTO_CONFIG=false smt.MBQI=true FILE`.
 
-**Known mistake, found on 24 December 2026, a fix is being tested:** two classes of Z3, `smt::theory_arith<mi_ext>` and `smt::theory_arith<i_ext>`, have two numbers each in the port, because Clang prints their names differently in the file that instantiates them by hand. A `dynamic_cast` to them in `arith_value::init` therefore always fails, and Z3 does not see the bounds that its old arithmetic solver knows. This changes the search, not what counts as a proof: it concerns `smt.arith.solver=2` and the logics for which Z3 takes that solver itself, not the options that the proof manager uses by default. It was found with Z3's own regression files: in 3 of 1,042 the statistics differ from the release while the answer is the same. Horn clauses with strings or sequences reach it too, and there the answer can be another one: in 3 of 24 random problems with an `rlimit` the port said `unsat` and the release `unknown`, and with a higher limit both say `unsat`. The comparisons below did not show it.
-
 ## What is where
 
 - `translator/` reads the syntax tree that Clang makes of a C++ file, with all types resolved and all templates filled in, and writes Blood.
@@ -54,6 +52,17 @@ clang++ -std=c++17 -O1 -fno-rtti cpp/translator/*.cpp -lclang-cpp -lLLVM-23 -o /
 
 `tests/compare.cpp` runs an original and its port on the same files and compares what they print, on both outputs, and their exit codes. For Z3 it adds `-st`, so that the statistics of the search are compared too: conflicts, decisions, instantiations, the count for `rlimit` and the others. The times are left out, and three statistics in which the port differs from the original: `memory`, `max-memory` and `num-allocs`. "The same" below means: the same except for these. The files for Z3 are those that the proof manager keeps with `--debug tempfiles`, from its own tests, examples and library, the TLA+ examples and the community modules.
 
+**The state of these numbers.** On 25 December 2026 a mistake was fixed that changed what Z3 does (next paragraph), and the comparisons are being repeated with the new version. Done, with the statistics compared: LS4; the 9,497 files with and without options; the logics; the random limits; the broken obligations; the recorded calls; Z3's regression tests; the Horn clauses. The logics again with `smt.arith.solver=2` are done too: 39,910 of 39,930 runs the same, 20 too long for both. Still running: the same with `6`; the new random programs, in which one difference is open (see below). Still from 24 December: the damaged files, the times and the three statistics about memory. Not measured again since 23 December: the run with the original proof manager.
+
+**Two numbers for one class.** Until 25 December 2026 the translator knew a class by the name that Clang prints. Where a file says `template class theory_arith<mi_ext>;`, Clang prints that name there, and `theory_arith<smt::mi_ext>` in all other files. So 32 classes of Z3 counted as two. For 30 of them this did nothing. The other two are Z3's old solver for arithmetic, `smt::theory_arith<mi_ext>` and `<i_ext>`: `arith_value::init` finds them with a `dynamic_cast`, and that always failed. From then on Z3 did not know the bounds of any number there, went another way in its search, and with a limit such as `rlimit` it could say `unknown` where the original finds an answer, or the other way round.
+
+- Who asks there: the solver for texts and sequences, and the one for finite sets. So a file needs both, one of these and the old arithmetic solver.
+- Who uses the old solver: whoever writes `smt.arith.solver=2`; Spacer, unless it is told otherwise, so Horn clauses with texts or sequences (`(check-sat-using horn)`, `(query ...)`; with `(set-logic HORN)` Z3 knows no texts); and without any options QF_IDL, QF_RDL and QF_UFIDL and problems that Z3 takes for one of these, but they have no texts.
+- The proof manager comes to neither: with its options none of the 121 logic names started the old solver (21 files each), and none of its 9,497 files has a text, a sequence or a finite set in the sense of Z3.
+- What the old version did: of a first set of 600 random Horn problems it went another way in 209 and gave another answer in 12. In all 12 one of the two said `unknown`; it was never `sat` against `unsat`. Three of Z3's 1,042 regression tests had other statistics and the same answer. The new version is the same as the release in all of them.
+
+Now a class is known by the name in its `type_info`, which is the same in every file. The translator stops when a class gets two names, when two classes get one, when two files see another layout, and when a constant has two values. The search for more of this kind found three things: every `std::is_arithmetic_v<T>` in Z3 had the value of the first one (no choice that depends on it came out differently), three small classes with the same name in one file shared their layout (without an effect), and in C two `static` variables with one name in one file were the same variable (LS4 has none). LS4's code is the same as before.
+
 **Memory.** The port has a C++ library of its own. It asks for other blocks than GCC's library, and some of its objects are smaller. In 476 runs (238 files, with and without the options of the proof manager, `rlimit` of 2 million) `memory` is within 0.5 percent of the original, `max-memory` within 1.5 percent, and `num-allocs`, the number of allocations, is between 0.70 and 1.20 times the number of the original. None of the three changes from run to run.
 
 Z3 looks at its memory in some places. When the memory is close to a limit, one of the two programs can give up while the other goes on. That happens with the options that set a limit (`-memory:`, `memory_max_size`, `memory_high_watermark`, `memory_max_alloc_count`, `max_memory`): 330 files with limits from 12 to 32 MB and from 20,000 to 500,000 allocations are 17,820 runs, and 53 of them are different. In 24 the port says "unsat" and the original gives up, in 2 it is the other way round, and in 27 both say "unknown" and one of them, mostly the port, prints one message about the memory more. There is no "sat" against "unsat". Without such an option it could happen in the logics whose strategies have limits of their own, such as QF_NIA (20 and 100 MB), QF_NRA (30, 80, 300 and 600 MB) and QF_BV (300 MB), but none of the files below shows it.
@@ -74,21 +83,23 @@ Broken obligations: `tests/broken.cpp` drops or negates an assumption, changes a
 
 Damaged files: 600 files in which a few bytes are changed, missing, or doubled, also into bytes that are no text. With and without the options of the proof manager all are the same, error messages included.
 
-Recorded calls (measured on 23 December, with the port in Clang's order): 9,951 different calls of Z3 by the ported proof manager. For 9,540 the port prints the same as the original did, 378 take longer than the limit in both, and 33 did so only in the recording.
+Recorded calls: a recording of 24 December of what the proof manager and its port send to the original provers, and what these answer: 7,850 different calls of Z3 and 358 of LS4. For the 7,475 calls of Z3 that ended, and for all of LS4, the port prints what was recorded. The other 375 were stopped at the time limit of the recording, 8 to 20 seconds; with an `rlimit` of 3 million in its place the port prints the same as the release for each.
 
 Time: 99 of the files, one in 95, take 1.07 times as long as with the release, and 100 others 0.97 times. The short ones, below 0.02 seconds, take 0.8 times; the 16 longer ones take between 0.95 and 1.24 times. The checks of every access are about 15 percent of the time.
 
 What is ported was found by a run of the original on all these files, with all logics: each source file that it uses is ported whole, and others that close gaps in them, 661 files with the headers they need. No file of the proof manager reaches the rest: optimization, the newer solver `sat.smt=true`, `smt.threads`, local search, the engines for Horn clauses besides Spacer and Datalog, input in other formats, and commands that ask for a tactic by its name (24 of the 123 tactics are not there, and the port calls their names unknown). A function outside of the ported files stops the program with its name; there is no answer then. In the generated code there are 71 such functions (`z3/gen/absent.blood`), and none of them does anything but that. A call through an object or a pointer for which there is no function stops as well. The time limit `-T:` is not ported; `-t:` and `timeout=` work.
 
-Z3's own regression tests (measured on 23 December, with the port in Clang's order) use much of what the proof manager does not: 924 of 1,042 files are the same, 105 stop with the name of what is missing (84 of them optimization), 12 ask for one of the 24 tactics, and one is too long for both.
+Z3's own regression tests, `regressions/smt2`, `mcsat_smt2`, `qsat` and `smt2-debug` of [z3test](https://github.com/Z3Prover/z3test) at b11c3a39, use much of what the proof manager does not. Of 1,042 files 924 are the same, 102 stop with the name of what is missing (91 of them optimization), 6 stop because they want threads, 9 ask for one of the 24 tactics, and one is too long for both. With the statistics one more is different, `t133.smt2`, where the original's number of conflicts depends on what was in its memory before.
 
-With the original proof manager (measured on 23 December, with the port in Clang's order): 159 modules with 8,353 proof obligations, once with the original provers and once with these two. 8,350 obligations have the same status. The other three take the original 4.4 to 6.4 seconds and the port a little more, and a prover gets about 5: when they are repeated, now one is in time and now the other. That was with 413 files of Z3; 44 of the modules again with all 661: 2,266 obligations, all with the same status. With `--smt-logic` and one of QF_LIA, AUFLIA, ALL and QF_BV for eight modules each: 512 obligations, all the same.
+Horn clauses: `tests/horn.cpp` writes random ones over whole numbers, texts, sequences, arrays and bit vectors, because no other test comes to the place of the mistake above. With seed 1 and an `rlimit` of 3 million all 600 are the same: 333 satisfiable, 232 unsatisfiable, 35 without an answer. The version before the fix is different in 242 of these 600, and its answer in 16.
+
+With the original proof manager (measured on 23 December, with the port in Clang's order; it is being repeated): 159 modules with 8,353 proof obligations, once with the original provers and once with these two. 8,350 obligations have the same status. The other three take the original 4.4 to 6.4 seconds and the port a little more, and a prover gets about 5: when they are repeated, now one is in time and now the other. That was with 413 files of Z3; 44 of the modules again with all 661: 2,266 obligations, all with the same status. With `--smt-logic` and one of QF_LIA, AUFLIA, ALL and QF_BV for eight modules each: 512 obligations, all the same.
 
 ## Whether something got lost
 
 A program that gives the same answers can still lack a check that never fires on good input. So the translation itself is counted.
 
-**Where the counts begin.** There are two, and both begin at Clang, not at something that the translator has made first.
+**Where the counts begin.** There are three, and all begin at Clang, not at something that the translator has made first.
 
 The first one begins at the source files. `tests/audit.cpp` compares the Blood code with the code that Clang itself makes of the same files without optimization; the translator has no part in that. The files have to come in the order of their names, as `*.bc` gives them: a small function of a header can call a function that each file has for itself, and then the port has only the call that the first file makes. It goes function by function (84,145 in Z3, 665 in LS4) and prints every call, `throw`, handler or text that is there less often in Blood. Assignments and statements leave a mark in the text and have to arrive with it.
 
@@ -123,6 +134,21 @@ The second one begins at the syntax tree as Clang's parser leaves it. `translato
 | other constants, such as texts | 1,030 | 208,957 | all |
 | labels of `case` | 7 | 10,717 | all but 3 that stand beside `default:` |
 
+The third one asks whether what is there means the right thing. In Blood a class is a number, and so is a function in a table; a wrong number is no loss, so the two counts above did not find the mistake with the two numbers. `tests/audit.cpp` gets it from Clang as well: with `-flto -fvisibility=hidden -fwhole-program-vtables` Clang writes down which class each virtual call and each table is for. What a number means in Blood is not taken from the translator but from the places where it stands, and one class must have one number everywhere.
+
+| | LS4 | Z3 | |
+| --- | ---: | ---: | --- |
+| `dynamic_cast`, `typeid` | 0 | 90 | each asks for the class that Clang asks for |
+| `throw` and handlers | 20 | 2,374 | the same |
+| virtual calls | 5 | 4,261 | each can come to the same functions |
+| tables of virtual functions, their entries | 8, 45 | 1,394, 17,271 | the same |
+| places that put a table into an object | 16 | 3,066 | the same table |
+| numbers in the functions that look one up | 28 | 7,070 | each calls what the number stands for |
+| a class that is asked for, and a class of an object | 18 | 165,304 pairs | the same part of it, or none; for 460 more the sources do not say |
+| uses of a global variable, or of a function as a value | 196 | 5,239 | the same ones |
+
+With the translator from before the fix it reports the two casts, the two functions that use their result, and the three small classes with one name, and ends with 1. To see what it can find, single numbers in Z3's Blood code were changed, 15 of each of eleven kinds: it found 159 of 165. The other six were four uses of constants, one function that only the port has, and one place that runs at the start; the count has been made stricter since then, which is not measured yet.
+
 **A loss on purpose.** `TRANSLATOR_LOSE=throw:3` makes the translator forget the third `throw` of each file at its first look at the tree, and there are 13 more kinds of losses: calls, assignments, `delete`, handlers, `if`, `return`, variables, constants, conversions, default arguments, operators, objects and places. Each of 701 such losses in LS4 was looked for:
 
 ```
@@ -145,7 +171,9 @@ g++ -march=x86-64 -std=gnu++20 -fwrapv -w /tmp/T/src/main.cpp /tmp/T/src/p{0..99
 /tmp/T/original 7; /tmp/T/port 7                         # the program p7
 ```
 
-The last 3,000 programs print 5,775,088 lines, and the port prints the same as GCC 14.4 with `-O0` in all of them. With `-O3` one of the 3,000 prints something else: GCC takes `NaN >= -0.0` for true there. The port says no, like GCC without optimization.
+3,000 programs, written on 24 December, print 5,775,088 lines, and the port prints the same as GCC 14.4 with `-O0` in all of them. With `-O3` one of the 3,000 prints something else: GCC takes `NaN >= -0.0` for true there. The port says no, like GCC without optimization.
+
+Since 25 December the programs also share classes: templates that one file instantiates by hand, under names that mean something else in other files, and classes with the same name in different files, functions and namespaces. These are made, thrown, caught and cast across files. With the translator from before the fix such a program did not even build. The first 11 times 100 of these programs (seeds 1201 to 1211) print 1,946,054 lines. **One difference is open:** in program 16 of seed 1210 the port prints 40 at one place where GCC prints 39, and the numbers that follow from it. All others are the same.
 
 The programs and the counts found mistakes that no comparison of answers had shown. In the translator: places and arguments that were evaluated twice, too early or not at all, parts of half-built objects that were not destroyed when an exception came, two variables that got the same name, a variable whose memory was used again although a reference still pointed to it. In the runtime: NaN as an unsigned 64-bit number, and an exception that counted as thrown before its object was built. Five kinds occur in Z3: 87 places in which an index was looked up twice, small objects that were read before the next argument was evaluated, five half-built objects, one call whose result nobody uses (`get_value(v).is_rational()`, where `is_rational` is static), and one pair of names. The second kind occurs in LS4 too. The answers are the same with and without these mistakes, in all files.
 
@@ -170,7 +198,7 @@ What is still different from GCC, and does not show in Z3 or LS4:
 
 A function that is not ported is there by name only. It calls `rt.absent`, which writes `not ported: ` and the name to the error output and ends the process at once, with exit code 134. That is not an exception, so no handler of Z3 can catch it and go on, and nothing is printed after it. Z3 prints the answer to a question after its search, so a question whose search comes to such a function gets no answer at all. The 71 functions can never turn into `unsat`, nor into `sat`. `tests/audit.cpp` checks that each of them has nothing but that call. A thread ends the program in the same way, with exit code 3.
 
-- 105 of Z3's regression tests come to such a function. In all 105, what the port printed until then is the beginning of what the original prints.
+- 102 of Z3's regression tests come to such a function. In all 102, what the port printed until then is the beginning of what the original prints. The 6 that want threads print nothing.
 - The proof manager takes such an end for a failure. With a program in Z3's place that prints this message and exits with 134, the original proof manager reports all 240 obligations of 13 modules that Z3 proves otherwise as failed, and none as proved.
 
 Three more things are different:

@@ -34,7 +34,7 @@ template <class A> static void unit(A &a, Unit &u) {
     all(a, f.ret, f.body, f.frame, f.mem, f.inline_, f.noexcept_, f.value, f.comment);
   });
   each(a, u.recs, [&](Rec &r) {
-    all(a, r.key, r.name, r.file, r.offset, r.kind, r.size, r.align);
+    all(a, r.key, r.name, r.text, r.file, r.offset, r.kind, r.size, r.align);
     each(a, r.fields, [&](Field &f) { all(a, f.name, f.type, f.offset, f.rec); });
     each(a, r.bases, [&](Base &b) { all(a, b.rec, b.offset, b.isPublic); });
     each(a, r.vtable, [&](VEntry &e) { all(a, e.kind, e.sym, e.value, e.thisAdj, e.retAdj); });
@@ -48,7 +48,7 @@ template <class A> static void unit(A &a, Unit &u) {
   });
   each(a, u.strings, [&](std::string &s) { io(a, s); });
   each(a, u.consts, [&](Const &c) { all(a, c.key, c.name, c.type, c.value, c.file, c.offset, c.parent); });
-  each(a, u.types, [&](TypeId &t) { all(a, t.key, t.rec); });
+  each(a, u.types, [&](TypeId &t) { all(a, t.key, t.name, t.text, t.rec); });
   each(a, u.ftypes, [&](FType &t) { io(a, t.key); each(a, t.ptypes, [&](std::string &x) { io(a, x); }); io(a, t.rtype); each(a, t.casts, [&](int &x) { io(a, x); }); });
   each(a, u.notes, [&](std::string &s) { io(a, s); });
 }

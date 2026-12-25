@@ -1,4 +1,5 @@
 // Types, names, classes and global variables of one C++ file.
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "emit.h"
 #include "llvm/Support/FileSystem.h"
 #include "uses.h"
@@ -264,10 +265,52 @@ std::string Unit::idFunction(const FunctionDecl *F) {
   return scope + n;
 }
 
-/// The name of a type. Clang writes the place of a class without a name into it, `(lambda at /some/where/f.cpp:12:3)`;
+/// What Clang itself calls a type: the name in its `type_info`. All files have to give the same type the same key, and printed names do
+/// not do that: where a file says `template class X<y>;`, Clang prints the argument as it stands there, without its namespace.
+/// A type that belongs to one file has the name of that file in front.
+std::string Unit::typeKey(QualType T) {
+  T = T.getCanonicalType();
+  std::string s;
+  llvm::raw_string_ostream os(s);
+  TC->mangleCanonicalTypeName(T, os);
+  return isExternallyVisible(T->getLinkage()) ? s : U.tu + "|" + s;
+}
+
+/// Whether the printed name of a type says which one it is: nothing in it is without a name or belongs to a function.
+bool Unit::named(QualType T) {
+  T = T.getCanonicalType();
+  if (auto *P = T->getAs<PointerType>()) return named(P->getPointeeType());
+  if (auto *P = T->getAs<ReferenceType>()) return named(P->getPointeeType());
+  if (auto *P = T->getAs<MemberPointerType>()) return named(P->getPointeeType());
+  if (auto *A = C.getAsArrayType(T)) return named(A->getElementType());
+  if (auto *P = T->getAs<FunctionProtoType>()) { for (QualType X : P->param_types()) if (!named(X)) return false; return named(P->getReturnType()); }
+  auto *D = T->getAsTagDecl();
+  if (!D) return T->isBuiltinType();
+  for (const DeclContext *DC = D; DC && !DC->isTranslationUnit(); DC = DC->getParent()) {
+    if (DC->isFunctionOrMethod()) return false;
+    if (auto *N = dyn_cast<NamespaceDecl>(DC)) if (N->isAnonymousNamespace()) return false;
+    if (auto *X = dyn_cast<TagDecl>(DC)) if (!X->getIdentifier()) return false;
+    auto *S = dyn_cast<ClassTemplateSpecializationDecl>(DC);
+    std::function<bool(const TemplateArgument &)> ok = [&](const TemplateArgument &A) {
+      switch (A.getKind()) {
+        case TemplateArgument::Type: return named(A.getAsType());
+        case TemplateArgument::Integral: return true;
+        case TemplateArgument::Pack: return llvm::all_of(A.pack_elements(), ok);
+        default: return false;
+      }
+    };
+    if (S) for (auto &A : S->getTemplateArgs().asArray()) if (!ok(A)) return false;
+  }
+  return true;
+}
+
+/// The name of a type for people. Clang writes the place of a class without a name into it, `(lambda at /some/where/f.cpp:12:3)`;
 /// the result must not depend on where the sources are.
 std::string Unit::typeText(QualType T) {
-  std::string s = T.getAsString(), r;
+  PrintingPolicy P(C.getLangOpts());
+  P.PrintAsCanonical = true;
+  P.SuppressTagKeyword = true;
+  std::string s = T.getCanonicalType().getAsString(P), r;
   size_t i = 0;
   for (size_t at; (at = s.find(" at /", i)) != std::string::npos;) {
     size_t e = s.find(':', at);
@@ -301,18 +344,63 @@ std::string Unit::where(SourceLocation L, uint32_t *offset) {
   return "sys/" + (at == std::string::npos ? n.substr(n.rfind('/') + 1) : n.substr(at + 9));
 }
 
+namespace {
+/// Looks for what each file has for itself: variables that stay, functions that have such variables, and classes.
+struct Own : RecursiveASTVisitor<Own> {
+  Unit &u;
+  bool found = false;
+  explicit Own(Unit &u) : u(u) {}
+  bool shouldVisitImplicitCode() const { return true; }
+  bool shouldVisitTemplateInstantiations() const { return true; }
+  void type(QualType T) { if (!T.isNull() && !T->isDependentType() && !isExternallyVisible(T.getCanonicalType()->getLinkage())) found = true; }
+  void function(const FunctionDecl *F) { if (F && !F->isExternallyVisible() && !u.alike(F)) found = true; }
+  bool VisitVarDecl(VarDecl *V) { type(V->getType()); found |= V->isStaticLocal(); return !found; }
+  bool VisitExpr(Expr *E) { type(E->getType()); return !found; }
+  bool VisitDeclRefExpr(DeclRefExpr *E) {
+    if (auto *V = dyn_cast<VarDecl>(E->getDecl())) { if (V->hasGlobalStorage() && !V->isExternallyVisible() && (V->isStaticLocal() || !u.alike(V))) found = true; }
+    else function(dyn_cast<FunctionDecl>(E->getDecl()));
+    return !found;
+  }
+  bool VisitMemberExpr(MemberExpr *E) { function(dyn_cast<FunctionDecl>(E->getMemberDecl())); return !found; }
+  bool VisitCXXConstructExpr(CXXConstructExpr *E) { function(E->getConstructor()); return !found; }
+  bool VisitCXXTypeidExpr(CXXTypeidExpr *E) { if (E->isTypeOperand()) type(E->getTypeOperand(u.C)); return !found; }
+};
+} // namespace
+
+/// Whether a function or a variable that a header defines for each file does the same in all of them, so that one is enough. It must not
+/// change, and nothing that it uses may belong to one file.
+bool Unit::alike(const Decl *D) {
+  D = D->getCanonicalDecl();
+  auto r = likes.try_emplace(D, true);
+  if (!r.second) return r.first->second;
+  Own own(*this);
+  if (auto *V = dyn_cast<VarDecl>(D)) {
+    own.type(V->getType());
+    auto *R = V->getType()->getAsCXXRecordDecl();
+    if (!V->getType().isConstQualified() || (R && R->hasDefinition() && R->hasMutableFields())) own.found = true;
+    if (const Expr *I = V->getAnyInitializer()) own.TraverseStmt(const_cast<Expr *>(I));
+  } else if (auto *F = dyn_cast<FunctionDecl>(D)) {
+    const FunctionDecl *Def = nullptr;
+    if (F->isDefined(Def)) own.TraverseDecl(const_cast<FunctionDecl *>(Def));
+  }
+  return likes[D] = !own.found;
+}
+
 std::string Unit::mangled(GlobalDecl GD) {
   auto *D = cast<NamedDecl>(GD.getDecl());
   std::string s;
   llvm::raw_string_ostream os(s);
   if (MC.shouldMangleDeclName(D)) MC.mangleName(GD, os); else os << D->getNameAsString();
+  // In C a `static` variable of a function has only its own name, and another function or block can have one with the same name.
+  if (auto *V = dyn_cast<VarDecl>(D); V && V->isStaticLocal() && !MC.shouldMangleDeclName(D)) { uint32_t o; where(V->getLocation(), &o); os << "@" << o; }
   if (!D->isExternallyVisible()) {
     // Things that a header defines for each file that includes it are the same everywhere, if they do not change.
     bool instance = false;
     if (auto *F = dyn_cast<FunctionDecl>(D)) instance = F->isTemplateInstantiation();
+    if (auto *V = dyn_cast<VarDecl>(D)) instance = isTemplateInstantiation(V->getTemplateSpecializationKind());
     for (const DeclContext *DC = D->getDeclContext(); DC; DC = DC->getParent()) { if (isa<ClassTemplateSpecializationDecl>(DC)) instance = true; if (auto *F = dyn_cast<FunctionDecl>(DC)) instance |= F->isTemplateInstantiation(); }
     auto *V = dyn_cast<VarDecl>(D);
-    if (!instance && !SM.isInMainFile(SM.getExpansionLoc(D->getLocation())) && (!V || (V->getType().isConstQualified() && !V->isStaticLocal()))) return "@" + where(D->getLocation(), nullptr) + "|" + s;
+    if (!instance && !SM.isInMainFile(SM.getExpansionLoc(D->getLocation())) && !(V && V->isStaticLocal()) && alike(D)) return "@" + where(D->getLocation(), nullptr) + "|" + s;
     return U.tu + "|" + s;
   }
   return s;
@@ -328,11 +416,13 @@ int Unit::str(const std::string &b) {
 
 int Unit::typeId(QualType T) {
   T = T.getCanonicalType().getUnqualifiedType();
-  std::string k = typeText(T);
+  std::string k = typeKey(T);
   auto r = typeIdx.try_emplace(k, U.types.size());
   if (r.second) {
     ir::TypeId t;
     t.key = k;
+    t.name = typeText(T);
+    if (named(T)) t.text = t.name;
     if (auto *R = T->getAsCXXRecordDecl()) t.rec = rec(R);
     U.types.push_back(t);
   }
@@ -353,7 +443,9 @@ void Unit::signature(const FunctionProtoType *P, std::vector<std::string> &ps, s
 int Unit::ftype(QualType T, bool method) {
   T = T.getCanonicalType();
   if (auto *P = T->getAs<FunctionProtoType>()) T = C.getFunctionType(P->getReturnType(), P->getParamTypes(), FunctionProtoType::ExtProtoInfo());
-  std::string k = (method ? "this " : "") + typeText(T.getCanonicalType());
+  // The linker asks whether the function gives something back.
+  auto *Q = T->getAs<FunctionType>();
+  std::string k = (method ? "this " : "") + std::string(Q && Q->getReturnType()->isVoidType() ? "void " : "") + typeKey(T);
   auto r = ftypeIdx.try_emplace(k, U.ftypes.size());
   if (r.second) {
     int i = r.first->second;
@@ -379,6 +471,12 @@ int Unit::constant(const ValueDecl *D, const std::string &value, const std::stri
   ir::Const c;
   c.file = where(D->getLocation(), &c.offset);
   c.key = c.file + ":" + std::to_string(c.offset) + ":" + name;
+  // Instances of a template have constants of their own at the same place.
+  if (auto *V = dyn_cast<VarDecl>(D)) if (isTemplateInstantiation(V->getTemplateSpecializationKind())) c.key += "@" + mangled(GlobalDecl(V));
+  for (const DeclContext *DC = D->getDeclContext(); DC && !DC->isTranslationUnit(); DC = DC->getParent()) {
+    if (auto *S = dyn_cast<ClassTemplateSpecializationDecl>(DC)) c.key += "@" + typeKey(C.getCanonicalTagType(S));
+    if (auto *F = dyn_cast<FunctionDecl>(DC)) if (F->isTemplateInstantiation()) c.key += "@" + mangled(isa<CXXConstructorDecl>(F) ? GlobalDecl(cast<CXXConstructorDecl>(F), Ctor_Complete) : isa<CXXDestructorDecl>(F) ? GlobalDecl(cast<CXXDestructorDecl>(F), Dtor_Complete) : GlobalDecl(F));
+  }
   auto r = constIdx.try_emplace(c.key, U.consts.size());
   if (r.second) { c.name = name; c.type = ty; c.value = value; U.consts.push_back(c); }
   return r.first->second;
@@ -394,20 +492,14 @@ int Unit::rec(const RecordDecl *R) {
   ir::Rec r;
   QualType T = C.getCanonicalTagType(R);
   auto *D = dyn_cast<CXXRecordDecl>(R);
-  std::string key = typeText(T);
-  if (!R->isExternallyVisible() || (D && D->isLambda()) || !R->getIdentifier()) {
+  std::string key = typeKey(T);
+  // Lambdas and other classes without a name have only a number in Clang's name. Their place is the same in every file.
+  if ((D && D->isLambda()) || !R->getIdentifier()) {
     uint32_t o;
     std::string f = where(R->getLocation(), &o);
     key += "@" + f + ":" + std::to_string(o);
-    if (!R->isExternallyVisible()) key = U.tu + "|" + key;
-    // Lambdas and local classes of different instances of a template stand at the same place.
-    const DeclContext *DC = R->getDeclContext();
-    while (DC && !DC->isTranslationUnit()) {
-      if (auto *F = dyn_cast<FunctionDecl>(DC)) { key += "@" + mangled(isa<CXXConstructorDecl>(F) ? GlobalDecl(cast<CXXConstructorDecl>(F), Ctor_Complete) : isa<CXXDestructorDecl>(F) ? GlobalDecl(cast<CXXDestructorDecl>(F), Dtor_Complete) : GlobalDecl(F)); break; }
-      if (auto *S = dyn_cast<ClassTemplateSpecializationDecl>(DC)) key += "@" + typeText(C.getCanonicalTagType(S));
-      DC = DC->getParent();
-    }
   }
+  if (named(T)) r.text = typeText(T);
   r.key = key;
   r.name = idRecord(R);
   r.kind = R->getKindName().str();

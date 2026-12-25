@@ -10,6 +10,7 @@
 #include "clang/Tooling/Tooling.h"
 #include "clang/Frontend/TextDiagnosticPrinter.h"
 #include "llvm/Support/Signals.h"
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -111,7 +112,10 @@ struct Consumer : ASTConsumer {
     Lines(C).TraverseDecl(C.getTranslationUnitDecl());
     std::unique_ptr<ItaniumMangleContext> MC(ItaniumMangleContext::create(C, CI.getDiagnostics()));
     ir::Unit U;
+    // The names of types come from a second one, so that they do not change the numbers that lambdas get in the names of functions.
+    std::unique_ptr<ItaniumMangleContext> TC(ItaniumMangleContext::create(C, CI.getDiagnostics()));
     Unit u(C, *MC, U);
+    u.TC = TC.get();
     u.root = opt.root;
     u.strip = opt.strip;
     u.dirs = opt.dirs;
@@ -181,6 +185,7 @@ static int translate(const char *self, const std::vector<std::string> &a) {
       if (f[0] == '/') { f = f.substr(1); u = "lib_" + fs::path(f).filename().string(); dir = fs::path(f).parent_path().string() + "/"; }
       for (char &c : u) if (c == '/') c = '_';
       u = (tmp / (u + ".unit")).string();
+      if (std::find(units.begin(), units.end(), u) != units.end()) { std::cerr << "two source files would share " << u << std::endl; return 1; }
       units.push_back(u);
       std::vector<std::string> c = {self, "unit", "-o", u, "--root", src.string() + "/"};
       c.insert(c.end(), unit.begin(), unit.end());

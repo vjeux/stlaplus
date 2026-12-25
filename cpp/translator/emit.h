@@ -110,6 +110,7 @@ public:
   clang::SourceManager &SM;
   clang::ItaniumMangleContext &MC;
   clang::ItaniumVTableContext &VT;
+  clang::ItaniumMangleContext *TC = nullptr;   // for the names of types
   ir::Unit &U;
   std::string root;                 // paths are relative to it
   std::vector<std::string> strip;   // namespaces that names leave out
@@ -158,9 +159,13 @@ public:
   std::string scopeOf(const clang::DeclContext *DC);
   std::string idFunction(const FunctionDecl *F);
   std::string typeText(QualType T);
+  std::string typeKey(QualType T);
+  bool named(QualType T);
   std::map<std::string, std::string> places;
   std::string where(SourceLocation L, uint32_t *offset);
   std::string mangled(GlobalDecl GD);
+  bool alike(const clang::Decl *D);
+  std::map<const clang::Decl *, bool> likes;
 
   // Functions without memory.
   llvm::DenseMap<const FunctionDecl *, Pure> pures;
