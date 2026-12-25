@@ -17,6 +17,8 @@ import tlc2.tool.queue.*;
  * queue and the trace that it sees are the classes at the end of this file. Whoever needs TLC's own files, for a trace or a checkpoint, makes
  * the store hand over everything first. This can happen at any time, also in the middle of a state. Then TLC goes on alone, as if there had
  * never been a store. So errors, traces and checkpoints are always TLC's, and nothing is evaluated twice.
+ *
+ * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: next states are made for up to 64 states ahead, their places in the table are fetched together, and a state is compared as a whole.
  */
 final class Store implements States {
   private static final int BITS = 14, PART = 1 << BITS;

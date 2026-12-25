@@ -3,7 +3,11 @@ package stla.spec;
 import java.util.*;
 import tlc2.value.impl.*;
 
-/** What the compiler knows about a value: its form, and the registers with the rest. */
+/**
+ * What the compiler knows about a value: its form, and the registers with the rest.
+ *
+ * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: descriptions stand for values while code is made.
+ */
 abstract class V {
   /** Whether all of it is listed and sorted, as far as somebody has asked: 1 yes, 2 no. */
   byte plain;

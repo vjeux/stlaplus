@@ -13,6 +13,8 @@ import java.util.*;
  *
  * Result: 1 at the end, 0 where TLC has to do it (the number of the reason is in place 0), 2 if there is no more room for next states, 3 if an answer is not in the table: the question
  * stands in the words 1 to 3 of the table. Then the code has put aside all that it has in processor registers, and where it was. When it is called again, it goes on from there.
+ *
+ * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: the program writes machine code for x86-64 itself.
  */
 final class Mach {
   private static final int RAX = 0, RCX = 1, RDX = 2, RSI = 6, RDI = 7, TABLE = 14, OUT = 15;

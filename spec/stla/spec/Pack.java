@@ -8,6 +8,8 @@ import java.util.*;
  *
  * A word of {@link Terms} is two numbers: the class of the value, which is all that counts for equality, and its form, which says how TLC prints it. The forms stand behind the words that are
  * compared. So a state that is equal to one that is there already is found, and the first one stays, with its forms, as in TLC.
+ *
+ * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: equal states have equal bits, and no place goes from one word into the next.
  */
 final class Pack {
   /** For each word of a state: where it lies, how many bits it has there, and the number that the bits 0 stand for. */

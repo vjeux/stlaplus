@@ -4,7 +4,11 @@ import java.util.*;
 import tlc2.value.impl.*;
 import util.UniqueString;
 
-/** The form that the values of a variable had so far. A value of another form goes to TLC's evaluator. */
+/**
+ * The form that the values of a variable had so far. A value of another form goes to TLC's evaluator.
+ *
+ * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: each variable has a form, sets are one bit for each value of a list, and sequences have room for so many elements.
+ */
 public final class Shape {
   static final int INT = 0, BOOL = 1, STR = 2, MOD = 3, FCN = 4, SET = 5, HELD = 6, SEQ = 7, RANGE = 8, ANY = 9;
   int kind, form;

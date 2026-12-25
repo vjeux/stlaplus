@@ -44,6 +44,8 @@ How threads take blocks from each other and stop for a collection is checked by 
 
 `spec/` is not a part of the original. With `-Dstla.compile=true` it turns the next-state relation into machine code for x86-64 while TLC runs (`Compiler`, `Code`, `Mach`). It is off unless you ask for it.
 
+Much of its design comes from [blood-tla](https://github.com/BeLazy167/blood-tla) by BeLazy167 (MIT, `spec/LICENSE-blood-tla`), a model checker for TLA+ written in Blood; `docs/engine.md` there explains it well.
+
 [spec/WHY.md](spec/WHY.md) goes through every operation and says why the code may answer, or that it asks.
 
 What it must not do, and how it avoids it. An independent review in December 2026 found all of these as mistakes that the comparisons had not shown; each one is a module in `tests/spec/found`:

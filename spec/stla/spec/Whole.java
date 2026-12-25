@@ -6,6 +6,8 @@ import java.util.*;
  * One piece of code for a whole state: the code of all actions one after the other, on a row instead of the words of the state, and with a row
  * and its hash for each next state. It is made from the code of the actions, which stays as it is. A word of the state is taken out of the row
  * where it is used first. Tests get the same treatment: their inputs are the row of the state and that of the next one.
+ *
+ * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: one piece of code makes all next states of a state, each with its row and its hash.
  */
 final class Whole {
   /** Reasons that the code of the actions does not have. */

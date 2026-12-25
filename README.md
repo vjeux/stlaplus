@@ -103,3 +103,5 @@ They have been compared with the originals one by one, and all together: with on
 ## License
 
 MIT, like the TLA+ tools. See [LICENSE](LICENSE). The words and patterns of other languages in `resources/tables` come from the Unicode CLDR project and have [its license](resources/tables/UNICODE-LICENSE.txt). JLine has its [own license](ext/jline/LICENSE) (BSD). `StrictMath` follows fdlibm (Sun Microsystems), and `IntelMath` comes from Intel's math library as it is in Android; their licenses stand at the top of the two files in `jdk/java/lang`.
+
+The compiler for specifications in `spec/` follows the design of [blood-tla](https://github.com/BeLazy167/blood-tla) by BeLazy167: how a state is kept in few bits, how the search and its table work, that the program writes machine code itself, and that the evaluator works out once what has no code of its own. The files that follow it say so at their top. It has the MIT license, too: [spec/LICENSE-blood-tla](spec/LICENSE-blood-tla).

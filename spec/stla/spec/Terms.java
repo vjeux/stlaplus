@@ -12,6 +12,8 @@ import util.UniqueString;
  * A word stands for a value: the number of its form in the upper half, that of its class in the lower one. Two values have the same class exactly when TLC finds them equal. They have
  * the same form if TLC also prints and lists them alike. A class has the number of its first form, so for nearly all values the two are the same.
  * Only values whose parts are all listed and sorted have a number: nobody changes these any more.
+ *
+ * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: each value is kept once and has a number, and results are remembered by what they were made from.
  */
 final class Terms {
   /** The answer where TLC has to do it itself: it fails there, or something happens. */

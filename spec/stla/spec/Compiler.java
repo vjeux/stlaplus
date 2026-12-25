@@ -14,6 +14,8 @@ import util.UniqueString;
 /**
  * Turns the actions of a specification into {@link Code}. Each method follows the one of `Tool` with the same task, in the same order. Where there is no fast code, TLC works something out once
  * for its inputs ({@link Questions}): an operator for its operands, or a whole expression for all that it reads. Where TLC would report an error, or something else happens, the code asks.
+ *
+ * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: an expression is walked with a description in place of each value, sets are bits over a list, and what has no code of its own is worked out once by the evaluator and remembered by what it reads.
  */
 final class Compiler implements ToolGlobals {
   /** Names of a scope: descriptions, operators with their scope, and expressions that are worked out where they are used. */

@@ -12,6 +12,8 @@ import util.UniqueString;
 /**
  * What the code asks {@link Terms}, and who answers: TLC's own classes. A question puts values together from the words of the code, lets TLC do one thing with them, and gives the result as a
  * word again. So the rules of the language are written down only once, in TLC.
+ *
+ * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: the evaluator works out what has no code of its own, once for the same inputs.
  */
 final class Questions {
   /** What an answer is: the word of a value, a number, 1 or 0; or the word of a set with all its members in order, for a loop: nobody else sees that one. */
