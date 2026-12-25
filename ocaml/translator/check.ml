@@ -500,7 +500,7 @@ let pointless tree =
     | _ -> ());
     Tast_iterator.default_iterator.expr it e
   in
-  let rec fits_all : type k. k general_pattern -> bool = fun p -> match p.pat_desc with Tpat_any | Tpat_var _ -> true | Tpat_alias (p, _, _, _, _) -> fits_all p | Tpat_or (a, b, _) -> fits_all a || fits_all b | _ -> false in
+  let rec fits_all : type k. k general_pattern -> bool = fun p -> match p.pat_desc with Tpat_any | Tpat_var _ -> true | Tpat_alias (p, _, _, _, _) -> fits_all p | Tpat_or (a, b, _) -> fits_all a || fits_all b | Tpat_value p -> fits_all (p :> value general_pattern) | _ -> false in
   let pat (type k) it (p : k general_pattern) =
     (match p.pat_desc with Tpat_or _ when fits_all p -> all.pat all p | _ -> ());
     Tast_iterator.default_iterator.pat it p
