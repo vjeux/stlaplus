@@ -1,12 +1,12 @@
 namespace isabelle
 
-// Memory management. Memory is taken in blocks of 8192 words, and a block consists of lines of 32 words. A collection
+// Memory management. Memory is taken in blocks of 8192 words, and a block consists of lines of 8 words. A collection
 // marks what can be reached and finds out which lines are free again; new objects fill these gaps.
 //
 // Most collections only look at objects that are new since the last one: the marks stay, so an object that has one is not
 // looked at again. An old object can lead to a new one only after somebody wrote into it, and `wrote` keeps a list of those. The
 // new objects that are still needed move to other blocks, one behind the other, so the gaps where they were are free again. A
-// collection of everything moves objects only when they hold much more memory than they need.
+// collection of everything moves objects only when they hold much more memory than they need, or when empty blocks get scarce.
 //
 // An object that a second stack or a value at the top level leads to never moves: a function may have its place in a register, too.
 // These are the only objects of which that can be so.
@@ -16,7 +16,10 @@ namespace isabelle
 // it still needs are on its second stack.
 
 pub const BLOCK: u32 = 8192
-pub const LINE: u32 = 32
+pub const LINE: u32 = 8
+/// Lines of a block, and words that have a bit for each of them.
+pub const LINES: u32 = BLOCK / LINE
+pub const LINE_WORDS: u32 = LINES / 32
 /// Objects from this size on get blocks of their own.
 pub const LARGE: u32 = 4096
 
@@ -104,7 +107,7 @@ pub const H_UPDATE: u32 = 3
 pub const H_NEW: u32 = 4
 
 /// With one thread a collection comes after 128 MiB, if that is not too much for the machine.
-pub const START_BUDGET: u32 = 1048576
+pub const START_BUDGET: u32 = 33554432 / LINE
 /// Room for old objects that were written between two collections.
 pub const LOG_WORDS: u64 = 16777216
 pub const POOL_WORDS: u32 = 262144
@@ -144,22 +147,25 @@ const SHARE: u32 = 256
 
 @inline(always) @overflow(wrap) fn World.live(w: World, line: u32) -> bool { ((at(w.lines, line >> 5) >> (line & 31)) & 1) != 0 }
 
+/// The next line from `from_` on that is free, or that is in use; `end` if there is none before it.
+@inline(always) @overflow(wrap) fn World.next_line(w: World, from_: u32, end: u32, free: bool) -> u32 {
+    let l = from_
+    while l < end {
+        // A bit for each line that is wanted, this one first.
+        let word_ = at(w.lines, l >> 5)
+        let bits = (if free { ~word_ } else { word_ }) >> (l & 31)
+        if bits != 0 { return l + std.u32.trailing_zeros(bits) }
+        l = (l | 31) + 1
+    }
+    end
+}
 /// Finds the next gap for small objects.
 @overflow(wrap) fn VM.refill(mut vm: VM) {
     let gap = at(vm.w.ctl, G_GAP)
     loop {
         while vm.line < vm.line_end {
-            // A bit for each line that is free, this one first.
-            let free = ~at(vm.w.lines, vm.line >> 5) >> (vm.line & 31)
-            if free == 0 { vm.line = (vm.line | 31) + 1; continue }
-            let from_ = vm.line + std.u32.trailing_zeros(free)
-            // The gap goes on until a line in use, perhaps in one of the next words.
-            let l = from_
-            while l < vm.line_end {
-                let used = at(vm.w.lines, l >> 5) >> (l & 31)
-                if used != 0 { l += std.u32.trailing_zeros(used); break }
-                l = (l | 31) + 1
-            }
+            let from_ = vm.w.next_line(vm.line, vm.line_end, true)
+            let l = vm.w.next_line(from_, vm.line_end, false)
             vm.line = l
             // Small gaps cost more time than they are worth.
             if l - from_ < gap { continue }
@@ -172,8 +178,8 @@ const SHARE: u32 = 256
         let i = add_at(vm.w.ctl, G_PART_AT, 1)
         if i >= at(vm.w.ctl, G_PART_END) { break }
         let b = at(vm.w.part, i)
-        vm.line = b * (BLOCK / LINE)
-        vm.line_end = vm.line + BLOCK / LINE
+        vm.line = b * LINES
+        vm.line_end = vm.line + LINES
     }
     let b = vm.free_block()
     vm.hp = b * BLOCK
@@ -199,9 +205,9 @@ const SHARE: u32 = 256
 }
 /// An empty block.
 @overflow(wrap) fn VM.free_block(mut vm: VM) -> u32 {
-    vm.spend(BLOCK / LINE)
+    vm.spend(LINES)
     // Small gaps are no help for larger objects, so the next collection comes early when empty blocks get scarce.
-    if vm.w.empty_blocks() < vm.w.all_lines() / (BLOCK / LINE) / 64 {
+    if vm.w.empty_blocks() < vm.w.all_lines() / LINES / 64 {
         if at(vm.w.ctl, G_SPENT) < at(vm.w.ctl, G_BUDGET) { let _ = add_at(vm.w.ctl, G_SPENT, at(vm.w.ctl, G_BUDGET)) }
         vm.set_limit(0)
     }
@@ -232,7 +238,7 @@ const SHARE: u32 = 256
 
 @overflow(wrap) fn VM.alloc_large(mut vm: VM, n: u32) -> u32 {
     let k = n / BLOCK + (if n % BLOCK == 0 { 0 } else { 1 })
-    vm.spend(k * (BLOCK / LINE))
+    vm.spend(k * LINES)
     // Free blocks in a row. Another thread can take one of them for small objects at the same time. In tests a thread keeps its
     // block after a collection, so none is used again.
     vm.w.lock(G_LARGE_LOCK)
@@ -348,10 +354,10 @@ fn VM.log_object(vm: VM, o: u32) {
     }
 }
 /// Lines of all blocks that new objects can have.
-@overflow(wrap) fn World.all_lines(w: World) -> u32 { (at(w.ctl, G_END) - at(w.ctl, G_FIRST)) * (BLOCK / LINE) }
+@overflow(wrap) fn World.all_lines(w: World) -> u32 { (at(w.ctl, G_END) - at(w.ctl, G_FIRST)) * LINES }
 /// Whether hardly anything can be had: 15 of 16 lines are in use, or nearly no block is empty.
 @overflow(wrap) fn World.nearly_full(w: World) -> bool {
-    at(w.ctl, G_ALIVE) > w.all_lines() / 16 * 15 || !w.tests() && w.empty_blocks() < w.all_lines() / (BLOCK / LINE) / 64
+    at(w.ctl, G_ALIVE) > w.all_lines() / 16 * 15 || !w.tests() && w.empty_blocks() < w.all_lines() / LINES / 64
 }
 /// After a collection others can use the lines that this thread had before.
 pub fn VM.fresh_gaps(mut vm: VM) {
@@ -392,8 +398,8 @@ pub fn VM.fresh_gaps(mut vm: VM) {
     let first = at(w.ctl, G_FIRST)
     let top = at(w.ctl, G_TOP)
     if all {
-        let i = first * 8
-        while i < top * 8 { set_at(w.lines, i, 0); i += 1 }
+        let i = first * LINE_WORDS
+        while i < top * LINE_WORDS { set_at(w.lines, i, 0); i += 1 }
         i = first * 256
         while i < top * 256 { set_at(w.marks, i, 0); i += 1 }
         i = first
@@ -468,6 +474,7 @@ const S_VERIFY: u32 = 4
     }
     let h = at(w.mem, o)
     set_at(w.mem, o, if what == S_HOLD { h | F_HELD } else { h & ~F_HELD })
+    if what == S_HOLD { set_at(w.live, o / BLOCK, at(w.live, o / BLOCK) | PINNED) }
 }
 @inline(always) @overflow(wrap) fn World.marked(w: World, o: u32) -> bool { ((at(w.marks, o >> 5) >> (o & 31)) & 1) != 0 }
 /// Marks an object of n words that is not marked yet, and its lines.
@@ -588,19 +595,79 @@ const MOVABLE: u32 = 1024
 
 /// A place for n words among those to which this thread moves objects, or 0.
 @inline(always) @overflow(wrap) fn VM.room_for(mut vm: VM, n: u32) -> u32 {
-    if n > vm.to_end - vm.to && !vm.next_room() { return 0 }
     let p = vm.to
+    if n > vm.to_end - p { return vm.more_room(n) }
     vm.to = p + n
     p
 }
-@overflow(wrap) fn VM.next_room(mut vm: VM) -> bool {
-    vm.leave_room()
-    let b = vm.w.empty_block()
-    if b == 0 { return false }
-    set_at(vm.w.blocks, b, B_TO)
-    vm.to = b * BLOCK
-    vm.to_end = vm.to + BLOCK
-    true
+/// Empty blocks are used until few are left. Then small objects go into gaps between others, and only larger ones need a block.
+@overflow(wrap) fn VM.more_room(mut vm: VM, n: u32) -> u32 {
+    if !vm.tight && vm.w.scarce() {
+        vm.tight = true
+        vm.far = vm.to
+        vm.far_end = vm.to_end
+        vm.to = 0
+        vm.to_end = 0
+    }
+    if !vm.tight {
+        vm.leave_room()
+        let b = vm.w.empty_block()
+        if b == 0 { return 0 }
+        set_at(vm.w.blocks, b, B_TO)
+        vm.to = b * BLOCK + n
+        vm.to_end = (b + 1) * BLOCK
+        return b * BLOCK
+    }
+    if n <= LINE && vm.next_gap() { vm.w.count(C_GAPS, 1); let p = vm.to; vm.to = p + n; return p }
+    if n > vm.far_end - vm.far {
+        if vm.far_end != 0 { set_at(vm.w.blocks, vm.far_end / BLOCK - 1, B_SMALL) }
+        vm.far = 0
+        vm.far_end = 0
+        let b = vm.w.empty_block()
+        if b == 0 { return 0 }
+        set_at(vm.w.blocks, b, B_TO)
+        vm.far = b * BLOCK
+        vm.far_end = vm.far + BLOCK
+    }
+    let p = vm.far
+    vm.far = p + n
+    p
+}
+/// The next gap in the blocks with room that nobody took since the last collection: there are only old objects in them.
+@overflow(wrap) fn VM.next_gap(mut vm: VM) -> bool {
+    loop {
+        let from_ = vm.w.next_line(vm.gap_line, vm.gap_last, true)
+        if from_ < vm.gap_last {
+            vm.gap_line = vm.w.next_line(from_, vm.gap_last, false)
+            vm.to = from_ * LINE
+            vm.to_end = vm.gap_line * LINE
+            return true
+        }
+        if at(vm.w.ctl, G_PART_AT) >= at(vm.w.ctl, G_PART_END) { return false }
+        let i = add_at(vm.w.ctl, G_PART_AT, 1)
+        if i >= at(vm.w.ctl, G_PART_END) { return false }
+        let b = at(vm.w.part, i)
+        // Not one whose objects move now.
+        if at(vm.w.blocks, b) != B_SMALL { continue }
+        vm.gap_line = b * LINES
+        vm.gap_last = vm.gap_line + LINES
+    }
+}
+/// After each step of a collection: the gaps are looked for anew then, and the block goes on.
+fn VM.leave_gaps(mut vm: VM) {
+    if !vm.tight { return () }
+    vm.tight = false
+    vm.to = vm.far
+    vm.to_end = vm.far_end
+    vm.far = 0
+    vm.far_end = 0
+    vm.gap_line = 0
+    vm.gap_last = 0
+}
+/// Whether fewer than one of 32 blocks are empty. In tests every second collection takes it for so, when memory is used again.
+@overflow(wrap) fn World.scarce(w: World) -> bool {
+    if w.tests() && at(w.ctl, G_AGAIN) != 0 { return at(w.ctl, G_ROUNDS) % 2 == 1 }
+    w.empty_blocks() < w.all_lines() / LINES / 32
 }
 /// What is left of the block can be used by others after the next collection.
 @overflow(wrap) pub fn VM.leave_room(mut vm: VM) {
@@ -679,6 +746,7 @@ const MOVABLE: u32 = 1024
         if !more { break }
     }
     take_from(vm.w.ctl, G_MARKERS, 1)
+    vm.leave_gaps()
 }
 /// A thread that waits for the end of a collection helps with it.
 pub fn VM.help(mut vm: VM) {
@@ -697,34 +765,41 @@ pub fn VM.help(mut vm: VM) {
     let free_: u32 = 0
     // Only blocks with long gaps are filled up, unless that has led to much more memory than what is alive.
     let wide = at(w.ctl, G_WIDE) != 0
-    set_at(w.ctl, G_GAP, if wide { 8 } else { 1 })
-    let least = if wide { BLOCK / LINE / 4 } else { 8 }
+    let gap: u32 = if wide { 256 / LINE } else { 1 }
+    set_at(w.ctl, G_GAP, gap)
+    let least = if wide { LINES / 4 } else { 256 / LINE }
     let alive: u32 = 0
     // Lines that new objects can have before the next collection.
-    let usable = (at(w.ctl, G_END) - top) * (BLOCK / LINE)
+    let usable = (at(w.ctl, G_END) - top) * LINES
     let b = first
     while b < top {
         let s = at(w.blocks, b)
         if s == B_SMALL || s == B_FREE || s == B_TO {
             let used: u32 = 0
             let room: u32 = 0
+            // Free lines in a row up to here, that are not in `room` yet.
+            let run: u32 = 0
             let k: u32 = 0
-            while k < 8 {
-                let l = at(w.lines, b * 8 + k)
-                used += std.u32.popcount(l)
-                let f = ~l
-                if wide {
-                    // The starts of eight free lines in a row, and from them all lines of such gaps.
-                    f = f & (f >> 1)
-                    f = f & (f >> 2)
-                    f = f & (f >> 4)
-                    f = f | (f << 1)
-                    f = f | (f << 2)
-                    f = f | (f << 4)
-                }
-                room += std.u32.popcount(f)
+            while k < LINE_WORDS {
+                let l = at(w.lines, b * LINE_WORDS + k)
                 k += 1
+                used += std.u32.popcount(l)
+                if gap == 1 { room += std.u32.popcount(~l); continue }
+                // Only gaps that are long enough count.
+                let left: u32 = 32
+                while l != 0 {
+                    let n = std.u32.trailing_zeros(l)
+                    if run + n >= gap { room += run + n }
+                    run = 0
+                    l = l >> n
+                    let m = std.u32.trailing_zeros(~l)
+                    left -= n + m
+                    if left == 0 { break }
+                    l = l >> m
+                }
+                run += left
             }
+            if run >= gap { room += run }
             alive += used
             // What was free before is overwritten already.
             if w.tests() && s != B_FREE { w.poison(b) }
@@ -733,15 +808,15 @@ pub fn VM.help(mut vm: VM) {
                 set_at(w.blocks, b, B_FREE)
                 set_at(w.free, free_, b)
                 free_ += 1
-                usable += BLOCK / LINE
+                usable += LINES
             } else if room >= least { set_at(w.part, part, b); part += 1; usable += room }
         } else if s == B_LARGE {
             let o = b * BLOCK
             let n: u32 = 1
             while b + n < top && at(w.blocks, b + n) == B_MORE { n += 1 }
-            if ((at(w.marks, o >> 5) >> (o & 31)) & 1) != 0 { alive += n * (BLOCK / LINE) } else {
+            if ((at(w.marks, o >> 5) >> (o & 31)) & 1) != 0 { alive += n * LINES } else {
                 let i: u32 = 0
-                usable += n * (BLOCK / LINE)
+                usable += n * LINES
                 while i < n { set_at(w.blocks, b + i, B_FREE); set_at(w.free, free_, b + i); free_ += 1; if w.tests() { w.poison(b + i) }; i += 1 }
             }
             b += n - 1
@@ -767,11 +842,11 @@ pub fn VM.help(mut vm: VM) {
     let busy = std.num.max<u32>(1, std.num.min<u32>(at(w.ctl, G_ACTIVE), 8))
     let budget = std.num.min<u32>(START_BUDGET * busy, at(w.ctl, G_MOST))
     // Threads have some lines in hand that they have not counted yet, and allocate until they look the next time.
-    let hidden = at(w.ctl, G_THREADS) * 2048
+    let hidden = at(w.ctl, G_THREADS) * (65536 / LINE)
     let rest = if usable > 2 * hidden { (usable - hidden) / 2 } else { usable / 4 }
-    set_at(w.ctl, G_BUDGET, if w.every != 0 { w.every } else { std.num.min<u32>(budget, std.num.max<u32>(rest, 256)) })
+    set_at(w.ctl, G_BUDGET, if w.every != 0 { w.every } else { std.num.min<u32>(budget, std.num.max<u32>(rest, LINES)) })
     let have = top - first
-    set_at(w.ctl, G_WIDE, if usable / 2 > budget && have < at(w.ctl, G_END) / 8 * 7 && have < 3 * (alive / (BLOCK / LINE)) + 4 * budget / (BLOCK / LINE) { 1 } else { 0 })
+    set_at(w.ctl, G_WIDE, if usable / 2 > budget && have < at(w.ctl, G_END) / 8 * 7 && have < 3 * (alive / LINES) + 4 * (budget / LINES) { 1 } else { 0 })
 }
 
 // ---------------------------------------------------------------- moving objects
@@ -779,18 +854,26 @@ pub fn VM.help(mut vm: VM) {
 // Old objects that stay lie between others that do not, and keep whole lines. When a collection of everything finds that much more is
 // kept in this way than what is alive, the objects of blocks with little in them move to empty blocks, one behind the other. Then
 // all references to them get the new places.
+//
+// When few blocks are empty, small objects move into gaps between others instead, new ones too, so that some blocks become empty: larger
+// objects need them. That works as long as there are gaps. An object that must not move is no hindrance: others go around it.
 
 /// An object that must not move, while others do. No first word has this bit otherwise.
 const F_HELD: u32 = 8
+/// The same for its block, in `live`: it will not become empty.
+const PINNED: u32 = 0x80000000
 
 /// Moves objects together if that is worth it.
 @overflow(wrap) fn VM.compact(mut vm: VM) {
     let w: view World = vm.w
     let none: Vec<u32> = Vec.new()
     let round: u32 = 0
+    if !w.tests() && !w.scarce() && !w.wasteful() { return () }
+    w.roots(vm.start, S_HOLD, mut none)
     // One round can only move as much as there is room for, and makes more room.
     while round < 8 && w.choose_blocks() {
-        if round == 0 { w.roots(vm.start, S_HOLD, mut none) }
+        let scarce = w.scarce()
+        let before = w.empty_blocks()
         vm.with_others(H_MOVE)
         vm.with_others(H_UPDATE)
         // Objects of the image that were written.
@@ -806,17 +889,58 @@ const F_HELD: u32 = 8
         while b < at(w.ctl, G_TOP) { if at(w.blocks, b) == B_MOVED { set_at(w.blocks, b, B_SMALL) }; b += 1 }
         w.sweep(true)
         round += 1
-        if w.tests() { break }
+        w.count(C_ROUNDS, 1)
+        // Gaps that are left are too small then.
+        if w.tests() || scarce && w.empty_blocks() < before + w.all_lines() / LINES / 256 { break }
     }
-    if round != 0 { w.roots(vm.start, S_RELEASE, mut none) }
+    w.roots(vm.start, S_RELEASE, mut none)
+}
+/// Whether lines hold much more than what is alive in them: a quarter of what is in use, or half of what is left when that is less.
+@overflow(wrap) fn World.wasteful(w: World) -> bool {
+    let alive: u64 = 0
+    let b = at(w.ctl, G_FIRST)
+    let top = at(w.ctl, G_TOP)
+    while b < top { if at(w.blocks, b) == B_SMALL { alive += (at(w.live, b) & ~PINNED).to_u64() }; b += 1 }
+    let held = at(w.ctl, G_ALIVE).to_u64() * LINE.to_u64()
+    let rest = w.all_lines().to_u64() * LINE.to_u64() - held
+    held >= alive + 2097152 && held - alive >= std.num.min<u64>(held / 4, rest / 2)
 }
 
+/// When empty blocks are scarce: chooses blocks that can become empty, those with the fewest words first. Their objects go into gaps
+/// of others, so each of them costs as many words there as a block has. Answers whether that is worth it.
+@overflow(wrap) fn World.empty_some(w: World) -> bool {
+    let first = at(w.ctl, G_FIRST)
+    let top = at(w.ctl, G_TOP)
+    let all = at(w.ctl, G_END) - first
+    let empty = if w.tests() { 0 } else { w.empty_blocks() }
+    let gaps: u64 = 0
+    let b = first
+    while b < top { if at(w.blocks, b) == B_SMALL { gaps += (BLOCK - std.num.min<u32>(at(w.live, b) & ~PINNED, BLOCK)).to_u64() }; b += 1 }
+    // Not every gap can be filled up.
+    let most = (gaps / BLOCK.to_u64() / 4 * 3).to_u32()
+    let wanted = std.num.min<u32>(all / 16 - std.num.min<u32>(empty, all / 16), most)
+    let n: u32 = 0
+    let level: u32 = 0
+    while level < 15 && n < wanted {
+        b = first
+        while b < top && n < wanted {
+            let l = at(w.live, b)
+            if l != 0 && l / (BLOCK / 16) == level && at(w.blocks, b) == B_SMALL { set_at(w.blocks, b, B_MOVED); n += 1 }
+            b += 1
+        }
+        level += 1
+    }
+    if n != 0 && n >= all / 256 { return true }
+    b = first
+    while b < top { if at(w.blocks, b) == B_MOVED { set_at(w.blocks, b, B_SMALL) }; b += 1 }
+    false
+}
 /// Chooses the blocks whose objects move: those with the fewest words, as many as there is room for. Answers whether there are any.
 @overflow(wrap) fn World.choose_blocks(w: World) -> bool {
     let first = at(w.ctl, G_FIRST)
     let top = at(w.ctl, G_TOP)
-    let end = at(w.ctl, G_END)
     if w.tests() {
+        if w.scarce() && w.empty_some() { return true }
         // Some blocks, whatever is in them.
         let round = at(w.ctl, G_ROUNDS)
         let b = first
@@ -826,47 +950,31 @@ const F_HELD: u32 = 8
         }
         return true
     }
-    // How many words the blocks with 0 .. 1/16, 1/16 .. 2/16, .. of their size have together, and how many blocks these are.
+    if w.scarce() && w.empty_some() { return true }
+    if !w.wasteful() { return false }
+    // How many words the blocks with 0 .. 1/16, 1/16 .. 2/16, .. of their size have together.
     let words: [u64; 17] = [0; 17]
-    let number: [u64; 17] = [0; 17]
-    let alive: u64 = 0
     let b = first
     while b < top {
         if at(w.blocks, b) == B_SMALL {
-            let l = at(w.live, b).to_u64()
-            let i = l / (BLOCK / 16).to_u64()
-            words[i] += l
-            number[i] += 1
-            alive += l
+            let l = (at(w.live, b) & ~PINNED).to_u64()
+            words[std.num.min<u64>(l / (BLOCK / 16).to_u64(), 16)] += l
         }
         b += 1
     }
     let empty = w.empty_blocks()
     let threads = std.num.min<u32>(at(w.ctl, G_ACTIVE) + 1, empty)
     let room = (empty - threads).to_u64() * (BLOCK / 16 * 15).to_u64()
-    // Worth it is a quarter of what is in use, or half of what is left when that is less.
-    let held = at(w.ctl, G_ALIVE).to_u64() * LINE.to_u64()
-    let rest = w.all_lines().to_u64() * LINE.to_u64() - held
-    let worth = held >= alive + 2097152 && held - alive >= std.num.min<u64>(held / 4, rest / 2)
-    // Some blocks have to be empty: one of 32.
-    let wanted = ((end - first) / 32).to_u64() * BLOCK.to_u64()
-    let have = empty.to_u64() * BLOCK.to_u64()
-    if !worth && have >= wanted { return false }
     // More has to be moved when the memory is nearly full.
-    let most: u64 = if !worth { 15 } else if at(w.ctl, G_ALIVE) > w.all_lines() / 2 { 14 } else { 10 }
+    let most: u64 = if at(w.ctl, G_ALIVE) > w.all_lines() / 2 { 14 } else { 10 }
     let level: u64 = 0
-    while level < most && words[level] <= room && (worth || have < wanted) {
-        room -= words[level]
-        have += number[level] * BLOCK.to_u64() - words[level]
-        level += 1
-    }
-    if !worth && have >= wanted { most = level }
+    while level < most && words[level] <= room { room -= words[level]; level += 1 }
     // What that gives, in words.
     let gain: u64 = 0
     b = first
     while b < top {
         if at(w.blocks, b) == B_SMALL {
-            let l = at(w.live, b)
+            let l = at(w.live, b) & ~PINNED
             let i = (l / (BLOCK / 16)).to_u64()
             // Of the next ones only some.
             if l != 0 && (i < level || i == level && level < most && l.to_u64() <= room) {
@@ -877,10 +985,7 @@ const F_HELD: u32 = 8
         }
         b += 1
     }
-    if worth && gain != 0 || gain >= wanted / 8 { return true }
-    b = first
-    while b < top { if at(w.blocks, b) == B_MOVED { set_at(w.blocks, b, B_SMALL) }; b += 1 }
-    false
+    gain != 0
 }
 
 /// Does something with all blocks, together with the threads that wait for the end of the collection.
@@ -905,13 +1010,14 @@ const F_HELD: u32 = 8
         let next = seq_at(w.ctl, G_NEXT)
         let last = at(w.ctl, G_LAST)
         let b = next & 0xffffff
-        if (next >> 24) != kind || b >= last { return () }
+        if (next >> 24) != kind || b >= last { break }
         let n = std.num.min<u32>(last - b, 16)
         if !cas_at(w.ctl, G_NEXT, next, next + n) { continue }
         let i = b
         while i < b + n { if kind == H_MOVE { vm.move_block(i) } else { w.update_block(i, vm.start) }; i += 1 }
         let _ = add_at(w.ctl, G_DONE, n)
     }
+    vm.leave_gaps()
 }
 
 /// Moves the objects of a block.
@@ -919,8 +1025,8 @@ const F_HELD: u32 = 8
     let w: view World = vm.w
     if at(w.blocks, b) != B_MOVED { return () }
     let m: [std.sync.Atomic<u32>] = w.mem.view_of()
-    let i = b * 8
-    while i < (b + 1) * 8 { set_at(w.lines, i, 0); i += 1 }
+    let i = b * LINE_WORDS
+    while i < (b + 1) * LINE_WORDS { set_at(w.lines, i, 0); i += 1 }
     // Words that did not move because there was no room. Blocks with other ones that stay are not chosen again in the next round.
     let left: u32 = 0
     let stuck: u32 = 0
@@ -1002,12 +1108,15 @@ const C_NEW: u32 = 7
 const C_MOVED: u32 = 8
 const C_MOVED_ALL: u32 = 9
 const C_ALL: u32 = 10
+// Gaps that were filled with objects, and rounds of moving in collections of everything:
+const C_GAPS: u32 = 11
+const C_ROUNDS: u32 = 12
 @inline(always) @overflow(wrap) fn World.count(w: World, kind: u32, n: u32) { if CHECKS { let _ = add_at(w.ctl, G_COUNTS + kind, n) } }
 /// The counts, on one line.
 @overflow(wrap) pub fn World.say_counts(w: World) needs { Os } {
     let t = "counts:"
     let i: u32 = 0
-    while i <= C_ALL { t = "${t} ${at(w.ctl, G_COUNTS + i)}"; i += 1 }
+    while i <= C_ROUNDS { t = "${t} ${at(w.ctl, G_COUNTS + i)}"; i += 1 }
     say(2, "${t}, collections ${at(w.ctl, G_ROUNDS)}, of everything ${at(w.ctl, G_FULL)}\n")
 }
 
@@ -1049,7 +1158,7 @@ fn World.tests(w: World) -> bool { w.stress != 0 || w.every != 0 }
 @overflow(wrap) fn World.poison(w: World, b: u32) {
     let m: [std.sync.Atomic<u32>] = w.mem.view_of()
     let x = POISON + at(w.ctl, G_ROUNDS)
-    let l = b * (BLOCK / LINE)
-    let end = l + BLOCK / LINE
+    let l = b * LINES
+    let end = l + LINES
     while l < end { if !w.live(l) { let a = l * LINE; while a < (l + 1) * LINE { m[a].store(x, std.sync.Ordering.Relaxed); a += 1 } }; l += 1 }
 }

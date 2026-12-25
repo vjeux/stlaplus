@@ -80,9 +80,19 @@ must refuse, `--options FROM TO` makes `etc/options.yxml` from `etc/options`.
 
 ## How it is checked
 
-**Which runs belong to this version.** All checks are made again with each version. The numbers here are from runs with commit
-`e33b8d1e`, except where another one is named; what came after it changes only this text. Not finished yet: the 118 theories for
-which the original needs more than a minute.
+**Which runs belong to this version.** The last change is in the collector: lines of 32 bytes instead of 128, and small objects fill
+the gaps between others when few blocks are empty. All checks are made again with each version, and not all of them are finished for
+this one.
+
+- Finished: the comparison of all constants, axioms and theorems, with 8 threads and with one; `--threads` and `--refusals`; the
+  theories with a mistake; the 941 theories with forced collections; what fits into 4 GiB, except for equal terms; the search under
+  [Threads](#threads).
+- Not finished, so these numbers are from the version before (commit `4876933e`): the 941 theories as they are and their times; the
+  lines that come by chance; half of the runs with too little memory (the other half gave no trap); the broken theories;
+  `tests/memory.ML`; the random programs; the largest theory files. Seven long proofs with one thread took as long as with the
+  version before, or up to 1.2 percent longer; the module of 7 MB with 8 threads took 18.9 seconds instead of 18.2 (middle of five
+  runs), and the one of 3.9 MB as long as before.
+- Not finished with any version: the 118 theories for which the original needs more than a minute.
 
 - **The theories.** `--facts` writes every constant with its type, every axiom and every theorem of the 15 theories with its
   statement as text, a hash of the term behind it, and its hypotheses and oracles. The same ML code writes them in the
@@ -107,17 +117,17 @@ which the original needs more than a minute.
   object that has moved at once with numbers that are no references, and does not use its place again before most of the memory is
   used up. It stops when it finds such a number, and after collections of everything it checks every reference in the memory. All
   941 theories were run in this way, with 1, 2 or 8 threads and a collection after 32 to 3,000 kilobytes (16,384 for the two
-  largest): 1.6 million collections moved 2.1 billion new objects and 354 million old ones. No object was lost, and all theories
-  ended as in the original. In 94 of them a line was there or missing that comes only in some runs of the original, too. The same
-  was done with 2,040 broken theories, others than those below: both programs refuse the same 1,307, one of them with another text
-  because of a wrong character in ML code, and accept the same 679. One more is refused by the original after 53 seconds, because
-  the stack is full; here it is refused in the same way after 27 seconds without forced collections, and with them it had not ended
-  after 50 minutes. The other 53 were left out there, because the original did not end within a minute: `auto`, `blast` or
-  `clarsimp` looks for a proof of something that most often is not true any more. These 53 ran later without forced collections, one
-  minute each: 50 end in neither program, with no difference in the text so far, and 3 end only here, after 29 to 46 seconds,
-  because the memory or the stack is full. With forced collections and checks they ran for four minutes each; none ended, and
-  nothing was found. The 2,224 programs of `effects.ML`, `folds.ML`, `shapes.ML` and `unused.ML` below gave the same answers with a
-  collection after every 32 and after every 100 kilobytes.
+  largest): 1.7 million collections moved 2.0 billion new objects and 197 million old ones, and filled 3.1 million gaps. No object
+  was lost, and all theories ended as in the original. In 108 of them a line was there or missing that comes only in some runs of
+  the original, too. The same was done with 2,040 broken theories, others than those below: both programs refuse the same 1,307, one
+  of them with another text because of a wrong character in ML code, and accept the same 679. One more is refused by the original
+  after 53 seconds, because the stack is full; here it is refused in the same way after 27 seconds without forced collections, and
+  with them it had not ended after 50 minutes. The other 53 were left out there, because the original did not end within a minute:
+  `auto`, `blast` or `clarsimp` looks for a proof of something that most often is not true any more. These 53 ran later without
+  forced collections, one minute each: 50 end in neither program, with no difference in the text so far, and 3 end only here, after
+  29 to 46 seconds, because the memory or the stack is full. With forced collections and checks they ran for four minutes each; none
+  ended, and nothing was found. The 2,224 programs of `effects.ML`, `folds.ML`, `shapes.ML` and `unused.ML` below gave the same
+  answers with a collection after every 32 and after every 100 kilobytes.
 - **References.** `tests/memory.ML` has objects of every kind and of sizes around all limits. They are reached in every way that
   there is: from values at the top level, functions that wait for an answer, arguments that were evaluated already, old arrays and
   references that got something new, closures, exceptions, streams, and threads that wait for a mutex, a condition, a time or their
@@ -215,15 +225,15 @@ How many things a program can keep in 4 GiB, in millions, when it makes others b
 | | this program | original |
 |---|---:|---:|
 | cells of a list, all of them kept | 344 | 268 |
-| one of 2, one of 4, one of 10, one of 30 | 329, 326, 324, 332 | 268 each |
-| entries of a table that grows | 197 | 153 |
-| terms of Isabelle, all different: all kept, one of 3, one of 10 | 51, 50, 49 | 43, 42, 42 |
+| one of 2, one of 4, one of 10, one of 30 | 329, 327, 334, 331 | 268 each |
+| entries of a table that grows | 199 | 153 |
+| terms of Isabelle, all different: all kept, one of 3, one of 10 | 51, 49, 49 | 43, 42, 42 |
 | **the same with only 1,000 different terms** | **51, 50, 49** | **at least 254, 249, 252** |
 
 In the last line the original was stopped after 25 minutes, before its memory was full. It puts equal objects together when memory
 gets short, and this program does not. So a proof that keeps very many equal terms can need five times the memory here, or more.
 
-The table shows no deep recursion, and with that it is worse here: see the end of [Threads](#threads).
+The table shows no deep recursion, and with that less fits in here: see the end of [Threads](#threads).
 
 ## Reading the translation
 
@@ -269,7 +279,7 @@ nor calls a function that it got as a value cannot be interrupted; Isabelle has 
 
 Recursion that never ends uses up the stack. Poly/ML interrupts such a thread, and the proof that it worked on fails. The same
 happens here, with the same message. A thread has 1 GiB for its stack in both programs, but calls need more of it here: in the
-search that follows, the stack is full after 767,210 steps, and the original had taken 128 MB for all its stacks after 1.6 million.
+search that follows, the stack is full after 767,208 steps, and the original had taken 128 MB for all its stacks after 1.6 million.
 
 This limit, and the end of the memory, are reached earlier than in the original. An example are two theories that `tlapm` wrote for
 modules of its tests, when the proof was changed to `using assms by force`. Neither program came to an end of the search there, and
@@ -277,18 +287,19 @@ each step needs more stack and more memory. So many steps were done with one thr
 
 | memory | this program | original |
 |---|---:|---:|
-| 1,000 MB | 214,236 steps, 5 s | 899,128 steps, 670 s |
-| 2,000 MB | 365,204 steps, 9 s | 1,805,020 steps, 1,450 s |
-| 4,096 MB | 767,210 steps, 13 s | 3,575,316 steps and no end after 1,500 s |
+| 1,000 MB | 556,556 steps, 16 s | 899,128 steps, 670 s |
+| 2,000 MB | 767,208 steps, 12 s | 1,805,020 steps, 1,450 s |
+| 4,096 MB | 767,208 steps, 12 s | 3,575,316 steps and no end after 1,500 s |
 | no limit (on another machine) | | 9,159,064 steps and no end after 903 s, with 17 GB |
 
-With 4,096 MB, the stack of this program was full, with less the memory. The original refused the other theory with the same error,
+With 1,000 MB the memory of this program was full, with more the stack. The original refused the other theory with the same error,
 after 9,025,990 steps and ten minutes. Neither of them proves these theories, so no proof is accepted wrongly. But a proof that
 needs such a long search would be refused here and not there.
 
-Deep recursion is a weakness of the collector here. An object to which a stack leads cannot move, and keeps a line of 128 bytes.
-With 1,000 MB, 2.4 million such objects, which have 31 MB together, kept 273 MB at the end of this search, and no block was empty
-any more to which others could have moved. Only 287 MB were objects that were still needed.
+Deep recursion is a weakness of the collector here. An object to which a stack leads cannot move, and in this search there are
+millions of them. The version before this one gave up after 214,236 steps with 1,000 MB, although only 287 MB were objects that were
+still needed: each object that could not move kept a line of 128 bytes, and there was no empty block any more to which others could
+have moved.
 
 ## Making the files again
 
