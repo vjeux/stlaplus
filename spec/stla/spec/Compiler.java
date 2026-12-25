@@ -471,14 +471,14 @@ final class Compiler implements ToolGlobals {
     OpApplNode a = (OpApplNode) e; ExprOrOpArgNode[] args = a.getArgs(); int op = BuiltInOPs.getOpCode(a.getOperator().getName());
     if (op == 0) { Object v = lookup(a.getOperator(), c); if (v instanceof Lazy) return ways(((Lazy) v).expr, ((Lazy) v).scope, now); if (!(v instanceof OpDefNode)) return truth(e, c, old, now); OpDefNode d = (OpDefNode) v; op = BuiltInOPs.getOpCode(d.getName()); if (op == 0) { if (d.getInRecursive()) { if (once(e, c, 0)) return truth(e, c, old, now); throw ask("a recursive operator"); } return ways(d.getBody(), call(d, args, c), now); } }
     switch (op) {
-      case OPCODE_cl: case OPCODE_land: { int r = ways(args[0], c, now); for (int i = 1; i < args.length; i++) { int j = i, k = r; r = lazily(some(k), () -> code.op(Code.MUL, k, ways(args[j], c, now)), 0); } return r; }
-      case OPCODE_dl: case OPCODE_lor: { int r = code.constant(0); for (ExprOrOpArgNode x : args) r = code.op(Code.ADD, r, ways(x, c, now)); return r; }
-      case OPCODE_be: { List<Name> b = bounds(a, domains(a, c, old, now)); int x = code.cell(code.constant(0)); walk(a, b, c, false, (s, in) -> code.when(in, () -> { int w = ways(args[0], s, now); code.set(x, code.op(Code.ADD, code.get(x), w)); })); return code.get(x); }
+      case OPCODE_cl: case OPCODE_land: { int r = ways(args[0], c, now); for (int i = 1; i < args.length; i++) { int j = i, k = r; r = lazily(some(k), () -> few(code.op(Code.MUL, k, ways(args[j], c, now))), 0); } return r; }
+      case OPCODE_dl: case OPCODE_lor: { int r = code.constant(0); for (ExprOrOpArgNode x : args) r = few(code.op(Code.ADD, r, ways(x, c, now))); return r; }
+      case OPCODE_be: { List<Name> b = bounds(a, domains(a, c, old, now)); int x = code.cell(code.constant(0)); walk(a, b, c, false, (s, in) -> code.when(in, () -> { int w = ways(args[0], s, now); code.set(x, few(code.op(Code.ADD, code.get(x), w))); })); return code.get(x); }
       case OPCODE_bf: {
-        // The first binding, and then the others from the last one to the second.
+        // The first binding, and then the others from the last one to the second. A bound can have places for more than what is there now, but its first place is always there: that of the empty set.
         V[] d = domains(a, c, old, now); List<Name> b = bounds(a, d); if (b.size() != 1) throw ask("sets that are not known"); Name x = b.get(0); Bound y = d[0] instanceof V.Set ? new Places(box(d[0])) : x.bound;
         int n = y.count(), r = code.cell(code.constant(1)), zero = code.constant(0);
-        code.loop(n, i -> { int at = code.pick(code.op(Code.EQ, i, zero), zero, code.op(Code.SUB, n, i)); code.when(some(code.get(r)), () -> { int w = ways(args[0], bind(c, x, y.at(at)), now); code.set(r, code.op(Code.MUL, code.get(r), w)); }); });
+        code.loop(n, i -> { int at = code.pick(code.op(Code.EQ, i, zero), zero, code.op(Code.SUB, n, i)); code.when(code.and(y.here(at), some(code.get(r))), () -> { int w = ways(args[0], bind(c, x, y.at(at)), now); code.set(r, few(code.op(Code.MUL, code.get(r), w))); }); });
         return code.get(r);
       }
       case OPCODE_ite: return num(choose(truth(args[0], c, old, now), () -> new V.Int(ways(args[1], c, now)), () -> new V.Int(ways(args[2], c, now))));
@@ -490,6 +490,8 @@ final class Compiler implements ToolGlobals {
     }
   }
   private int some(int n) { return code.not(code.op(Code.EQ, n, code.constant(0))); }
+  /** A number of ways. Two of them always have room in one register, multiplied or added. Nobody waits for more than that. */
+  private int few(int n) { long[] s = code.span(n); if (s == null || s[1] > Integer.MAX_VALUE) code.need(code.op(Code.LT, n, code.constant(1L << 31)), "more ways than anybody can wait for"); return n; }
   private final Set<Object> met = Collections.newSetFromMap(new IdentityHashMap<>());
   /** Whether something in an action is only a condition: no variable gets a value in it, and there are not several ways to do it. */
   private boolean once(SemanticNode e, Scope c, int d) {
@@ -1565,7 +1567,7 @@ final class Compiler implements ToolGlobals {
     Bound b = through(s); int[] r = {0};
     int[] x = {0}; Runnable loop = () -> { int n = b.count(); x[0] = code.cell(code.constant(0)); b.start(); code.loop(n, i -> code.when(b.here(i), () -> code.set(x[0], code.op(Code.OR, code.get(x[0]), code.op(Code.SHL, truth(p, bind(e, 0, c, b.at(i)), s0, s1), i))))); r[0] = code.get(x[0]); };
     return choose(code.op(Code.LT, b.count(), code.constant(64)), () -> { loop.run(); return new V.Any(q.some(code, box(s), r[0])); }, () -> {
-      int l = code.cell(code.constant(Questions.NIL)), n = b.count(); b.start(); code.loop(n, i -> { V v = b.at(i); code.when(truth(p, bind(e, 0, c, v), s0, s1), () -> code.set(l, code.pair(code.get(l), box(v)))); }); return new V.Any(q.ordered(code, code.get(l)));
+      int l = code.cell(code.constant(Questions.NIL)), n = b.count(); b.start(); code.loop(n, i -> code.when(b.here(i), () -> { V v = b.at(i); code.when(truth(p, bind(e, 0, c, v), s0, s1), () -> code.set(l, code.pair(code.get(l), box(v)))); })); return new V.Any(q.ordered(code, code.get(l)));
     });
   }
   private V filter(OpApplNode e, Scope c, V[] s0, V[] s1, V.Set t) {
