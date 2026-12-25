@@ -256,10 +256,12 @@ let step_with_short () =
   | 3 -> (match Weak.get_copy short_weak k with Some c -> check "a copy" 4 (Cell c) (number short_ids k); keep c.x; keep c.y | None -> ())
   | _ -> (match Weak.get short_weak k with Some c -> check "a weak pointer" 4 (Cell c) (number short_ids k); keep (Cell c) | None -> ())
 
-(* A recursive value with numbers in it, which are not references. *)
+(* A recursive value with numbers in it, which are not references. The blocks for such values are there before the numbers are, so the
+   collector can have noted that it still has to look at one, and then finds the numbers there. *)
 let rec_with_numbers () =
   let n = float_of_int (rnd 1000) in
-  let rec a = [| (churn 4; n +. 0.5); n; 1e300 |] and f = fun () -> a.(0) +. b.(1) and b = [| n; (churn 4; n *. 2.) |] in
+  let long = if rnd 3 = 0 then 200 + rnd 800 else 4 in
+  let rec a = [| (churn long; n +. 0.5); n; 1e300 |] and f = fun () -> a.(0) +. b.(1) and b = [| n; (churn long; n *. 2.) |] in
   churn 3;
   if f () <> n +. 0.5 +. (n *. 2.) || a.(1) <> n then raise (Wrong "numbers")
 
