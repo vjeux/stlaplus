@@ -178,7 +178,7 @@ Val Body::plainValue(const Expr *E) {
     case Stmt::StmtExprClass: {
       auto *B = cast<StmtExpr>(E)->getSubStmt();
       Fx fx;
-      fx.touch();
+      calls(fx);
       std::string t;
       if (!T->isVoidType()) { t = fresh("t"); hoist("let " + t + ": " + u.bty(T) + " = " + u.zero(T), Fx()); }
       const Stmt *Last = B->body_empty() ? nullptr : B->body_back();

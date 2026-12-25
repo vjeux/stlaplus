@@ -258,6 +258,10 @@ public:
   static bool clash(const Fx &a, const Fx &b);
   static bool clashReg(const Fx &a, const Fx &b);
   void hoist(const std::string &line, const Fx &fx);
+  /// Variables that are not in memory and that a handler around this place can see. A call that may throw counts as if it reads them all: a
+  /// change that comes before it in C++ has to be there when it throws, and one that comes after it must not.
+  llvm::SmallVector<const void *, 8> seen;
+  void calls(Fx &fx) { fx.touch(); fx.r.append(seen.begin(), seen.end()); }
   void spill(size_t i);
   void spill(Val &v);
   void settle(Val &v);           // makes its text cheap and safe to repeat

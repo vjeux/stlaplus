@@ -1027,7 +1027,11 @@ void Body::returnStmt(const ReturnStmt *S) {
 void Body::tryStmt(const CXXTryStmt *S) {
   std::string e = fresh("e");
   auto join = [](const std::vector<std::string> &v) { std::string s; for (auto &l : v) s += l + "\n"; return s; };
+  auto around = seen;
+  seen.clear();
+  for (auto &l : locals) if (l.second.k == Local::Reg) seen.push_back(l.first);
   auto body = capture([&] { scoped(S->getTryBlock()); });
+  seen = around;
   auto handler = capture([&] {
     ind++;
     bool all = false, first = true;

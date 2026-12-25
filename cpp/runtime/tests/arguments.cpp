@@ -239,10 +239,36 @@ static void temporaries() {
   SHOW("std::make_unique<W>(N, N, c)", auto w = std::make_unique<W>(number("a", 1), number("b", 2), say("c")));
 }
 
+// A call throws in the middle of an expression, and the handler looks at a variable that the same expression changes: what comes before
+// the call has happened then, and what comes after it has not.
+static int broken(int v) { say("f"); if (v & 1) throw v; return v; }
+static int add(int a, int b) { return a * 100 + b; }
+static int add(int a, int b, int c) { return a * 10000 + b * 100 + c; }
+#define TRY(name, ...) for (int v = 2; v < 4; v++) SHOW(name, int a = 5; int k = 3; try { __VA_ARGS__; } catch (int) { printf("caught "); } printf("a=%d k=%d ", a, k))
+static int inside(int a, int v) { try { return add(a++, broken(v)); } catch (...) { return a; } }
+static void exceptions() {
+  TRY("f(a++, g())", printf("%d ", add(a++, broken(v))));
+  TRY("f(g(), a++)", printf("%d ", add(broken(v), a++)));
+  TRY("f(a++, g(), k += 2)", printf("%d ", add(a++, broken(v), k += 2)));
+  TRY("f(a = 7, g())", printf("%d ", add((a = 7), broken(v))));
+  TRY("a = f(++a, g())", a = add(++a, broken(v)));
+  TRY("{a++, g(), k++}", int x[3] = {a++, broken(v), k++}; printf("%d ", x[0] + x[1] + x[2]));
+  TRY("a++ + g()", printf("%d ", a++ + broken(v)));
+  TRY("g() + a++", printf("%d ", broken(v) + a++));
+  TRY("x[a++] = g()", int x[8] = {}; x[a++] = broken(v); printf("%d ", x[5]));
+  TRY("a += g()", a += broken(v));
+  TRY("(a++, g(), k++)", (void)(a++, broken(v), k++));
+  TRY("a++ < 9 && g() && k++", printf("%d ", a++ < 9 && broken(v) && k++));
+  TRY("a++ ? g() : k", printf("%d ", a++ ? broken(v) : k));
+  TRY("in a lambda", auto g = [&](int z) { return add(a++, broken(z)); }; printf("%d ", g(v)));
+  TRY("return f(a++, g())", printf("%d ", inside(a, v)));
+}
+
 int main() {
   calls();
   operators();
   variables();
   copies();
   temporaries();
+  exceptions();
 }

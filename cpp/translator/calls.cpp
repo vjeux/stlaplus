@@ -218,7 +218,7 @@ Val Body::invoke(GlobalDecl GD, const Object &self, const Args &args, const std:
   std::vector<std::string> a = arguments(self, args, order, r.fx, D->isVariadic() ? D->getNumParams() : ~0u, last);
   if (!dest.empty()) a.insert(a.begin(), dest);
   bool quiet = !virt && dest.empty() && (!r.fx.wr || r.fx.quiet) && u.quiet(D);
-  r.fx.touch();
+  if (quiet) r.fx.touch(); else calls(r.fx);
   r.fx.quiet = quiet;
   r.ty = ret->isReferenceType() ? "u64" : u.isMem(ret) ? "" : u.bty(ret);
   r.s = mark(virt ? 'V' : 'C', std::to_string(u.sym(GD)), a);
@@ -262,7 +262,7 @@ Val Body::call(const CallExpr *E, const std::string &dest) {
   auto pointer = [&](QualType F, bool method, const std::vector<std::string> &a, Fx fx) {
     Val r;
     r.fx = fx;
-    r.fx.touch();
+    calls(r.fx);
     r.ty = RT->isReferenceType() ? "u64" : u.isMem(RT) ? "" : u.bty(RT);
     r.s = mark('P', std::to_string(u.ftype(F, method)), a);
     return r;
@@ -433,7 +433,7 @@ void Body::constructAt(const CXXConstructExpr *E, const std::string &dest) {
     (void)A;
     std::string i = fresh("i");
     Fx fx;
-    fx.touch();
+    calls(fx);
     writes();
     auto body = innerStmts([&] {
       std::string p = fresh("p");
@@ -594,7 +594,7 @@ void Body::agg(const Expr *E, const std::string &dest) {
       QualType ET = C.getAsConstantArrayType(T)->getElementType();
       std::string i = fresh("i");
       Fx fx;
-      fx.touch();
+      calls(fx);
       hoist("let " + i + ": u64 = 0", Fx());
       loopIndex.push_back(i);
       auto body = innerStmts([&] { std::string p = fresh("p"); region->pre.push_back("let " + p + " = " + dest + " + " + i + " * " + sizeOf(ET).s); init(A->getSubExpr(), ET, atom(p, "u64")); region->pre.push_back(i + " += 1"); }, fx);
@@ -622,7 +622,7 @@ void Body::agg(const Expr *E, const std::string &dest) {
       std::vector<std::string> a = {dest};
       for (size_t i = 1; i < f.params.size(); i++) a.push_back(f.params[i].name);
       Fx fx;
-      fx.touch();
+      calls(fx);
       writes();
       hoist(mark('C', std::to_string(u.sym(GlobalDecl(D, Ctor_Complete))), a), fx);
       return;
@@ -764,7 +764,7 @@ Val Body::newExpr(const CXXNewExpr *E) {
     }
     std::string i = fresh("i");
     Fx fx;
-    fx.touch();
+    calls(fx);
     writes();
     QualType ET = C.getBaseElementType(T);
     auto body = innerStmts([&] {
@@ -806,7 +806,7 @@ void Body::deleteExpr(const CXXDeleteExpr *E) {
   if (!p.fx.none() || p.s.size() > 40) spill(p);
   auto *R = T->getAsCXXRecordDecl();
   Fx fx;
-  fx.touch();
+  calls(fx);
   writes();
   std::vector<std::string> b;
   auto free = [&](const std::string &a) {
@@ -837,7 +837,7 @@ void Body::deleteExpr(const CXXDeleteExpr *E) {
 
 void Body::throwExpr(const CXXThrowExpr *E) {
   Fx fx;
-  fx.touch();
+  calls(fx);
   const Expr *S = E->getSubExpr();
   if (!S) { hoist(mark('J', "", {"fail rt.rethrow(mut mem)"}), fx); writes(); return; }
   QualType T = S->getType().getUnqualifiedType();
