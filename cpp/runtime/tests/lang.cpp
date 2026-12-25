@@ -191,6 +191,75 @@ static int branch(int n) {
   else { other: Noisy b("other"); std::string s = "n" + std::to_string(n); throw s; }
 }
 static int caught(int n) { try { return branch(n); } catch (const std::string &s) { return 1000 + s.size() * 10 + s[1]; } }
+// `case` inside of a block, and a block with labels whose last statement is `break`.
+static int inner(int k) {
+  switch (k) {
+  case 0: { return 10;
+  case 1: return 11;
+  case 2: printf("two ");
+  case 3: printf("three "); break;
+  default: printf("other "); break; }
+  }
+  return -1;
+}
+static int after(int k) { int r = 0; switch (k) { case 0: { r += 1; case 1: r += 10; case 2: r += 100; } r += 1000; break; case 3: r = 7; } return r; }
+static int again(int k) {
+  int r = 0;
+  switch (k) {
+  case 0: { r = 2; more: r += 5; if (r < 20) goto more; break; }
+  case 1: { r = 3; if (k) goto end; r = 4; end: r *= 2; break; }
+  case 2: { r = 1; next: r++; if (r < 5) goto next; } break;
+  default: r = 9;
+  }
+  return r;
+}
+static int rounds(int k) {
+  int r = 0;
+  for (int i = 0; i < 3; i++) {
+    switch (k + i) {
+    case 0: { x: r += 7; if (r < 20) goto x; continue; }
+    case 1: { r++; if (r & 1) goto y; r += 100; y: if (r > 50) return r; break; }
+    default: r += 2;
+    }
+    r += 1000;
+  }
+  return r;
+}
+static int leaps(int k) { int r = 0; switch (k) { case 0: r = 1; if (k == 0) goto end; r = 50; end: r *= 2; break; case 1: r = 2; again: r += 5; if (r < 20) goto again; break; case 2: { Noisy x("jump"); r = 3; if (k) goto out; } r = 9; out: r++; default: r += 4; } return r; }
+// Goes through a graph without recursion: labels in a branch of `switch`, and jumps to them out of another `switch`.
+static int walk(const std::vector<std::vector<int>> &g, int start, std::vector<int> &out) {
+  enum color { white, grey, black };
+  std::vector<color> c(g.size(), white); std::vector<int> stack; int steps = 0;
+  stack.push_back(start);
+  while (!stack.empty()) {
+    int n = stack.back(); Noisy l("node"); steps++;
+    switch (c[n]) {
+    case black: stack.pop_back(); break;
+    case grey:
+    case white:
+      c[n] = grey;
+      if (g[n].empty()) goto done;
+      for (int m : g[n]) {
+        switch (c[m]) {
+        case black: break;
+        case grey: printf("circle %d ", m); return -steps;
+        case white: stack.push_back(m); goto pushed;
+        }
+      }
+    done:
+      c[n] = black; out.push_back(n); stack.pop_back();
+    pushed:
+      break;
+    }
+  }
+  return steps;
+}
+static void switches() {
+  for (int k = 0; k < 5; k++) printf("%d %d %d %d %d\n", inner(k), after(k), again(k), rounds(k), leaps(k));
+  std::vector<std::vector<int>> g = {{1, 2}, {3}, {3, 4}, {}, {}}; std::vector<int> o;
+  printf("= %d", walk(g, 0, o)); for (int x : o) printf(" %d", x); printf("\n");
+  g[4].push_back(0); o.clear(); printf("= %d", walk(g, 0, o)); for (int x : o) printf(" %d", x); printf("\n");
+}
 static void numbers() {
   for (double x : {0.3, -0.7, 1e-310, 0.0, 1e300, 12345.678}) {
     int e = 7; double m = frexp(x, &e); printf("%.17g %d %.17g %.17g %.17g %.17g\n", m, e, sin(x), cos(x), tan(x), atan(x));
@@ -203,4 +272,4 @@ static void numbers() {
 static void variadic() { printf("%.2f\n", sum(5, 1, 2.5, 3, 4.25, 5)); note("line %u, expected '%s' %c %ld", 7u, "and", 'x', -5l); note("%5.1f|%-6s|%06d|%x|%%", 3.14159, "ab", 42, 255); }
 
 int counter = 5; static Noisy global("global"); int later = counter * 2 + rec(5);
-int main() { integers(); floats(); structures(); classes(); exceptions(); control(); say("into", into(3, false)); say("into", into(3, true)); say("into", into(7, true)); say("into", into(500, true)); for (int n = 1; n < 4; n++) say("branch", caught(n)); variadic(); numbers(); say("later", later); return 3; }
+int main() { integers(); floats(); structures(); classes(); exceptions(); control(); switches(); say("into", into(3, false)); say("into", into(3, true)); say("into", into(7, true)); say("into", into(500, true)); for (int n = 1; n < 4; n++) say("branch", caught(n)); variadic(); numbers(); say("later", later); return 3; }

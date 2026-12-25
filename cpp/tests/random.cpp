@@ -615,14 +615,14 @@ struct Gen {
     const string x(1, "ftwnspi"[k]);
     string to;
     switch (R(8)) {
-      case 0: to = w + "." + x + "[" + w + ".at]"; break;
+      case 0: to = w + "." + x + "[" + w + ".at & 3]"; break;
       case 1: to = w + "." + x + "[" + w + ".at++ & 3]"; break;
       case 2: to = w + "." + x + "[" + w + ".go(" + id() + ", (int)" + I(0) + ") & 3]"; break;
       case 3: to = w + ".p" + x + "[" + S(R(2)) + "]"; break;
       case 4: to = one(2) ? "*(" + w + ".p" + x + " + 1)" : "*&*" + w + ".p" + x; break;
       default: to = "*" + w + ".p" + x; break;
     }
-    if (k == 3 && one(3)) { k = 0; to = w + (one(2) ? ".pn->in" : ".n[" + w + ".at].in"); }
+    if (k == 3 && one(3)) { k = 0; to = w + (one(2) ? ".pn->in" : ".n[" + w + ".at & 3].in"); }
     return to + (k == 6 ? pick<string>({" = ", " = ", " += ", " ^= "}) : " = ") + worth(w, k, 2, true) + ";";
   }
   /// The elements of a list come from left to right, but GCC reads a variable in it only when all of them are evaluated.
@@ -712,8 +712,17 @@ struct Gen {
         loops++; bool w = inSwitch; inSwitch = true;
         for (int i = 0; i < k; i++) {
           if (!dflt && one(4)) { line("default: {"); dflt = true; } else line("case " + S(i) + ": {");
+          // A jump inside of the branch, forward or back, and a `break` as the last statement in its block.
+          const string n = one(3) ? name("sw") : "";
+          const bool back = one(2), inner = !n.empty() || one(4);
+          if (!n.empty()) line(back ? "static int " + n + "c; " + n + "c = 0; " + n + ": " + n + "c++;" : "if (" + C(1) + ") goto " + n + ";");
+          const bool more = i + 1 < k && one(5);     // the next `case` stands inside of this block
+          if (!n.empty() || more) line("{");
           block(1 + R(2));
-          line(one(3) ? "}" : "} break;");
+          if (!n.empty() || more) line("}");
+          if (!n.empty()) line(back ? "if (" + n + "c < 3 && " + C(1) + ") goto " + n + ";" : n + ": show(" + id() + ", " + I(0) + ");");
+          if (more) { line("show(" + id() + ", " + I(0) + ");"); line("case " + S(k + i) + ": show(" + id() + ", " + I(1) + ");"); }
+          line(one(3) ? "}" : inner ? "break; }" : "} break;");
         }
         inSwitch = w; loops--;
         line("}");

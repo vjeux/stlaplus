@@ -339,9 +339,8 @@ std::vector<const LabelDecl *> Body::doorsInto(const Stmt *S, const CompoundStmt
   return r;
 }
 
-void Body::compound(const CompoundStmt *S) {
-  group(S);
-  // Labels count when something in this block jumps to them. For jumps from outside see `entry` and `tailOf`.
+/// Labels count when something in this block jumps to them. For jumps from outside see `entry` and `tailOf`.
+bool Body::looped(const CompoundStmt *S) {
   std::set<const LabelDecl *> to;
   std::function<void(const Stmt *)> find = [&](const Stmt *X) {
     if (!X || isa<LambdaExpr>(X)) return;
@@ -354,7 +353,12 @@ void Body::compound(const CompoundStmt *S) {
     for (auto *L = label(X); L; L = label(L->getSubStmt())) labels |= to.count(L->getDecl()) != 0;
     labels |= !doorsInto(X, S).empty();
   }
-  if (!labels) {
+  return labels;
+}
+
+void Body::compound(const CompoundStmt *S) {
+  group(S);
+  if (!looped(S)) {
     for (const Stmt *X : S->body()) {
       while (auto *L = label(X)) { comments(L->getBeginLoc()); X = L->getSubStmt(); }
       stmt(X);
@@ -879,7 +883,7 @@ void Body::after() {
 void Body::tailBreaks(const Stmt *S, const Stmt *T, llvm::DenseSet<const Stmt *> &r) {
   if (!S) return;
   if (isa<BreakStmt>(S)) { if (breakOf.lookup(S) == T) r.insert(S); }
-  else if (auto *K = dyn_cast<CompoundStmt>(S)) { if (!K->body_empty()) tailBreaks(K->body_back(), T, r); }
+  else if (auto *K = dyn_cast<CompoundStmt>(S)) { if (!K->body_empty() && !looped(K)) tailBreaks(K->body_back(), T, r); }      // out of the loop of a block with labels it is a real `break`
   else if (auto *I = dyn_cast<IfStmt>(S)) { if (I->isConstexpr()) return; tailBreaks(I->getThen(), T, r); tailBreaks(I->getElse(), T, r); }
 }
 int Body::breaksTo(const Stmt *in, const Stmt *t) {
@@ -900,7 +904,19 @@ void Body::switchStmt(const SwitchStmt *S) {
   struct Group { std::vector<const Expr *> labels; bool dflt = false; std::vector<const Stmt *> body; };
   std::vector<Group> gs;
   std::vector<const Stmt *> top;
-  if (auto *K = dyn_cast<CompoundStmt>(S->getBody())) top.assign(K->body_begin(), K->body_end()); else top.push_back(S->getBody());
+  // `case 1: { a(); case 2: b(); }` is `case 1: a(); case 2: b();`, when nothing is destroyed at the end of the block.
+  llvm::DenseSet<const Stmt *> opened;
+  std::function<void(const Stmt *)> flat = [&](const Stmt *X) {
+    top.push_back(X);
+    const Stmt *Y = X;
+    while (auto *K = dyn_cast<SwitchCase>(Y)) Y = K->getSubStmt();
+    auto *K = dyn_cast<CompoundStmt>(Y);
+    if (!K || std::none_of(K->body_begin(), K->body_end(), [](const Stmt *Z) { return isa<SwitchCase>(Z); })) return;
+    for (auto *Z : K->body()) if (auto *D = dyn_cast<DeclStmt>(Z)) for (auto *W : D->decls()) if (auto *V = dyn_cast<VarDecl>(W)) if (V->getType()->isReferenceType() || u.destructible(V->getType())) return;
+    opened.insert(Y);
+    for (auto *Z : K->body()) flat(Z);
+  };
+  if (auto *K = dyn_cast<CompoundStmt>(S->getBody())) for (auto *X : K->body()) flat(X); else flat(S->getBody());
   for (auto *X : top) {
     const Stmt *Y = X;
     bool fresh = false;
@@ -911,7 +927,14 @@ void Body::switchStmt(const SwitchStmt *S) {
       Y = K->getSubStmt();
     }
     if (gs.empty()) { if (isa<DeclStmt>(Y)) u.fail(Y->getBeginLoc(), "declaration before the first case"); continue; }
-    gs.back().body.push_back(Y);
+    if (!opened.count(Y)) gs.back().body.push_back(Y);
+  }
+  // Statements with labels to which something among them jumps are a block of their own.
+  for (auto &g : gs) if (std::any_of(g.body.begin(), g.body.end(), [](const Stmt *X) { return isa<LabelStmt>(X); })) {
+    llvm::SmallVector<Stmt *, 8> all;
+    for (auto *X : g.body) all.push_back(const_cast<Stmt *>(X));
+    auto *B = CompoundStmt::Create(C, all, FPOptionsOverride(), all.front()->getBeginLoc(), all.back()->getEndLoc());
+    if (looped(B)) g.body = {B};
   }
   auto pattern = [&](const Group &g) {
     std::string p;

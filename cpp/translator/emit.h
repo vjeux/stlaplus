@@ -451,6 +451,7 @@ public:
   void stmt(const Stmt *S);
   void scoped(const Stmt *S);
   void compound(const clang::CompoundStmt *S);
+  bool looped(const clang::CompoundStmt *S);      // whether a loop goes around the block because something jumps to a label in it
   void ifStmt(const clang::IfStmt *S, const std::string &prefix);
   void whileStmt(const clang::WhileStmt *S);
   void doStmt(const clang::DoStmt *S);
