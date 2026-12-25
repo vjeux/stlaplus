@@ -82,6 +82,33 @@ let rec show = function
   | Fun _ -> "(fun _ -> \"fun\")"
   | Rec i -> spf "show_t%d" i | Sum i -> spf "show_s%d" i | Var -> "Rlib.v" | Obj -> "Rlib.o" | Exn -> "Printexc.to_string" | Mod -> "Rlib.m"
 
+(** What a `let rec` can define besides ordinary values. *)
+type kind = Function | Behind  (** a function behind something that is computed first *) | Functions | Tuple | Reference | Node | Suspended | Module | Numbers | Own of ty
+
+(** An int out of such a value, to be used where all of them are complete. [k] says how often functions go on. *)
+let use (x, kind) k =
+  match kind with
+  | Function | Behind -> spf "(%s %s)" x k
+  | Functions -> spf "((List.nth %s %d) %s)" x (rnd 4) k
+  | Tuple -> spf "(fst %s + (snd %s) %s)" x x k
+  | Reference -> spf "(!%s %s)" x k
+  | Node -> spf "(match %s with Rlib.Node t -> t.v %s | Rlib.Leaf -> 0)" x k
+  | Suspended -> spf "(Lazy.force %s)" x
+  | Module -> spf "(let (module M : Rlib.SIG) = %s in M.f %s)" x k
+  | Numbers -> spf "(Array.length %s + int_of_float %s.(0))" x x
+  | Own Int -> x
+  | Own t -> spf "(String.length (%s %s))" (show t) x
+
+(** Those that are not circles have a type that everything else can use too. *)
+let ordinary l =
+  let f = Fun (Int, Int) in
+  List.filter_map
+    (fun (x, kind) ->
+      match kind with
+      | Function | Behind -> Some (x, f) | Tuple -> Some (x, Pair (Int, f)) | Reference -> Some (x, Ref f) | Suspended -> Some (x, Lazy Int)
+      | Module -> Some (x, Mod) | Numbers -> Some (x, Arr Float) | Own t -> Some (x, t) | Functions | Node -> None)
+    l
+
 (* ---------------------------------------------------------------- expressions *)
 
 (** The variables, the newest first. *)
@@ -258,7 +285,7 @@ and call env (f : fn) d =
 
 and general env ty d =
   let e = exp env ty in
-  match rnd 34 with
+  match rnd 37 with
   | 0 | 1 -> spf "(%s; %s)" (any env d) (e d)
   | 2 | 3 -> let t = some_type 2 in let x = new_var env in spf "(let %s = %s in %s)" x (exp env t d) (exp (add x t env) ty d)
   | 4 | 5 -> let t = some_type 2 in let p, vs = pattern ~all:(chance 70) env t 2 in spf "(let %s = %s in %s)" p (exp env t d) (exp (adds vs env) ty d)
@@ -326,7 +353,70 @@ and general env ty d =
   | 30 -> spf "(let exception L of int in try %s with L x -> %s | E0 -> raise (L %s))" (spf "(if %s then raise (L %s)); %s" (exp env Bool 1) (exp env Int 1) (e d)) (exp (add "x" Int env) ty (d - 1)) (exp env Int 1)
   | 31 -> spf "(Fun.protect ~finally:(fun () -> %s) (fun () -> %s))" (exp env Unit (min d 1)) (e d)
   | 32 -> spf "(assert %s; %s)" (exp env Bool d) (e d)
+  | 34 | 35 -> recursive env ty d
   | _ -> read env ty d
+
+(** Values that refer to each other, and what is done with them. *)
+and recursive env ty d =
+  if chance 15 then begin
+    (* An array of which nobody knows whether it has numbers with a fraction. *)
+    let t = some_type 1 in
+    let any = fresh "any" and v = fresh "v" and p = fresh "p" and q = fresh "q" and x = fresh "x" and f = fresh "f" and y = fresh "y" and l = fresh "l" in
+    spf "(let %s (type any) (%s : any) (%s : any) : any array = let rec %s = (%s; [| %s; %s; %s |]) and %s = (fun () -> %s) and %s = %s and %s = [ %s ] in ignore (%s, %s); %s () in let %s = %s %s %s in %s)" any p q x
+      (exp env Unit 1) p q p f x y (exp env (some_type 1) 1) l x y l f v any (exp env t (d - 1)) (exp env t (d - 1)) (exp (add v (Arr t) env) ty d)
+  end
+  else begin
+    let defs, l = group env exp (d - 2) in
+    let env = adds (ordinary l) env in
+    let v = fresh "v" in
+    if chance 25 then spf "(let rec %s in %s)" defs (exp env ty d)
+    else spf "(let rec %s in let %s = %s in %s)" defs v (String.concat " + " (List.map (fun x -> use x "3") l)) (exp (add v Int env) ty d)
+  end
+
+(** The definitions of a `let rec` in which most are no functions, and what they are. OCaml first computes those whose size it does
+    not know, whatever the source says, and then the others. What is not complete yet can stand in a block or in a function already.
+    [now] makes what is computed at once. *)
+and group env now d =
+  let one i =
+    ( fresh "x",
+      if i = 0 then pick [ Function; Behind; Behind ]
+      else pick [ Function; Behind; Behind; Behind; Functions; Functions; Tuple; Reference; Node; Suspended; Module; Numbers; Own (Rec 0); Own Int; Own (some_type 1); Own (some_type 2) ] )
+  in
+  let l = List.init (2 + rnd 4) one in
+  let l = if chance 50 then List.rev l else l in
+  let is k = List.filter_map (fun (x, kind) -> if List.mem kind k then Some x else None) l in
+  let f () = pick (is [ Function; Behind ]) in
+  let first s = if chance 50 then spf "(%s; %s)" (now env Unit d) s else s in
+  let next k = use (pick l) k in
+  let goes_on ?(more = "") env =
+    let inner = add "k" Int env in
+    spf "tick (); let k = k land 3 in if k = 0 then %s else %s + %s%s" (exp inner Int d) (next "(k - 1)") (if chance 50 then next "(k - 1)" else exp inner Int d) more
+  in
+  let define (x, kind) =
+    let v = fresh "v" in
+    match kind with
+    | Function -> spf "%s k = %s" x (goes_on env)
+    | Behind -> (
+        let t = some_type 1 in
+        spf "%s = %s" x
+          (match rnd 6 with
+          | 0 | 1 -> spf "(let %s = %s in fun k -> %s)" v (now env t d) (goes_on (add v t env))
+          | 2 -> spf "(%s; fun k -> %s)" (now env Unit d) (goes_on env)
+          | 3 -> spf "(let %s = [ %s; %s ] in %s; fun k -> %s)" v (f ()) (f ()) (now env Unit d) (goes_on ~more:(spf " + (List.nth %s 1) (k - 1)" v) env)
+          | 4 -> spf "(let %s k = %s in %s; %s)" v (goes_on env) (now env Unit d) v
+          | _ -> spf "(let module L = struct let %s = %s end in let exception X of int in fun k -> try if k = 7 then raise (X k); %s with X k -> k)" v (now env t d) (goes_on (add ("L." ^ v) t env))))
+    | Functions ->
+        let last () = pick ("[]" :: x :: is [ Functions ]) in
+        spf "%s = %s" x (first (match rnd 3 with 0 -> spf "[ %s; %s ]" (f ()) (f ()) | 1 -> spf "%s :: %s" (f ()) (last ()) | _ -> spf "(let %s = %s in fun k -> k + %s) :: %s :: %s" v (now env Int d) v (f ()) (last ())))
+    | Tuple -> spf "%s = %s" x (first (spf "(%s, %s)" (now env Int d) (f ())))
+    | Reference -> spf "%s = %s" x (first (spf "ref %s" (f ())))
+    | Node -> spf "%s = %s" x (first (spf "Rlib.Node { v = %s; next = %s }" (f ()) (pick ("Rlib.Leaf" :: is [ Node ]))))
+    | Suspended -> spf "%s = lazy (%s + %s)" x (exp env Int d) (next "2")
+    | Module -> spf "%s = (module struct let v = %s let f x = tick (); if x land 3 = 0 then v else %s end : Rlib.SIG)" x (now env Int d) (next "(x land 3 - 1)")
+    | Numbers -> spf "%s = %s" x (first (spf "[| %s |]" (String.concat "; " (times (1 + rnd 3) (fun () -> now env Float d)))))
+    | Own t -> spf "%s = %s" x (now env t d)
+  in
+  String.concat " and " (List.map define l), l
 
 (** Takes a value out of something. *)
 and read env ty d =
@@ -511,12 +601,19 @@ let file i functions depth =
   done;
   line "let gi = ref (h 1)\nlet ga = [| h 2; h 3; h 4 |]\nlet gf = [| fl 1; fl 2 |]\nlet gs = ref (s 5)\nlet gr = { x = h 6; y = fl 7; z = s 8 }\nlet gt : (int, int) Hashtbl.t = Hashtbl.create 3";
   line "let reset () = gi := 1; ga.(0) <- 2; ga.(1) <- 3; ga.(2) <- 4; gf.(0) <- 1.; gf.(1) <- 2.; gs := \"s5\"; gr.x <- 6; gr.y <- 7.; gr.z <- \"s8\"; Hashtbl.reset gt";
-  let guarded t d = spf "(try %s with e -> say 1; print (Printexc.to_string e); %s)" (exp !globals t d) (leaf [] t) in
+  let guarded_in env t d = spf "(try fuel := 3000; %s with e -> fuel := 3000; say 1; print (Printexc.to_string e); %s)" (exp env t d) (leaf [] t) in
+  let guarded t d = guarded_in !globals t d in
+  let recursive () = if chance 50 then "", "0" else let defs, l = group !globals guarded_in 1 in spf "let rec %s" defs, spf "(try %s with _ -> 0)" (String.concat " + " (List.map (fun x -> use x "2") l)) in
   let nth = ref 0 in
   let tests = ref [] in
   for k = 1 to functions do
     (* Now and then something else than a function: these are computed when the program starts. *)
-    (match rnd 12 with
+    (match rnd 15 with
+    | 12 | 13 | 14 ->
+        let defs, l = group !globals guarded_in 2 in
+        line "let rec %s" defs;
+        globals := adds (ordinary l) !globals;
+        List.iter (fun x -> tests := spf "string_of_int %s" (use x "3") :: !tests) l
     | 0 | 1 -> let t = some_type 2 in let x = fresh "g" in line "let %s : %s = %s" x (name t) (guarded t depth); globals := add x t !globals; tests := spf "%s %s" (show t) x :: !tests
     | 2 -> let t = plain_type 2 in let p, vs = pattern ~all:true [] t 3 in line "let %s = %s" p (guarded t depth); globals := adds vs !globals; List.iter (fun (x, t) -> tests := spf "%s %s" (show t) x :: !tests) vs
     | 3 -> line "let _ = %s" (guarded (some_type 2) depth)
@@ -530,11 +627,13 @@ let file i functions depth =
         if with_ then made := c :: !made else classes := c :: !classes
     | 5 ->
         let m = fresh "A" in
-        line "module %s = struct let () = say %d let v = %s let f x = %s end" m (rnd 100) (guarded Int 2) (exp (add "x" Int (add "v" Int !globals)) Int depth);
+        let more, v = recursive () in
+        line "module %s = struct let () = say %d %s let v = %s + %s let f x = %s end" m (rnd 100) more (guarded Int 2) v (exp (add "x" Int (add "v" Int !globals)) Int depth);
         mods := m :: !mods; globals := add (m ^ ".v") Int (add (m ^ ".f") (Fun (Int, Int)) !globals)
     | 6 ->
         let m = fresh "F" in
-        line "module %s (X : SIG) = struct let () = say %d let v = %s let f x = %s end" m (rnd 100) (guarded Int 2) (exp (add "x" Int (add "v" Int (add "X.v" Int (add "X.f" (Fun (Int, Int)) !globals)))) Int depth);
+        let more, v = recursive () in
+        line "module %s (X : SIG) = struct let () = say %d %s let v = %s + %s let f x = %s end" m (rnd 100) more (guarded Int 2) v (exp (add "x" Int (add "v" Int (add "X.v" Int (add "X.f" (Fun (Int, Int)) !globals)))) Int depth);
         functors := m :: !functors;
         if !mods <> [] then begin
           let a = fresh "A" in
@@ -623,6 +722,7 @@ type o = < get : int; set : int -> unit; add : int -> int; text : string >
 let o (x : o) = Printf.sprintf "<%d %s>" x#get x#text
 class c0 = object (self) val mutable n = h 77 method get = n method set (x : int) = say x; n <- x method add (x : int) : int = say x; n <- n + x; self#get method text = "o" ^ string_of_int self#get end
 module type SIG = sig val v : int val f : int -> int end
+type 'a node = Leaf | Node of { v : 'a; mutable next : 'a node }
 let m (module M : SIG) = Printf.sprintf "M(%d)" M.v
 module M = Map.Make (struct type t = int let compare (a : int) b = print "c"; compare a b end)
 let map l = List.fold_left (fun m x -> M.add x (x * 2) m) M.empty l

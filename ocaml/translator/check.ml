@@ -35,6 +35,7 @@ let numbered = function Cmt_format.Implementation s -> Cmt_format.Implementation
 
 let number_in (l : Typedtree.attributes) = match l with a :: _ when a.attr_name.txt = mark -> a.attr_loc.loc_start.pos_cnum | _ -> 0
 let number_of (e : Typedtree.expression) = number_in e.exp_attributes
+let () = Compiler.number := number_of
 
 (** Numbers of the expressions and patterns that [Lower] looked at, or knows to be left out. *)
 let seen : (int, unit) Hashtbl.t = Hashtbl.create 100000
@@ -366,8 +367,13 @@ let excuse_handler why x = Hashtbl.replace excused (handler_key x) why
 let nodes : (int, unit) Hashtbl.t = Hashtbl.create 100000
 let note e = ignore (map (fun e -> Hashtbl.replace nodes e.n (); e) e)
 
+(** The nodes that put a value into a block, as they come from [Lower]. *)
+let fillings : (string, exp) Hashtbl.t = Hashtbl.create 100
+let target e = match e.d with Var v -> Printf.sprintf "the variable %s (%d)" v.vname v.vid | Glob g -> "the global " ^ g.gunit ^ "." ^ g.gname | _ -> "an expression"
+let filling e = (match e.d with Op ({ name = "update"; _ }, at :: _) -> Hashtbl.add fillings (target at) e | _ -> ()); e
+
 (** All functions as they come from [Lower]. *)
-let start fs = List.iter (fun f -> note f.body; iter (fun k what loc -> Hashtbl.replace all k (what, loc, f)) f.body) fs
+let start fs = List.iter (fun f -> note f.body; ignore (map filling f.body); iter (fun k what loc -> Hashtbl.replace all k (what, loc, f)) f.body) fs
 
 (** Nodes that [Lower] made: they must be in some function, or be the value of a constant of a module. *)
 let made_nowhere constants =
@@ -449,32 +455,98 @@ let compare_places fs =
 let stand_ins = ref 0
 let texts = ref 0
 
+(** Units that are the same only without the cases that are never reached. *)
+let without_cases = ref 0
+
 (** The texts of all units: a constant of another module can stand here itself. *)
 let all_texts : (string, unit) Hashtbl.t ref = ref (Hashtbl.create 1)
 
 (** What a stand-in is called in [Compiler.stand_ins]. *)
-let what_stand_in = function
-  | Fields ((246 | 250), _) -> "a lazy value" | Fields (_, n) | Either n -> string_of_int n ^ " fields" | Numbers n -> string_of_int n ^ " numbers" | Closure _ -> "a function" | Computed -> "nothing"
+let what_stand_in name = function
+  | Closure _ -> "a function" | Computed -> name ^ ": nothing" | (Fields (_, 0) | Numbers 0 | Either 0) -> name ^ ": nothing in it"
+  | Fields ((246 | 250), _) -> name ^ ": a lazy value" | Fields (_, n) | Either n -> Printf.sprintf "%s: %d fields" name n | Numbers n -> Printf.sprintf "%s: %d numbers" name n
+
+(** The cases of a unit that are never reached, as OCaml's compiler decides it: the numbers of what they do, and the texts in them.
+    Texts in a pattern with an alternative that fits everything say nothing either. *)
+let pointless tree =
+  let open Typedtree in
+  let cases = Hashtbl.create 10 and inside = Hashtbl.create 10 and said = Hashtbl.create 10 in
+  let redundant = ref [] in
+  let all = iter_typed ~each:{ pattern = (fun (type k) (p : k general_pattern) -> match p.pat_desc with Tpat_constant (Const_string (s, _, _)) -> Hashtbl.replace said s () | _ -> ()) }
+      (fun e -> Hashtbl.replace inside (number_of e) (); match e.exp_desc with Texp_constant (Const_string (s, _, _)) -> Hashtbl.replace said s () | _ -> ()) in
+  let useless (l : (value general_pattern * bool) list) =
+    let whole = { Tast_mapper.default with env = (fun _ e -> Load.env e) } in
+    redundant := [];
+    Parmatch.check_unused (fun _ p -> Some p) (List.map (fun (p, has_guard) -> { Parmatch.pattern = whole.pat whole p; has_guard; needs_refute = false }) l);
+    let l = !redundant in
+    fun (p : value general_pattern) -> List.mem p.pat_loc l
+  in
+  let leave c = Hashtbl.replace cases (number_of c.c_rhs) (); all.expr all c.c_rhs; Option.iter (all.expr all) c.c_guard; all.pat all c.c_lhs in
+  let values l = let useless = useless (List.map (fun c -> c.c_lhs, c.c_guard <> None) l) in List.iter (fun c -> if useless c.c_lhs then leave c) l in
+  let expr it (e : expression) =
+    (match e.exp_desc with
+    | Texp_match (_, l, _, _) ->
+        let part f = useless (List.filter_map (fun c -> Option.map (fun p -> p, c.c_guard <> None) (f (split_pattern c.c_lhs))) l) in
+        let value = part fst in
+        let exn = part snd in
+        List.iter (fun c -> let v, x = split_pattern c.c_lhs in if Option.fold ~none:true ~some:value v && Option.fold ~none:true ~some:exn x then leave c) l
+    | Texp_try (_, l, _) | Texp_function (_, Tfunction_cases { cases = l; _ }) -> values l
+    | _ -> ());
+    Tast_iterator.default_iterator.expr it e
+  in
+  let rec fits_all : type k. k general_pattern -> bool = fun p -> match p.pat_desc with Tpat_any | Tpat_var _ -> true | Tpat_alias (p, _, _, _, _) -> fits_all p | Tpat_or (a, b, _) -> fits_all a || fits_all b | _ -> false in
+  let pat (type k) it (p : k general_pattern) =
+    (match p.pat_desc with Tpat_or _ when fits_all p -> all.pat all p | _ -> ());
+    Tast_iterator.default_iterator.pat it p
+  in
+  let old = !Location.warning_reporter in
+  Location.warning_reporter := (fun loc w -> (match w with Warnings.Redundant_case -> redundant := loc :: !redundant | _ -> ()); None);
+  ignore (Warnings.parse_options false "+11+12");
+  let it = { Tast_iterator.default_iterator with expr; pat } in
+  it.structure it tree;
+  Location.warning_reporter := old;
+  cases, inside, said
 
 (** Compares a unit with the code that OCaml's compiler makes of all of it: the blocks that stand for recursive values, how many and of
     which size, and the texts, among them the names of exceptions, functions and places. This knows nothing of the rules in [Lower]. *)
 let compare_code ~imports name tree ~literals ~exceptions bodies =
-  let code = Compiler.code ~imports name tree in
   let classes, labels = Compiler.objects tree in
-  let own = Hashtbl.create 10 and there = Hashtbl.create 100 in
-  List.iter (fun s -> Hashtbl.replace there s ()) exceptions;
-  let rec text = function Cstr s -> Hashtbl.replace there s () | Cblock (_, l) -> List.iter text l | _ -> () in
-  let rec node e =
-    (match e.d with StandIn s -> Hashtbl.replace own e.n (what_stand_in s) | Const c -> text c | Named (_, x) -> look x | Op ({ name = "is"; text; _ }, _) -> Hashtbl.replace there (Hashtbl.find literals text) () | _ -> ());
-    e
-  and look e = ignore (map node e) in
-  List.iter look bodies;
-  let own = List.sort compare (Hashtbl.fold (fun _ s l -> s :: l) own []) and theirs = Compiler.stand_ins ~classes code in
-  stand_ins := !stand_ins + List.length theirs;
-  if own <> theirs then complain "%s: OCaml makes blocks for these recursive values: %s; here they are: %s" name (String.concat ", " theirs) (String.concat ", " own);
-  let theirs = Compiler.texts code in
-  Hashtbl.iter (fun s () -> incr texts; if not (Hashtbl.mem there s || Hashtbl.mem labels s) then complain "%s: the text %S is in OCaml's code, but not here" name s) theirs;
-  Hashtbl.iter (fun s () -> if not (Hashtbl.mem theirs s || Hashtbl.mem !all_texts s) then complain "%s: the text %S is here, but not in OCaml's code" name s) there
+  let compare_with (cases, inside, said) =
+    let code = Compiler.code ~without:cases ~imports name tree in
+    (* What the cases that are never reached became. *)
+    let away = Hashtbl.create 10 in
+    Hashtbl.iter (fun n () -> List.iter (fun x -> ignore (map (fun e -> Hashtbl.replace away e.n (); e) x)) (Hashtbl.find_all became n)) inside;
+    let own = Hashtbl.create 10 and there = Hashtbl.create 100 and wrong = ref [] in
+    let say fmt = Printf.ksprintf (fun s -> wrong := s :: !wrong) fmt in
+    List.iter (fun s -> Hashtbl.replace there s ()) exceptions;
+    let rec text = function Cstr s -> Hashtbl.replace there s () | Cblock (_, l) -> List.iter text l | _ -> () in
+    let stand_in name s n = if not (Hashtbl.mem away n) then Hashtbl.replace own n (what_stand_in name s) in
+    let rec node e =
+      (match e.d with
+      | Let (v, { d = StandIn s; n; _ }, _) -> stand_in v.vname s n
+      | SetGlob (g, { d = StandIn s; n; _ }) -> let n' = String.rindex g.gname '.' in stand_in (String.sub g.gname (n' + 1) (String.length g.gname - n' - 1)) s n
+      | Const c -> text c | Named (_, x) -> look x | Op ({ name = "is"; text; _ }, _) -> Hashtbl.replace there (Hashtbl.find literals text) () | _ -> ());
+      e
+    and look e = ignore (map node e) in
+    List.iter look bodies;
+    let own = List.sort compare (Hashtbl.fold (fun _ s l -> s :: l) own []) and theirs = Compiler.stand_ins ~classes code in
+    if own <> theirs then say "%s: OCaml makes blocks for these recursive values: %s; here they are: %s" name (String.concat ", " theirs) (String.concat ", " own);
+    let known = Compiler.texts code in
+    Hashtbl.iter (fun s () -> if not (Hashtbl.mem there s || Hashtbl.mem labels s || Hashtbl.mem said s) then say "%s: the text %S is in OCaml's code, but not here" name s) known;
+    Hashtbl.iter (fun s () -> if not (Hashtbl.mem known s || Hashtbl.mem !all_texts s || Hashtbl.mem said s) then say "%s: the text %S is here, but not in OCaml's code" name s) there;
+    !wrong, List.length theirs, Hashtbl.length known
+  in
+  let nothing () = Hashtbl.create 1 in
+  let wrong, n, k =
+    match compare_with (nothing (), nothing (), nothing ()) with
+    | [], n, k -> [], n, k
+    | first, n, k ->
+        let ((cases, _, said) as without) = pointless tree in
+        if Hashtbl.length cases + Hashtbl.length said = 0 then first, n, k else (let ((wrong, _, _) as r) = compare_with without in if wrong = [] then incr without_cases; r)
+  in
+  stand_ins := !stand_ins + n;
+  texts := !texts + k;
+  List.iter (complain "%s") wrong
 
 (* ---------------------------------------------------------------- the order *)
 
@@ -651,13 +723,13 @@ let filled = ref 0
     too, like the one that all empty arrays share. That the sizes and the tags are OCaml's own is what [compare_code] says; when the
     program runs, `vm.update` looks at them once more. *)
 let targets fs =
-  let name e = match e.d with Var v -> Printf.sprintf "the variable %s (%d)" v.vname v.vid | Glob g -> "the global " ^ g.gunit ^ "." ^ g.gname | _ -> "an expression" in
+  let name = target in
   let all f body = ignore (map (fun e -> f e; e) body) in
   List.iter
     (fun (f : fn) ->
       let blocks = Hashtbl.create 5 and named = Hashtbl.create 5 and got = Hashtbl.create 5 in
       let block at (x : exp) = match x.d with StandIn _ -> Hashtbl.replace named x.n (); Hashtbl.add blocks (name at) x.n | _ -> () in
-      all (fun e -> match e.d with Let (v, x, _) -> block (mk V (Var v)) x | SetGlob (g, x) -> block (mk V (Glob g)) x | _ -> ()) f.body;
+      all (fun e -> match e.d with Let (v, x, _) -> block (mk V (Var v)) x | SetGlob (g, x) -> block (mk V (Glob g)) x | Seq (({ d = StandIn _; _ } as x), _) -> Hashtbl.replace named x.n () | _ -> ()) f.body;
       let time n = match Hashtbl.find_all times n with [ (_, from, until, _, _) ] -> from, until | _ -> complain "%s: a block for a recursive value is made twice" f.fname; 0, 0 in
       all
         (fun e ->
@@ -670,7 +742,10 @@ let targets fs =
               | l -> complain "%s: a value is put into %s, for which there are %d blocks in %s" (place x.loc) (name at) (List.length l) f.fname)
           | _ -> ())
         f.body;
-      Hashtbl.iter (fun n _ -> incr filled; let k = List.length (Hashtbl.find_all got n) in if k <> 1 then complain "%s in %s stands for a recursive value and gets %d values" n f.fname k) blocks)
+      Hashtbl.iter (fun n _ -> incr filled; let k = List.length (Hashtbl.find_all got n) in
+        (* Without a value only if something said that one never gets there. *)
+        let gone () = match Hashtbl.find_all fillings n with [ x ] -> Hashtbl.mem excused (key x) | _ -> false in
+        if not (k = 1 || (k = 0 && gone ())) then complain "%s in %s stands for a recursive value and gets %d values" n f.fname k) blocks)
     fs
 
 (* ---------------------------------------------------------------- the text *)
@@ -781,7 +856,8 @@ let finish ~verbose =
     Hashtbl.iter (fun why n -> Printf.eprintf ", %d %s" n why) excuses;
     prerr_newline ();
     Printf.eprintf "  %d values are put into a block that stands for them, each into one of its own\n" !filled;
-    Printf.eprintf "  OCaml's own code has %d blocks that stand for recursive values and %d texts, counted by unit: all are here\n" !stand_ins !texts;
+    Printf.eprintf "  OCaml's own code has %d blocks that stand for recursive values and %d texts, counted by unit: all are here%s\n" !stand_ins !texts
+      (if !without_cases = 0 then "" else Printf.sprintf " (in %d units without what is in cases that are never reached)" !without_cases);
     prerr_endline ("  the same in what is left out: " ^ String.concat ", " (List.sort compare (Hashtbl.fold (fun what n l -> Printf.sprintf "%s: %d" what n :: l) left_counts [])));
     prerr_endline ("  found again at their places: " ^ String.concat ", " (List.sort compare (Hashtbl.fold (fun what n l -> Printf.sprintf "%s: %d" what n :: l) counts [])))
   end;

@@ -69,7 +69,7 @@ let expr (sub : Tast_mapper.mapper) (e : Typedtree.expression) =
       { e with exp_desc = Texp_apply (f, [ Nolabel, Arg { e with exp_desc = Texp_constant (Const_int 0) } ]) }
   | _ -> Tast_mapper.default.expr sub e
 
-let codes : (string, lambda) Hashtbl.t = Hashtbl.create 100
+let codes : (string * bool, lambda) Hashtbl.t = Hashtbl.create 100
 
 (** The names of units whose calls are not translated, see `leave_out` in main.ml. *)
 let without : (string, unit) Hashtbl.t = Hashtbl.create 5
@@ -80,6 +80,12 @@ let structure_items (sub : Tast_mapper.mapper) (s : Typedtree.structure) =
   let stays (i : Typedtree.structure_item) =
     match i.str_desc with Tstr_eval (e, _) -> not (calls e) | Tstr_value (_, l) -> not (List.for_all (fun (b : Typedtree.value_binding) -> calls b.vb_expr) l) | _ -> true in
   Tast_mapper.default.structure sub { s with str_items = List.filter stays s.str_items }
+
+(** The number that [Check] gave an expression. *)
+let number : (Typedtree.expression -> int) ref = ref (fun _ -> 0)
+
+let case : type k. (int, unit) Hashtbl.t -> Tast_mapper.mapper -> k Typedtree.case -> k Typedtree.case =
+ fun without sub c -> if Hashtbl.mem without (!number c.c_rhs) then { c with c_lhs = sub.pat sub c.c_lhs; c_guard = None; c_rhs = { c.c_rhs with exp_desc = Texp_constant (Const_int 0) } } else Tast_mapper.default.case sub c
 
 (** The compiler names an exception after the main module of the library, `Eio.Fs.E`, if it has that one. When most libraries were
     built it was not there yet, and the name is `Eio__Fs.E`. The file with the typed tree says which modules the compiler had read. *)
@@ -93,19 +99,20 @@ let structure_item ~imports name (sub : Tast_mapper.mapper) (i : Typedtree.struc
   | Tstr_typext { tyext_constructors = l; _ } when List.for_all new_ l && not (List.mem main imports) -> { i' with str_env = Env.empty }
   | _ -> i'
 
-(** The code of a unit, before the compiler makes it better. *)
-let code ~imports name (t : Typedtree.structure) =
-  match Hashtbl.find_opt codes name with
+(** The code of a unit, before the compiler makes it better. The cases whose numbers are in [without] do nothing. *)
+let code ?(without = Hashtbl.create 1) ~imports name (t : Typedtree.structure) =
+  let all = Hashtbl.length without = 0 in
+  match Hashtbl.find_opt codes (name, all) with
   | Some c -> c
   | None ->
       let old = !Location.warning_reporter in
       Location.warning_reporter := (fun _ _ -> None);
       Load.at name;
-      let it = { whole with expr; structure = structure_items; structure_item = structure_item ~imports name } in
+      let it = { whole with expr; structure = structure_items; structure_item = structure_item ~imports name; case = (fun sub c -> case without sub c) } in
       let c = try (Translmod.transl_store_implementation name (it.structure it t, Tcoerce_none)).code with Misc.Fatal_error -> failwith (name ^ ": OCaml's compiler cannot make code of it") in
       Load.at "Nothing";
       Location.warning_reporter := old;
-      Hashtbl.replace codes name c;
+      Hashtbl.replace codes (name, all) c;
       c
 
 let rec iter f c = f c; iter_head_constructor (iter f) c
@@ -158,7 +165,8 @@ let stand_ins ~classes c =
     (function
       | Llet (_, _, id, Lprim (Pccall { prim_name; _ }, args, _), _) when is_stand_in prim_name && not (List.exists (Ident.same id) classes || Hashtbl.mem kept (Ident.unique_name id)) ->
           let n = match args with [ Lconst (Const_int n) ] -> n | _ -> 1 in
-          l := (if Ident.name id = "letrec_function_context" then "a function" else if prim_name = "caml_alloc_dummy_lazy" then "a lazy value" else Printf.sprintf "%d %s" n (if prim_name = "caml_alloc_dummy_float" then "numbers" else "fields")) :: !l
+          let name = Ident.name id in
+          l := (if name = "letrec_function_context" then "a function" else if prim_name = "caml_alloc_dummy_lazy" then name ^ ": a lazy value" else if n = 0 then name ^ ": nothing in it" else Printf.sprintf "%s: %d %s" name n (if prim_name = "caml_alloc_dummy_float" then "numbers" else "fields")) :: !l
       | _ -> ())
     c;
   List.sort compare !l
