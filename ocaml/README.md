@@ -85,15 +85,15 @@ inputs and with ordinary tables, and the tests of tla-ts. The Blood files of Zen
 numbers of their constants.
 
 Programs made at random with recursive values: 6 sets are through, with 27,788 lines, and all of them are the same. A seventh set was
-stopped by the check of places in the source and has to be looked at. For 28 of the 50 older sets the translator of now writes the
+stopped by the check of places in the source and has to be looked at. For 29 of the 50 older sets the translator of now writes the
 same Blood text as before; the others are not looked at yet. All of tlapm's own inline tests pass, translated with this version.
 
 **The collector** that marks in steps came last, on 25 December 2026. What is said above was compared with the collector before it,
 which stopped the program to mark everything. With the new one these are the same as with the original: the 579 modules, the 97
 modules with `--stretch 0.01`, and the 14 small programs, those also while it marks all the time and with a collection at every
 allocation. In 97 modules it marked all the time and searched everything again before each of 680 times when it gave memory back;
-nothing was missing. 28 mistakes were put into it, one at a time: `tests/programs/marking.ml` finds 27 of them, and the last one since
-it writes more weak pointers at once. Open points:
+nothing was missing. 28 mistakes were put into it, one at a time. `tests/programs/marking.ml` found 27 of them. For the last one it had
+to write more weak pointers at once, and now it finds that one too. Open points:
 
 - The sessions of the language server, Zenon, the sets of options, the damaged inputs, the provers that never answer and the random
   programs were not run with it yet, or are still running. In Zenon the names in a proof depend on when the collector runs, so more
