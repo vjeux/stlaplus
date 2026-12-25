@@ -268,7 +268,8 @@ Interrupts, which end proofs that take too long, arrive at the same places. So u
 nor calls a function that it got as a value cannot be interrupted; Isabelle has none that could run for ever.
 
 Recursion that never ends uses up the stack. Poly/ML interrupts such a thread, and the proof that it worked on fails. The same
-happens here, with the same message; a thread has 1 GiB for it, the original a quarter of that.
+happens here, with the same message. A thread has 1 GiB for its stack in both programs, but calls need more of it here: in the
+search that follows, the stack is full after 767,210 steps, and the original had taken 128 MB for all its stacks after 1.6 million.
 
 This limit, and the end of the memory, are reached earlier than in the original. An example are two theories that `tlapm` wrote for
 modules of its tests, when the proof was changed to `using assms by force`. Neither program came to an end of the search there, and
