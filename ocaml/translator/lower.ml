@@ -2873,6 +2873,7 @@ let find_types st tree =
   | _ -> ()
 
 let unit_ (src : Load.source) : entry list =
+  let first = !counter in
   let local s = let n = String.length src.space in if n > 0 && Prims.starts s (src.space ^ ".") then String.sub s (n + 1) (String.length s - n - 1) else s in
   local_ := local;
   current := src.uname;
@@ -2898,6 +2899,7 @@ let unit_ (src : Load.source) : entry list =
         s.sig_items
   | _ -> failwith (src.uname ^ ": no typed tree of the whole unit"));
   (match src.tree with Cmt_format.Implementation s -> Check.looked_at s | _ -> ());
+  Hashtbl.replace Check.of_unit src.uname (first, !counter);
   Hashtbl.iter (fun n () -> Hashtbl.replace names n ()) st.used;
   List.rev st.entries
 let () = force_ := fun st a -> force st a.loc (coerce V a)

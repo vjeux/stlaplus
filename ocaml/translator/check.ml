@@ -461,6 +461,9 @@ let without_cases = ref 0
 (** The texts of all units: a constant of another module can stand here itself. *)
 let all_texts : (string, unit) Hashtbl.t ref = ref (Hashtbl.create 1)
 
+(** The numbers of the nodes that a unit became, from the first to the last. *)
+let of_unit : (string, int * int) Hashtbl.t = Hashtbl.create 100
+
 (** What a stand-in is called in [Compiler.stand_ins]. *)
 let what_stand_in name = function
   | Closure (_, true) -> "a function" | Closure (_, false) -> "" | Computed -> name ^ ": nothing" | (Fields (_, 0) | Numbers 0 | Either 0) -> name ^ ": nothing in it"
@@ -520,7 +523,7 @@ let compare_code ~imports name tree ~literals ~exceptions bodies =
     let say fmt = Printf.ksprintf (fun s -> wrong := s :: !wrong) fmt in
     List.iter (fun s -> Hashtbl.replace there s ()) exceptions;
     let rec text = function Cstr s -> Hashtbl.replace there s () | Cblock (_, l) -> List.iter text l | _ -> () in
-    let stand_in name s n = if not (Hashtbl.mem away n) then Hashtbl.replace own n (what_stand_in name s) in
+    let stand_in name s n = if not (Hashtbl.mem away n) then Hashtbl.replace own n (what_stand_in (Names.ident name) s) in
     let rec node e =
       (match e.d with
       | Let (v, { d = StandIn s; n; _ }, _) -> stand_in v.vname s n
@@ -532,7 +535,10 @@ let compare_code ~imports name tree ~literals ~exceptions bodies =
     let own = List.sort compare (Hashtbl.fold (fun _ s l -> if s = "" then l else s :: l) own []) and theirs = Compiler.stand_ins ~classes code in
     if own <> theirs then say "%s: OCaml makes blocks for these recursive values: %s; here they are: %s" name (String.concat ", " theirs) (String.concat ", " own);
     let known = Compiler.texts code in
-    Hashtbl.iter (fun s () -> if not (Hashtbl.mem there s || Hashtbl.mem labels s || Hashtbl.mem said s) then say "%s: the text %S is in OCaml's code, but not here" name s) known;
+    (* A text that was translated, but then nobody asked for it: [made_nowhere] wants a reason for that. *)
+    let from, until = Hashtbl.find of_unit name in
+    let translated s = let found = ref false in for n = from to until do match Hashtbl.find_opt made n with Some { d = Const (Cstr t); _ } when t = s -> found := true | _ -> () done; !found in
+    Hashtbl.iter (fun s () -> if not (Hashtbl.mem there s || Hashtbl.mem labels s || Hashtbl.mem said s || translated s) then say "%s: the text %S is in OCaml's code, but not here" name s) (Compiler.texts ~used:true code);
     Hashtbl.iter (fun s () -> if not (Hashtbl.mem known s || Hashtbl.mem !all_texts s || Hashtbl.mem said s) then say "%s: the text %S is here, but not in OCaml's code" name s) there;
     !wrong, List.length theirs, Hashtbl.length known
   in

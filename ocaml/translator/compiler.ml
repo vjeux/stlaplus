@@ -165,14 +165,15 @@ let stand_ins ~classes c =
     (function
       | Llet (_, _, id, Lprim (Pccall { prim_name; _ }, args, _), _) when is_stand_in prim_name && not (List.exists (Ident.same id) classes || Hashtbl.mem kept (Ident.unique_name id)) ->
           let n = match args with [ Lconst (Const_int n) ] -> n | _ -> 1 in
-          let name = Ident.name id in
-          l := (if name = "letrec_function_context" then "a function" else if prim_name = "caml_alloc_dummy_lazy" then name ^ ": a lazy value" else if n = 0 then name ^ ": nothing in it" else Printf.sprintf "%s: %d %s" name n (if prim_name = "caml_alloc_dummy_float" then "numbers" else "fields")) :: !l
+          let name = Names.ident (Ident.name id) in
+          l := (if Ident.name id = "letrec_function_context" then "a function" else if prim_name = "caml_alloc_dummy_lazy" then name ^ ": a lazy value" else if n = 0 then name ^ ": nothing in it" else Printf.sprintf "%s: %d %s" name n (if prim_name = "caml_alloc_dummy_float" then "numbers" else "fields")) :: !l
       | _ -> ())
     c;
   List.sort compare !l
 
-(** All texts in the code. *)
-let texts c =
+(** All texts in the code. With [~used] only those that are still there when the compiler has thrown away what nobody uses. *)
+let texts ?(used = false) c =
+  let c = if used then Simplif.simplify_lambda c else c in
   let l = Hashtbl.create 100 in
   let rec constant = function Const_immstring s -> Hashtbl.replace l s () | Const_block (_, k) -> List.iter constant k | _ -> () in
   iter
