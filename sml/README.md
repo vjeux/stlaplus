@@ -80,18 +80,9 @@ must refuse, `--options FROM TO` makes `etc/options.yxml` from `etc/options`.
 
 ## How it is checked
 
-**Which runs belong to this version.** The last change concerns only what happens when the memory is used up inside of a function
-that cannot be interrupted: a message and exit code 1 instead of a trap. All checks are made again with each version, and not all of
-them are finished for this one.
-
-- Finished: the comparison of all constants, axioms and theorems, with 8 threads and with one; `--threads` and `--refusals`; the
-  theories with a mistake; the 941 theories, where all exit codes are the same (832 seconds, the original 947); the same with forced
-  collections; the 2,400 runs with too little memory; the 2,040 broken theories without forced collections; all random programs; the
-  search under [Threads](#threads).
-- Still running, so these numbers are from the version before (commit `0f000603`): the text of the 941 theories and the lines that
-  come by chance; the broken theories with forced collections; `tests/memory.ML` and the references that are forgotten on purpose;
-  the tables under [Speed](#speed); the largest theory files.
-- Running with this version, and not finished: the 118 theories for which the original needs more than a minute.
+**Which runs belong to this version.** All checks are made again with each version. The numbers here are from runs with commit
+`e33b8d1e`, except where another one is named; what came after it changes only this text. Not finished yet: the 118 theories for
+which the original needs more than a minute.
 
 - **The theories.** `--facts` writes every constant with its type, every axiom and every theorem of the 15 theories with its
   statement as text, a hash of the term behind it, and its hypotheses and oracles. The same ML code writes them in the
@@ -99,14 +90,14 @@ them are finished for this one.
 - **What tlapm asks.** The original `tlapm` ran on the 573 modules of its tests, examples and library with every theory file kept
   that it wrote for Isabelle: 1,059 different ones, from a single obligation to a whole module of 7 MB. Isabelle came to an end for
   941 of them, most within the time that `tlapm` gives it and some with more. All 941 end in the same way here: 532 are proved, 409
-  fail, with the same exit code. What is written is the same, apart from times and the order of the lines, for 939 of them. The
-  other two fail while several proofs run at the same time, and which lines are still written then is a matter of luck, in the
-  original too. One such theory ran 1,000 times in both programs, with 8 threads. The same lines come in some runs only, but not
-  equally often: one of them in 3 runs of the original and in 495 here. For the other theory a line came in 5 of 40 runs of the
-  original and in 15 of 40 here. With one thread, two theories ran 100 times, and both programs wrote the same every time. The
-  remaining 118 were stopped in the original after a minute. They run now for ten minutes each. Of the first 15, 2 end in both
-  programs, in the same way; 9 end in neither, with no difference in the text so far; and 4 end only here, because the memory or the
-  stack is full.
+  fail, with the same exit code. What is written is the same, apart from times and the order of the lines, for 940 of them. The
+  other one fails while several proofs run at the same time, and which lines are still written then is a matter of luck, in the
+  original too. It ran 1,000 times in both programs, with 8 threads. The same line comes in some runs only, but not equally often:
+  in 8 runs of the original and in 876 here; with the version before this one, and other programs on the machine, it was 3 and 495.
+  There is a second theory of this kind, for which a line came in 7 of 40 runs of the original and in 17 of 40 here. With one
+  thread, two theories ran 100 times, and both programs wrote the same every time. The remaining 118 were stopped in the original
+  after a minute. They run now for ten minutes each. Of the first 15, 2 end in both programs, in the same way; 9 end in neither,
+  with no difference in the text so far; and 4 end only here, because the memory or the stack is full.
 - **One thread and several.** The facts are identical with `-o threads=1` and with 8 threads, build after build. `--threads`
   runs 17 checks of locks, waiting, timeouts, interrupts, cancelled proofs and deep or endless recursion; the original prints
   the same.
@@ -119,12 +110,14 @@ them are finished for this one.
   largest): 1.6 million collections moved 2.1 billion new objects and 354 million old ones. No object was lost, and all theories
   ended as in the original. In 94 of them a line was there or missing that comes only in some runs of the original, too. The same
   was done with 2,040 broken theories, others than those below: both programs refuse the same 1,307, one of them with another text
-  because of a wrong character in ML code, and accept the same 679. The other 54 were left out there, because the original did not
-  end within a minute: `auto` (41), `blast` (10) or `clarsimp` (3) looks for a proof of something that most often is not true any
-  more. These 54 ran later without forced collections, one minute each: 50 end in neither program, with no difference in the text so
-  far, and 4 end only here, after 29 to 46 seconds, because the memory or the stack is full. With forced collections and checks they
-  ran for four minutes each; none ended, and nothing was found. The 2,224 programs of `effects.ML`, `folds.ML`, `shapes.ML` and
-  `unused.ML` below gave the same answers with a collection after every 32 and after every 100 kilobytes.
+  because of a wrong character in ML code, and accept the same 679. One more is refused by the original after 53 seconds, because
+  the stack is full; here it is refused in the same way after 27 seconds without forced collections, and with them it had not ended
+  after 50 minutes. The other 53 were left out there, because the original did not end within a minute: `auto`, `blast` or
+  `clarsimp` looks for a proof of something that most often is not true any more. These 53 ran later without forced collections, one
+  minute each: 50 end in neither program, with no difference in the text so far, and 3 end only here, after 29 to 46 seconds,
+  because the memory or the stack is full. With forced collections and checks they ran for four minutes each; none ended, and
+  nothing was found. The 2,224 programs of `effects.ML`, `folds.ML`, `shapes.ML` and `unused.ML` below gave the same answers with a
+  collection after every 32 and after every 100 kilobytes.
 - **References.** `tests/memory.ML` has objects of every kind and of sizes around all limits. They are reached in every way that
   there is: from values at the top level, functions that wait for an answer, arguments that were evaluated already, old arrays and
   references that got something new, closures, exceptions, streams, and threads that wait for a mutex, a condition, a time or their
@@ -203,14 +196,14 @@ programs by turns:
 
 | | this program | original |
 |---|---|---|
-| building the two sessions | 5.9 s | 30 s |
-| 941 theories from `tlapm`, together | 871 s | 983 s |
-| the 56 of them for which the original needs more than two seconds | 755 s | 768 s |
-| the largest of them, 7 MB (middle of five runs) | 19 s, 2.5 GB | 28 s, 2.8 GB |
-| a module of 3.9 MB (middle of five runs) | 33 s, 1.8 GB | 39 s, 1.8 GB |
+| building the two sessions | 5.7 s | 30 s |
+| 941 theories from `tlapm`, together | 832 s | 947 s |
+| the 54 of them for which the original needs more than two seconds | 721 s | 734 s |
+| the largest of them, 7 MB (middle of five runs) | 18 s, 2.4 GB | 28 s, 2.8 GB |
+| a module of 3.9 MB (middle of five runs) | 31 s, 1.8 GB | 38 s, 1.6 GB |
 
-It starts in 20 milliseconds, and 889 of the 941 theories are checked faster than by the original. Long proofs take about as long as
-there. The original sometimes ended after five seconds with "Run out of store", although there was enough; two such runs were
+It starts in 20 milliseconds, and 902 of the 941 theories are checked faster than by the original. Long proofs take about as long as
+there. The original sometimes ended after five seconds with "Run out of store", although there was enough; one such run was
 repeated.
 
 **Long proofs take more memory here.** For proofs of more than a second it is 1.1 GB in the middle, and 0.1 to 0.4 GB in the
