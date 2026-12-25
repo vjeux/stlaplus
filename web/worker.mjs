@@ -11,7 +11,8 @@ const LONG = new Set(['read', 'write', 'lseek', 'getdents64', 'readlink']); // t
 const ENOSYS = 38;
 
 // Shared numbers: first how often each gate may be passed, then two locks and the state of the call. The last ones are the call itself, in words of 64 bits.
-const GATES = 1100, CALLER = 1100, STARTER = 1101, STATE = 1102, NEVER = 1103, CALL = 1030;
+// There is a gate for each of the 2,000 threads, and some more: see runtime/thread.blood.
+const GATES = 2100, CALLER = 2100, STARTER = 2101, STATE = 2102, NEVER = 2103, CALL = 1060;
 const IDLE = 0, ASKED = 1, ANSWERED = 2;
 
 const STACK = 16 << 20;   // memory for the locals of a thread that need an address

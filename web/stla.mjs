@@ -50,7 +50,7 @@ export function start({ module, args, files = {}, heapMb = 1024, processors = na
   const about = { module, processors, cwd, host };
   let shared;
   if (threads) {
-    shared = { ...about, memory: makeMemory(bytes), control: new SharedArrayBuffer(8320) };
+    shared = { ...about, memory: makeMemory(bytes), control: new SharedArrayBuffer(8640) };
     make().postMessage({ be: 'files', ...shared, files: inside });
     make().postMessage({ be: 'thread', ...shared, args, heap });
   } else make().postMessage({ be: 'turns', ...about, bytes, args, heap, files: inside });

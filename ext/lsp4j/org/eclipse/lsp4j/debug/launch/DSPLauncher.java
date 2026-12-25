@@ -42,6 +42,12 @@ public final class DSPLauncher {
       return f;
     }
     private static boolean closed(Throwable t) { return t instanceof InterruptedIOException || t instanceof java.nio.charset.CharacterCodingException || "Pipe closed".equals(t.getMessage()) || "Pipe broken".equals(t.getMessage()) || "Socket closed".equals(t.getMessage()) || "Socket is closed".equals(t.getMessage()); }
+    /** Whether the other side has gone. Then the debugger waits for the next one. Any other failure of the stream ends it. */
+    private static boolean gone(Throwable t) {
+      String m = t.getMessage();
+      return t instanceof InterruptedIOException || t instanceof java.nio.channels.ClosedChannelException || t instanceof IOException && ("Stream closed".equals(m) || "Pipe closed".equals(m))
+          || t instanceof java.net.SocketException && ("Connection reset".equals(m) || "Socket closed".equals(m) || "Broken pipe (Write failed)".equals(m));
+    }
 
     private synchronized void send(String type, String name, Object request, boolean ok, String message, Object body) throws IOException {
       StringWriter s = new StringWriter();
@@ -68,29 +74,41 @@ public final class DSPLauncher {
 
     /** Reads messages until the stream ends. */
     private void listen() {
-      StringBuilder line = new StringBuilder();
-      int length = 0;
-      boolean blank = false;
+      StringBuilder line = new StringBuilder(), all = new StringBuilder();
+      int length = -1;
+      String code = "UTF-8";
       try {
         while (true) {
           int c = in.read();
           if (c < 0) return;
+          all.append((char) c);
           if (c == '\r') continue;
           if (c != '\n') { line.append((char) c); continue; }
           if (line.length() > 0) {
-            int k = line.indexOf(":");
-            if (k > 0 && line.substring(0, k).trim().equalsIgnoreCase("Content-Length")) try { length = Integer.parseInt(line.substring(k + 1).trim()); } catch (NumberFormatException e) { DSPLauncher.log(INPUT, "fireError", Level.SEVERE, e.getMessage(), e); }
+            int k = line.indexOf(":"), n = line.indexOf("charset=");
+            String name = k < 0 ? "" : line.substring(0, k).trim();
+            if (name.equals("Content-Length")) try { length = Integer.parseInt(line.substring(k + 1).trim()); } catch (NumberFormatException e) { error(e); }
+            if (name.equals("Content-Type") && n >= 0) code = line.substring(n + 8).trim();
             line.setLength(0);
             continue;
           }
-          if (length <= 0) { String m = "Missing header Content-Length in input \"\""; DSPLauncher.log(INPUT, "fireError", Level.SEVERE, m, new IllegalStateException(m)); continue; }
-          byte[] b = in.readNBytes(length);
-          if (b.length < length) return;
-          length = 0;
-          try { handle(new String(b, StandardCharsets.UTF_8)); } catch (Exception e) { DSPLauncher.log(INPUT, "fireError", Level.SEVERE, e.getMessage(), e); }
+          // An empty line ends the headers. What comes next is read anew, with the values that they have at first.
+          int n = length;
+          String set = code, input = all.toString();
+          length = -1;
+          code = "UTF-8";
+          all.setLength(0);
+          if (n < 0) { error(new IllegalStateException("Missing header Content-Length in input \"" + input + "\"")); continue; }
+          byte[] b = in.readNBytes(n);
+          if (b.length < n) return;
+          try { handle(new String(b, set)); } catch (Exception e) { error(e); }
         }
-      } catch (IOException e) { if (!closed(e)) throw new UncheckedIOException(e); }
+      } catch (IOException e) {
+        if (!gone(e)) throw new org.eclipse.lsp4j.jsonrpc.JsonRpcException(e);
+        DSPLauncher.log(INPUT, "fireStreamClosed", Level.INFO, e.getMessage() == null ? "The input stream was closed." : e.getMessage(), e);
+      }
     }
+    private static void error(Throwable e) { DSPLauncher.log(INPUT, "fireError", Level.SEVERE, e.getMessage() == null ? "An error occurred while processing an incoming message." : e.getMessage(), e); }
 
     private void handle(String text) throws IOException {
       JsonObject m = JsonParser.parseString(text).getAsJsonObject();
