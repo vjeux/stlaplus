@@ -21,7 +21,7 @@ blood build --lto=thin -o stla
 
 A class name works too: `./stla tlc2.TLC MySpec`. `-Dname=value`, `-Xmx<size>`, `-Xss<size>`, `-ea` and `-cp <directories and jars>` go before the tool, as with `java`.
 
-Without `--lto=thin` you do not need LLD, and the program is about 13% slower.
+Without `--lto=thin` you do not need LLD, and the program needs about 40% more time (25.2 s instead of 18.1 s for nine models). Blood also leaves this step out, without a message, when it finds no `ld.lld`. `readelf -p .comment stla` names LLD if it was done.
 
 Your own Java classes work: operators that a `.class` file beside the module or a jar in `-cp` overrides, and the Java part of the [CommunityModules](https://github.com/tlaplus/CommunityModules), for example. An interpreter for Java bytecode runs them. They can use the classes of the tools and the parts of the Java library that are in `jdk/`; for anything else you get a `NoClassDefFoundError` or `NoSuchMethodError`.
 
@@ -87,7 +87,7 @@ They have been compared with the originals one by one, and all together: with on
 - Mail with the result (`-Dresult.mail.address`): the name server is only asked over TCP, and only the first one. Where it does not answer that way, no mail is sent and the exit code is 1. The mail itself has the same text and files, but another encoding.
 - `-suppressMessages` and `-messagesAsErrors` with several codes in common: the message lists them in another order.
 - For your own Java classes: names of languages and countries (`Locale.getDisplayLanguage`), currencies, and sorting by the rules of a language (`Collator`).
-- Speed: it starts faster than Java, but long runs of the model checker take two to three times as long. How it is built makes a difference: on 25 December two programs from nearly the same sources needed 20 and 29 seconds for the same nine models. The faster one was linked with LLD, the slower one was not. Whether that is the reason is being measured.
+- Speed: it starts faster than Java, but long runs of the model checker take two to three times as long.
 - The proof manager and its provers in the browser.
 - The Toolbox, which is an Eclipse application.
 
