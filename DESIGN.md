@@ -42,13 +42,17 @@ How threads take blocks from each other and stop for a collection is checked by 
 
 `spec/` is not a part of the original. With `-Dstla.compile=true` it turns the next-state relation into machine code for x86-64 while TLC runs (`Compiler`, `Code`, `Mach`). It is off unless you ask for it.
 
-**Known mistakes, found on 25 December 2026, fixes are being tested:** with this option, and only with it, TLC can say something else than without it in these cases:
+**Known mistakes, 25 December 2026.** With this option, and only with it, TLC can say something else than without it in these cases. They are being fixed one after the other:
 
 - A constraint prints a record or a set, or fails on it: the code has sorted it already, TLC has not.
-- The specification makes new strings while it runs, with `\o`, `ToString` and the like, and has sets of them: their order can be another one.
-- An interval with more than 2^31 - 1 members is compared with another one: TLC stops with an error, the code goes on.
-- `-maxSetSize` below 64: the code makes sets that TLC refuses.
-- Very many next states for each state and a small heap: it can run out of memory where TLC does not.
+- A function is an argument of an operator or defined by `LET`, is applied to something, and becomes the value of a variable. `IsFiniteSet` of that variable is an error in TLC, and `TRUE` here; some messages about its type have another text.
+- A variable gets a set that depends on the state and that TLC does not list, like `SUBSET y`: the run ends with an exception.
+- A part of the specification that is never reached has an interval with very many members: the run ends with an exception.
+- An interval with more than 2^31 - 1 members is compared with a model value: TLC stops with an error, the code goes on.
+- Two states differ only in characters above U+00FF, and those agree in their low eight bits: TLC takes them for one state, the search on plain numbers for two.
+- Very many next states for each state, or very many states at once, and a small heap: it can run out of memory where TLC does not.
+
+The comparisons in `tests/spec` did not show these, because they look at results more than at what is printed, at errors and at memory. An independent review found them, and goes on.
 
 - It learns from the first states which form the value of each variable has, and follows TLC's evaluator (`Tool`) method by method, in the same order.
 - The code of an action either ends or asks. If it asks, nothing that it did counts, and TLC's evaluator does this action for this state. That happens where TLC would report an error, and for everything that the compiler does not know. So errors, warnings and traces are always TLC's own.
