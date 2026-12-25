@@ -507,7 +507,7 @@ final class Compiler implements ToolGlobals {
   }
   /** Whether two values are equal. Asks where TLC can't compare them. */
   int equal(V a, V b) {
-    if (a instanceof V.Known && b instanceof V.Known) { Value x = ((V.Known) a).v, y = ((V.Known) b).v; try { return code.constant(x.equals(y) ? 1 : 0); } catch (RuntimeException e) { throw ask("values that can't be compared"); } }
+    if (a instanceof V.Known && b instanceof V.Known) { Value x = ((V.Known) a).v, y = ((V.Known) b).v; if (interval(a) != interval(b) && (Shape.long_(x) || Shape.long_(y))) throw ask("a long interval"); try { return code.constant(x.equals(y) ? 1 : 0); } catch (RuntimeException e) { throw ask("values that can't be compared"); } }
     int k = kind(a), l = kind(b);
     if (k == 0 || l == 0) throw ask("values that can't be compared");
     if (k != l) { if (k == 3 || l == 3) { few(a); few(b); return code.constant(0); } throw ask("values that can't be compared"); }
@@ -790,7 +790,7 @@ final class Compiler implements ToolGlobals {
   }
   private static List<Value> take(Value v, boolean sorted) {
     List<Value> l = new ArrayList<>();
-    if (v instanceof IntervalValue && many((IntervalValue) v, 2000)) throw ask("a large set");
+    if (v instanceof IntervalValue && many((IntervalValue) v, 2000) || v instanceof SubsetValue && Shape.long_(((SubsetValue) v).set)) throw ask("a large set");
     try { ValueEnumeration n = sorted ? ((Enumerable) v).elements(Enumerable.Ordering.NORMALIZED) : ((Enumerable) v).elements(); Value x; while ((x = n.nextElement()) != null) { if (l.size() == 2000) throw ask("a large set"); x.deepNormalize(); l.add(x); } } catch (Code.Ask e) { throw e; } catch (RuntimeException e) { throw ask("a set that can't be listed"); }
     return l;
   }

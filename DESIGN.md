@@ -8,7 +8,7 @@ Two of the files have no Blood counterpart because they have no code: `util/Byte
 
 ## Objects
 
-- The heap is one array of 32-bit words. A reference is the index of an object's first word, and 0 is `null`. So the heap has at most 16 GiB.
+- The heap is one array of 32-bit words. A reference is the index of an object's first word, and 0 is `null`. That gives 16 GiB of addresses. The stacks that the collector looks at lie behind the heap and share them.
 - Each Java class is a one-word handle, `@derive(Copy, Eq) pub struct C { pub r: u32 }`, and its methods are functions on that type, so `x.foo(y)` stays `x.foo(y, ...)`. Overloads have the types of their parameters in the name.
 - An object starts with a word that holds its class. Subclasses have consecutive numbers, so `instanceof` is a range check.
 - A virtual call goes through a function that matches on the class (`gen/dispatch.blood`).

@@ -5,7 +5,7 @@ import tlc2.value.impl.*;
 import util.UniqueString;
 
 /** The form that the values of a variable had so far. A value of another form goes to TLC's evaluator. */
-final class Shape {
+public final class Shape {
   static final int INT = 0, BOOL = 1, STR = 2, MOD = 3, FCN = 4, SET = 5, HELD = 6, SEQ = 7, RANGE = 8;
   int kind, form;
   Value[] list;
@@ -14,6 +14,8 @@ final class Shape {
 
   /** 1 numbers, 2 strings, 3 untyped model values, 0 anything else. */
   static int atom(Value v) { return v instanceof IntValue ? 1 : v instanceof StringValue ? 2 : v instanceof ModelValue && ((ModelValue) v).type == 0 ? 3 : 0; }
+  /** An interval that nobody may list while code is made: that would take all of the memory. */
+  public static boolean long_(Value v) { return v instanceof IntervalValue && (long) ((IntervalValue) v).high - ((IntervalValue) v).low >= 1 << 20; }
   /** TLC's fingerprint takes the low eight bits of each character. So two states that differ only in the others are one state for TLC, and here they would be two. */
   static boolean wide(Value v) {
     if (v instanceof StringValue) return wide(((StringValue) v).val.toString());

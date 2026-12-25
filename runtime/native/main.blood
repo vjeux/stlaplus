@@ -2,8 +2,8 @@ namespace stla
 
 // The program that the operating system starts: options, size of the heap, threads.
 
-/// The most that a thread may use of its stack. Java allows 1 GiB.
-pub const NATIVE_MOST: u64 = 1073741824
+/// The most that `-Xss` may say.
+pub const XSS_MOST: u64 = 1073741824
 
 /// Memory of the machine in bytes.
 fn physical() -> u64 needs { Os } { Os.sysconf(85).to_u64() * Os.sysconf(30).to_u64() }
@@ -19,8 +19,7 @@ pub fn main() -> u8 needs { std.sys.Env } {
     let count = false
     let cp = false
     let heap: u64 = 0
-    // A call needs more stack here than in Java, so each thread gets twice of what `-Xss` says.
-    let deep: u64 = NATIVE_STACK
+    let xss: u64 = 0
     let rest: Vec<Vec<u8>> = Vec.new()
     let i: u64 = 0
     while i < args.len() {
@@ -28,18 +27,22 @@ pub fn main() -> u8 needs { std.sys.Env } {
         let a = plain(b)
         i += 1
         if rest.len() > 0 || !a.starts_with("-") { rest.push(b.to_vec()); continue }
-        if a == "-ea" || a == "-enableassertions" { asserts = true } else if a.starts_with("-D") { options.push(b[2..b.len()].to_vec()) } else if a == "-cp" || a == "-classpath" || a == "--class-path" { cp = true; if i < args.len() { options.push(property("java.class.path=", args[i].view_of())); i += 1 } } else if a.starts_with("-Xmx") { heap = size(a[4..a.len()]) } else if a == "-Xlog:exceptions" { logs = true } else if a.starts_with("-Xss") { deep = std.num.min<u64>(std.num.max<u64>(size(a[4..a.len()]) * 2, NATIVE_STACK), NATIVE_MOST) } else if a == "-Xheap" { count = true } else if a.starts_with("-Xstress=") { stress = size(a[9..a.len()]).to_u32() } else if a.starts_with("-X") {} else { rest.push(b.to_vec()) }
+        if a == "-ea" || a == "-enableassertions" { asserts = true } else if a.starts_with("-D") { options.push(b[2..b.len()].to_vec()) } else if a == "-cp" || a == "-classpath" || a == "--class-path" { cp = true; if i < args.len() { options.push(property("java.class.path=", args[i].view_of())); i += 1 } } else if a.starts_with("-Xmx") { heap = size(a[4..a.len()]) } else if a == "-Xlog:exceptions" { logs = true } else if a.starts_with("-Xss") { xss = std.num.min<u64>(size(a[4..a.len()]), XSS_MOST) } else if a == "-Xheap" { count = true } else if a.starts_with("-Xstress=") { stress = size(a[9..a.len()]).to_u32() } else if a.starts_with("-X") {} else { rest.push(b.to_vec()) }
     }
     if !cp { for e in std.os.environ_bytes() { let b = e.view_of(); if plain(b).starts_with("CLASSPATH=") { options.push(property("java.class.path=", b[10..b.len()])) } } }
     let machine = provide { Os } { physical() }
     // Like Java: a quarter of the memory unless told otherwise, and at most half of the addresses if these are limited.
-    // References have 32 bits, so 16 GiB is the most.
+    // References have 32 bits, so 16 GiB is the most, together with the stacks.
     if heap == 0 {
         heap = machine / 4
         let limit = provide { Os } { Os.limit() }
         if limit != 0 && limit / 2 < heap { heap = limit / 2 }
     }
-    let words = std.num.min<u64>(std.num.min<u64>(heap / 4, 4294967295) + HEAP_START.to_u64(), 4294967295)
+    // A call can need up to 1.5 times as much stack as in Java's compiled code, so each thread gets three times of what `-Xss` says, if that is not too much for this machine.
+    let deep = std.num.max<u64>(NATIVE_STACK, std.num.min<u64>(xss * 3, std.num.max<u64>(xss, machine / 4)))
+    // Some of the 16 GiB of addresses are for the stacks: 1 GiB, and up to 4 GiB with a large `-Xss`.
+    let stacks = std.num.min<u64>(1073741824, std.num.max<u64>(268435456, shadow(deep).to_u64() * 64))
+    let words = std.num.min<u64>(std.num.min<u64>(heap / 4, 4294967295) + HEAP_START.to_u64(), 4294967295 - stacks)
     if provide { Os } { Os.reserve(WHOLE * 4, words * 4) } != 0 || provide { Os } { Os.commit(words * 4) } != 0 { let _ = provide { Os } { try { Os.write(1, "Error occurred during initialization of VM\nCould not reserve enough space for ${heap / 1024}KB object heap\n")? } catch { std.os.Errno { .. } => 0 } }; return 1 }
     let mem: Vec<std.sync.Atomic<u32>> = Vec.zeroed_atomic_u32(WHOLE)
     let vm = boot(move mem, words, provide { Os } { Os.fits(machine / 65536 * 65536) } / 8, asserts, logs, stress, count, options, env, deep)
@@ -48,8 +51,8 @@ pub fn main() -> u8 needs { std.sys.Env } {
         scope {
             let s = fork { starter(vm) }
             // As in Java, the main thread gets a stack like all others: the one that the program starts with may be shorter.
-            let base = if vm.words > MAIN_STACK { vm.outer(vm.words) } else { 0 }
-            let t = fork { vm.release(GATE_BEGUN); launch(vm, rest, lowest(deep), base) }
+            let (base, room) = if vm.words > MAIN_STACK { vm.outer(vm.words) } else { (0u32, 0u32) }
+            let t = fork { vm.release(GATE_BEGUN); launch(vm, rest, lowest(deep), base, room) }
             // Who waits for a task may run it on its own stack, so it has to have begun.
             let _ = vm.acquire(GATE_BEGUN, 0)
             let code = t.join_ok()

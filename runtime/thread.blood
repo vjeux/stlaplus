@@ -20,6 +20,8 @@ pub const T_WHY: u32 = 6
 pub const T_DAEMON: u32 = 7
 /// Whether it waits for some time only.
 pub const T_TIMED: u32 = 8
+/// Words of its shadow stack.
+pub const T_ROOM: u32 = 9
 
 pub const FREE: u32 = 0
 pub const RUNNING: u32 = 1
@@ -320,8 +322,8 @@ pub fn Thread.yield0(vm: VM, mut th: Th) needs { Os } fails { Ex } { th.outside(
 
 /// Words of the shadow stacks: 4 MiB each, and more with `-Xss`. The native stack is what ends first.
 pub const STACK_WORDS: u32 = 1048576
-/// For so many bytes of native stack: the same relation as for 7 MB, in whole blocks.
-pub fn shadow(deep: u64) -> u32 { std.num.max<u64>(STACK_WORDS.to_u64(), std.num.min<u64>(deep / 7, 268435456) / BLOCK.to_u64() * BLOCK.to_u64()).to_u32() }
+/// For so many bytes of native stack. The deepest recursions of TLC take a word for 35 to 44 bytes, so one for 16 is more than enough.
+pub fn shadow(deep: u64) -> u32 { std.num.max<u64>(STACK_WORDS.to_u64(), std.num.min<u64>(deep / 16, 268435456) / 16384 * 16384).to_u32() }
 
 pub fn Thread.currentThread(vm: VM, mut th: Th) -> Thread needs { Os } { Thread { r: vm.ld(THREAD_TABLE + th.id * T_WORDS + T_OBJ) } }
 
@@ -331,14 +333,15 @@ pub fn Thread.currentThread(vm: VM, mut th: Th) -> Thread needs { Os } { Thread 
     while id < THREADS && (vm.t(id, T_STATE) != FREE || !vm.cas(THREAD_TABLE + id * T_WORDS + T_STATE, FREE, OUTSIDE)) { id += 1 }
     if id == THREADS { return false }
     if vm.t(id, T_BASE) == 0 {
-        let a = vm.outer(vm.words)
-        // Where a heap of 16 GiB takes all addresses, it has the stacks in it.
-        let b = if a != 0 { 1 } else { largeRun(vm.words / BLOCK, 0, B_STACK, vm) }
+        let (a, n) = vm.outer(vm.words)
+        // If there are no more addresses behind the heap, it has the stack in it.
+        let b = if a != 0 { 1 } else { largeRun(STACK_WORDS / BLOCK, 0, B_STACK, vm) }
         while b == 0 {
-            let r = th.collectFor(vm.words, B_STACK, vm)
+            let r = th.collectFor(STACK_WORDS, B_STACK, vm)
             if r == NONE { vm.setT(id, T_STATE, FREE); return false }
-            b = if r != OTHER { r } else { largeRun(vm.words / BLOCK, 0, B_STACK, vm) }
+            b = if r != OTHER { r } else { largeRun(STACK_WORDS / BLOCK, 0, B_STACK, vm) }
         }
+        vm.setT(id, T_ROOM, if a != 0 { n } else { STACK_WORDS })
         vm.setT(id, T_BASE, if a != 0 { a } else { b * BLOCK })
     }
     vm.setT(id, T_SP, vm.t(id, T_BASE))
@@ -352,7 +355,7 @@ pub fn Thread.currentThread(vm: VM, mut th: Th) -> Thread needs { Os } { Thread 
 /// What a new thread does.
 @overflow(wrap) pub fn threadMain(id: u32, vm: VM) needs { Os } {
     let base = vm.t(id, T_BASE)
-    let th = Th { sp: base, limit: base + vm.words - 4 * SHADOW_RESERVE, low: lowest(vm.deep), id: id, round: 0xffffffff, cur: 0, end: 0, big: 0, bigEnd: 0, line: 0, lineEnd: 0, count: 0, gapAt: 0, gapEnd: 0, color: 0, spare: 0 }
+    let th = Th { sp: base, limit: base + vm.t(id, T_ROOM) - 4 * SHADOW_RESERVE, low: lowest(vm.deep), id: id, round: 0xffffffff, cur: 0, end: 0, big: 0, bigEnd: 0, line: 0, lineEnd: 0, count: 0, gapAt: 0, gapEnd: 0, color: 0, spare: 0 }
     th.inside(vm)
     try { Thread { r: vm.t(id, T_OBJ) }.main_(id.to_i32(), vm, mut th)? } catch { x => {} }
     th.outside(vm)

@@ -15,7 +15,6 @@ public final class Resources {
   @Fx("gc") private static native byte[] builtin(String name);
 
   private static File program;
-  private static List<File> path;
   private static final Map<File, ZipFile> JARS = new HashMap<>();
 
   public static synchronized File program() {
@@ -25,23 +24,83 @@ public final class Resources {
   public static URL home() { return url(program(), null); }
   private static URL url(File f, String in) { try { String s = "file:" + URL.quote(f.getAbsolutePath()); return new URL(in == null ? s : "jar:" + s + "!/" + URL.quote(in)); } catch (MalformedURLException e) { throw new InternalError(e); } }
 
+  /** An entry of the class path: a directory, or a file that has to be a jar. `at` is where it stands, also for the program, which may stand for a jar elsewhere. */
+  private static final class Entry { final File file, at; final boolean dir; Entry(File file, File at, boolean dir) { this.file = file; this.at = at; this.dir = dir; } }
+  /** The entries in use so far, and those that nobody has needed yet. */
+  private static List<Entry> path;
+  private static final ArrayDeque<Entry> next = new ArrayDeque<>();
+  private static final Set<String> seen = new HashSet<>();
+
   /** The class path. The program itself stands where it names tla2tools.jar, otherwise first. */
-  private static synchronized List<File> path() {
-    if (path != null) return path;
-    List<File> l = new ArrayList<>();
+  private static void start() {
+    path = new ArrayList<>();
     String cp = System.getProperty("java.class.path", "");
     boolean self = false;
     if (!cp.isEmpty()) for (String s : cp.split(":", -1)) {
       if (s.endsWith("/*") || s.equals("*")) {
         File[] fs = new File(s.length() > 1 ? s.substring(0, s.length() - 2) : ".").listFiles();
-        if (fs != null) for (File f : fs) if (f.getName().toLowerCase(Locale.ROOT).endsWith(".jar")) l.add(f);
+        if (fs != null) for (File f : fs) if (f.getName().endsWith(".jar") || f.getName().endsWith(".JAR")) next.add(given(f));
         continue;
       }
       File f = new File(s.isEmpty() ? "." : s);
-      if (f.getName().matches("tla2tools.*\\.jar")) { if (!self) l.add(program()); self = true; } else l.add(f);
+      if (!f.getName().matches("tla2tools.*\\.jar")) next.add(given(f)); else if (!self) { next.add(new Entry(program(), given(f).at, false)); self = true; }
     }
-    if (!self) l.add(0, program());
-    return path = l;
+    if (!self) next.addFirst(new Entry(program(), program(), false));
+  }
+  /** One that the user names. Java follows links here, but not in what a jar names. */
+  private static Entry given(File f) { File c; try { c = f.getCanonicalFile(); } catch (IOException e) { c = f.getAbsoluteFile(); } return new Entry(c, c, c.isDirectory()); }
+  /** The entry with this number, or null. A jar may name others in its manifest (`Class-Path`). They come right behind it, and only once. Like Java, this opens a jar only when the ones before do not have what is looked for. */
+  private static synchronized Entry entry(int i) {
+    if (path == null) start();
+    while (path.size() <= i) {
+      Entry e = next.poll();
+      if (e == null) return null;
+      if (!seen.add(e.at + (e.dir ? "/" : ""))) continue;
+      path.add(e);
+      if (e.dir) continue;
+      List<Entry> more = named(e);
+      for (int k = more.size() - 1; k >= 0; k--) next.addFirst(more.get(k));
+    }
+    return path.get(i);
+  }
+  /** What the manifest of a jar names: addresses relative to the jar, with spaces between them. A directory ends with a slash. Addresses of other machines are left out. */
+  private static List<Entry> named(Entry e) {
+    List<Entry> l = new ArrayList<>();
+    String cp = null;
+    try {
+      InputStream in = null;
+      if (e.file == program) { byte[] b = builtin("META-INF/MANIFEST.MF"); if (b != null) in = new ByteArrayInputStream(b); }
+      else { ZipFile z = jar(e.file); if (z != null && z.getEntry("META-INF/MANIFEST.MF") != null) in = z.getInputStream(z.getEntry("META-INF/MANIFEST.MF")); }
+      if (in != null) cp = new java.util.jar.Manifest(in).getMainAttributes().getValue("Class-Path");
+    } catch (IOException x) { }
+    if (cp == null) return l;
+    for (StringTokenizer t = new StringTokenizer(cp); t.hasMoreTokens(); ) {
+      String s = t.nextToken();
+      if (s.regionMatches(true, 0, "file:", 0, 5)) { s = s.substring(5); if (s.startsWith("///")) s = s.substring(2); }
+      int k = s.indexOf(':');
+      if (s.startsWith("//") || k > 0 && s.substring(0, k).matches("[A-Za-z][A-Za-z0-9+.-]*")) continue;
+      if ((k = s.indexOf('#')) >= 0) s = s.substring(0, k);
+      if (s.indexOf('?') >= 0) continue; // Java looks for a file with the question mark in its address, and never finds it
+      boolean dir = s.endsWith("/");
+      s = decoded(s);
+      if (s == null || s.isEmpty()) continue;
+      File f = (s.startsWith("/") ? new File(s) : new File(e.at.getParentFile(), s)).toPath().normalize().toFile();
+      if (dir ? f.isDirectory() : f.isFile()) l.add(new Entry(f, f, dir));
+    }
+    return l;
+  }
+  /** `%20` and the like, in UTF-8. Null if one of them is wrong. */
+  private static String decoded(String s) {
+    if (s.indexOf('%') < 0) return s;
+    ByteArrayOutputStream o = new ByteArrayOutputStream();
+    for (int i = 0; i < s.length(); ) {
+      if (s.charAt(i) == '%') { try { o.write(Integer.parseInt(s.substring(i + 1, i + 3), 16)); } catch (RuntimeException e) { return null; } i += 3; continue; }
+      int c = s.codePointAt(i);
+      byte[] b = new String(Character.toChars(c)).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+      o.write(b, 0, b.length);
+      i += Character.charCount(c);
+    }
+    return new String(o.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
   }
   private static ZipFile jar(File f) {
     synchronized (JARS) {
@@ -63,15 +122,15 @@ public final class Resources {
     return z != null && z.getEntry(name) != null ? url(entry, name) : null;
   }
   /** Looks at the class path except for the program itself. */
-  static URL outside(String name) { for (File e : path()) if (e != program) { URL u = find(e, name); if (u != null) return u; } return null; }
+  static URL outside(String name) { Entry e; for (int i = 0; (e = entry(i)) != null; i++) if (e.file != program) { URL u = find(e.file, name); if (u != null) return u; } return null; }
   /** A file in a directory or a jar. */
   public static URL find(URL u, String name) {
     if (!u.getProtocol().equals("file")) return null;
     String f = URI.create(u.toString().substring(5)).getPath();
     return f == null ? null : find(new File(f), name);
   }
-  public static URL url(String name) { for (File e : path()) { URL u = find(e, name); if (u != null) return u; } return null; }
-  public static List<URL> urls(String name) { List<URL> l = new ArrayList<>(); for (File e : path()) { URL u = find(e, name); if (u != null) l.add(u); } return l; }
+  public static URL url(String name) { Entry e; for (int i = 0; (e = entry(i)) != null; i++) { URL u = find(e.file, name); if (u != null) return u; } return null; }
+  public static List<URL> urls(String name) { List<URL> l = new ArrayList<>(); Entry e; for (int i = 0; (e = entry(i)) != null; i++) { URL u = find(e.file, name); if (u != null) l.add(u); } return l; }
   /** Files of the library itself: those of the user can't take their place. */
   public static InputStream library(String name) { return new ByteArrayInputStream(builtin(name)); }
   /** One of the big tables, or null in a program that was built without them. */

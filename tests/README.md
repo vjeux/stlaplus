@@ -51,6 +51,12 @@ java tests/spec/Onoff.java /tmp/out 1 bin:./stla '-Dstla.compile.after=5 -Dstla.
 - `InJava.java` runs the compiler and its machine code inside of Java's TLC, with `machine.c` for the three functions that need the system. So a change can be tried without building the port.
 - `model/Store.tla` describes how several workers could share the store: levels, one table in which a place changes only once, and one worker that gets all rows for itself. TLC finds no error for two workers and all graphs with three nodes (52,167,076 states). The program does not do this yet.
 
+An independent review in December 2026 found 18 mistakes that the tests above had not shown. Its cases and tools are here, too:
+
+- `found/` has a module for each mistake that somebody found. `Found.java` runs all of them with TLC and with the compiler, with four sets of options: `java tests/spec/Found.java tla2tools.jar libmachine.so tests/spec/found bin:./stla`.
+- `stla/spec/Matrix.java` runs every action of a module beside TLC's evaluator, and says where the code answers although TLC fails, prints, makes new names, or has another value or another class of value. `review/Mx.java` and `Mx2.java` write modules whose actions are all combinations of operators and kinds of values. `-Dmach=LIBRARY` runs the machine code as well.
+- `review/G.java`, `G2.java` to `G5.java` write random specifications with what the others lack: values that TLC sorts or lists later, functions that it keeps without their values, printing, many kinds of lines in the configuration.
+
 Options that make rare things frequent, for `Onoff.java`: `-Dstla.compile.after=N` compiles after N states, `.leave=N` hands everything to TLC after N states and `.again=N` comes back after N, `.hand=N` hands over in the middle of a state, `.every=N` lets TLC do every n-th state, `.narrow=SEED` begins with a layout that is too narrow, `.ahead=N` looks N states ahead, `.machine=2` checks each state against the interpreter, the single actions and TLC.
 
 ## Java itself
@@ -61,6 +67,7 @@ The port of the tools is only right if Java's own rules arrive.
 - `lang/Maths.java` calls every public method of `Math`, `StrictMath`, `Float` and `Double` with random and special numbers. Run it in Java with `-XX:-OmitStackTraceInFastThrow`.
 - `lang/fuzz/Calls.java` calls the methods of the Java library with random arguments. The library in `jdk/` is not a translation, so this is what shows whether it does the same.
 - The other programs in `lang/` look at one thing each, for example `Charsets.java` at damaged UTF-8, `FileOps.java` at files, `Order.java` at the order in which operands are evaluated. Compile one, run it with `java` and with `./stla -cp CLASSES NAME`, and compare what they print.
+- `lang/ClassPath.java`: jars that name other jars in their manifests. Its comment says how to run it.
 - `lang/Reset.java`: a connection that the other side breaks off.
 - `memory.c` tests `runtime/native/memory.c`.
 

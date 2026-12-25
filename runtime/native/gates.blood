@@ -25,13 +25,15 @@ pub const NATIVE_STACK: u64 = 7000000
 /// and must not see it half finished.
 @inline(always) pub fn published() { std.sync.fence(std.sync.Ordering.Release) }
 
-/// Room for the shadow stack of a thread behind the heap, or 0. Stacks do not count as heap in Java, so many threads fit beside a small one.
-@overflow(wrap) pub fn VM.outer(vm: VM, words: u32) -> u32 needs { Os } {
+/// Room for the shadow stack of a thread behind the heap: where it begins, and how many words it has, `words` at most. 0 if there is none. Stacks do not count as
+/// heap in Java, so many threads fit beside a small one. All of them share the addresses that are left: none takes more than a small part, so there is some for the next.
+@overflow(wrap) pub fn VM.outer(vm: VM, words: u32) -> (u32, u32) needs { Os } {
     loop {
         let s = vm.ldv(G_STACKS)
         let from: u64 = if s == 0 { (vm.size.to_u64() + 16383) / 16384 * 16384 } else { s.to_u64() }
-        if from + words.to_u64() > 4294967295 { return 0 }
-        if vm.cas(G_STACKS, s, (from + words.to_u64()).to_u32()) { return if Os.extend(from * 4, words.to_u64() * 4) == 0 { from.to_u32() } else { 0 } }
+        if from + STACK_WORDS.to_u64() > 4294967295 { return (0, 0) }
+        let n = std.num.min<u64>(words.to_u64(), std.num.max<u64>(STACK_WORDS.to_u64(), (4294967295 - from) / 64 / 16384 * 16384))
+        if vm.cas(G_STACKS, s, (from + n).to_u32()) { return if Os.extend(from * 4, n * 4) == 0 { (from.to_u32(), n.to_u32()) } else { (0, 0) } }
     }
 }
 

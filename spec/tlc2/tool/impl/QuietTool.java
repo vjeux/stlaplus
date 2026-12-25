@@ -45,6 +45,11 @@ public final class QuietTool extends Tool {
     return evalImpl(expr, c, s0, s1, control, cm);
   }
   @Override protected Value evalAppl(OpApplNode expr, Context c, TLCState s0, TLCState s1, int control, CostModel cm) {
+    Value v = evalAppl1(expr, c, s0, s1, control, cm);
+    if (stla.spec.Shape.long_(v)) throw new Stop(); // whoever gets it may list it
+    return v;
+  }
+  private Value evalAppl1(OpApplNode expr, Context c, TLCState s0, TLCState s1, int control, CostModel cm) {
     SymbolNode n = expr.getOperator();
     int op = BuiltInOPs.getOpCode(n.getName());
     if (op == 0) {

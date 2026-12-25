@@ -82,10 +82,8 @@ They have been compared with the originals one by one, and all together: with on
 
 - HTTPS, line editing in the REPL, and stack traces.
 - Debugger: when a front end sends something that is no proper message, or goes away while an answer is on its way, the messages on the standard error stream differ from Java's. Replies to a failed request have no stack trace.
-- With a large `-Xss`, recursion ends earlier than in Java. Up to `-Xss16m` it goes further here, but with `-Xss64m` seven of nine kinds of recursive operators only get to 0.69 to 0.84 of Java's depth, and then end with a `StackOverflowError`. A larger number helps.
-- `-Xss256m` or more together with 160 workers: the program ends with exit code 255, also for a small specification, because the stacks of all threads do not fit into its 16 GiB of addresses. Java checks normally. With 16 workers it works, and so does `-Xss64m` with 160. This is new since commit 8a5e33ea: before, `-Xss` had no effect on the workers.
+- Memory: objects and the stacks of threads share 16 GiB of addresses, so `-Xmx` gives at most 15 GiB. With an `-Xss` of more than 21 MB it is less, down to 12 GiB from 86 MB on.
 - Options of `java`: `-Xmx`, `-Xss`, `-cp`, `-D` and `-ea` work. Others that begin with `-X` are accepted without effect, also wrong ones, and options like `-server`, `-jar` or `@file` are taken for the name of the class.
-- `Class-Path` in the manifest of a jar: name such jars in `-cp`. So `CommunityModules.jar` is not found by itself beside the program.
 - Mail with the result (`-Dresult.mail.address`): the name server is only asked over TCP, and only the first one. Where it does not answer that way, no mail is sent and the exit code is 1. The mail itself has the same text and files, but another encoding.
 - `-suppressMessages` and `-messagesAsErrors` with several codes in common: the message lists them in another order.
 - For your own Java classes: names of languages and countries (`Locale.getDisplayLanguage`), currencies, and sorting by the rules of a language (`Collator`).
