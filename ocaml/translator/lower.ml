@@ -1425,22 +1425,38 @@ and rec_shape l (b : Typedtree.value_binding) x =
     | Named ("V.ATOM", _) -> Fields (0, 0)
     | List _ -> Fields (0, 2)
     (* OCaml puts another lazy value around one that somebody can have seen already. *)
-    | Op ({ name = "lazy" | "forward"; _ }, _) when not made -> bug b.vb_loc "a recursive lazy value that has another name before"
+    | (Op ({ name = "lazy" | "forward"; _ }, _) | StandIn (Fields ((246 | 250), _))) when not made -> bug b.vb_loc "a recursive lazy value that has another name before"
     | Op ({ name = "lazy"; _ }, _) -> Fields (246, 1)
     | Op ({ name = "forward"; _ }, _) -> Fields (250, 1)
     | Op ({ name = "floats"; _ }, l) -> Numbers (List.length l)
     | Op ({ name = "array"; _ }, l) -> Either (List.length l)
-    | FnVal f -> Closure f
+    | FnVal f -> Closure (f, true)
     | Conv a -> go ~made a
     | Var v -> ( match Hashtbl.find_opt known v.vid with Some a -> go ~made:false a | None -> bug b.vb_loc "a recursive value that is another one")
     | Let (v, a, k) -> Hashtbl.replace known v.vid a; go ~made k
     | Seq (_, k) | LetFun (_, k) -> go ~made k
+    (* A recursive value of another group. *)
+    | StandIn s -> s
+    (* Only one way leads to a value: a pattern that does not always fit, or a case that always raises. *)
+    | Cases l -> only ~made (results l)
+    | If (_, a, k) | Try (a, _, k) -> only ~made [ a; k ]
     | _ -> bug b.vb_loc "a recursive value of an unknown kind"
+  and only ~made l = match List.filter (fun e -> not (diverges e)) l with [ x ] -> go ~made x | _ -> bug b.vb_loc "a recursive value that is made in several places"
+  and results l =
+    List.concat_map
+      (function
+        | Done e -> [ e ]
+        | When (_, l) | Attempt (_, _, _, l) -> results l
+        | Switch (_, arms, _) -> List.concat_map (fun (_, l) -> results l) arms
+        | Bind (v, a) -> Hashtbl.replace known v.vid a; [])
+      l
   in
   let id = Compiler.id_of b in
   match List.assoc id (List.map2 (fun b a -> Compiler.id_of b, a) l (Compiler.ask l)) with
   | Now -> Computed
-  | Plain | Later_function -> ( match go ~made:true x with Closure _ as s -> s | _ -> bug b.vb_loc "a recursive function that is something else")
+  (* `lazy (fun ...)` is the function itself. *)
+  | Plain -> ( match go ~made:true x with Closure (f, _) -> Closure (f, false) | _ -> bug b.vb_loc "a recursive function that is something else")
+  | Later_function -> ( match go ~made:true x with Closure _ as s -> s | _ -> bug b.vb_loc "a recursive function that is something else")
   | Later n -> ( match go ~made:true x with Closure _ -> bug b.vb_loc "a recursive value that is a function" | s -> if words s = n then s else bug b.vb_loc "a recursive value of another size")
 
 (* ---------------------------------------------------------------- functions *)

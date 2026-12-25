@@ -97,7 +97,7 @@ and shape =
   | Fields of int * int  (** a block with this tag and so many fields *)
   | Numbers of int  (** a block of so many numbers with a fraction *)
   | Either of int  (** an array of so many elements, which are such numbers or not *)
-  | Closure of fn  (** a value of this function, with its variables *)
+  | Closure of fn * bool  (** a value of this function, with its variables; false: OCaml needs no block of its own, since nothing is computed *)
 
 and desc =
   | Var of var
@@ -263,4 +263,4 @@ and map_steps f l =
     l
 
 (** How many words the block of a stand-in has. The variables that a function takes along are known when all changes are done. *)
-let words = function Computed -> invalid_arg "words" | Fields (_, n) | Numbers n | Either n -> n | Closure f -> 1 + List.length f.free
+let words = function Computed -> invalid_arg "words" | Fields (_, n) | Numbers n | Either n -> n | Closure (f, _) -> 1 + List.length f.free

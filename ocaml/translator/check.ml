@@ -463,7 +463,7 @@ let all_texts : (string, unit) Hashtbl.t ref = ref (Hashtbl.create 1)
 
 (** What a stand-in is called in [Compiler.stand_ins]. *)
 let what_stand_in name = function
-  | Closure _ -> "a function" | Computed -> name ^ ": nothing" | (Fields (_, 0) | Numbers 0 | Either 0) -> name ^ ": nothing in it"
+  | Closure (_, true) -> "a function" | Closure (_, false) -> "" | Computed -> name ^ ": nothing" | (Fields (_, 0) | Numbers 0 | Either 0) -> name ^ ": nothing in it"
   | Fields ((246 | 250), _) -> name ^ ": a lazy value" | Fields (_, n) | Either n -> Printf.sprintf "%s: %d fields" name n | Numbers n -> Printf.sprintf "%s: %d numbers" name n
 
 (** The cases of a unit that are never reached, as OCaml's compiler decides it: the numbers of what they do, and the texts in them.
@@ -529,7 +529,7 @@ let compare_code ~imports name tree ~literals ~exceptions bodies =
       e
     and look e = ignore (map node e) in
     List.iter look bodies;
-    let own = List.sort compare (Hashtbl.fold (fun _ s l -> s :: l) own []) and theirs = Compiler.stand_ins ~classes code in
+    let own = List.sort compare (Hashtbl.fold (fun _ s l -> if s = "" then l else s :: l) own []) and theirs = Compiler.stand_ins ~classes code in
     if own <> theirs then say "%s: OCaml makes blocks for these recursive values: %s; here they are: %s" name (String.concat ", " theirs) (String.concat ", " own);
     let known = Compiler.texts code in
     Hashtbl.iter (fun s () -> if not (Hashtbl.mem there s || Hashtbl.mem labels s || Hashtbl.mem said s) then say "%s: the text %S is in OCaml's code, but not here" name s) known;
