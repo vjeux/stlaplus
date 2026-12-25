@@ -61,6 +61,7 @@ The port of the tools is only right if Java's own rules arrive.
 - `lang/Maths.java` calls every public method of `Math`, `StrictMath`, `Float` and `Double` with random and special numbers. Run it in Java with `-XX:-OmitStackTraceInFastThrow`.
 - `lang/fuzz/Calls.java` calls the methods of the Java library with random arguments. The library in `jdk/` is not a translation, so this is what shows whether it does the same.
 - The other programs in `lang/` look at one thing each, for example `Charsets.java` at damaged UTF-8, `FileOps.java` at files, `Order.java` at the order in which operands are evaluated. Compile one, run it with `java` and with `./stla -cp CLASSES NAME`, and compare what they print.
+- `lang/Reset.java`: a connection that the other side breaks off.
 - `memory.c` tests `runtime/native/memory.c`.
 
 ## Memory

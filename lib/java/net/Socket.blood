@@ -19,13 +19,15 @@ pub const Socket.null: Socket = Socket { r: 0 }
 @inline(always) @overflow(wrap) pub fn Socket.timeout_set(this: Socket, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Socket.peer_(this: Socket, vm: VM) -> InetSocketAddress { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; InetSocketAddress { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn Socket.peer_set(this: Socket, v: InetSocketAddress, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Socket.reset_(this: Socket, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].load(std.sync.Ordering.SeqCst) != 0 }
+@inline(always) pub fn Socket.reset_set(this: Socket, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(if v { 1 } else { 0 }, std.sync.Ordering.SeqCst) }
 
 @inline(always) pub fn Socket.init(this: Socket, vm: VM) {
     this.fd_set(-1, vm)
     return ()
 }
 pub fn Socket.new(vm: VM, mut th: Th) -> Socket needs { Os } fails { Ex } {
-    let this = Socket { r: alloc(C_Socket, 5, vm, mut th)? }
+    let this = Socket { r: alloc(C_Socket, 6, vm, mut th)? }
     this.init(vm)
     published()
     return this
@@ -38,7 +40,7 @@ pub fn Socket.new(vm: VM, mut th: Th) -> Socket needs { Os } fails { Ex } {
     return ()
 }
 pub fn Socket.new_int_InetSocketAddress(a0: i32, a1: InetSocketAddress, vm: VM, mut th: Th) -> Socket needs { Os } fails { Ex } {
-    let this = Socket { r: alloc(C_Socket, 5, vm, mut th)? }
+    let this = Socket { r: alloc(C_Socket, 6, vm, mut th)? }
     this.init_int_InetSocketAddress(a0, a1, vm)
     published()
     return this
@@ -52,7 +54,7 @@ pub fn Socket.init_Str_int(this: Socket, h: Str, port: i32, vm: VM, mut th: Th) 
 }
 pub fn Socket.new_Str_int(a0: Str, a1: i32, vm: VM, mut th: Th) -> Socket needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let this = Socket { r: alloc(C_Socket, 5, vm, mut th)? }.keep(sf, vm)
+    let this = Socket { r: alloc(C_Socket, 6, vm, mut th)? }.keep(sf, vm)
     this.init_Str_int(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -66,7 +68,7 @@ pub fn Socket.init_InetAddress_int(this: Socket, a: InetAddress, port: i32, vm: 
 }
 pub fn Socket.new_InetAddress_int(a0: InetAddress, a1: i32, vm: VM, mut th: Th) -> Socket needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let this = Socket { r: alloc(C_Socket, 5, vm, mut th)? }.keep(sf, vm)
+    let this = Socket { r: alloc(C_Socket, 6, vm, mut th)? }.keep(sf, vm)
     this.init_InetAddress_int(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -168,6 +170,7 @@ pub fn Socket.fd(this: Socket, vm: VM, mut th: Th) -> i32 needs { Os } fails { E
     return leave(f, sf, mut th)
 }
 
+// Whether a read has found out that the other side broke the connection off.
 @inline(always) pub fn Socket.getInputStream(this: Socket, vm: VM, mut th: Th) -> InputStream needs { Os } fails { Ex } {
     let _ = Socket.fd(this, vm, mut th)?
     return InputStream { r: Socket_1.new(this, vm, mut th)?.r }
@@ -246,9 +249,15 @@ pub fn Socket_1.read_bytes_int_int(this: Socket_1, b: ByteArr, off: i32, n: i32,
     if (this.this_0_(vm).timeout_(vm) > 0) && (Sys.poll(f, 1, this.this_0_(vm).timeout_(vm), vm, mut th)? == 0) {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketTimeoutException.new_Str(S_Read_timed_out, vm, mut th)? }).r)
     }
+    if this.this_0_(vm).reset_(vm) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str(S_Connection_reset, vm, mut th)? }).r)
+    }
     let r: i32 = Sys.read(f, b, off, n, vm, mut th)?
+    if r == (-104) {
+        this.this_0_(vm).reset_set(true, vm)
+    }
     if r < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str((if this.this_0_(vm).fd_(vm) < 0 { S_Socket_closed } else { Sys.error(r, vm, mut th)? }).keep(sf, vm), vm, mut th)? }).r)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str((if this.this_0_(vm).fd_(vm) < 0 { S_Socket_closed } else { if this.this_0_(vm).reset_(vm) { S_Connection_reset } else { Sys.error(r, vm, mut th)? } }).keep(sf, vm), vm, mut th)? }).r)
     }
     return leave(if r == 0 { -1 } else { r }, sf, mut th)
 }

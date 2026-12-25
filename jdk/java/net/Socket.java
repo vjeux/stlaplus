@@ -40,11 +40,13 @@ public class Socket implements Closeable {
   public boolean isClosed() { return closed; }
   public boolean isConnected() { return peer != null; }
   private int fd() throws SocketException { int f = fd; if (f < 0) throw new SocketException(closed ? "Socket is closed" : "Socket is not connected"); return f; }
+  /** Whether a read has found out that the other side broke the connection off. */
+  private volatile boolean reset;
   public InputStream getInputStream() throws IOException {
     fd();
     return new InputStream() {
       public int read() throws IOException { byte[] b = new byte[1]; return read(b, 0, 1) < 0 ? -1 : b[0] & 0xff; }
-      public int read(byte[] b, int off, int n) throws IOException { java.util.Objects.checkFromIndexSize(off, n, b.length); if (n == 0) return 0; int f = fd; if (f < 0) throw new SocketException("Socket closed"); if (timeout > 0 && Sys.poll(f, 1, timeout) == 0) throw new SocketTimeoutException("Read timed out"); int r = Sys.read(f, b, off, n); if (r < 0) throw new SocketException(fd < 0 ? "Socket closed" : Sys.error(r)); return r == 0 ? -1 : r; }
+      public int read(byte[] b, int off, int n) throws IOException { java.util.Objects.checkFromIndexSize(off, n, b.length); if (n == 0) return 0; int f = fd; if (f < 0) throw new SocketException("Socket closed"); if (timeout > 0 && Sys.poll(f, 1, timeout) == 0) throw new SocketTimeoutException("Read timed out"); if (reset) throw new SocketException("Connection reset"); int r = Sys.read(f, b, off, n); if (r == -104) reset = true; if (r < 0) throw new SocketException(fd < 0 ? "Socket closed" : reset ? "Connection reset" : Sys.error(r)); return r == 0 ? -1 : r; }
       public int available() throws IOException { return Sys.poll(fd(), 1, 0) > 0 ? 1 : 0; }
       public void close() throws IOException { Socket.this.close(); }
     };
