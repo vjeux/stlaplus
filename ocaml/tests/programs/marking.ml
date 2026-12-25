@@ -265,6 +265,15 @@ let rec_with_numbers () =
   churn 3;
   if f () <> n +. 0.5 +. (n *. 2.) || a.(1) <> n then raise (Wrong "numbers")
 
+(* More weak pointers in old objects get new values at once than a small log has room for. Only the list is a local variable, so its
+   elements move. *)
+let old_weak = Array.init 12 (fun _ -> Weak.create 1)
+let many_weak () =
+  let l = List.init (Array.length old_weak) (fun i -> ref (1000000 + i)) in
+  List.iteri (fun i x -> Weak.set old_weak.(i) 0 (Some x)) l;
+  churn (100 + rnd 300);
+  List.iteri (fun i x -> match Weak.get old_weak.(i) 0 with Some y when y == x && !y = 1000000 + i -> () | _ -> raise (Wrong "many weak pointers")) l
+
 (* A long list that makes the marking long. Its middle moves to its end and back. *)
 let ballast =
   let l = ref Nothing in
@@ -304,6 +313,7 @@ let step () =
   | 14 -> look_at_weak ()
   | _ -> (
       if rnd 20 = 0 then rec_with_numbers ();
+      if rnd 30 = 0 then many_weak ();
       if rnd 40 = 0 then (
         match take i with
         | Cell c when c.x == Nothing || c.y == Nothing ->
