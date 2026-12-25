@@ -18,7 +18,7 @@ function build() {
   cpSync(join(root, 'web/runtime'), join(work, 'runtime'), { recursive: true });
   cpSync(join(root, 'web/package.blood'), join(work, 'package.blood'));
   const r = spawnSync('blood', ['build', '--target', 'wasm32-unknown-unknown', '--emit', 'cdylib', '-o', 'stla.wasm'], { cwd: work, stdio: 'inherit', env: { ...process.env, BLOOD_CC: join(root, 'web/tools/clang'), BLOOD_WASM_LD: join(root, 'web/tools/wasm-ld') } });
-  if (r.status !== 0) process.exit(r.status ?? 1);
+  if (r.status !== 0) { console.error(r.error ? 'cannot run blood: ' + r.error.message : r.signal ? 'blood was ended by ' + r.signal : 'blood ended with exit code ' + r.status); process.exit(r.status ?? 1); }
   mkdirSync(page, { recursive: true });
   const wasm = readFileSync(join(work, 'stla.wasm'));
   writeFileSync(join(page, 'stla.wasm'), wasm);
