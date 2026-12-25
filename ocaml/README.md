@@ -330,8 +330,11 @@ makes from constants. OCaml keeps equal ones only once within a module, also equ
 only. In a small test it also said yes once where OCaml says no, for an empty array. Of the 41 uses of `==` and `!=` in the four
 programs 10 compare numbers. The other 31, and 4 places that hand `==` to another function, were read. They compare formulas of
 Zenon, of which there is only one each in both programs, values that the program has made before and looks for again, and
-constants without parts. In one place, a cache for levels, a "no" only means that something is computed again. The uses in the
-libraries were listed, but only a part of them was read.
+constants without parts. In one place, a cache for levels, a "no" only means that something is computed again. The 112 uses in the
+libraries were read as well. 16 compare numbers. The others compare something with a value that was read or returned a moment before,
+objects that can change and so are never the same as another one, functions that have a name, constructors without parts, or
+`Lexing.dummy_pos`, which only that module hands out. In `Map`, `Set` and `psq` a "no" means that an equal value is built anew. None
+of them compares two constants that were written in two places.
 
 ## Speed
 
