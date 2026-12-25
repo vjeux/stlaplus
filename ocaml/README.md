@@ -69,11 +69,12 @@ Two more sets of options depend on time, and there the two programs do not alway
 
 - With 8 provers at once (`--threads 8`) the order of the messages depends on which one ends first. When the original is compared with
   itself, 1 to 3 of the 97 modules differ, and with the port 4 or 5.
-- With `--stretch 0.01` tlapm gives itself 0.05 seconds to prepare an obligation, so the result can depend on how busy the machine is.
-  With the collector that marks in steps the 97 modules were the same in three runs, one after the other. Before the last correction of
-  this collector there were three more, and in one of them `PConProof` and `WellFoundedInduction_proofs` differed. These two were then
-  run 8 more times on a busy machine: compared with the port 1 of the 16 results differed, and 2 of 16 when the original was compared
-  with itself. With the collector before, both differed every time.
+- With `--stretch 0.01` tlapm gives itself 0.05 seconds of real time to prepare an obligation for a prover, so the result can depend on how fast
+  the machine is and how busy. With the port that is here this was not compared again. With the next version 95 of the 97 modules are the same.
+  The other two are `PConProof` and `WellFoundedInduction_proofs`. For one obligation in `PConProof` the original needs about 55 milliseconds on the
+  machine of these runs and gives up, and the port about 38 (both measured under `strace`). In 30 runs with each, the original gave up in all
+  30, and the port in 1. All obligations are proved either way. `WellFoundedInduction_proofs` ended with obligations that failed in 5 of 30 runs of
+  the original and in 2 of 30 of the port. With five times as much time all 97 are the same.
 
 **With which version.** On 25 December 2026 the port changed three times: the translator got recursive values and the names of functions
 right, a new collector came, and calls that are the last thing a function does became jumps. The table has the numbers of all
@@ -84,20 +85,23 @@ the text says something else:
 |---|---|---|
 | the 579 modules, and the same twice | yes | yes |
 | with SANY as the parser | yes | yes |
-| the 97 modules with other sets of options | yes | not yet, they run again |
+| the 97 modules with other sets of options | yes | no, only with the next version, which is not here yet |
 | with all other provers asked first; the four largest modules | yes | yes |
 | provers that never answer | yes | yes, except for one scene that depends on time, see below |
-| the 378 small modules, the modules with random damage | yes | not yet, they run again |
+| the 378 small modules, the modules with random damage | yes | no, only with the next version |
 | the 129 situations of `tlapm` | yes, 125 of them | yes |
 | the situations of Zenon and of the server | yes | yes |
 | sessions with 579 modules | yes | yes |
 | the sessions over TCP, the damaged ones | yes | yes |
-| the 521 obligations of Zenon | yes | yes |
-| the 521 obligations with ordinary tables | yes | no |
+| the 521 obligations of Zenon | yes | yes; one of them is close to a limit, see the known differences |
+| the 521 obligations with ordinary tables | yes | yes, except for 5 that did not end with either program |
 | `translate`, the 231 formulas | yes | yes |
 | the small programs | yes | yes |
 | programs made at random with recursive values | 3 new sets, 16,012 lines | 2 new sets, 12,486 lines |
-| tlapm's own tests | yes; the 24 of `lsp/test` with a port that is not known | the 93 inline tests and the 442 of the parser: yes; the others not yet |
+| tlapm's own tests | yes; the 24 of `lsp/test` with a port that is not known | the 93 inline tests and the 442 of the parser: yes; the others only with the next version |
+
+An earlier version of this table said that the comparisons of three more rows had been made with the jumps. They had been made with the version
+before, because scripts named the wrong directory.
 
 In the first run with the jumps 20 of the 21 scenes with provers that never answer were the same, and the test did not say which one was
 not. After that, 17 more runs of all scenes gave the same each time, and so did 15 runs of the original against itself. When
@@ -106,8 +110,11 @@ obligations before their turn. It differed in 1 of 22 runs with the port, and in
 still said that an obligation is being proved, the other one already that it was interrupted. tlapm looks for such commands once in each
 round of its loop, so this depends on time. It is likely that the first run had the same difference, but this was not seen.
 
-Only an older port was compared with the 6,000 answers of SANY with damage, with real provers, with the changed proofs of Zenon, with its
-inputs with random damage, with the 2,000 random formulas and with the tests of tla-ts.
+The 432 changed proofs of Zenon were run again with the port as it is now, with its own Isabelle, Z3 and LS4: all are the same as with the
+original.
+
+2,000 new answers of SANY with damage gave the same, too: 1,172 are refused, 804 of these with a part of the answer in the message. Only an
+older port was compared with the 6,000 before them, and with the 2,000 random formulas.
 
 **The collector** marks in steps since 25 December 2026. The 14 small programs gave the same also while it marked all the time, and with a
 collection at every allocation. In 97 modules it marked all the time, and before each of 678 times when it gave memory back it searched
@@ -154,9 +161,12 @@ Of the 521 obligations 459 give the same output now. With the collector before i
 other 65. In 64 of these proofs only such names differ, and in one a variable kept the name that it had in the input. To see that nothing else differs, both programs
 were also built with the ordinary hash table that `expr.ml` has in a comment beside the weak one. With it, and with up to 8 GB
 of memory, 517 obligations gave the same output byte for byte, none differed, and 4 did not end within 400 seconds with either
-program. With the new collector it was 516; the one that is missing did not end within that time with the original. In 5 other ways to write the proofs 514 were the same, none differed, and 7 did not end within 60 seconds. The inputs
-with random damage: 11,665 of 12,000 runs gave the same, 55 differed and 280 did not end within 20 seconds with one or both.
-Those that differed were run once more: this time 56 differed, and with the ordinary tables and up to 6 GB of memory 52 of these
+program. With the new collector it was 516, and the one that is missing did not end within that time with the original. With the port as it is
+now it is 516 again, and 5 did not end with either program. In 5 other ways to write the proofs 514 were the same, none differed, and 7 did not end within 60 seconds; that was with the port of 24 December. The inputs
+with random damage: 11,665 of 12,000 runs gave the same, 55 differed and 280 did not end within 20 seconds with one or both. With the port as
+it is now it was 11,625, 55 and 320: 277 of these ended with neither, 9 only with the port and 34 only with the original. 28 of those 43 were run
+once more with 180 seconds, and 27 were the same; in the last one both stopped at the limit for the memory, with a different number of warnings.
+Those that differed with the port of 24 December were run once more: this time 56 differed, and with the ordinary tables and up to 6 GB of memory 52 of these
 were the same, none differed, and 4 did not end within 60 seconds with either program. And 4,000 inputs with random damage were
 run with the ordinary tables only: 3,824 were the same, none differed, 175 did not end within 60 seconds with either program,
 and 1 only with the port. That one takes the original 47 seconds and the port 63, and both write the same.
@@ -170,8 +180,15 @@ damaged inputs the original wrote between 2,973 and 3,294 warnings before it sto
 one, a complete installation of the original and a complete one of the ports, made as described below, proved all 579 modules,
 one prover at a time and without anything recorded (`tests/installations.ml`):
 
-- All 579 modules end in the same way with the same obligations proved and the same output.
-- All 6,217 obligations have the same result, from the same prover and for the same reason.
+- With the port of 24 December all 579 modules ended in the same way with the same obligations proved and the same output, and all
+  6,217 obligations had the same result, from the same prover and for the same reason.
+- With the port as it is now, and Z3, LS4 and Isabelle as they are now, 6,216 of the 6,217 obligations had the same result. The other one
+  is number 75 of `AtomicBakery`. Z3 has 5 seconds for it, and it takes about that long: the original 4.3 to 5.2 seconds of processor time
+  in 5 runs, the port 4.7 to 5.4. In 4 more runs of the module the original proved it 3 times and the port never. With twice the time
+  both prove it. With three times the time it was proved in 40 of 40 runs, with each of the two tlapms and each of the two versions of Z3.
+- In that run 575 modules had the same output. In 3 of the others there is one message more: tlapm says that an obligation is being proved
+  when a prover needs more than 3 seconds, and there it took the port 3.0 to 3.3 seconds and the original 2.1 to 2.6. This did not come
+  again when these 3 modules were run 4 more times with each.
 
 The original was tlapm with its Zenon, `ptl_to_trp` and LS4, built from the same sources, Z3 5.4.1 as it is distributed, and Isabelle2025
 with the TLA+ theory made as tlapm's own build does it. Earlier runs with an older port of Z3 had up to
@@ -181,7 +198,7 @@ time.
 
 **The tests of tla-ts.** [tla-ts](https://github.com/aidenybai/tla-ts) has 1,348 tests for `tlapm` with recorded results. The
 complete installations of the original and of the ports, the same as above, with their own provers and nothing recorded, gave
-the same result in all of them: exit code, messages, and the input files for the provers. 1,096 of these results are also the
+the same result in all of them, also with the port as it is now: exit code, messages, and the input files for the provers. 1,096 of these results are also the
 recorded ones, with both programs. The other 252 are not, with both programs in the same way: the recordings come from an older
 `tlapm` and another version of Z3.
 
@@ -291,30 +308,33 @@ or-pattern, a constant or an assignment that disappears; `A || error "..."` that
 statements in the wrong order; a guard that is asked twice; a kind of code that it has to refuse and takes. 55 of them were
 noticed: by a stop on these programs or on the small ones in `tests/programs`, or because `tests/programs/refused.ml` was not
 refused as it should be. The other one is the order in which `let (lazy x, lazy y) = (a, b)` forces its two parts. A small
-program shows it, and these programs and the libraries that they use have no lazy patterns.
+program shows it. These programs and the libraries that they use have no lazy patterns: the translator was made to say each one that it
+comes to, and it said none there, and 7 in the small programs.
 
 7 more were made for the checks of where results go and of OCaml's own code, and all 7 were noticed: recursive values without a
 block, with one of another size, made after its use, with the block of another value, or in another order, and names of functions that
-are made up. All 63 were run again on 25 December 2026, with the same result, before calls became jumps. The
+are made up. All 63 were run again on 25 December 2026 with the translator as it is now, with the same result. The
 translator from before the change for recursive values, with the new comparison beside OCaml's code added to it, is stopped by it for each of the 21
 functions named below.
 
 **Programs made at random.** `tests/random_programs.ml` writes OCaml programs that raise, print, change and match all the time.
 50 sets of them, 4,809 files, gave 213,895 lines of results with OCaml's compiler: values, exceptions, and what was printed on
-the way. All were translated with the translator as it is now, and 3 of the lines are not the same.
+the way. All were translated with the translator of 24 December, and 3 of the lines are not the same.
 
 44 of the sets are older than the refusals below and have 7,105 places that the translator refuses now. 218 of their files, with
 a shift by 63 or more, were left out, and for the others the translator was told to take the matches anyway. The 3 lines are
 from one file of these sets and come from a lazy pattern in one of several cases. The other 6 sets have no such places, and all
 of their 25,262 lines are the same.
 
-**What this found.** These mistakes were in the translation, and were repaired. The last four are from 24 and 25 December 2026:
+**What this found.** These mistakes were in the translation, and were repaired. The recursive functions, the order of a `let rec`, the names
+of functions, and the calls of something that is no function are from 24 and 25 December 2026:
 
 - `match a, b with` evaluated `b` first. OCaml evaluates everything from right to left, but not the parts of a tuple that is matched.
   `let (p, q) = (a, b)` matches each part as soon as it has it. A function that is not known was evaluated before its arguments,
   and OCaml does it after them.
 - A function or a value of type `unit` that got an argument it does not use lost what the argument does. These programs have no
-  such place.
+  such place: the translator was made to say each argument that is not passed on although it does something. It said none in the four
+  programs, and 9 in the small ones.
 - When the stack was full, the port crashed. OCaml raises `Stack_overflow`, which tlapm reports. Now the port does that too, and
   goes as deep as the original or deeper.
 - 70 exceptions of libraries had shorter names in messages: `Eio.Fs.E` for `Eio__Fs.E`.
@@ -325,13 +345,16 @@ of their 25,262 lines are the same.
     with `--parser sany` some messages left out what is inside: for a damaged answer of SANY, but also for an ordinary module with
     `BY DEF` and the name of an assumption such as `C = C`. Only the text of messages was wrong. The exit code was the same.
   - Two read `DocumentSymbol` and `SelectionRange` in the language server's library. They read what a client gets as an answer, and
-    the server does not do that.
+    the server does not do that: no function that the four programs can get to calls them. This was looked up in the Blood files, over
+    calls, functions that are values, constants with functions in them, and toplevel values.
   - One, an operator in the library `psq`, was written over the block that all empty arrays share, each time the language server
     started. Then an empty array looks like a function: comparing it with `=` stops with an error, and its hash is another one.
     A build that stops when an empty array gets to a comparison, a hash or structured output gave the same as the original for 579
     modules and for 97 sessions of the server. So no empty array got there in these runs.
 - The values of a `let rec` were computed in the order of the source. OCaml first computes those that do not refer to the others.
-  This changed the order in two modules of `tlapm`, where nothing depends on it.
+  This changed the order in two modules of `tlapm`, `method_prs.ml` and `e_parser.ml`. There 27 values are computed first now, as in OCaml.
+  All of them are pieces of a parser, built from others by functions that only make a record with a function in it, so nothing depends on the
+  order; these functions were read.
 - `__FUNCTION__` was `Xml.xml_to_entry_kind`, and OCaml says `Tlapm_lib__Xml.xml_to_entry_kind`. The same messages have these names.
 - Calling something that is no function did nothing. OCaml's type checker does not let that happen, but a mistake in the translation
   would go on without a sound, as this one did. Now the program stops.
@@ -340,17 +363,32 @@ of their 25,262 lines are the same.
 
 Random programs and small tests found these, too. The four programs have no such place, so their Blood files stayed the same:
 
-- A guard after alternatives, as in `(1, _) | (_, 2) when g ()`, ran again for each alternative that fits. OCaml asks it once.
+- A guard after alternatives, as in `(1, _) | (_, 2) when g ()`, ran again for each alternative that fits. OCaml asks it once. The programs
+  have 52 guards after alternatives, and in none of them can two alternatives fit at once: OCaml's own compiler was asked about these
+  patterns. In the small programs it can happen in 14 places.
 - `Match_failure` named the cases of a function that takes a tuple. OCaml's native compiler names the whole function then.
 - OCaml's native compiler does not always do a shift by 63 as it is defined: `float_of_int (3 lsr 63)` is 7 there, and 0 in
-  bytecode. The translator stops at such a shift. There is one, in a function that nothing calls and whose result is right in
-  both, and `programs.txt` names it.
+  bytecode. The translator stops at such a shift. There is one, in a function that nothing calls, by the
+  same search as above. With 10 numbers, among them the largest and the smallest, OCaml's native code and its bytecode gave the same.
+  `programs.txt` names it.
 - With a lazy pattern in one of several cases, OCaml's native compiler can force the lazy value for a case that no value comes to.
   And when a guard changes a mutable field or an array that a later case looks at, the later case may see what was there before. The
   translator stops at both. `tests/programs/refused.ml` has all kinds of code that it has to refuse, and it names each of the 5 places.
 - When the code of a character that is a constant was matched with numbers, the Blood text was refused by the compiler.
 
-**Known differences that remain.** Some calls that are jumps in OCaml still need the stack here: those with more than six words of
+**Known differences that remain.** Zenon gives up when its heap is larger than a gigabyte. It asks the collector for the size, and the answer
+includes what was not collected yet. For one of the 521 obligations, line 610 of `BPConProof`, the port comes much closer to this limit than the
+original. The cause is known: in this search the port collects everything 6 times, and the original 21 times. So the heap of the port goes up to
+1,015 MB, and that of the original to 741. With a limit of 800 MB the original finds the proof, and with 700 not. The port did not find it with 920 MB, and found it with 940
+in 5 of 9 runs. With the usual limit it found it in 86 of 86 runs, although its heap is over a gigabyte for a quarter of a second there: Zenon
+asks only now and then, and did not ask at that moment. The next version of the port, which is not here yet, did not find it in 10 of 86 runs.
+So this is repaired first. Both programs need nearly all of the 20 seconds that the module gives Zenon for this proof: with real provers the
+original found it in 4 of 6 runs, and the port in 3 of 4.
+
+When the standard input of the language server is something that `poll` cannot look at, for example a directory that was opened only by its
+name (`O_PATH`), the port stops with an error of its own. The original says that this only works on macOS. The next version does that too.
+
+Some calls that are jumps in OCaml still need the stack here: those with more than six words of
 parameters, where the memory, the place on the stack of roots and the variables of outer functions count too. In the machine code there are
 220 of them from the translated programs to functions that are not known, and a few groups of functions that call each other like this:
 in the reader of format strings, in the manual pages of Cmdliner, and `normalize` in `m_elab.ml`. They go as deep as their input is
