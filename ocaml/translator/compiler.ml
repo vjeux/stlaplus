@@ -173,6 +173,9 @@ let stand_ins ~classes c =
 
 (** A place in the source, as `Assert_failure` and `Match_failure` have it. *)
 let place_text file line char = Printf.sprintf "%s, line %d, character %d" file line char
+
+(** Whether a text and two numbers are a place in the source. A program can also have such values of its own. *)
+let is_source f = List.mem (Filename.extension f) [ ".ml"; ".mli"; ".mll"; ".mly" ]
 let place_of (l : Location.t) = let file, line, char = Location.get_pos_info l.loc_start in place_text file line char
 
 (** The places of the patterns of all `let`. *)
@@ -188,7 +191,7 @@ let texts ?(used = false) c =
   let c = if used then Simplif.simplify_lambda c else c in
   let l = Hashtbl.create 100 in
   let rec constant = function
-    | Const_block (0, [ Const_immstring f; Const_int line; Const_int char ]) -> Hashtbl.replace l f (); Hashtbl.replace l (place_text f line char) ()
+    | Const_block (0, [ Const_immstring f; Const_int line; Const_int char ]) when is_source f -> Hashtbl.replace l f (); Hashtbl.replace l (place_text f line char) ()
     | Const_immstring s -> Hashtbl.replace l s () | Const_block (_, k) -> List.iter constant k | _ -> () in
   iter
     (function

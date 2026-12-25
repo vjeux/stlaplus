@@ -532,7 +532,7 @@ let compare_code ~imports name tree ~literals ~exceptions bodies =
     let say fmt = Printf.ksprintf (fun s -> wrong := s :: !wrong) fmt in
     List.iter (fun s -> Hashtbl.replace there s ()) exceptions;
     let rec text = function
-      | Cblock (0, [ Cstr f; Cint line; Cint char ]) -> Hashtbl.replace there f (); Hashtbl.replace there (Compiler.place_text f line char) ()
+      | Cblock (0, [ Cstr f; Cint line; Cint char ]) when Compiler.is_source f -> Hashtbl.replace there f (); Hashtbl.replace there (Compiler.place_text f line char) ()
       | Cstr s -> Hashtbl.replace there s () | Cblock (_, l) -> List.iter text l | _ -> () in
     let stand_in name s n = if not (Hashtbl.mem away n) then Hashtbl.replace own n (what_stand_in (Names.ident name) s) in
     let rec node e =

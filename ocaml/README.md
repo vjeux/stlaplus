@@ -370,6 +370,8 @@ original ones have 15.7 MB for `tlapm` alone.
 - `V` is an OCaml value: a number with its lowest bit set, or a block. `vm` has the memory. `vm.f(x, Type.field)` reads a field.
 - Functions whose types are known use plain numbers (`i64` for `int` and `char`, `bool`, `f64`); `unit` disappears.
   `i63(...)` brings a result back into the 63 bits of an OCaml `int`.
+- `return f(...)?` stands where a call is the last thing that a function does and OCaml jumps. Blood jumps only if this is written
+  there, and only if the function has given nobody the address of something on its own stack.
 - `sp` is the first free place on a stack that the collector looks at. `x.keep(vm, sp + 1)` puts a value there because it is
   needed after something that allocates.
 - Exceptions are Blood failures. Operands are evaluated from right to left, as OCaml's native compiler does it.
@@ -443,7 +445,10 @@ directories it wants.
 - `tests/random_programs.ml` makes OCaml programs at random.
 - `tests/compare.ml` runs an original program and its port on the same inputs and compares what they write and how they end.
   `tests/formulas.ml` makes random inputs for `translate`.
-- `tests/programs` has small programs that test the translator and the runtime.
+- `tests/programs` has small programs that test the translator and the runtime. `jumps2.ml` has 19 loops in which functions call each
+  other 10 or 100 million times, each in another way; they need no stack.
+- `tests/long_session.ml` sends as many requests to the language server and its port as one wants, in one session, and compares the
+  answers and how much memory both need.
 - `tests/roots.ml` reads all Blood files and looks for values that are still used after a call that may have moved them. It finds
   none in 23,557 functions. To see whether it works, each of the 36,611 places that put a value on the stack of roots was left
   out in turn: it noticed 35,417 of them. Ten of the others were looked at, and those values do not need to be there.

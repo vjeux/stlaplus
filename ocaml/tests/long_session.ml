@@ -3,7 +3,8 @@
    long_session [-n REQUESTS] [-w DIR] REFERENCE PORT
 
    The scheduler of the server goes from one fiber to the next by calls that are the last thing a function does. If only one of them is
-   no jump, the stack grows with every message. *)
+   no jump, the stack grows with every message. The port collects everything for the first time when 32 MB are old, so its memory
+   grows for a while in any case. It is too much if it is over 100 MB more than the original's. *)
 
 let requests = ref 100_000
 let dir = ref "long_session.out"
@@ -84,8 +85,9 @@ let () =
       let y = session b in
       show "port" y;
       (match x, y with
-      | Ok (s, _), Ok (t, m) ->
-          let same = String.equal s t and grows = List.nth m (List.length m - 1) > List.hd m + 20 in
+      | Ok (s, l), Ok (t, m) ->
+          let last l = List.nth l (List.length l - 1) in
+          let same = String.equal s t and grows = last m > last l + 100 in
           print_endline (if same then "all answers are the same" else "the answers DIFFER");
           if grows then print_endline "the port GROWS";
           exit (if same && not grows then 0 else 1)
