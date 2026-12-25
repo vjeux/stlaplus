@@ -42,19 +42,14 @@ How threads take blocks from each other and stop for a collection is checked by 
 
 `spec/` is not a part of the original. With `-Dstla.compile=true` it turns the next-state relation into machine code for x86-64 while TLC runs (`Compiler`, `Code`, `Mach`). It is off unless you ask for it.
 
-**Known mistakes, 25 December 2026.** With this option, and only with it, TLC can say something else than without it in these cases. They are being fixed one after the other:
+What it must not do, and how it avoids it. An independent review in December 2026 found all of these as mistakes that the comparisons had not shown; each one is a module in `tests/spec/found`:
 
-- A constraint prints a record or a set, or fails on it: the code has sorted it already, TLC has not.
-- A function is an argument of an operator or defined by `LET`, is applied to something, and becomes the value of a variable. `IsFiniteSet` of that variable is an error in TLC, and `TRUE` here; some messages about its type have another text.
-- A variable gets a set that depends on the state and that TLC does not list, like `SUBSET y`: the run ends with an exception.
-- A part of the specification that is never reached has an interval with very many members: the run ends with an exception.
-- An interval with more than 2^31 - 1 members is compared with a model value: TLC stops with an error, the code goes on.
-- Typed model values: a value of another kind is looked for in a set of them that TLC has not sorted yet, like `Nat \in {T_a, T_b}`: TLC stops with an error, the code goes on.
-- A recursive function of the specification is used as a whole in a part that is never reached: a later error message about this function has another text.
-- Two states differ only in characters above U+00FF, and those agree in their low eight bits: TLC takes them for one state, the search on plain numbers for two.
-- Very many next states for each state, or very many states at once, and a small heap: it can run out of memory where TLC does not.
+- **Work something out that changes TLC's own values.** A value of TLC with a part that is not listed or not sorted yet can answer in another way once somebody has asked it. The code only answers for values whose parts are all listed and sorted (`Compiler.plain`); of any other it uses the members, from a new object. Nothing is worked out ahead of time that makes a new string, because strings are in the order in which they were made.
+- **Hand over a state that TLC would have in another form.** Where a constraint may print something or fail, TLC does the whole action with its own objects (`Store.tell`). A function that TLC keeps without its values is no value for the code (`Compiler.keep`).
+- **Go on where TLC stops, or stop where TLC goes on.** Every pair of members has to be comparable, whichever TLC compares; long intervals, typed model values and small `-maxSetSize` are up to TLC; whatever goes wrong while code is made only means that there is no code.
+- **Need more memory than TLC.** Code, lists of next states and rows have limits that depend on the heap.
 
-The comparisons in `tests/spec` did not show these, because they look at results more than at what is printed, at errors and at memory. An independent review found them, and goes on.
+**Known differences:** with some very small heaps it can still run out of memory where TLC does not. And the search on plain numbers never takes two different states for the same one, while TLC does when their fingerprints are the same; with 10 million states the chance for that is about 1 in 370,000.
 
 - It learns from the first states which form the value of each variable has, and follows TLC's evaluator (`Tool`) method by method, in the same order.
 - The code of an action either ends or asks. If it asks, nothing that it did counts, and TLC's evaluator does this action for this state. That happens where TLC would report an error, and for everything that the compiler does not know. So errors, warnings and traces are always TLC's own.

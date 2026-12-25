@@ -130,7 +130,8 @@ final class Store {
       int most = 2 * width + 1;
       for (int i = 0; i < 4; i++) if (plain[i] != null) { test[i] = Whole.test(plain[i], pack, i == STEP || i == IMPLIED ? 2 : 1); Mach m = new Mach(test[i], false); testSize[i] = m.n; testAt[i] = Machine.code(m.code()); if (testAt[i] == 0) return false; most = Math.max(most, test[i].regs); }
       regs = new long[Math.max(mach.slots, whole.inputs)]; now = new long[width + 1]; tregs = new long[most]; sure = test[STATE] == null || !Code.asks(test[STATE].all);
-    } catch (Code.TooLong | StackOverflowError | OutOfMemoryError e) { return false; }
+      before = (test[STATE] != null || test[STEP] != null) && (!sure || test[STEP] != null && Code.asks(test[STEP].all) || test[IMPLIED] != null || test[VALID] != null);
+    } catch (Code.TooLong | StackOverflowError e) { return false; } catch (OutOfMemoryError e) { made = null; whole = null; mach = null; engine.drop(); return false; }
     made = pack; lists = 0; return true;
   }
   /**
@@ -142,11 +143,13 @@ final class Store {
   private void expand(int me, int count) {
     int n = width; out[0] = 2;
     for (int i = 0; i < count; ) {
-      if (out.length < out[0] + mach.most) out = Arrays.copyOf(out, Math.max(out.length * 2, (int) out[0] + mach.most));
+      if (out.length < out[0] + mach.most) { if (i > 0 && out.length * 2L > Engine.WORDS) { count = i; break; } out = Arrays.copyOf(out, Math.max(out.length * 2, (int) out[0] + mach.most)); }
       out[1] = out.length - mach.most; at[i] = (int) out[0];
       long[] r = rows[me + i >> BITS]; for (int j = 0, o = (me + i & PART - 1) * n; j < n; j++) regs[1 + j] = r[o + j];
       int k = Machine.run(code, regs, out); if (k == 1) { i++; continue; }
       if (k != 2) throw new IllegalStateException("the code for a whole state asks");
+      // Too many for the lists: fewer states ahead. If those of one state are too many, TLC does it, one after the other.
+      if (out.length * 2L > Engine.WORDS) { out[0] = i > 0 ? out[0] : 2; count = i; break; }
       out = Arrays.copyOf(out, out.length * 2);
     }
     int end = (int) out[0], x = 0; long[] l = out, h = table; ahead = me; lists = count; at[count] = end;
@@ -164,17 +167,50 @@ final class Store {
 
   // ---------------------------------------------------------------- the search
 
+  /**
+   * TLC looks at the constraints before it makes the fingerprint, which sorts the values, and for a state outside of them it never makes one. The next states of
+   * one action can also share values. So where a constraint may print something or fail, or where TLC has to look at a state outside of the constraints, all
+   * next states of this action have to be TLC's own objects from the start. That is known before the first one of them counts. For the entry at `p` of the
+   * present state, `told[p - toldAt]` is 1 or 0 for inside or outside, and 3 if TLC does the whole action; without `before`, nothing is told.
+   */
+  private byte[] told = new byte[0]; private int toldAt; private boolean before;
+  private void tell(int from, int end) {
+    toldAt = from; if (!before || from >= end) return;
+    if (told.length < end - from) told = new byte[(end - from) * 2];
+    long[] l = out; int n = made.width;
+    for (int p = from; p < end; ) {
+      if (l[p] < 0) { p += 2; continue; }
+      int a = actions.get((int) l[p]), q = p; boolean clear = true;
+      for (; q < end && l[q] >= 0 && actions.get((int) l[q]) == a; q += n + 2) if (clear) {
+        int in = test[STATE] == null ? 1 : look(STATE, l, q + 1); if (in == 1 && test[STEP] != null) in = look(STEP, l, q + 1);
+        if (in == 0 && (test[IMPLIED] != null && look(IMPLIED, l, q + 1) != 1 || test[VALID] != null && look(VALID, l, q + 1) != 1)) in = 2;
+        if (in == 2) clear = false; else told[q - from] = (byte) in;
+      }
+      if (!clear) for (int k = p; k < q; k += n + 2) told[k - from] = 3;
+      p = q;
+    }
+  }
+  /** Whether TLC does the whole action of the entry at `p`. */
+  private boolean whole(int p) { return out[p] < 0 || before && told[p - toldAt] == 3; }
+  /** The next entry behind the one at `p`; behind all of its action, if TLC does that. */
+  private int behind(int p, int end) { long[] l = out; if (l[p] < 0) return p + 2; int n = made.width + 2, q = p + n; if (whole(p)) { int a = actions.get((int) l[p]); while (q < end && l[q] >= 0 && actions.get((int) l[q]) == a) q += n; } return q; }
+
   /** States that the code has done of the present one: how many there were, and how many of them were new. */
   private int generated, unseen;
   /**
    * Does one next state as far as the code can say. `w` has its row for the code at `p`, `r` the one for the table at `q`, `h` is the hash.
-   * The answer is 0 if it is done, 1 if TLC has to do it, and 2 if it is new and only the invariants and implied actions are left for TLC.
+   * The answer is 0 if it is done, 1 if TLC has to do it, and 2 if it is new and only the invariants and implied actions are left for TLC. If there is no room for
+   * another row, it is 1, and nothing has happened.
    */
   private int one(long[] w, int p, long[] r, int q, long h, int me, int level) {
+    if (((size >> BITS) >= parts || (size + 1) * 2L > table.length) && !room(1)) return 1;
     int k = find(r, q, h), in = 1;
-    if (test[STATE] != null && !(k >= 0 && sure)) in = look(STATE, w, p);
-    if (in == 1 && test[STEP] != null) in = look(STEP, w, p);
-    if (in == 2) return 1;
+    if (before) in = told[p - 1 - toldAt];
+    else {
+      if (test[STATE] != null && !(k >= 0 && sure)) in = look(STATE, w, p);
+      if (in == 1 && test[STEP] != null) in = look(STEP, w, p);
+      if (in == 2) throw new IllegalStateException("a constraint that asks");
+    }
     boolean holds = test[IMPLIED] == null || look(IMPLIED, w, p) == 1;
     if (in == 1 && k < 0 && old != null && old.contains(print(w, p))) { put(r, q, h, -2, level + 1); k = 0; }
     if (in == 1 && k >= 0) { if (!holds) return 1; generated++; return 0; }
@@ -203,19 +239,21 @@ final class Store {
       if (old != null && ghost(me)) { behind++; head = me + 1; continue; }
       int level = level(me);
       alone = EVERY > 0 && ++turn % EVERY == 0;
-      if (made != pack) if (lessons > 0) { lessons--; alone = true; } else if (!make()) { leave(); return; }
+      if (made != pack) if (lessons > 0) { lessons--; alone = true; } else if (!make()) { full = true; leave(); return; } // there is no other try
       if (queue.wanted() || level >= DEEP || LEAVE > 0 && ++count > LEAVE) { leave(); return; }
       int n = width, p = 0, end = 0;
       if (!alone) {
-        if (me - ahead >= lists) expand(me, Math.min(AHEAD, size - me));
+        if (me - ahead >= lists) { expand(me, Math.min(AHEAD, size - me)); if (lists == 0) alone = true; }
+      }
+      if (!alone) {
         long[] part = rows[me >> BITS]; for (int j = 0, o = (me & PART - 1) * n; j < n; j++) now[1 + j] = part[o + j];
         p = at[me - ahead]; end = at[me - ahead + 1];
       }
       long[] l = out;
-      if (!room((end - p) / 2)) { leave(); return; }
       if (Run.MACHINE == 2 && !alone) check(me, level, p, end);
+      if (!alone) tell(p, end);
       head = me + 1; generated = unseen = 0;
-      while (p < end && l[p] >= 0 && one(l, p + 1, l, p + 1, l[p + n + 1], me, level) == 0) p += n + 2;
+      while (p < end && !whole(p) && one(l, p + 1, l, p + 1, l[p + n + 1], me, level) == 0) p += n + 2;
       if (p < end || alone || generated == 0 && host.checksDeadlock()) {
         long at = me < roots ? rootAt[me] : LATER; int by = me < roots ? rootBy[me] : host.myGetId();
         mine = state(me, at, by); mineRow = me; mineLevel = level; place = p; last = end; given = true; return;
@@ -236,7 +274,7 @@ final class Store {
     long[] l = out, w = new long[engine.words + 1]; int end = last; Pack q = made; tlc2.tool.Action[] a = tool.getActions(); rest = null;
     while (place < end && rest == null) {
       int p = place;
-      if (l[p] < 0) { place += 2; tool.getNextStates(to, s, a[(int) (-1 - l[p])]); continue; }
+      if (whole(p)) { place = behind(p, end); tool.getNextStates(to, s, a[l[p] < 0 ? (int) (-1 - l[p]) : actions.get((int) l[p])]); continue; }
       place += q.width + 2; int k = 1, i = actions.get((int) l[p]); long[] r = l; int o = p + 1; long h = l[p + q.width + 1];
       if (used()) {
         if (pack != q) { q.unpack(l, p + 1, w, 1); r = new long[width]; o = 0; pack.pack(w, 1, r, 0); h = pack.hash(r, 0); }
@@ -283,10 +321,10 @@ final class Store {
     Pack p = pack.with(w, 1), q = pack; long need = (long) parts * PART * (p.width - q.width) + table.length; if (left < need) { full = true; return false; }
     try {
       long[][] a = new long[rows.length][]; for (int i = 0; i < parts; i++) a[i] = new long[PART * p.width];
-      long[] t = new long[table.length], u = new long[engine.words + 1];
+      long[] t = new long[table.length], u = new long[engine.words + 1]; full = false;
       for (int k = 0; k < size; k++) { long[] r = a[k >> BITS]; int i = k & PART - 1; q.unpack(rows[k >> BITS], i * q.width, u, 1); if (!p.pack(u, 1, r, i * p.width)) throw new IllegalStateException("a row without a place in a wider layout"); enter(t, shift, p.hash(r, i * p.width) & 0xffffffff00000000L | k + 1); }
       rows = a; table = t; pack = p; width = p.width; left -= need - table.length; learn(); return true;
-    } catch (OutOfMemoryError e) { return false; }
+    } catch (OutOfMemoryError e) { full = true; return false; }
   }
 
   /** How many rows were written again for new forms. */
@@ -306,7 +344,7 @@ final class Store {
       long[] t = new long[table.length];
       for (int k = 0; k < size; k++) { long[] r = a[k >> BITS]; int i = k & PART - 1; q.unpack(rows[k >> BITS], i * q.width, u, 1); f.of(u, 1, w, 1); if (!p.pack(w, 1, r, i * p.width)) throw wrong("a row without a place in other forms"); enter(t, shift, p.hash(r, i * p.width) & 0xffffffff00000000L | k + 1); }
       List<TLCState> l = new ArrayList<>(); List<Integer> of = new ArrayList<>();
-      if (!alone && rest == null) for (int i = place, end = last; i < end; ) if (out[i] < 0) { l.add(null); of.add((int) (-1 - out[i])); i += 2; } else { made.unpack(out, i + 1, u, 1); int x = actions.get((int) out[i]); l.add(engine.next(mine, engine.actions[x], u)); of.add(x); i += made.width + 2; }
+      if (!alone && rest == null) for (int i = place, end = last; i < end; ) if (whole(i)) { l.add(null); of.add(out[i] < 0 ? (int) (-1 - out[i]) : actions.get((int) out[i])); i = behind(i, end); } else { made.unpack(out, i + 1, u, 1); int x = actions.get((int) out[i]); l.add(engine.next(mine, engine.actions[x], u)); of.add(x); i += made.width + 2; }
       if (rest == null) { rest = l; restOf = of; }
       engine.take(to); rows = a; table = t; pack = p; width = p.width; left -= need - table.length; printer = null; free(); made = null; learn(); return true;
     } catch (OutOfMemoryError e) { return false; }
@@ -328,7 +366,10 @@ final class Store {
     if (!e.ready()) throw new IllegalStateException("no code for these forms");
     for (Shape x : e.shapes) if (x.holds()) return null;
     long all = q.tlc.size(); if (q.wanted() || all == 0 || all > 1 << 28) return null;
-    long most = Runtime.getRuntime().maxMemory() / 4; if (s.tlc.size() * 4 > most / 8) { r.full = true; return null; } // each state takes four words at least
+    long most = Runtime.getRuntime().maxMemory() / 4;
+    // All that is needed on the way, before the first state leaves TLC's queue: the words of each state twice, its place in the table and in the file, and the table with
+    // the fingerprints of the others.
+    if (s.tlc.size() * 32 + (all + (done == null ? 0 : done.size())) * (80 + 16L * e.words) > most / 2) { r.full = true; return null; }
     Store t = new Store(r, e, h, s, q, f, most);
     int n = e.words + 1; List<long[]> w = new ArrayList<>(); Pack.Seen seen = new Pack.Seen(e.words); // the words of the states, and their levels in front of them
     if (done != null && done.size() + all == s.tlc.size()) for (TLCState x : done) { long[] a = e.read(x); if (a == null) break; a[0] = x.getLevel(); w.add(a); seen.add(a, 1); }
@@ -342,13 +383,13 @@ final class Store {
     for (long i = 0; i < all; i++) {
       TLCState x = q.tlc.sDequeue();
       if (x == null) throw new IllegalStateException("the queue has fewer states than it says");
-      long[] a = x.getLevel() >= DEEP ? null : e.read(x);
+      long[] a = null; try { a = x.getLevel() >= DEEP ? null : e.read(x); if (a != null) seen.add(a, 1); } catch (OutOfMemoryError y) { a = null; r.full = true; }
       if (a == null) { // Back again. What is left in the queue goes behind these, so the order is the old one.
         for (int k = first; k < w.size(); k++) { TLCState y = e.state(w.get(k), 0); y.uid = t.rootAt[k]; y.workerId = (short) t.rootBy[k]; q.tlc.sEnqueue(y); }
         q.tlc.sEnqueue(x); for (i++; i < all; i++) q.tlc.sEnqueue(q.tlc.sDequeue());
         return null;
       }
-      t.rootAt[w.size()] = x.uid; t.rootBy[w.size()] = x.workerId; a[0] = x.getLevel(); w.add(a); seen.add(a, 1);
+      t.rootAt[w.size()] = x.uid; t.rootBy[w.size()] = x.workerId; a[0] = x.getLevel(); w.add(a);
     }
     t.pack = Pack.of(e.shapes, seen); if (NARROW > 0) { t.pack = t.pack.squeeze(new Random(NARROW)); for (long[] a : w) if (!t.pack.fits(a, 1)) t.pack = t.pack.with(a, 1); }
     t.width = t.pack.width;

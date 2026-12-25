@@ -16,6 +16,8 @@ public final class Engine {
   static String print(Value v) { try { return String.valueOf(v.fingerPrint(1)); } catch (RuntimeException e) { return String.valueOf(e.getMessage()); } }
   static Value value(TLCState s, int i) { return (Value) s.lookup(s.getVars()[i].getName()); }
 
+  /** Whether all parts of a value are listed and sorted. */
+  public static boolean listed(Value v) { return Compiler.plain(v); }
   /** The registers for a state; null if it has another form. */
   long[] read(TLCState s) { return read(s, new long[words + 1]); }
   long[] read(TLCState s, long[] in) {
@@ -24,6 +26,14 @@ public final class Engine {
     try { for (int i = 0; i < shapes.length; i++) if (!shapes[i].write((Value) s.lookup(n[i]), in, at, kept)) return null; } catch (Code.Ask e) { return null; }
     return in;
   }
+  /** Instructions that all code may have together, and that may be written for it: code must not take a large part of the memory, or of the time. */
+  private static final long ROOM = Math.max(5000, Math.min(500000, Runtime.getRuntime().maxMemory() / 10000)); private long left = ROOM, tries = 4 * ROOM;
+  /** What `Whole` may write for a state. */
+  static final int MOST = (int) (2 * ROOM);
+  /** Words that the next states of one state may take, and the lists of those that are made ahead. */
+  static final int WORDS = (int) Math.max(1 << 14, Math.min(1 << 23, Runtime.getRuntime().maxMemory() / 128));
+  /** Drops all code. */
+  void drop() { try { free(); } finally { codes = null; tests = null; later = null; machs = null; comp.code = null; } }
   /** Whether at least one action can do something. */
   boolean helps() { for (Code c : codes) if (!Code.always(c.all)) return true; return false; }
   /** Whether there is machine code, made for the forms as they are now. */
@@ -46,6 +56,7 @@ public final class Engine {
       out[0] = 2; out[1] = out.length - m.most;
       k = Machine.run(at[action], regs, out);
       if (k != 2) { done = k != 0; break; }
+      if (out.length * 2L > WORDS) { done = false; return false; } // TLC takes them one after the other
       out = new long[out.length * 2];
     }
     return k != 0;
@@ -74,7 +85,7 @@ public final class Engine {
   /** Where the words of the next one begin. */
   int after(int action, int p) { return p + 1 + machs[action].states.get((int) out[p]).length; }
   /** Makes the fingerprint of a state from its words; null if that is not possible. */
-  Print print(int action, int p) { return machs[action].prints[(int) out[p]]; }
+  Print print(int action, int p) { return machs[action].print((int) out[p]); }
   /** How many words each variable has. */
   private int[] wide;
   /** Whether the last run of machine code came to its end. */
@@ -113,11 +124,11 @@ public final class Engine {
     for (int i = 0; i < old.length; i++) old[i] = shapes[i].value(at);
   }
   void compile() {
-    layout(); V[] old = this.old;
+    layout(); V[] old = this.old; left = ROOM; tries = 4 * ROOM;
     codes = new Code[actions.length];
     for (int i = 0; i < actions.length; i++) {
       int j = i;
-      codes[i] = code(old, () -> comp.next(actions[j].pred, null, comp.scope(actions[j].con), new V[old.length]));
+      codes[i] = code(old, () -> { if (comp.shared(actions, j, old)) throw Compiler.ask("an argument that several actions share"); comp.next(actions[j].pred, null, comp.scope(actions[j].con), new V[old.length]); });
     }
     tests = null;
   }
@@ -190,10 +201,11 @@ public final class Engine {
   /** The code of one action or test. */
   Code code(V[] old, Part p) { return code(old, words + 1, p); }
   Code code(V[] old, int inputs, Part p) {
-    Code c = comp.code = new Code(inputs, 60000); comp.old = old; comp.deep = 0;
-    try { p.write(); } catch (Code.Ask e) { c.ask(e); } catch (Code.TooLong | StackOverflowError e) { c.all.clear(); c.cur = c.all; c.size = 0; c.ask(new Code.Ask("too long")); }
-    c.verify(inputs);
-    return c;
+    Code c = comp.code = new Code(inputs, (int) Math.max(0, Math.min(60000, Math.min(left, tries)))); comp.old = old; comp.deep = 0;
+    try { p.write(); c.verify(inputs); left -= c.size; tries -= c.size; return c; }
+    catch (Code.Ask e) { try { c.ask(e); c.verify(inputs); left -= c.size; tries -= c.size; return c; } catch (RuntimeException | StackOverflowError x) { } }
+    catch (RuntimeException | StackOverflowError e) { } // also what TLC's own classes throw, for a part that TLC may never look at
+    tries -= c.size; c = comp.code = new Code(inputs, 100); c.ask(new Code.Ask("something that can't be compiled")); return c;
   }
   public long right, open, wrong;
   /** Compares the invariants with TLC's. */

@@ -24,7 +24,7 @@ final class Whole {
    */
   static Code next(Code[] codes, Shape[] shapes, Pack pack, Kept kept, List<Integer> actions) {
     int size = 0; for (Code c : codes) size += c.size;
-    Whole w = new Whole(pack, 1, size * 4 + 4000000); w.shapes = shapes; w.kept = kept; 
+    Whole w = new Whole(pack, 1, Engine.MOST); w.shapes = shapes; w.kept = kept; 
     // Words that several actions need for certain are taken out once, before all of them.
     int[] n = new int[w.inputs + 1]; for (Code c : codes) { java.util.Set<Integer> r = new HashSet<>(); uses(c.all, r); for (int i : r) if (i > 0 && i <= w.inputs) n[i]++; }
     for (int i = 1; i < n.length; i++) if (n[i] > 1) w.word(i - 1);
@@ -38,7 +38,7 @@ final class Whole {
   private static void uses(List<Code.Ins> l, java.util.Set<Integer> r) { for (Code.Ins i : l) switch (i.op) { case Code.CONST: case Code.ASK: case Code.EMIT: break; case Code.IF: case Code.MOVE: case Code.RESULT: r.add(i.a); break; case Code.PICK: r.add(i.c); default: r.add(i.a); r.add(i.b); } }
   /** A test that has the words of one state or of two in its registers. */
   static Code test(Code c, Pack pack, int rows) {
-    Whole w = new Whole(pack, rows, c.size * 4 + 100000); w.map = new int[c.regs]; w.base = w.to.reasons.size(); w.to.reasons.addAll(c.reasons);
+    Whole w = new Whole(pack, rows, Engine.MOST); w.map = new int[c.regs]; w.base = w.to.reasons.size(); w.to.reasons.addAll(c.reasons);
     w.copy(c.all); return w.done();
   }
   private Code done() { to.all.addAll(0, first); to.size += first.size(); Clean.drop(to); to.verify(to.inputs); return to; }

@@ -33,7 +33,7 @@ final class Code {
   Code(int inputs, int limit) { regs = this.inputs = inputs; this.limit = limit; }
 
   int put(int op, int a, int b, int c, long k) { int r = regs++; add(new Ins(op, r, a, b, c, k)); return r; }
-  void add(Ins i) { if (++size > limit) throw new TooLong(); cur.add(i); }
+  void add(Ins i) { if ((size += i.op == EMIT ? 10 + i.state.length : 1) > limit) throw new TooLong(); cur.add(i); }
   static final class TooLong extends RuntimeException { TooLong() { super("too long", null, false, false); } }
 
   int constant(long k) { int r = put(CONST, 0, 0, 0, k); consts.put(r, k); return r; }

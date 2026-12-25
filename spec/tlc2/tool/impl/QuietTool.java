@@ -50,6 +50,7 @@ public final class QuietTool extends Tool {
     if (op == 0) {
       Object v = lookup(n, c, s0, false);
       if (v instanceof tlc2.value.impl.OpValue && !pure(v)) throw new Stop();
+      if (v instanceof Value && !(v instanceof tlc2.value.impl.OpValue) && !(v instanceof tlc2.value.impl.LazyValue) && !stla.spec.Engine.listed((Value) v)) throw new Stop(); // TLC's own object must stay as it is
       if (v instanceof MethodValue && v.toString().contains("tlc2.module.Sequences.")) { ExprOrOpArgNode[] a = expr.getArgs(); if (a.length > 0) { Value x = eval(a[0], c, s0, s1, control, cm); if (makes(v, new Value[] {x})) throw new Stop(); } }
       if (v instanceof OpDefNode) op = BuiltInOPs.getOpCode(((OpDefNode) v).getName());
     }

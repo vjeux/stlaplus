@@ -7,6 +7,9 @@ import tlc2.value.impl.*;
 abstract class V {
   /** A value that is known when the code is made. */
   static final class Known extends V { final Value v; Known(Value v) { this.v = v; } }
+  /** A value of TLC with a part that is not listed or not sorted. TLC fills in such parts when it needs them, and what it does afterwards can be another
+   *  thing. So nobody may ask it for more than its members, and the code answers for nothing else. */
+  static final class Other extends V { final Value v; Other(Value v) { this.v = v; } }
   static final class Int extends V { final int r; Int(int r) { this.r = r; } }
   static final class Bool extends V { final int r; Bool(int r) { this.r = r; } }
   /** A string: the number of its text. */

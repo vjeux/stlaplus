@@ -28,7 +28,7 @@ final class Mach {
   /** Words of the array for next states that one of them takes: the number of its EMIT, and its registers. */
   int most;
   /** For each EMIT its fingerprint; null where that needs the state itself. */
-  Print[] prints;
+  private Print[] prints;
   // The TRY around the present instruction, and the jumps to its end. Jumps to the end of all, and to the answer that there is no room.
   private Code.Ins around; private List<Integer> ends; private final List<Integer> exits = new ArrayList<>(), full = new ArrayList<>();
 
@@ -46,9 +46,11 @@ final class Mach {
     put(0xc3);
     if (!full.isEmpty()) { for (int j : full) here(j); number(RAX, 2); for (int i = saved.size() - 1; i >= 0; i--) pop(saved.get(i)); put(0xc3); }
     life = null; if (!print) return;
-    prints = new Print[shown.size()];
-    for (int i = 0; i < prints.length; i++) try { prints[i] = new Print(shown.get(i)); } catch (Code.Ask x) { prints[i] = null; }
+    prints = new Print[shown.size()]; none = new boolean[prints.length];
   }
+  private boolean[] none;
+  /** Made when it is needed first. */
+  Print print(int i) { Print p = prints[i]; if (p == null && !none[i]) try { p = prints[i] = new Print(shown.get(i)); } catch (Code.Ask x) { none[i] = true; } return p; }
   /** How long the longest next state is. Answers whether there is anything that writes to the second array. */
   private boolean widest(List<Code.Ins> l) {
     boolean r = false;

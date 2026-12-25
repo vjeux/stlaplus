@@ -17,6 +17,7 @@ final class Shape {
   /** TLC's fingerprint takes the low eight bits of each character. So two states that differ only in the others are one state for TLC, and here they would be two. */
   static boolean wide(Value v) {
     if (v instanceof StringValue) return wide(((StringValue) v).val.toString());
+    if (v instanceof IntervalValue) return (long) ((IntervalValue) v).high - ((IntervalValue) v).low > 100000; // its fingerprint takes all members
     if (v instanceof TupleValue) return wide(((TupleValue) v).elems);
     if (v instanceof RecordValue) { for (util.UniqueString s : ((RecordValue) v).names) if (wide(s.toString())) return true; return wide(((RecordValue) v).values); }
     if (v instanceof FcnRcdValue) return ((FcnRcdValue) v).domain != null && wide(((FcnRcdValue) v).domain) || wide(((FcnRcdValue) v).values);
@@ -49,7 +50,8 @@ final class Shape {
   }
   static Value[] elements(SetEnumValue s) { V2.sorted(s); return s.elems.toArray(); }
 
-  static Shape of(Value v) {
+  static Shape of(Value v) { return wide(v) ? new Shape(HELD) : any(v); }
+  private static Shape any(Value v) {
     if (v instanceof IntValue) return new Shape(INT);
     if (v instanceof BoolValue) return new Shape(BOOL);
     if (v instanceof StringValue) return new Shape(STR);
@@ -58,7 +60,7 @@ final class Shape {
     V.Fcn f = V2.open(v);
     if (f != null) {
       Shape s = new Shape(FCN); s.form = f.kind; s.list = f.dom; s.parts = new Shape[f.vals.length];
-      for (int i = 0; i < f.vals.length; i++) s.parts[i] = of(((V.Known) f.vals[i]).v);
+      for (int i = 0; i < f.vals.length; i++) s.parts[i] = any(((V.Known) f.vals[i]).v);
       return s;
     }
     if (v instanceof SetEnumValue) { Value[] l = join(new Value[0], elements((SetEnumValue) v)); if (l != null) { Shape s = new Shape(SET); s.list = l; return s; } }
@@ -122,7 +124,7 @@ final class Shape {
     switch (kind) {
       case INT: if (!(v instanceof IntValue)) return false; r[at[0]++] = ((IntValue) v).val; return true;
       case BOOL: if (!(v instanceof BoolValue)) return false; r[at[0]++] = ((BoolValue) v).val ? 1 : 0; return true;
-      case STR: if (!(v instanceof StringValue)) return false; r[at[0]++] = kept.add(((StringValue) v).val); return true;
+      case STR: if (!(v instanceof StringValue) || wide(v)) return false; r[at[0]++] = kept.add(((StringValue) v).val); return true;
       case MOD: if (atom(v) != 3) return false; r[at[0]++] = ((ModelValue) v).index; return true;
       case HELD: r[at[0]++] = kept.add(v); return true;
       case RANGE: if (!(v instanceof IntervalValue)) return false; { IntervalValue i = (IntervalValue) v; if ((long) i.high - i.low >= Integer.MAX_VALUE) throw new Code.Ask("an interval that TLC finds too long"); boolean none = i.low > i.high; r[at[0]++] = none ? 1 : i.low; r[at[0]++] = none ? 0 : i.high; return true; }

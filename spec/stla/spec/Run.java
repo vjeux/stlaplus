@@ -27,8 +27,11 @@ public final class Run {
   public static Run of(Tool tool, tlc2.util.IStateWriter all, Worker w, boolean plain) {
     Run r = of(tool, all);
     // No symmetry and no view: then the fingerprint is that of the values of the variables, one after the other.
-    if (r == null || !plain || tool.getViewSpec() != null || tool.hasSymmetry() || !(TLCState.Empty instanceof TLCStateMut)) return r;
-    r.plain = w; r.constrained = tool.getModelConstraints().length + tool.getActionConstraints().length > 0; r.implied = tool.getImpliedActions().length > 0; r.checked = tool.getInvariants().length > 0; r.tested = r.constrained || r.implied || r.checked;
+    if (r == null) return r;
+    r.constrained = tool.getModelConstraints().length + tool.getActionConstraints().length > 0;
+    // Where the code does not make the fingerprints, TLC would look at the constraints of states that the code has made, with sorted values.
+    if (!plain || tool.getViewSpec() != null || tool.hasSymmetry() || !(TLCState.Empty instanceof TLCStateMut)) return r.constrained ? null : r;
+    r.plain = w; r.implied = tool.getImpliedActions().length > 0; r.checked = tool.getInvariants().length > 0; r.tested = r.constrained || r.implied || r.checked;
     return r;
   }
   /** TLC's set of fingerprints and its queue. With the compiler, the store can take their place for a while. */
@@ -68,15 +71,28 @@ public final class Run {
   public boolean stored() { return in != null && in.used(); }
   public boolean seen(long fp, TLCState s) throws java.io.IOException { return in.seen(fp, s); }
   public boolean wrote(TLCState s) throws java.io.IOException { if (!stored()) return false; in.wrote(s); return true; }
+  /** Which of them TLC compares, and so whether it fails, depends on whether a set of them is sorted already. */
+  private static boolean typed() { if (tlc2.value.impl.ModelValue.mvs != null) for (tlc2.value.impl.ModelValue m : tlc2.value.impl.ModelValue.mvs) if (m.type != 0) return true; return false; }
   // With a small `-maxSetSize`, TLC refuses sets that the code would make. A set of at most 63 members never gets there if the limit is 64 or more.
-  private static Run of(Tool tool, tlc2.util.IStateWriter all) { return !ON || TLCGlobals.setBound < 64 || all.isConstrained() || TLCGlobals.Coverage.isEnabled() || tool.getMode() != Tool.Mode.MC ? null : new Run(tool); }
+  private static Run of(Tool tool, tlc2.util.IStateWriter all) { return !ON || typed() || TLCGlobals.setBound < 64 || all.isConstrained() || TLCGlobals.Coverage.isEnabled() || tool.getMode() != Tool.Mode.MC ? null : new Run(tool); }
 
   /** The search, if it takes fingerprints instead of states. */
   private Worker plain;
   private TLCState from; private int action, place;
+  /** Whether the code knows for all next states of an action whether they are inside of the constraints, and for those outside that all invariants and implied
+   *  actions hold. If not, TLC has to do the action from the start: see `Store.tell`. */
+  private boolean clear(int i) {
+    for (int p = 2; p < engine.out[0]; p = engine.after(i, p)) {
+      Engine.Tests t = engine.tests(i, p, AFTER); if (t == null) return false;
+      int in = engine.look(t.model, i, p);
+      if (in == 2 || in == 0 && (implied && engine.look(t.implied, i, p) != 1 || checked && engine.look(t.valid, i, p) != 1)) return false;
+    }
+    return true;
+  }
   /** Hands the next states of an action over, one by one. */
   private void add(int i, INextStateFunctor to, TLCState s) {
     from = s; action = i;
+    if (constrained && !clear(i)) { compiled--; evaluated++; tool().getNextStates(to, s, actions[i]); return; }
     for (int p = 2; p < engine.out[0]; p = engine.after(i, p)) {
       place = p;
       if (plain == null) { to.addElement(s, actions[i], state()); continue; }
@@ -123,30 +139,34 @@ public final class Run {
     if (a != b || !c.equals("" + a)) throw new IllegalStateException(name + ": machine code " + a + ", interpreter " + b + ", TLC " + c + " for\n" + t);
   }
   private static boolean same(List<TLCState> a, List<TLCState> b) { if (a == null || b == null) return a == b; if (a.size() != b.size()) return false; for (int i = 0; i < a.size(); i++) if (!a.get(i).toString().equals(b.get(i).toString())) return false; return true; }
+  /** There was no memory for the code. From now on TLC does everything. */
+  private boolean off;
+  private void stop() { off = full = true; machine = false; done = null; engine.drop(); }
   public void next(Tool tool, INextStateFunctor to, TLCState s) {
     if (in != null && in.next(tool, plain, s)) return;
     if (stored()) throw new IllegalStateException("a state that is not from the store");
     if (done != null) if (plain == null || done.size() >= MOST) done = null; else done.add(s);
+    if (off) { tool.getNextStates(to, s); return; }
     if (++seen <= next) {
       if (idle > 0) { idle--; tool.getNextStates(to, s); return; }
       engine.learn(s);
       tool.getNextStates(to, s); evaluated += actions.length;
       // Only after the next states are in the queue. While a worker holds a state, the others go on and may reach what lies behind it on
       // longer ways. Then TLCGet("level") is higher there, in TLC too: the longer a worker holds a state, the more often.
-      if (seen == next) { engine.compile(); if (engine.helps()) { machine = MACHINE > 0 && engine.machine(); idle = 0; } else if (++useless > 2) { next = idle = Long.MAX_VALUE; done = null; } else { idle = 9 * seen; next = seen + idle + Math.min(seen, 1000); } }
+      if (seen == next) try { engine.compile(); if (engine.helps()) { machine = MACHINE > 0 && engine.machine(); idle = 0; } else if (++useless > 2) { next = idle = Long.MAX_VALUE; done = null; } else { idle = 9 * seen; next = seen + idle + Math.min(seen, 1000); } } catch (OutOfMemoryError e) { stop(); }
       return;
     }
-    if (machine && !engine.ready()) { engine.compile(); machine = engine.machine(); } // the store has taken other forms
+    if (machine && !engine.ready()) try { engine.compile(); machine = engine.machine(); } catch (OutOfMemoryError e) { stop(); tool.getNextStates(to, s); return; } // the store has taken other forms
     long[] in = machine ? engine.read(s, engine.regs) : engine.read(s);
     if (in == null) { // a value of another form: learn from some more states, then compile again
       engine.learn(s); next = seen + Math.min(seen, 100000);
       tool.getNextStates(to, s); evaluated += actions.length;
       return;
     }
-    if (machine) { for (int i = 0; i < actions.length; i++) if (engine.go(i)) { compiled++; if (MACHINE == 2) verify(i, s, in); add(i, to, s); } else { evaluated++; if (MACHINE == 2) verify(i, s, in); tool.getNextStates(to, s, actions[i]); } engine.make(); return; }
+    if (machine) { for (int i = 0; i < actions.length; i++) if (engine.go(i)) { compiled++; if (MACHINE == 2) verify(i, s, in); add(i, to, s); } else { evaluated++; if (MACHINE == 2) verify(i, s, in); tool.getNextStates(to, s, actions[i]); } try { engine.make(); } catch (OutOfMemoryError e) { stop(); } return; }
     for (int i = 0; i < actions.length; i++) {
       List<TLCState> out = engine.run(i, s, in);
-      if (out == null) { evaluated++; tool.getNextStates(to, s, actions[i]); continue; }
+      if (out == null || constrained) { evaluated++; tool.getNextStates(to, s, actions[i]); continue; }
       compiled++;
       for (TLCState t : out) to.addElement(s, actions[i], t);
     }
