@@ -112,7 +112,7 @@ void Uses::expr(const Expr *E, bool A) {
       auto *M = dyn_cast_or_null<CXXMethodDecl>(D);
       auto *P = D ? D->getType()->getAs<FunctionProtoType>() : nullptr;
       if (M && !M->isStatic()) {
-        if ((M->isCopyAssignmentOperator() || M->isMoveAssignmentOperator()) && M->isTrivial() && !u.isMem(Args[0]->getType())) { change(Args[0]); expr(Args[0], A); expr(Args[1], false); return; }
+        if (u.plainAssign(M) && !u.isMem(Args[0]->getType())) { change(Args[0]); expr(Args[0], A); expr(Args[1], false); return; }
         if (A && u.pure(M).self) expr(Args[0], true);
         object(M, Args[0], false);
         args(M, Args.drop_front(), P);

@@ -52,7 +52,7 @@ clang++ -std=c++17 -O1 -fno-rtti cpp/translator/*.cpp -lclang-cpp -lLLVM-23 -o /
 
 `tests/compare.cpp` runs an original and its port on the same files and compares what they print, on both outputs, and their exit codes. For Z3 it adds `-st`, so that the statistics of the search are compared too: conflicts, decisions, instantiations, the count for `rlimit` and the others. The times are left out, and three statistics in which the port differs from the original: `memory`, `max-memory` and `num-allocs`. "The same" below means: the same except for these. The files for Z3 are those that the proof manager keeps with `--debug tempfiles`, from its own tests, examples and library, the TLA+ examples and the community modules.
 
-**The state of these numbers.** On 25 December 2026 a mistake was fixed that changed what Z3 does (next paragraph). All comparisons in this section were repeated after that, those for Z3 now with the statistics. Two paragraphs are older: the three statistics about memory are from 24 December, and the run with the original proof manager is from 23 December.
+**The state of these numbers.** The comparisons in this section ran on 25 December 2026, those for Z3 with the statistics. After that the library got the sizes of GCC 13.3 and three more mistakes of the translator were corrected (see the end of "Whether something got lost"), so all of them are being repeated with the new version. With it, these are done and gave the same results: LS4's 1,514 formulas, 950 of the 9,497 files, the 600 Horn clauses, Z3's regression tests (without the statistics) and the paragraph about memory. The others are still running. The run with the original proof manager is from 23 December.
 
 **Two numbers for one class.** Until 25 December 2026 the translator knew a class by the name that Clang prints. Where a file says `template class theory_arith<mi_ext>;`, Clang prints that name there, and `theory_arith<smt::mi_ext>` in all other files. So 32 classes of Z3 counted as two. For 30 of them this did nothing. The other two are Z3's old solver for arithmetic, `smt::theory_arith<mi_ext>` and `<i_ext>`: `arith_value::init` finds them with a `dynamic_cast`, and that always failed. From then on Z3 did not know the bounds of any number there, went another way in its search, and with a limit such as `rlimit` it could say `unknown` where the original finds an answer, or the other way round.
 
@@ -63,9 +63,9 @@ clang++ -std=c++17 -O1 -fno-rtti cpp/translator/*.cpp -lclang-cpp -lLLVM-23 -o /
 
 Now a class is known by the name in its `type_info`, which is the same in every file. The translator stops when a class gets two names, when two classes get one, when two files see another layout, and when a constant has two values. The search for more of this kind found three things: every `std::is_arithmetic_v<T>` in Z3 had the value of the first one (no choice that depends on it came out differently), three small classes with the same name in one file shared their layout (without an effect), and in C two `static` variables with one name in one file were the same variable (LS4 has none). LS4's code is the same as before.
 
-**Memory.** The port has a C++ library of its own. It asks for other blocks than GCC's library, and some of its objects are smaller. In 476 runs (238 files, with and without the options of the proof manager, `rlimit` of 2 million) `memory` is within 0.5 percent of the original, `max-memory` within 1.5 percent, and `num-allocs`, the number of allocations, is between 0.70 and 1.20 times the number of the original. None of the three changes from run to run.
+**Memory.** The port has a C++ library of its own. Since 25 December 2026 its classes are as large as in GCC's library 13.3, which the release was built with, and its vectors, tables and queues grow in the same steps: of 10,384 classes that Z3 and its library have in both, six have another size (exceptions, `ios_base`, `type_info`, and Z3's timer, which works without a thread here). The global variables are set up in the order of the release. In 476 runs (238 files, with and without the options of the proof manager, `rlimit` of 2 million) `memory` and `max-memory` are within 0.5 percent of the original, and `num-allocs` is between 0.88 and 1.20 times the number of the original, in most files 0.99 times. That number is not the number of allocations: each time the memory has changed by 100,000 bytes, Z3 adds its whole counter again (`synchronize_counters`), so a few bytes at the wrong moment change it by thousands. None of the three changes from run to run. What is left: the original also makes objects for its tactics and parameters that are not ported, and the `malloc` of the GNU C library sometimes gives a larger block than needed, which the port does not do.
 
-Z3 looks at its memory in some places. When the memory is close to a limit, one of the two programs can give up while the other goes on. That happens with the options that set a limit (`-memory:`, `memory_max_size`, `memory_high_watermark`, `memory_max_alloc_count`, `max_memory`): 330 files with limits from 12 to 32 MB and from 20,000 to 500,000 allocations are 17,820 runs, and 53 of them are different. In 24 the port says "unsat" and the original gives up, in 2 it is the other way round, and in 27 both say "unknown" and one of them, mostly the port, prints one message about the memory more. There is no "sat" against "unsat". Without such an option it could happen in the logics whose strategies have limits of their own, such as QF_NIA (20 and 100 MB), QF_NRA (30, 80, 300 and 600 MB) and QF_BV (300 MB), but none of the files below shows it.
+Z3 looks at its memory in some places. When the memory is close to a limit, one of the two programs can give up while the other goes on. That happens with the options that set a limit (`-memory:`, `memory_max_size`, `memory_high_watermark`, `memory_max_alloc_count`, `max_memory`): 330 files with limits from 12 to 32 MB and from 20,000 to 500,000 allocations are 17,820 runs, and 41 of them are different. In 15 the port says "unsat" and the original gives up, and in 26 both say "unknown" and one of them prints one message about the memory more. There is no "sat" against "unsat". Without such an option it could happen in the logics whose strategies have limits of their own, such as QF_NIA (20 and 100 MB), QF_NRA (30, 80, 300 and 600 MB) and QF_BV (300 MB), but none of the files below shows it.
 
 **The originals.** For Z3 it is the program of the release, `z3-5.4.1-x64-glibc-2.39.zip`, which the proof manager downloads on Linux. For LS4 it is what the proof manager builds: release 1.0 with its patch, `cc -c aiger.c` and then `make` without a target in `core`. That is LS4's standard version, `-O3` with the assertions on (`-D DEBUG`), so the port has them too. (`make r` leaves them out.) It was built with g++ 14.4.1, once for plain x86-64 and once for x86-64-v3, which some systems take by default and which has an instruction that multiplies and adds with one rounding. The port prints the same as both.
 
@@ -101,37 +101,37 @@ A program that gives the same answers can still lack a check that never fires on
 
 **Where the counts begin.** There are three, and all begin at Clang, not at something that the translator has made first.
 
-The first one begins at the source files. `tests/audit.cpp` compares the Blood code with the code that Clang itself makes of the same files without optimization; the translator has no part in that. The files have to come in the order of their names, as `*.bc` gives them: a small function of a header can call a function that each file has for itself, and then the port has only the call that the first file makes. It goes function by function (84,145 in Z3, 665 in LS4) and prints every call, `throw`, handler or text that is there less often in Blood. Assignments and statements leave a mark in the text and have to arrive with it.
+The first one begins at the source files. `tests/audit.cpp` compares the Blood code with the code that Clang itself makes of the same files without optimization; the translator has no part in that. The files have to come in the order of their names, as `*.bc` gives them: a small function of a header can call a function that each file has for itself, and then the port has only the call that the first file makes. It goes function by function (84,508 in Z3, 665 in LS4) and prints every call, `throw`, handler or text that is there less often in Blood. Assignments and statements leave a mark in the text and have to arrive with it.
 
 | | LS4 | Z3 | in Blood |
 | --- | ---: | ---: | --- |
-| calls of functions | 3,412 | 490,382 | all but 607 in Z3: nobody uses their result, and Blood's compiler knows that these functions change nothing, because they get no memory that they could write to, and that no exception comes out of them |
-| calls through pointers and tables | 133 | 4,563 | all; 2 and 1,541 of them are direct, because only one function of the program can be meant |
+| calls of functions | 3,412 | 491,231 | all but 853 in Z3. 243 are assignments of pairs, whose bytes the port copies at once. Of the other 610 nobody uses the result, and Blood's compiler knows that these functions change nothing, because they get no memory that they could write to, and that no exception comes out of them |
+| calls through pointers and tables | 133 | 4,563 | all; 2 and 1,545 of them are direct, because only one function of the program can be meant |
 | `throw` | 18 | 2,235 | all |
 | handlers | 2 | 210 | all but 8, which stand around code that throws nothing |
-| calls that only a passing exception comes to, mostly destructors | 83 | 39,424 | all but 23 and 10,588, where none passes |
-| texts | 683 | 24,984 | all |
-| assignments, `++` and `--` | 1,824 | 187,122 | all but 3, which Clang says are never reached, and 2 in the handlers from above |
-| `if`, loops, `switch`, `goto`, `return`, `try` | 2,360 | 395,167 | all |
+| calls that only a passing exception comes to, mostly destructors | 83 | 39,414 | all but 23 and 10,579, where none passes |
+| texts | 683 | 24,990 | all |
+| assignments, `++` and `--` | 1,824 | 187,130 | all but 3, which Clang says are never reached, and 2 in the handlers from above |
+| `if`, loops, `switch`, `goto`, `return`, `try` | 2,360 | 395,644 | all |
 
 The second one begins at the syntax tree as Clang's parser leaves it. `translator/audit.cpp`, which runs when `TRANSLATOR_AUDIT=1` is set, walks the tree with Clang's own visitor. For everything in it that can run, also what the source does not show, such as implicit conversions and default arguments, it asks whether the translation came to it. A number has to stand in the text of its function too, with the value that Clang computes. Functions of headers count in each file that uses them:
 
 | | LS4 | Z3 | |
 | --- | ---: | ---: | --- |
-| calls | 3,694 | 757,441 | all |
-| constructors | 592 | 119,043 | all |
-| `new` and `delete` | 47 | 14,424 | all |
-| temporaries with a destructor | 3 | 29,263 | all |
+| calls | 3,694 | 758,069 | all |
+| constructors | 592 | 119,242 | all |
+| `new` and `delete` | 47 | 14,406 | all |
+| temporaries with a destructor | 3 | 29,269 | all |
 | `throw` | 34 | 5,739 | all |
 | handlers | 2 | 248 | all |
-| implicit conversions | 1,489 | 369,775 | all |
-| conversions in the source | 533 | 101,360 | all |
-| reads of a place | 8,634 | 901,372 | all |
-| members and elements | 4,134 | 508,408 | all |
-| operators | 5,772 | 552,496 | all but 3 `++` of loops whose body always leaves |
-| default arguments, default values of members | 2 | 12,331 | all |
-| numbers | 3,149 | 337,390 | all, and their value is in the text |
-| other constants, such as texts | 1,030 | 208,957 | all |
+| implicit conversions | 1,489 | 369,968 | all |
+| conversions in the source | 533 | 101,174 | all |
+| reads of a place | 8,634 | 901,845 | all |
+| members and elements | 4,134 | 508,428 | all |
+| operators | 5,772 | 552,560 | all but 3 `++` of loops whose body always leaves |
+| default arguments, default values of members | 2 | 12,379 | all |
+| numbers | 3,149 | 337,413 | all, and their value is in the text |
+| other constants, such as texts | 1,030 | 208,996 | all |
 | labels of `case` | 7 | 10,717 | all but 3 that stand beside `default:` |
 
 The third one asks whether what is there means the right thing. In Blood a class is a number, and so is a function in a table; a wrong number is no loss, so the two counts above did not find the mistake with the two numbers. `tests/audit.cpp` gets it from Clang as well: with `-flto -fvisibility=hidden -fwhole-program-vtables` Clang writes down which class each virtual call and each table is for. What a number means in Blood is not taken from the translator but from the places where it stands, and one class must have one number everywhere.
@@ -146,9 +146,9 @@ The third one asks whether what is there means the right thing. In Blood a class
 | numbers in the functions that look one up | 28 | 7,070 | each calls what the number stands for |
 | a class that is asked for, and a class of an object | 18 | 165,304 pairs | the same part of it, or none; for 460 more the sources do not say |
 | uses of a global variable, or of a function as a value | 196 | 5,239 | the same ones |
-| global variables that begin with a value | 16 | 181 | the same 115 and 23,691 bytes, with the same addresses in them |
+| global variables that begin with a value | 16 | 181 | the same 115 and 23,926 bytes, with the same addresses in them |
 
-With the translator from before the fix it reports the two casts, the two functions that use their result, and the three small classes with one name, and ends with 1. To see what it can find, single numbers in Z3's Blood code were changed, 15 of each of eleven kinds: it found 159 of 165. The other six were four uses of constants, one function that only the port has, and one place that runs at the start; the count has been made stricter since then, which is not measured yet.
+With the translator from before the fix it reports the two casts, the two functions that use their result, and the three small classes with one name, and ends with 1. To see what it can find, single numbers in Z3's Blood code were changed, 15 of each of eleven kinds, and it found all 165.
 
 **A loss on purpose.** `TRANSLATOR_LOSE=throw:3` makes the translator forget the third `throw` of each file at its first look at the tree, and there are 13 more kinds of losses: calls, assignments, `delete`, handlers, `if`, `return`, variables, constants, conversions, default arguments, operators, objects and places. Each of 701 such losses in LS4 was looked for:
 
@@ -174,11 +174,19 @@ g++ -march=x86-64 -std=gnu++20 -fwrapv -w /tmp/T/src/main.cpp /tmp/T/src/p{0..99
 
 3,000 programs, written on 24 December, print 5,775,088 lines, and the port prints the same as GCC 14.4 with `-O0` in all of them. With `-O3` one of the 3,000 prints something else: GCC takes `NaN >= -0.0` for true there. The port says no, like GCC without optimization.
 
-Since 25 December the programs also share classes: templates that one file instantiates by hand, under names that mean something else in other files, and classes with the same name in different files, functions and namespaces. These are made, thrown, caught and cast across files. With the translator from before the fix such a program did not even build. They found one more mistake of the translator: in `f(a++, g())` GCC calls `g()` first, so when `g()` throws, a handler in the same function still sees the old `a`; in the port it had changed already. That is corrected, and `runtime/tests/arguments.cpp` has 15 expressions of this kind. The code of Z3 and of LS4 is the same with and without the correction, so neither has such a place. With it, 3,000 of these programs (seeds 1201 to 1230) print 5,393,938 lines, the same as with GCC, with `-O0` and with `-O3`.
+Since 25 December the programs also share classes: templates that one file instantiates by hand, under names that mean something else in other files, and classes with the same name in different files, functions and namespaces. These are made, thrown, caught and cast across files. With the translator from before the fix such a program did not even build. They found one more mistake of the translator: in `f(a++, g())` GCC calls `g()` first, so when `g()` throws, a handler in the same function still sees the old `a`; in the port it had changed already. That is corrected, and `runtime/tests/arguments.cpp` has 15 expressions of this kind. The code of Z3 and of LS4 is the same with and without the correction, so neither has such a place. With it, 3,000 of these programs print 5,393,938 lines, the same as with GCC, with `-O0` and with `-O3`.
+
+On 25 December three more mistakes of the translator were corrected, all in assignments whose right side changes what the assignment itself reads:
+
+- `*p = {f(), g()}` and `*p = (f(), g())`, when `f` or `g` moves `p`: GCC takes the place on the left before the list, and in the second case between `f` and `g`. The port took it last in both.
+- `*p = f()` for a `std::pair`, or for a class with a constructor and unused bytes at its end: there GCC takes the place last, the port took it first.
+- `x = {++i, i}`: GCC reads a variable in the list when the whole list is evaluated, the port read it at its turn.
+
+They were found by hand, because the random programs had no such place. Now they have: 45 of the first 100 come out wrong with the translator from before, and with the new one the first 800 (seeds 1301 to 1308, 1,942,659 lines) are the same as with GCC, with `-O0` and with `-O3`. The rest of 3,000 is still running. In the generated code 183 functions of Z3 and 17 of LS4 changed, but only because a detour through a temporary object is gone: a program compared the reads and the calls of these functions, and no read moved past a call that writes. So neither Z3 nor LS4 has a place where this could be noticed.
 
 The programs and the counts found mistakes that no comparison of answers had shown. In the translator: places and arguments that were evaluated twice, too early or not at all, parts of half-built objects that were not destroyed when an exception came, two variables that got the same name, a variable whose memory was used again although a reference still pointed to it. In the runtime: NaN as an unsigned 64-bit number, and an exception that counted as thrown before its object was built. Five kinds occur in Z3: 87 places in which an index was looked up twice, small objects that were read before the next argument was evaluated, five half-built objects, one call whose result nobody uses (`get_value(v).is_rational()`, where `is_rational` is static), and one pair of names. The second kind occurs in LS4 too. The answers are the same with and without these mistakes, in all files.
 
-`runtime/tests/` has programs that print what the C++ language and its library do. `arguments.cpp` (in which order what is evaluated), `lang.cpp` and `std.cpp` print the same when they are compiled with GCC 14.4 and its library and when they are translated to Blood. `order.cpp` prints how often the library makes, copies and moves its elements: there five of the 78 lines are like in GCC 15.2 and not like in 14.4. In Z3 and LS4 these vectors and tables hold numbers, texts, pointers and lists of numbers, so a copy more or less changes nothing but the use of memory.
+`runtime/tests/` has programs that print what the C++ language and its library do. `arguments.cpp` (in which order what is evaluated), `lang.cpp` and `std.cpp` print the same when they are compiled with GCC 14.4 and its library and when they are translated to Blood. `order.cpp` prints how often the library makes, copies and moves its elements. All four print the same as with the library of GCC 13.3; three lines of `order.cpp` are not like in 14.4.
 
 ## In which order things happen
 
@@ -190,7 +198,7 @@ Two operands of one expression can depend on each other: one reads a variable th
 
 What is still different from GCC, and does not show in Z3 or LS4:
 
-- GCC rearranges some sums: `-a() + b()` and `a() + (b() ? x : x)` run `b` first, `-(a() - b())` does so with whole numbers, and with unsigned ones `a() - (b() - c())` runs `a`, `c`, `b`. The port runs all of these from left to right.
+- GCC rearranges some sums: `-a() + b()`, `-n + b()` and `a() + (b() ? x : x)` run `b` first, `-(a() - b())` does so with whole numbers, and with unsigned ones `a() - (b() - c())` runs `a`, `c`, `b`. The port runs all of these from left to right.
 - When the destructor of a temporary object throws while a variable gets its value, GCC destroys the new variable, and Clang and the port do not. Z3 has one destructor that may throw, `~lemma_builder`, and never uses it for a temporary object.
 - Some returned objects are built where the caller wants them, while GCC moves them there once more. In the classes of Z3 for which that happens a move only hands over a pointer.
 - LS4's assertions say the same condition, file and line as in the original, all 201. The whole message is the same for the 105 in `aiger.c`; in the C++ files most differ in how the compiler writes the name of the function (`[T = int]` for `[with T = int]`) or in the path (`mtl/Vec.h` for `../mtl/Vec.h`).

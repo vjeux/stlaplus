@@ -150,16 +150,23 @@ Val Body::plainValue(const Expr *E) {
       auto *R = T->getAsRecordDecl();
       if (!R) { if (L->getNumInits() == 0) return rv(new (C) ImplicitValueInitExpr(T)); return rv(L->getInit(0)); }
       ClassRepr r = u.repr(R);
-      if (r.kind == 1) { if (L->getNumInits() == 0) return atom(u.zero(T), u.bty(T)); return r.field->getType()->isReferenceType() ? addr(L->getInit(L->getNumInits() - 1)) : rv(L->getInit(L->getNumInits() - 1)); }
+      const bool late = std::exchange(lateList, false);
+      if (r.kind == 1) { if (L->getNumInits() == 0) return atom(u.zero(T), u.bty(T)); if (late && !r.field->getType()->isReferenceType()) return operand(L->getInit(L->getNumInits() - 1)); return r.field->getType()->isReferenceType() ? addr(L->getInit(L->getNumInits() - 1)) : rv(L->getInit(L->getNumInits() - 1)); }
       std::deque<Val> vs;
       size_t base = pend.size();
       std::string s = u.anyClass(R) + " { ";
       unsigned i = 0;
       if (auto *D = dyn_cast<CXXRecordDecl>(R)) i = D->getNumBases();
       auto FI = R->getDefinition()->field_begin();
-      for (; i < L->getNumInits(); i++, ++FI) { vs.push_back(FI->getType()->isReferenceType() ? addr(L->getInit(i)) : rv(L->getInit(i))); pend.push_back(&vs.back()); }
+      for (; i < L->getNumInits(); i++, ++FI) {
+        lateList = late && isa<InitListExpr>(L->getInit(i)->IgnoreParens());
+        vs.push_back(FI->getType()->isReferenceType() ? addr(L->getInit(i)) : late ? operand(L->getInit(i)) : rv(L->getInit(i)));
+        lateList = false;
+        pend.push_back(&vs.back());
+      }
       Val v = atom("", u.bty(T));
       i = 0;
+      if (late) { for (auto &x : vs) if (!x.late) spill(x); v.late = true; }
       for (auto *F : R->getDefinition()->fields()) { s += (i ? ", " : "") + u.ident(F->getNameAsString()) + ": " + (i < vs.size() ? vs[i].s : u.zero(F->getType())); if (i < vs.size()) v.fx |= vs[i].fx; i++; }
       pend.resize(base);
       v.s = s + " }";
@@ -419,6 +426,12 @@ bool Body::isVariable(const Expr *E) {
     if (k != CK_LValueToRValue && k != CK_NoOp && !bits) return false;
     E = K->getSubExpr();
   }
+  // `*&x` and `*std::addressof(x)` are `x`.
+  if (auto *D = dyn_cast<UnaryOperator>(E); D && D->getOpcode() == UO_Deref) {
+    const Expr *P = D->getSubExpr()->IgnoreParenNoopCasts(C);
+    if (auto *A = folded(P); A && P->getType()->isPointerType()) return isVariable(A);
+    if (auto *A = dyn_cast<UnaryOperator>(P); A && A->getOpcode() == UO_AddrOf) return isVariable(A->getSubExpr());
+  }
   if (auto *M = dyn_cast<MemberExpr>(E)) return isa<VarDecl>(M->getMemberDecl()) && !M->getMemberDecl()->getType()->isReferenceType() && !M->getBase()->HasSideEffects(C);
   auto *R = dyn_cast<DeclRefExpr>(E);
   if (!R || R->getDecl()->getType()->isReferenceType()) return false;
@@ -434,11 +447,25 @@ bool Body::isVariable(const Expr *E) {
   return isa<VarDecl>(R->getDecl());
 }
 
-/// Whether an expression changes something, as GCC sees it: for GCC, `std::move` is a function like any other.
+/// Whether an expression changes something, as GCC sees it. `std::move` and the like leave a mark in what stands around them, but
+/// `std::move(*p)`, `*std::addressof(*p)` and an element of an array are only a place, like `*p`.
 bool Body::hasEffects(const Expr *E) {
+  auto place = [&](const Expr *A, bool move) {
+    A = A->IgnoreParens();
+    if (auto *D = dyn_cast<UnaryOperator>(A)) return D->getOpcode() == UO_Deref;
+    auto *S = dyn_cast<ArraySubscriptExpr>(A);
+    return S && !move && isa<ImplicitCastExpr>(S->getBase()) && cast<ImplicitCastExpr>(S->getBase())->getCastKind() == CK_ArrayToPointerDecay;
+  };
+  E = E->IgnoreParens();
+  auto *D = dyn_cast<UnaryOperator>(E);
+  const Expr *F = D && D->getOpcode() == UO_Deref ? D->getSubExpr()->IgnoreParens() : E;
+  if (auto *A = folded(F); A && F->getType()->isPointerType() == (F != E) && place(A, cast<CallExpr>(F)->getBuiltinCallee() == Builtin::BImove)) E = A;
+  // `std::addressof(*p)->x` is `p->x`.
+  if (auto *M = dyn_cast<MemberExpr>(E); M && M->isArrow() && isa<FieldDecl>(M->getMemberDecl()))
+    if (auto *A = folded(M->getBase()->IgnoreParens()); A && place(A, true) && M->getBase()->IgnoreParens()->getType()->isPointerType() && !A->getType()->isPointerType()) return hasEffects(A);
   if (E->HasSideEffects(C)) return true;
   std::function<bool(const Stmt *)> moves = [&](const Stmt *S) {
-    if (auto *K = dyn_cast<CallExpr>(S)) switch (K->getBuiltinCallee()) { case Builtin::BImove: case Builtin::BIforward: case Builtin::BIas_const: case Builtin::BImove_if_noexcept: case Builtin::BIaddressof: return true; default: break; }
+    if (auto *K = dyn_cast<Expr>(S)) if (folded(K)) return true;
     for (auto *X : S->children()) if (X && moves(X)) return true;
     return false;
   };
@@ -522,7 +549,9 @@ Val Body::sides(const BinaryOperator *E, LV &l) {
     return rv(R);
   }
   bool placed = false;
-  if (callOf(R) && !hasEffects(L)) between = [&] { l = lv(L); placed = true; if (l.k != LV::Reg && l.a.fx.rd) spill(l.a); };
+  // `*p = (f(), g())` calls `f`, then it is `*p = g()`.
+  if (auto *V = valueOf(R, false)) { valueOf(R, true); R = V; }
+  if (callOf(R) && !hasEffects(L)) between = [&] { l = lv(L); placed = true; this->placed(l, L); };
   Val v = rv(R);
   between = nullptr;
   if (placed) return v;
@@ -748,7 +777,7 @@ void Body::effect(const Expr *E) {
       if (u.isMem(E->getType()) && !E->isGLValue()) { tmp(E); return; }
       Val v;
       auto *D = cast<CallExpr>(E)->getDirectCallee();
-      if (E->isGLValue() && D && (u.pure(D).self || D->getBuiltinID() == Builtin::BImove || D->getBuiltinID() == Builtin::BIforward || (isa<CXXMethodDecl>(D) && cast<CXXMethodDecl>(D)->isTrivial()))) { LV l = lv(E); if (l.k != LV::Reg && l.a.fx.acts()) hoist("let _ = " + l.a.s, l.a.fx); return; }
+      if (E->isGLValue() && D && (u.pure(D).self || D->getBuiltinID() == Builtin::BImove || D->getBuiltinID() == Builtin::BIforward || (isa<CXXMethodDecl>(D) && (cast<CXXMethodDecl>(D)->isTrivial() || u.plainAssign(cast<CXXMethodDecl>(D)))))) { LV l = lv(E); if (l.k != LV::Reg && l.a.fx.acts()) hoist("let _ = " + l.a.s, l.a.fx); return; }
       v = call(cast<CallExpr>(E), "");
       if (v.s == "()" || (v.fx.none() && !v.ty.empty())) return;
       if (!v.fx.acts() && !v.ty.empty()) return;

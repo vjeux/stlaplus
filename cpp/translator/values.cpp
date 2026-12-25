@@ -396,17 +396,30 @@ LV Body::lv(const Expr *E) {
       bool arrow = false;
       if (auto *X = dyn_cast<CXXMemberCallExpr>(K)) { if (auto *ME = dyn_cast<MemberExpr>(X->getCallee()->IgnoreParens())) { O = ME->getBase(); arrow = ME->isArrow(); } }
       else if (isa<CXXOperatorCallExpr>(K) && M && !M->isStatic()) O = K->getArg(0);
-      if (M && O && (M->isCopyAssignmentOperator() || M->isMoveAssignmentOperator()) && M->isTrivial() && isa<CXXOperatorCallExpr>(K)) {
+      if (M && O && u.plainAssign(M) && isa<CXXOperatorCallExpr>(K)) {
         QualType T = O->getType();
-        // The right side is a reference: its place comes first, but it is read last. `*p = f()` reads `p` before `f` is called.
-        const Expr *R = K->getArg(1);
+        // The right side is a reference: its place comes first, but it is read last. `*p = f()` reads `p` before `f` is called, but not
+        // when the class has an assignment of its own, as `std::pair` has: then the left side is an argument like any other.
+        // A list also comes after the place. When others may use the last bytes of an object, GCC makes a temporary object first.
+        const Expr *R = K->getArg(1), *V = valueOf(R, false);
         LV from, p;
         bool placed = false;
-        if (callOf(R) && !hasEffects(O)) between = [&] { p = lv(O); placed = true; if (p.k != LV::Reg && p.a.fx.rd) spill(p.a); };
-        if (u.isMem(T) || R->isGLValue()) from = lv(R); else { from.k = LV::Reg; from.a = rv(R); }
+        if (V) valueOf(R, true);
+        const bool direct = M->isTrivial() && !padded(T);
+        auto *L = V && direct ? dyn_cast<InitListExpr>(V->IgnoreImpCasts()) : nullptr;
+        if (auto *F = V && direct && !L ? dyn_cast<CXXFunctionalCastExpr>(V) : nullptr) L = dyn_cast<InitListExpr>(F->getSubExpr()->IgnoreImpCasts());
+        if (L && !(L->isSemanticForm() ? L : L->getSemanticForm())->isTransparent()) {
+          p = lv(O);
+          placed = true;
+          this->placed(p, O);
+          lateList = true;
+        } else if (direct && callOf(V ? V : R) && !hasEffects(O)) between = [&] { p = lv(O); placed = true; this->placed(p, O); };
+        if (V) { from.k = u.isMem(T) ? LV::Mem : LV::Reg; from.a = u.isMem(T) ? atom(tmp(V), "u64") : rv(V); }
+        else if (u.isMem(T) || R->isGLValue()) from = lv(R); else { from.k = LV::Reg; from.a = rv(R); }
         between = nullptr;
+        lateList = false;
         Val none = atom("", "");
-        Val &v = from.k == LV::Reg && R->isGLValue() ? none : from.a;
+        Val &v = !V && from.k == LV::Reg && R->isGLValue() ? none : from.a;
         std::optional<Pend> pv(std::in_place, *this, v);
         if (!placed) p = lv(O);
         if (p.k == LV::Mem) {

@@ -10,7 +10,12 @@ namespace std {
 size_t stla_next_size(size_t n, float max_load, size_t &resize);
 
 struct stla_chain { stla_chain *next; };
-template <class V> struct stla_hash_node : stla_chain { union { V value; }; size_t code; stla_hash_node() {} ~stla_hash_node() {} };
+/// The hash is kept beside the value only when it is slow to compute or may throw.
+template <class V, bool Kept = false> struct stla_hash_node : stla_chain { union { V value; }; stla_hash_node() {} ~stla_hash_node() {} };
+template <class V> struct stla_hash_node<V, true> : stla_chain { union { V value; }; size_t code; stla_hash_node() {} ~stla_hash_node() {} };
+template <class H> struct stla_slow_hash : false_type {};
+template <> struct stla_slow_hash<hash<string>> : true_type {};
+template <> struct stla_slow_hash<hash<string_view>> : true_type {};
 template <class V, bool Const> class stla_hash_iterator {
 public:
   stla_chain *m_n;
@@ -31,7 +36,8 @@ public:
 };
 template <class K, class V, class KeyOf, class Hash, class Equal> class stla_hash_table {
 protected:
-  using node = stla_hash_node<V>;
+  static constexpr bool kept = stla_slow_hash<Hash>::value || !noexcept(declval<const Hash &>()(declval<const K &>()));
+  using node = stla_hash_node<V, kept>;
   [[no_unique_address]] Hash m_hash;
   [[no_unique_address]] Equal m_equal;
   stla_chain **m_buckets;          // for each bucket the element before its first one
@@ -42,7 +48,9 @@ protected:
   size_t m_next_resize;
   stla_chain *m_single;
   static const K &key(const stla_chain *n) { return KeyOf()(static_cast<const node *>(n)->value); }
-  size_t bucket(const stla_chain *n) const { return static_cast<const node *>(n)->code % m_bucket_count; }
+  size_t code_of(const stla_chain *n) const { if constexpr (kept) return static_cast<const node *>(n)->code; else return m_hash(key(n)); }
+  static void keep(node *n, size_t code) { if constexpr (kept) n->code = code; }
+  size_t bucket(const stla_chain *n) const { return code_of(n) % m_bucket_count; }
   void reset() { m_buckets = &m_single; m_bucket_count = 1; m_before.next = nullptr; m_count = 0; m_max_load = 1.0f; m_next_resize = 0; m_single = nullptr; }
   stla_chain **get_buckets(size_t n) { if (n == 1) { m_single = nullptr; return &m_single; } stla_chain **b = static_cast<stla_chain **>(::operator new(n * sizeof(stla_chain *))); for (size_t i = 0; i < n; ++i) b[i] = nullptr; return b; }
   void free_buckets() { if (m_buckets != &m_single) ::operator delete(m_buckets); }
@@ -55,7 +63,7 @@ protected:
     size_t first = 0;
     while (p) {
       stla_chain *next = p->next;
-      size_t k = static_cast<node *>(p)->code % n;
+      size_t k = code_of(p) % n;
       if (!b[k]) { p->next = m_before.next; m_before.next = p; b[k] = &m_before; if (p->next) b[first] = p; first = k; }
       else { p->next = b[k]->next; b[k]->next = p; }
       p = next;
@@ -69,19 +77,20 @@ protected:
     stla_chain *p = m_buckets[k];
     if (!p) return nullptr;
     for (stla_chain *n = p->next;; n = n->next) {
-      if (static_cast<node *>(n)->code == code && m_equal(x, key(n))) return p;
+      if constexpr (kept) { if (static_cast<node *>(n)->code == code && m_equal(x, key(n))) return p; } else if (m_equal(x, key(n))) return p;
       if (!n->next || bucket(n->next) != k) return nullptr;
       p = n;
     }
   }
   stla_chain *look(const K &x) const { if (m_count == 0) return nullptr; size_t code = m_hash(x); stla_chain *p = before(code % m_bucket_count, x, code); return p ? p->next : nullptr; }
-  void link(node *n) {
+  void link(node *n, size_t code) {
+    keep(n, code);
     if (m_count + 1 > m_next_resize) {
       double need = double(m_next_resize ? m_count + 1 : m_count + 1 > 11 ? m_count + 1 : 11) / double(m_max_load);
       if (need >= double(m_bucket_count)) { size_t a = size_t(need) + 1, b = m_bucket_count * 2; do_rehash(stla_next_size(a > b ? a : b, m_max_load, m_next_resize)); }
       else m_next_resize = size_t(double(m_bucket_count) * double(m_max_load));
     }
-    size_t k = n->code % m_bucket_count;
+    size_t k = code % m_bucket_count;
     if (m_buckets[k]) { n->next = m_buckets[k]->next; m_buckets[k]->next = n; }
     else { n->next = m_before.next; m_before.next = n; if (n->next) m_buckets[bucket(n->next)] = n; m_buckets[k] = &m_before; }
     ++m_count;
@@ -96,9 +105,8 @@ protected:
     --m_count;
     return next;
   }
-  /// The nodes of `old` are used first.
+  /// The nodes of `old` are used first. The buckets are there already.
   void copy_from(const stla_hash_table &o, stla_chain *&old) {
-    if (o.m_bucket_count != 1) { m_buckets = get_buckets(o.m_bucket_count); m_bucket_count = o.m_bucket_count; }
     m_max_load = o.m_max_load;
     m_next_resize = o.m_next_resize;
     m_count = o.m_count;
@@ -109,14 +117,14 @@ protected:
       if (!old) n = make(v);
       else {
         n = static_cast<node *>(old);
-        if constexpr (is_assignable<V &, const V &>::value) n->value = v;
-        else { n->value.~V(); ::new (static_cast<void *>(&n->value)) V(v); }
         old = old->next;
+        n->value.~V();
+        ::new (static_cast<void *>(&n->value)) V(v);
       }
-      n->code = static_cast<node *>(p)->code;
+      if constexpr (kept) n->code = static_cast<node *>(p)->code;
       n->next = nullptr;
       last->next = n;
-      size_t k = n->code % m_bucket_count;
+      size_t k = bucket(n);
       if (!m_buckets[k]) m_buckets[k] = last;
       last = n;
     }
@@ -141,10 +149,23 @@ public:
   using const_iterator = stla_hash_iterator<V, true>;
   stla_hash_table() : m_hash(), m_equal() { reset(); }
   explicit stla_hash_table(size_t n, const Hash &h = Hash(), const Equal &e = Equal()) : m_hash(h), m_equal(e) { reset(); size_t k = stla_next_size(n, m_max_load, m_next_resize); if (k > 1) { m_buckets = get_buckets(k); m_bucket_count = k; } }
-  stla_hash_table(const stla_hash_table &o) : m_hash(o.m_hash), m_equal(o.m_equal) { reset(); stla_chain *none = nullptr; copy_from(o, none); }
+  stla_hash_table(const stla_hash_table &o) : m_hash(o.m_hash), m_equal(o.m_equal) { reset(); stla_chain *none = nullptr; m_buckets = get_buckets(o.m_bucket_count); m_bucket_count = o.m_bucket_count; copy_from(o, none); }
   stla_hash_table(stla_hash_table &&o) noexcept : m_hash(o.m_hash), m_equal(o.m_equal) { take(o); }
   ~stla_hash_table() { clear(); free_buckets(); }
-  stla_hash_table &operator=(const stla_hash_table &o) { if (this != &o) { stla_chain *old = m_before.next; free_buckets(); reset(); m_hash = o.m_hash; m_equal = o.m_equal; copy_from(o, old); while (old) { stla_chain *n = old->next; drop(static_cast<node *>(old)); old = n; } } return *this; }
+  stla_hash_table &operator=(const stla_hash_table &o) {
+    if (this == &o) return *this;
+    stla_chain **former = nullptr;
+    if (m_bucket_count != o.m_bucket_count) { former = m_buckets; m_buckets = get_buckets(o.m_bucket_count); m_bucket_count = o.m_bucket_count; }
+    else for (size_t i = 0; i < m_bucket_count; ++i) m_buckets[i] = nullptr;
+    m_hash = o.m_hash;
+    m_equal = o.m_equal;
+    stla_chain *old = m_before.next;
+    m_before.next = nullptr;
+    copy_from(o, old);
+    if (former && former != &m_single) ::operator delete(former);
+    while (old) { stla_chain *n = old->next; drop(static_cast<node *>(old)); old = n; }
+    return *this;
+  }
   stla_hash_table &operator=(stla_hash_table &&o) noexcept { if (this != &o) { clear(); free_buckets(); m_hash = o.m_hash; m_equal = o.m_equal; take(o); } return *this; }
   iterator begin() { return iterator(m_before.next); }
   iterator end() { return iterator(nullptr); }
@@ -169,8 +190,7 @@ public:
     size_t code = m_hash(x);
     if (stla_chain *p = before(code % m_bucket_count, x, code)) return pair<iterator, bool>(iterator(p->next), false);
     node *n = make(std::forward<A>(v));
-    n->code = code;
-    link(n);
+    link(n, code);
     return pair<iterator, bool>(iterator(n), true);
   }
   pair<iterator, bool> insert(const V &v) { return insert_one(v); }
@@ -181,9 +201,9 @@ public:
   void insert(initializer_list<V> l) { for (const V &v : l) insert_one(v); }
   template <class... A> pair<iterator, bool> emplace(A &&...a) {
     node *n = make(std::forward<A>(a)...);
-    n->code = m_hash(key(n));
-    if (stla_chain *p = before(n->code % m_bucket_count, key(n), n->code)) { drop(n); return pair<iterator, bool>(iterator(p->next), false); }
-    link(n);
+    size_t code = m_hash(key(n));
+    if (stla_chain *p = before(code % m_bucket_count, key(n), code)) { drop(n); return pair<iterator, bool>(iterator(p->next), false); }
+    link(n, code);
     return pair<iterator, bool>(iterator(n), true);
   }
   iterator erase(const_iterator i) { stla_chain *p = m_buckets[bucket(i.m_n)]; while (p->next != i.m_n) p = p->next; return iterator(remove(p)); }

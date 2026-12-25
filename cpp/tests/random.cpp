@@ -146,6 +146,19 @@ struct Ruled : private Rule, private Back { int k; Ruled(int id, int &x) : Rule(
 struct Loudly : private Noisy { int k; Loudly(int id, int k) : Noisy(id), k(k) {} int get(int y) const { return less(k, y) ? k : y; } };
 struct Deft { int a = 3; int b = a * 2; N n{b}; long c = n.v + a; Deft(int id, int a) : a(a) { boom(id); } Deft(int id) : b(id & 7) {} };
 struct Num { long v; Num(long v) : v(v) { show(9048, v); } operator long() const { show(9049, v); return v; } Num operator-() const { return Num(-v); } bool operator!() const { return v == 0; } bool operator==(const Num &o) const = default; };
+// Places that move: a call on the right side of an assignment changes the pointer or the index on its left.
+struct Flat { int a, b; }; struct Tail { int a; signed char c; Tail(int a = 0, int c = 0) : a(a), c((signed char)c) {} }; struct Wide { int v[6]; }; struct Nest { int k; Flat in; long z; }; struct Solo { int v; };
+struct Walk {
+  Flat f[4] = {}, *pf = f; Tail t[4], *pt = t; Wide w[4] = {}, *pw = w; Nest n[4] = {}, *pn = n; Solo s[4] = {}, *ps = s; std::pair<int, int> p[4], *pp = p; int i[4] = {}, *pi = i, at = 0;
+  Walk() = default;
+  Walk(const Walk &) = delete;
+  int go(int id, int v) { boom(id); show(id, v); if (at < 2) { pf++; pt++; pw++; pn++; ps++; pp++; pi++; at++; } return v; }
+  template <class T> T make(int id, int v) { v = go(id, v); T r = T(); int m[2] = {v, v ^ 5}; __builtin_memcpy(static_cast<void *>(&r), m, sizeof(T) < 8 ? sizeof(T) : 8); return r; }
+  void all(int id) {
+    show(id, at);
+    for (int k = 0; k < 4; k++) { show(id, f[k].a * 7l + f[k].b); show(id, t[k].a * 7l + t[k].c); show(id, w[k].v[0] * 7l + w[k].v[1] + w[k].v[5]); show(id, n[k].k * 49l + n[k].in.a * 7l + n[k].in.b + n[k].z); show(id, s[k].v); show(id, p[k].first * 7l + p[k].second); show(id, i[k]); }
+  }
+};
 template <class... A> long sum(int id, A... a) { boom(id); (show(9054, (long long)a), ...); return (0l + ... + (long)a); }
 template <int K, class T> T times(T v) { if constexpr (K > 2) return T(v * K + 1); else return T(v + K); }
 inline int list(int id, std::initializer_list<int> l) { int r = 0; boom(id); for (int x : l) r = r * 3 + x; return r; }
@@ -572,6 +585,60 @@ struct Gen {
       default: { string n = name("m"); line("char " + n + "b[sizeof(N)]; N *" + n + " = new (" + n + "b) N(" + id() + ", (int)" + I(1) + "); show(" + id() + ", " + n + "->v); " + n + "->~N();"); break; }
     }
   }
+  /// What a place of `w`, a `Walk`, gets: `k` says which class it is. `bare` allows a list without the name of the class.
+  string worth(const string &w, int k, int d, bool bare) {
+    static const char *const type[] = {"Flat", "Tail", "Wide", "Nest", "Solo", "std::pair<int, int>", "int"}, *const array[] = {"f", "t", "w", "n", "s", "p", "i"};
+    const string T = type[k];
+    auto go = [&] { return one(4) ? "(int)" + I(0) : w + ".go(" + id() + ", (int)" + I(0) + ")"; };
+    switch (R(d > 0 ? 9 : 5)) {
+      case 0: case 1: return w + ".make<" + T + ">(" + id() + ", (int)" + I(0) + ")";
+      case 5: return "(" + go() + ", " + worth(w, k, d - 1, false) + ")";
+      case 6: return "(" + C(1) + " ? " + worth(w, k, d - 1, false) + " : " + worth(w, k, d - 1, false) + ")";
+      case 7: return "(" + w + "." + array[k] + "[2] = " + worth(w, k, d - 1, false) + ")";
+      case 8: return w + "." + array[k] + "[" + go() + " & 3]";
+      default: break;
+    }
+    const string name = bare && one(2) ? "" : T;
+    switch (k) {
+      case 0: return name + "{" + go() + (one(4) ? "" : ", " + go()) + "}";
+      case 1: return one(2) ? "Tail(" + go() + ", " + go() + ")" : name + "{" + go() + ", " + go() + "}";
+      case 2: return name + (one(2) ? "{{" + go() + ", " + go() + "}}" : "{" + go() + ", " + go() + "}");
+      case 3: return name + "{" + go() + ", " + (one(2) ? worth(w, 0, 0, true) : "{" + go() + ", " + go() + "}") + (one(3) ? "" : ", " + go()) + "}";
+      case 4: return name + "{" + go() + "}";
+      case 5: return one(3) ? "std::make_pair(" + go() + ", " + go() + ")" : one(2) ? T + "(" + go() + ", " + go() + ")" : name + "{" + go() + ", " + go() + "}";
+      default: return one(2) ? go() : "own(" + go() + " + " + go() + ")";
+    }
+  }
+  /// An assignment to a place that its right side moves.
+  string moved(const string &w) {
+    int k = R(7);
+    const string x(1, "ftwnspi"[k]);
+    string to;
+    switch (R(8)) {
+      case 0: to = w + "." + x + "[" + w + ".at]"; break;
+      case 1: to = w + "." + x + "[" + w + ".at++ & 3]"; break;
+      case 2: to = w + "." + x + "[" + w + ".go(" + id() + ", (int)" + I(0) + ") & 3]"; break;
+      case 3: to = w + ".p" + x + "[" + S(R(2)) + "]"; break;
+      case 4: to = one(2) ? "*(" + w + ".p" + x + " + 1)" : "*&*" + w + ".p" + x; break;
+      default: to = "*" + w + ".p" + x; break;
+    }
+    if (k == 3 && one(3)) { k = 0; to = w + (one(2) ? ".pn->in" : ".n[" + w + ".at].in"); }
+    return to + (k == 6 ? pick<string>({" = ", " = ", " += ", " ^= "}) : " = ") + worth(w, k, 2, true) + ";";
+  }
+  /// The elements of a list come from left to right, but GCC reads a variable in it only when all of them are evaluated.
+  void lists() {
+    const string n = name("li"), i = n + "i", a = n + "a";
+    auto e = [&] { return pick<string>({i, i + "++", "++" + i, "(" + i + " += 2)", "--" + i, i + " + 1", "-" + i, a + ".a", a + ".b", "(" + a + ".b = " + i + ")", "b(" + id() + ", " + i + ")", "bump(" + id() + ", " + i + ")", "(int)" + I(0)}); };
+    auto three = [&] { return "{" + e() + ", " + e() + ", " + e() + "}"; };
+    line("{ int " + i + " = " + S(R(5)) + "; Flat " + a + " = {" + pick<string>({i, i + "++"}) + ", " + i + "}; try {");
+    for (int j = 2 + R(4); j > 0; j--) switch (R(6)) {
+      case 0: line("  { int z[3] = " + three() + "; show(" + id() + ", z[0] * 49l + z[1] * 7l + z[2]); }"); break;
+      case 1: line("  { Nest z = {" + e() + ", {" + e() + ", " + e() + "}, " + e() + "}; z = {" + e() + ", {" + e() + ", " + e() + "}, " + e() + "}; show(" + id() + ", z.k * 343l + z.in.a * 49l + z.in.b * 7l + z.z); }"); break;
+      case 2: line("  { Tail z = {" + e() + ", " + e() + "}; z = " + pick<string>({"", "Tail"}) + "{" + e() + ", " + e() + "}; show(" + id() + ", z.a * 7l + z.c); }"); break;
+      default: line("  " + a + " = " + pick<string>({"", "Flat"}) + "{" + e() + ", " + e() + "}; show(" + id() + ", " + a + ".a * 7l + " + a + ".b);"); break;
+    }
+    line("} catch (...) { show(" + id() + ", " + i + "); } show(" + id() + ", " + i + " * 49l + " + a + ".a * 7l + " + a + ".b); }");
+  }
   /// A value that nobody uses.
   void unused() {
     switch (R(12)) {
@@ -603,7 +670,9 @@ struct Gen {
   void statement() {
     if (nest > 3) { unused(); return; }
     nest++;
-    switch (R(34)) {
+    switch (R(37)) {
+      case 34: case 35: { string n = name("wk"); line("{ Walk " + n + "; try {"); for (int i = 2 + R(4); i > 0; i--) line("  " + moved(n)); line("} catch (...) { show(" + id() + ", " + n + ".at); } " + n + ".all(" + id() + "); }"); break; }
+      case 36: lists(); break;
       case 31: case 32: {     // something of main.cpp is thrown, or something of this file with the same name
         line("try {"); line(one(3) ? "  throw " + pick<string>({"hidden((int)" + I(0) + ")", "zoo::pet<hidden>((int)" + I(0) + ")", animal(true) + "((int)" + I(0) + ")"}) + ";" : "  zoo::lose((int)" + I(1) + " & 7, (int)" + I(1) + ");");
         std::vector<string> h;

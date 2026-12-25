@@ -146,6 +146,10 @@ public:
   std::string bty(QualType T);                  // type in Blood of anything else
   std::string scalarName(QualType T);           // u32, i8, ...
   ClassRepr repr(const clang::RecordDecl *RD);
+  /// Whether copying, assigning and destroying an object is nothing but copying its bytes. In GCC's library `std::pair` assigns its parts one
+  /// after the other, so C++ does not count it, nor a class with a pair in it, as one that can be copied as bytes; Z3's vectors ask for that.
+  bool plain(const clang::CXXRecordDecl *RD);
+  bool plainAssign(const clang::CXXMethodDecl *M);
   uint64_t size(QualType T) { return C.getTypeSizeInChars(T).getQuantity(); }
   uint64_t alignOf(QualType T) { return C.getTypeAlignInChars(T).getQuantity(); }
   std::string zero(QualType T);
@@ -285,6 +289,11 @@ public:
   /// A call that is assigned as it is, `*p = f(x)`: GCC evaluates `x`, then the place on the left, then it calls `f`. This evaluates the place.
   std::function<void()> between;
   const clang::CallExpr *callOf(const Expr *E);
+  const Expr *valueOf(const Expr *E, bool act);      // the value behind casts, `std::move` and commas, or null
+  static const Expr *folded(const Expr *E);          // the argument of `std::move` and the like, which are no calls for GCC when it optimizes
+  bool padded(QualType T);                           // whether something else may lie in the last bytes of an object
+  bool lateList = false;                             // the list that is evaluated next is assigned: its variables are read when all of it is evaluated
+  void placed(LV &l, const Expr *E);                 // the place on the left of an assignment, when it is evaluated before the right side
   Val inner(const std::function<Val()> &g);
   std::vector<std::string> innerStmts(const std::function<void()> &g, Fx &fx);
   static std::string block(const std::vector<std::string> &pre, const std::string &v);

@@ -3,31 +3,44 @@
 #include <new>
 #include <vector>
 namespace std {
-/// Pieces of 512 bytes, so that references stay valid when it grows at the ends.
+/// Pieces of 512 bytes, so that references stay valid when it grows at the ends, and a list of their addresses. As in GCC's library there is
+/// always one piece more than needed at the end, so an empty deque has one piece and a list with room for eight.
 template <class T> class deque {
   static constexpr size_t per = sizeof(T) < 512 ? 512 / sizeof(T) : 1;
-  vector<T *> m_map;
-  size_t m_first = 0, m_size = 0;    // place of the first element, counted from the start of the first piece
-  T *at_(size_t i) const { i += m_first; return m_map[i / per] + i % per; }
+  static T *piece() { return static_cast<T *>(::operator new(per * sizeof(T))); }
+  static T **list(size_t n) { return static_cast<T **>(::operator new(n * sizeof(T *))); }
 public:
   template <bool Const> class iter {
   public:
-    const deque *m_d;
-    size_t m_i;
+    T *m_cur, *m_first, *m_last;
+    T **m_node;
     using value_type = T;
     using reference = conditional_t<Const, const T &, T &>;
     using pointer = conditional_t<Const, const T *, T *>;
     using difference_type = ptrdiff_t;
     using iterator_category = random_access_iterator_tag;
-    iter(const deque *d, size_t i) : m_d(d), m_i(i) {}
-    reference operator*() const { return *m_d->at_(m_i); }
-    pointer operator->() const { return m_d->at_(m_i); }
-    iter &operator++() { ++m_i; return *this; }
-    iter &operator--() { --m_i; return *this; }
-    iter operator+(ptrdiff_t n) const { return iter(m_d, m_i + n); }
-    ptrdiff_t operator-(const iter &o) const { return m_i - o.m_i; }
-    bool operator==(const iter &o) const { return m_i == o.m_i; }
-    bool operator!=(const iter &o) const { return m_i != o.m_i; }
+    iter() : m_cur(nullptr), m_first(nullptr), m_last(nullptr), m_node(nullptr) {}
+    iter(const iter &) = default;
+    iter &operator=(const iter &) = default;
+    iter(const iter<false> &o) requires Const : m_cur(o.m_cur), m_first(o.m_first), m_last(o.m_last), m_node(o.m_node) {}
+    void set_node(T **n) { m_node = n; m_first = *n; m_last = m_first + per; }
+    reference operator*() const { return *m_cur; }
+    pointer operator->() const { return m_cur; }
+    iter &operator++() { ++m_cur; if (m_cur == m_last) { set_node(m_node + 1); m_cur = m_first; } return *this; }
+    iter &operator--() { if (m_cur == m_first) { set_node(m_node - 1); m_cur = m_last; } --m_cur; return *this; }
+    iter &operator+=(ptrdiff_t n) {
+      const ptrdiff_t at = n + (m_cur - m_first);
+      if (at >= 0 && at < ptrdiff_t(per)) { m_cur += n; return *this; }
+      const ptrdiff_t k = at > 0 ? at / ptrdiff_t(per) : -ptrdiff_t((-at - 1) / per) - 1;
+      set_node(m_node + k);
+      m_cur = m_first + (at - k * ptrdiff_t(per));
+      return *this;
+    }
+    iter operator+(ptrdiff_t n) const { iter r = *this; r += n; return r; }
+    iter operator-(ptrdiff_t n) const { return *this + -n; }
+    ptrdiff_t operator-(const iter &o) const { return ptrdiff_t(per) * (m_node - o.m_node - 1) + (m_cur - m_first) + (o.m_last - o.m_cur); }
+    bool operator==(const iter &o) const { return m_cur == o.m_cur; }
+    bool operator!=(const iter &o) const { return m_cur != o.m_cur; }
   };
   using value_type = T;
   using size_type = size_t;
@@ -35,42 +48,147 @@ public:
   using const_reference = const T &;
   using iterator = iter<false>;
   using const_iterator = iter<true>;
-  deque() {}
-  deque(const deque &o) { for (const T &x : o) push_back(x); }
-  deque(deque &&o) noexcept : m_map(std::move(o.m_map)), m_first(o.m_first), m_size(o.m_size) { o.m_first = o.m_size = 0; }
-  ~deque() { clear(); }
-  deque &operator=(deque &&o) noexcept { if (this != &o) { clear(); m_map = std::move(o.m_map); m_first = o.m_first; m_size = o.m_size; o.m_first = o.m_size = 0; } return *this; }
-  deque &operator=(const deque &o) { if (this != &o) { size_t n = m_size < o.m_size ? m_size : o.m_size; for (size_t i = 0; i < n; ++i) (*this)[i] = o[i]; if (n < m_size) cut(n); for (size_t i = n; i < o.m_size; ++i) push_back(o[i]); } return *this; }
-  iterator begin() { return iterator(this, 0); }
-  iterator end() { return iterator(this, m_size); }
-  const_iterator begin() const { return const_iterator(this, 0); }
-  const_iterator end() const { return const_iterator(this, m_size); }
-  size_t size() const { return m_size; }
-  bool empty() const { return m_size == 0; }
-  T &operator[](size_t i) { return *at_(i); }
-  const T &operator[](size_t i) const { return *at_(i); }
-  T &front() { return *at_(0); }
-  const T &front() const { return *at_(0); }
-  T &back() { return *at_(m_size - 1); }
-  const T &back() const { return *at_(m_size - 1); }
-  template <class... A> T &emplace_back(A &&...a) { if (m_first + m_size == m_map.size() * per) m_map.push_back(static_cast<T *>(::operator new(per * sizeof(T)))); T *p = at_(m_size); ::new (static_cast<void *>(p)) T(std::forward<A>(a)...); ++m_size; return *p; }
+private:
+  T **m_map;
+  size_t m_map_size;
+  iterator m_start, m_finish;
+  /// The list and the pieces for `n` elements, in the middle of the list.
+  void make(size_t n) {
+    const size_t k = n / per + 1;
+    m_map_size = k + 2 > 8 ? k + 2 : 8;
+    m_map = list(m_map_size);
+    T **a = m_map + (m_map_size - k) / 2;
+    for (size_t i = 0; i < k; ++i) a[i] = piece();
+    m_start.set_node(a);
+    m_finish.set_node(a + k - 1);
+    m_start.m_cur = m_start.m_first;
+    m_finish.m_cur = m_finish.m_first + n % per;
+  }
+  void take(deque &o) { std::swap(m_map, o.m_map); std::swap(m_map_size, o.m_map_size); std::swap(m_start, o.m_start); std::swap(m_finish, o.m_finish); }
+  static void free_pieces(T **a, T **b) { for (; a < b; ++a) ::operator delete(*a); }
+  void free_all() { free_pieces(m_start.m_node, m_finish.m_node + 1); ::operator delete(m_map); }
+  /// First the elements in whole pieces die, then those in the first and in the last piece.
+  static void destroy(const iterator &a, const iterator &b) {
+    if constexpr (!is_trivially_destructible_v<T>) {
+      for (T **n = a.m_node + 1; n < b.m_node; ++n) for (size_t i = 0; i < per; ++i) (*n)[i].~T();
+      if (a.m_node != b.m_node) {
+        for (T *p = a.m_cur; p != a.m_last; ++p) p->~T();
+        for (T *p = b.m_first; p != b.m_cur; ++p) p->~T();
+      } else for (T *p = a.m_cur; p != b.m_cur; ++p) p->~T();
+    }
+  }
+  void erase_at_end(const iterator &p) { destroy(p, m_finish); free_pieces(p.m_node + 1, m_finish.m_node + 1); m_finish = p; }
+  /// The list gets longer, or its entries move to the middle of it.
+  void grow_list(size_t add, bool front) {
+    const size_t had = m_finish.m_node - m_start.m_node + 1, now = had + add;
+    T **a;
+    if (m_map_size > 2 * now) {
+      a = m_map + (m_map_size - now) / 2 + (front ? add : 0);
+      __builtin_memmove(a, m_start.m_node, had * sizeof(T *));
+    } else {
+      const size_t size = m_map_size + (m_map_size > add ? m_map_size : add) + 2;
+      T **m = list(size);
+      a = m + (size - now) / 2 + (front ? add : 0);
+      __builtin_memmove(a, m_start.m_node, had * sizeof(T *));
+      ::operator delete(m_map);
+      m_map = m;
+      m_map_size = size;
+    }
+    m_start.set_node(a);
+    m_finish.set_node(a + had - 1);
+  }
+  void room_at_back(size_t add) { if (add + 1 > m_map_size - (m_finish.m_node - m_map)) grow_list(add, false); }
+  void room_at_front(size_t add) { if (add > size_t(m_start.m_node - m_map)) grow_list(add, true); }
+  iterator elements_at_front(size_t n) {
+    const size_t room = m_start.m_cur - m_start.m_first;
+    if (n > room) { const size_t k = (n - room + per - 1) / per; room_at_front(k); for (size_t i = 1; i <= k; ++i) m_start.m_node[-ptrdiff_t(i)] = piece(); }
+    return m_start - ptrdiff_t(n);
+  }
+  iterator elements_at_back(size_t n) {
+    const size_t room = m_finish.m_last - m_finish.m_cur - 1;
+    if (n > room) { const size_t k = (n - room + per - 1) / per; room_at_back(k); for (size_t i = 1; i <= k; ++i) m_finish.m_node[i] = piece(); }
+    return m_finish + ptrdiff_t(n);
+  }
+  /// Copies into places without objects. When one fails, those before it are destroyed.
+  static void copy_into(const_iterator a, const const_iterator &b, const iterator &to) {
+    iterator p = to;
+    try { for (; a != b; ++a, ++p) ::new (static_cast<void *>(p.m_cur)) T(*a); } catch (...) { destroy(to, p); throw; }
+  }
+public:
+  deque() { make(0); }
+  deque(const deque &o) { make(o.size()); try { copy_into(o.begin(), o.end(), m_start); } catch (...) { free_all(); throw; } }
+  deque(deque &&o) { make(0); if (o.m_map) take(o); }
+  ~deque() { destroy(m_start, m_finish); if (m_map) free_all(); }
+  deque &operator=(deque &&o) noexcept { take(o); o.clear(); return *this; }
+  deque &operator=(const deque &o) {
+    if (this == &o) return *this;
+    const size_t n = size(), k = o.size();
+    iterator p = m_start;
+    const_iterator a = o.begin();
+    if (n >= k) { for (size_t i = 0; i < k; ++i, ++a, ++p) *p = *a; erase_at_end(p); return *this; }
+    for (size_t i = 0; i < n; ++i, ++a, ++p) *p = *a;
+    if (m_start.m_cur == m_finish.m_cur) {
+      const iterator s = elements_at_front(k - n);
+      try { copy_into(a, o.end(), s); } catch (...) { free_pieces(s.m_node, m_start.m_node); throw; }
+      m_start = s;
+    } else {
+      const iterator e = elements_at_back(k - n);
+      try { copy_into(a, o.end(), m_finish); } catch (...) { free_pieces(m_finish.m_node + 1, e.m_node + 1); throw; }
+      m_finish = e;
+    }
+    return *this;
+  }
+  iterator begin() { return m_start; }
+  iterator end() { return m_finish; }
+  const_iterator begin() const { return const_iterator(m_start); }
+  const_iterator end() const { return const_iterator(m_finish); }
+  size_t size() const { return m_finish - m_start; }
+  bool empty() const { return m_finish.m_cur == m_start.m_cur; }
+  T &operator[](size_t i) { return *(m_start + ptrdiff_t(i)); }
+  const T &operator[](size_t i) const { return *(m_start + ptrdiff_t(i)); }
+  T &front() { return *m_start.m_cur; }
+  const T &front() const { return *m_start.m_cur; }
+  T &back() { iterator p = m_finish; --p; return *p.m_cur; }
+  const T &back() const { iterator p = m_finish; --p; return *p.m_cur; }
+  template <class... A> T &emplace_back(A &&...a) {
+    if (m_finish.m_cur != m_finish.m_last - 1) { ::new (static_cast<void *>(m_finish.m_cur)) T(std::forward<A>(a)...); ++m_finish.m_cur; return back(); }
+    room_at_back(1);
+    m_finish.m_node[1] = piece();
+    try { ::new (static_cast<void *>(m_finish.m_cur)) T(std::forward<A>(a)...); } catch (...) { ::operator delete(m_finish.m_node[1]); throw; }
+    m_finish.set_node(m_finish.m_node + 1);
+    m_finish.m_cur = m_finish.m_first;
+    return back();
+  }
   void push_back(const T &v) { emplace_back(v); }
   void push_back(T &&v) { emplace_back(std::move(v)); }
-  template <class... A> T &emplace_front(A &&...a) { if (m_first == 0) { m_map.insert(m_map.begin(), static_cast<T *>(::operator new(per * sizeof(T)))); m_first = per; } --m_first; ++m_size; return *::new (static_cast<void *>(at_(0))) T(std::forward<A>(a)...); }
+  template <class... A> T &emplace_front(A &&...a) {
+    if (m_start.m_cur != m_start.m_first) { ::new (static_cast<void *>(m_start.m_cur - 1)) T(std::forward<A>(a)...); --m_start.m_cur; return front(); }
+    room_at_front(1);
+    m_start.m_node[-1] = piece();
+    m_start.set_node(m_start.m_node - 1);
+    m_start.m_cur = m_start.m_last - 1;
+    try { ::new (static_cast<void *>(m_start.m_cur)) T(std::forward<A>(a)...); } catch (...) { ++m_start; ::operator delete(m_start.m_node[-1]); throw; }
+    return front();
+  }
   void push_front(const T &v) { emplace_front(v); }
   void push_front(T &&v) { emplace_front(std::move(v)); }
-  void pop_front() { at_(0)->~T(); ++m_first; --m_size; if (m_first == per) { ::operator delete(m_map[0]); m_map.erase(m_map.begin()); m_first = 0; } }
-  void pop_back() { at_(m_size - 1)->~T(); --m_size; }
-  /// The elements from `n` on die: first the ones in whole pieces, then those in the first and in the last piece.
-  void cut(size_t n) {
-    if constexpr (!is_trivially_destructible_v<T>) {
-      size_t a = m_first + n, b = m_first + m_size, p = a / per, q = b / per;
-      for (size_t i = (p + 1) * per; i < q * per; ++i) at_(i - m_first)->~T();
-      for (size_t i = a; i < b && i < (p + 1) * per; ++i) at_(i - m_first)->~T();
-      if (p != q) for (size_t i = q * per; i < b; ++i) at_(i - m_first)->~T();
-    }
-    m_size = n;
+  void pop_front() {
+    m_start.m_cur->~T();
+    if (m_start.m_cur != m_start.m_last - 1) { ++m_start.m_cur; return; }
+    ::operator delete(m_start.m_first);
+    m_start.set_node(m_start.m_node + 1);
+    m_start.m_cur = m_start.m_first;
   }
-  void clear() { cut(0); for (T *p : m_map) ::operator delete(p); m_map.clear(); m_first = 0; }
+  void pop_back() {
+    if (m_finish.m_cur != m_finish.m_first) { --m_finish.m_cur; m_finish.m_cur->~T(); return; }
+    ::operator delete(m_finish.m_first);
+    m_finish.set_node(m_finish.m_node - 1);
+    m_finish.m_cur = m_finish.m_last - 1;
+    m_finish.m_cur->~T();
+  }
+  void clear() { erase_at_end(m_start); }
+  void swap(deque &o) noexcept { take(o); }
 };
+template <class T> void swap(deque<T> &a, deque<T> &b) noexcept { a.swap(b); }
+template <class T> struct stla_moves_as_bytes<deque<T>> : true_type {};
 } // namespace std

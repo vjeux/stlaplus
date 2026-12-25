@@ -38,6 +38,53 @@ const Expr *Body::copied(const Expr *E) {
   return E;
 }
 
+const Expr *Body::folded(const Expr *E) {
+  auto *K = dyn_cast<CallExpr>(E);
+  if (!K) return nullptr;
+  switch (K->getBuiltinCallee()) { case Builtin::BImove: case Builtin::BIforward: case Builtin::BIas_const: case Builtin::BIaddressof: case Builtin::BI__addressof: return K->getArg(0); default: return nullptr; }
+}
+
+bool Body::padded(QualType T) {
+  auto *R = T->getAsCXXRecordDecl();
+  if (!R || !R->hasDefinition()) return false;
+  auto &L = C.getASTRecordLayout(R->getDefinition());
+  return L.getDataSize() != L.getSize();
+}
+
+const Expr *Body::valueOf(const Expr *E, bool act) {
+  const QualType T = E->getType();
+  bool comma = false;
+  while (true) {
+    const Expr *X = E->IgnoreParens();
+    if (act) u.see(E), u.see(X);
+    if (auto *M = dyn_cast<MaterializeTemporaryExpr>(X)) E = M->getSubExpr();
+    else if (auto *K = dyn_cast<CastExpr>(X); K && (K->getCastKind() == CK_NoOp || (K->getCastKind() == CK_LValueToRValue && !T->isRecordType())) && C.hasSameUnqualifiedType(K->getType(), T) && C.hasSameUnqualifiedType(K->getSubExpr()->getType(), T)) E = K->getSubExpr();
+    else if (auto *A = folded(X); A && !(comma && T->isRecordType()) && C.hasSameUnqualifiedType(A->getType(), T)) E = A;
+    else if (auto *B = dyn_cast<BinaryOperator>(X); B && B->getOpcode() == BO_Comma) { comma = true; if (act) effect(B->getLHS()); E = B->getRHS(); }
+    else return X->isGLValue() ? nullptr : X;
+  }
+}
+
+/// A variable in it is read later, after the right side, but what is computed or read from memory comes before that.
+void Body::placed(LV &l, const Expr *E) {
+  if (l.k == LV::Reg) return;
+  bool late = false;
+  for (const Expr *X = E; ;) {
+    X = X->IgnoreParenNoopCasts(C);
+    if (auto *A = folded(X)) { X = A; continue; }
+    if (auto *M = dyn_cast<MemberExpr>(X)) { if (!M->isArrow()) { X = M->getBase(); continue; } late = isVariable(M->getBase()); break; }
+    if (auto *D = dyn_cast<UnaryOperator>(X); D && D->getOpcode() == UO_Deref) { late = isVariable(D->getSubExpr()); break; }
+    if (auto *A = dyn_cast<ArraySubscriptExpr>(X)) {
+      auto *P = dyn_cast<ImplicitCastExpr>(A->getBase());
+      if (P && P->getCastKind() == CK_ArrayToPointerDecay && (isVariable(A->getIdx()) || A->getIdx()->isEvaluatable(C))) { X = P->getSubExpr(); continue; }
+      break;
+    }
+    late = isa<DeclRefExpr>(X) || isa<CXXThisExpr>(X);
+    break;
+  }
+  if (l.a.fx.rd || l.a.fx.wr || !l.a.fx.w.empty() || (!late && !l.a.fx.r.empty())) spill(l.a);
+}
+
 /// The call whose result an expression is, unless a conversion changes it.
 const CallExpr *Body::callOf(const Expr *E) {
   QualType T = E->getType();
@@ -45,9 +92,11 @@ const CallExpr *Body::callOf(const Expr *E) {
   while (true) {
     E = E->IgnoreParens();
     if (auto *M = dyn_cast<MaterializeTemporaryExpr>(E)) { E = M->getSubExpr(); continue; }
+    if (auto *A = folded(E)) { E = A; continue; }
     auto *K = dyn_cast<CastExpr>(E);
     if (!K) break;
     auto k = K->getCastKind();
+    if (k == CK_LValueToRValue && folded(K->getSubExpr()->IgnoreParens())) { E = K->getSubExpr(); continue; }
     if (k != CK_NoOp && k != CK_IntegralCast && k != CK_BitCast && k != CK_UserDefinedConversion && k != CK_DerivedToBase && k != CK_UncheckedDerivedToBase) return nullptr;
     if (k == CK_IntegralCast && u.size(K->getType()) < u.size(T)) return nullptr;
     E = K->getSubExpr();
@@ -296,7 +345,7 @@ Val Body::call(const CallExpr *E, const std::string &dest) {
     }
     if (M->isStatic()) { effect(O); collect(list(E, 0), P); return invoke(M, {}, args, out, RT, false, order, last); }
     auto object = [&] { return ME->isArrow() ? rv(O) : objectAt(O); };
-    if ((M->isCopyAssignmentOperator() || M->isMoveAssignmentOperator()) && M->isTrivial()) {
+    if (u.plainAssign(M)) {
       Val o = object();
       { Pend po(*this, o); settle(o); }
       Val v = lv(E->getArg(0)).a;
@@ -311,7 +360,7 @@ Val Body::call(const CallExpr *E, const std::string &dest) {
     auto *M = dyn_cast_or_null<CXXMethodDecl>(D);
     if (M && !M->isStatic()) {
       const Expr *S = E->getArg(0);
-      if ((M->isCopyAssignmentOperator() || M->isMoveAssignmentOperator()) && M->isTrivial()) return lv(E).a;
+      if (u.plainAssign(M)) return lv(E).a;
       collect(list(E, 1), P);
       return invoke(M, {S, [&] { return objectAt(S); }}, args, out, RT, M->isVirtual() && !M->getParent()->isEffectivelyFinal(), order, last);
     }
@@ -640,7 +689,55 @@ void Body::agg(const Expr *E, const std::string &dest) {
 void Body::initList(const InitListExpr *E, const std::string &dest) {
   if (auto *S = E->getSemanticForm()) E = S;
   QualType T = E->getType();
+  const bool late = std::exchange(lateList, false);
   if (E->isTransparent()) { agg(E->getInit(0), dest); return; }
+  if (late) {
+    // In an assignment all elements are evaluated first, and then they are stored.
+    std::deque<Val> vs, ps;
+    std::vector<QualType> ts;
+    const size_t base = pend.size();
+    zeroAt(dest, T);
+    std::function<void(const InitListExpr *, const Val &)> walk = [&](const InitListExpr *L, const Val &to) {
+      if (auto *S = L->getSemanticForm()) L = S;
+      u.see(L);
+      auto one = [&](const Expr *I, QualType FT, const Val &at) {
+        if (isa<ImplicitValueInitExpr>(I->IgnoreParens())) { u.see(I); return; }
+        if (auto *N = dyn_cast<InitListExpr>(I->IgnoreParens()); N && u.isMem(FT) && !N->isTransparent() && !N->isStringLiteralInit()) { walk(N, at); return; }
+        if (FT->isReferenceType() || u.isMem(FT)) { init(I, FT, at); return; }
+        lateList = isa<InitListExpr>(I->IgnoreParens());
+        vs.push_back(I->isGLValue() ? load(lv(I), FT) : operand(I));
+        lateList = false;
+        pend.push_back(&vs.back());
+        ps.push_back(at);
+        ts.push_back(FT);
+      };
+      QualType LT = L->getType();
+      if (auto *A = C.getAsConstantArrayType(LT)) {
+        for (unsigned i = 0; i < L->getNumInits(); i++) one(L->getInit(i), A->getElementType(), add(to, number(i * u.size(A->getElementType()))));
+        return;
+      }
+      auto *R = LT->getAsRecordDecl()->getDefinition();
+      if (R->isUnion()) { if (auto *F = L->getInitializedFieldInUnion(); F && L->getNumInits()) one(L->getInit(0), F->getType(), to); return; }
+      unsigned i = 0;
+      if (auto *D = dyn_cast<CXXRecordDecl>(R)) for (auto &B : D->bases()) {
+        if (i >= L->getNumInits()) break;
+        auto *BD = B.getType()->getAsCXXRecordDecl();
+        const Expr *I = L->getInit(i++);
+        if (BD->isEmpty()) effect(I); else one(I, B.getType(), add(to, number(C.getASTRecordLayout(R).getBaseClassOffset(BD).getQuantity())));
+      }
+      for (auto *F : R->fields()) {
+        if (F->isUnnamedBitField()) continue;
+        if (i >= L->getNumInits()) break;
+        const Expr *I = L->getInit(i++);
+        if (F->isBitField()) { LV l; l.k = LV::Bits; l.bit = F; l.a = add(to, fieldOffset(F)); Val v = rv(I); store(l, v, F->getType()); continue; }
+        one(I, F->getType(), add(to, fieldOffset(F)));
+      }
+    };
+    walk(E, atom(dest, "u64"));
+    pend.resize(base);
+    for (size_t i = 0; i < vs.size(); i++) { LV l; l.a = ps[i]; store(l, vs[i], ts[i], true); }
+    return;
+  }
   if (auto *A = C.getAsConstantArrayType(T)) {
     QualType ET = A->getElementType();
     uint64_t n = A->getSize().getZExtValue(), sz = u.size(ET);
@@ -648,7 +745,10 @@ void Body::initList(const InitListExpr *E, const std::string &dest) {
     if (E->isStringLiteralInit()) { agg(E->getInit(0)->IgnoreParens(), dest); return; }
     bool zero = F && isa<ImplicitValueInitExpr>(F) && !u.destructible(ET);
     if (zero && E->getNumInits() < n) zeroAt(dest, T);
-    auto at = [&](uint64_t i) { size_t p = dest.rfind(" + "); if (dest.compare(0, 2, "fp") == 0 && p != std::string::npos) return plus("fp", std::stoull(dest.substr(p + 3)) + i * sz); return plus(dest, i * sz); };
+    // `fp + 16` and 8 more is `fp + 24`. A place of a field, whose number only the linker knows, stays as it is.
+    const std::string more = dest.compare(0, 5, "fp + ") == 0 ? dest.substr(5) : "";
+    const bool number = !more.empty() && more.find_first_not_of("0123456789") == std::string::npos;
+    auto at = [&](uint64_t i) { return number ? plus("fp", std::stoull(more) + i * sz) : plus(dest, i * sz); };
     Elements parts(*this, ET, dest, n);
     for (unsigned i = 0; i < E->getNumInits(); i++) { init(E->getInit(i), ET, atom(at(i), "u64")); parts.add(i); }
     if (!zero && F) for (uint64_t i = E->getNumInits(); i < n; i++) { init(F, ET, atom(at(i), "u64")); parts.add(i); }

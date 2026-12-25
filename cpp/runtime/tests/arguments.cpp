@@ -264,6 +264,56 @@ static void exceptions() {
   TRY("return f(a++, g())", printf("%d ", inside(a, v)));
 }
 
+// `*p = f()` where `f` moves `p`. For numbers and classes that are assigned as bytes GCC reads `p` before the call. `std::pair` has an
+// assignment of its own, so there the left side is an argument like any other, and it is read after the call.
+struct Plain { int a, b; };
+struct Holds { int k; std::pair<int, int> p; };
+static std::pair<int, int> pairs[4], *atPair;
+static Plain plains[4], *atPlain;
+static Holds holds[4], *atHolds;
+static int ints[4], *atInt, moved;
+static int step(int v) { atPair++; atPlain++; atHolds++; atInt++; moved++; return v; }
+static std::pair<int, int> a_pair() { step(0); return {7, moved}; }
+static Plain a_plain() { step(0); return {6, moved}; }
+static Holds a_holder() { step(0); return {5, {8, moved}}; }
+static void assigned(const char *what, void (*f)()) {
+  for (int i = 0; i < 4; i++) { pairs[i] = {0, 0}; plains[i] = {0, 0}; holds[i] = {0, {0, 0}}; ints[i] = 0; }
+  atPair = pairs; atPlain = plains; atHolds = holds; atInt = ints; moved = 0;
+  f();
+  printf("%-30s ", what);
+  for (int i = 0; i < 4; i++) printf(" %d,%d %d,%d %d,%d,%d %d |", pairs[i].first, pairs[i].second, plains[i].a, plains[i].b, holds[i].k, holds[i].p.first, holds[i].p.second, ints[i]);
+  printf(" %d\n", moved);
+}
+#define ASSIGN(...) assigned(#__VA_ARGS__, [] { __VA_ARGS__; })
+static void places() {
+  ASSIGN(*atPair = a_pair());
+  ASSIGN(*atPlain = a_plain());
+  ASSIGN(*atHolds = a_holder());
+  ASSIGN(*atInt = step(3));
+  ASSIGN(*atPair = std::make_pair(step(1), step(2)));
+  ASSIGN(*atPair = {step(1), step(2)});
+  ASSIGN(*atPlain = {step(1), step(2)});
+  ASSIGN(pairs[moved] = a_pair());
+  ASSIGN(pairs[moved++] = a_pair());
+  ASSIGN(plains[moved] = a_plain());
+  ASSIGN(atHolds->p = a_pair());
+  ASSIGN(atHolds->p.first = step(9));
+  ASSIGN(*atPair = pairs[1] = a_pair());
+  // A list is evaluated after the place, and its elements are stored when all of them are known.
+  ASSIGN(*atPlain = Plain{step(1), step(2)});
+  ASSIGN(*atHolds = {step(1), {step(2), step(3)}});
+  ASSIGN(*atHolds = Holds{step(1), a_pair()});
+  ASSIGN(plains[moved] = {step(1), 2});
+  ASSIGN(plains[moved++] = Plain{step(1), 2});
+  ASSIGN(*atPlain = moved ? a_plain() : Plain{step(1), 2});
+  ASSIGN(*atPlain = (step(0), a_plain()));
+  ASSIGN(*atInt = (step(0), step(3)));
+  ASSIGN(ints[moved] = (step(0), step(3)));
+  ASSIGN(*atPlain = static_cast<Plain>(a_plain()));
+  ASSIGN(int i = 1; plains[0] = {++i, ++i}; plains[1] = {i, ++i}; plains[2] = Plain{i++, i});
+  ASSIGN(int i = 1; Plain x = {++i, ++i}; plains[0] = x; plains[1] = {plains[0].b, plains[0].a});
+}
+
 int main() {
   calls();
   operators();
@@ -271,4 +321,5 @@ int main() {
   copies();
   temporaries();
   exceptions();
+  places();
 }

@@ -66,6 +66,19 @@ struct Does {
   std::map<string, Use> uses;
 };
 
+/// An assignment that does nothing but copy all parts of an object, one after the other, as the one of `std::pair`. The port copies the bytes at once.
+bool copiesParts(const llvm::Function &F, int depth = 0) {
+  if (F.isDeclaration() || F.size() != 1 || depth > 8 || !F.getName().contains("aS")) return false;
+  for (auto &I : F.getEntryBlock()) {
+    if (llvm::isa<llvm::AllocaInst>(I) || llvm::isa<llvm::LoadInst>(I) || llvm::isa<llvm::StoreInst>(I) || llvm::isa<llvm::GetElementPtrInst>(I) || llvm::isa<llvm::ReturnInst>(I)) continue;
+    if (llvm::isa<llvm::TruncInst>(I) || llvm::isa<llvm::ZExtInst>(I) || llvm::isa<llvm::ICmpInst>(I)) continue;      // a `bool` is one bit in a variable and a byte in memory
+    auto *C = llvm::dyn_cast<llvm::CallBase>(&I);
+    auto *G = C ? C->getCalledFunction() : nullptr;
+    if (!G || !(G->getName().starts_with("llvm.memcpy") || G->getName().starts_with("llvm.dbg") || G->getName().starts_with("llvm.threadlocal") || copiesParts(*G, depth + 1))) return false;
+  }
+  return true;
+}
+
 /// The tables of virtual functions as Clang writes them.
 struct Tables {
   /// The first value of a global variable: bytes, and the places with an address in them. `k`: v a variable, f a function, s a text, t a table.
@@ -304,6 +317,7 @@ int main(int argc, char **argv) {
   std::set<string> constant;                // variables that never change; Clang often takes only their value
   std::set<string> lists;                   // arrays; Clang names one several times for one loop over it
   std::unordered_map<string, Does> cxx;
+  std::set<string> wholes;                    // assignments that only copy all parts
   std::unordered_map<string, std::set<string>> filesOf;
   std::map<string, int> instructions;      // what Clang has instructions of its own for
   std::set<string> shared;
@@ -423,6 +437,7 @@ int main(int argc, char **argv) {
     for (auto &F : *M) {
       if (F.isDeclaration()) continue;
       string k = keyOf(&F, tu);
+      if (copiesParts(F)) wholes.insert(k);
       bool start = F.getName().starts_with("__cxx_global_var_init") || F.getName().starts_with("_GLOBAL__");
       if (start) {
         // A variable in a header has its initializer in every file that uses it, and the first one counts.
@@ -629,7 +644,7 @@ int main(int argc, char **argv) {
   Numbers ours;
   ours.read(string(argv[2]) + "/gen/static.blood", string(argv[2]) + "/gen/dispatch.blood");
   // ---- the comparison
-  long functions = 0, calls = 0, throws = 0, handlers = 0, indirect = 0, missing = 0, only = 0, unwinding = 0, needless = 0, resolved = 0, uses = 0, lostTexts = 0, needlessHandlers = 0, without = 0, tables = 0;
+  long functions = 0, calls = 0, throws = 0, handlers = 0, indirect = 0, missing = 0, only = 0, unwinding = 0, needless = 0, resolved = 0, uses = 0, lostTexts = 0, needlessHandlers = 0, without = 0, whole = 0, tables = 0;
   std::map<string, std::pair<int, string>> lost;
   std::map<string, int> notThere;
   auto show = [](const string &k) { size_t bar = k.find('|'); return llvm::demangle(bar == string::npos ? k : k.substr(bar + 1)); };
@@ -669,6 +684,7 @@ int main(int argc, char **argv) {
       if (auto k = bloodName.find(c.first); k != bloodName.end() && nothing.count(k->second)) { without += c.second - n; continue; }
       // Clang knows the class of an object that is not reached through a pointer; the port looks at its table all the same.
       if (auto k = kind.find(c.first); k != kind.end() && k->second == "virtual" && b.indirect - a.indirect >= c.second - n) { tables += c.second - n; continue; }
+      if (wholes.count(c.first)) { whole += c.second - n; continue; }
       auto &l = lost[c.first];
       l.first += c.second - n;
       if (l.second.empty()) l.second = p.first;
@@ -729,7 +745,7 @@ int main(int argc, char **argv) {
   std::vector<std::pair<int, string>> top;
   for (auto &p : lost) top.push_back({p.second.first, show(p.first) + "   e.g. in " + show(p.second.second)});
   std::sort(top.rbegin(), top.rend());
-  std::cout << tables << " direct calls of virtual methods go through the table; " << without << " calls are left out because nobody uses the result and the function changes nothing\n";
+  std::cout << tables << " direct calls of virtual methods go through the table; " << without << " calls are left out because nobody uses the result and the function changes nothing; " << whole << " assignments of pairs and of classes with pairs copy all bytes at once\n";
   std::cout << missing << " places where Blood has fewer calls of a function, " << top.size() << " functions; " << lostTexts << " places without a text that Clang has\n";
   for (size_t i = 0; i < top.size() && i < 60; i++) std::cout << top[i].first << "\t" << top[i].second.substr(0, 230) << "\n";
   // The functions that are not ported: each has to stop the program with its name, and to do nothing else.

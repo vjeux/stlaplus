@@ -18,6 +18,30 @@ void Unit::fail(SourceLocation L, const std::string &why) {
 
 // ---------------------------------------------------------------- types
 
+static bool isPair(const CXXRecordDecl *D) { return D->getIdentifier() && D->getName() == "pair" && D->isInStdNamespace(); }
+
+bool Unit::plain(const CXXRecordDecl *D) {
+  D = D->getDefinition();
+  if (!D || D->isDependentContext()) return false;
+  if (D->isTriviallyCopyable()) return D->hasTrivialDestructor();
+  if (D->isUnion() || D->isDynamicClass() || !D->hasTrivialDestructor() || D->hasNonTrivialCopyConstructor() || D->hasNonTrivialMoveConstructor()) return false;
+  for (auto *M : D->methods()) if ((M->isCopyAssignmentOperator() || M->isMoveAssignmentOperator()) && !M->isDeleted() && !M->isTrivial() && M->isUserProvided() && !isPair(D)) return false;
+  auto part = [&](QualType T) {
+    T = C.getBaseElementType(T);
+    if (T.isVolatileQualified()) return false;
+    auto *R = T->getAsCXXRecordDecl();
+    return !R || plain(R);
+  };
+  for (auto &B : D->bases()) if (!part(B.getType())) return false;
+  for (auto *F : D->fields()) if (!part(F->getType())) return false;
+  return true;
+}
+
+bool Unit::plainAssign(const CXXMethodDecl *M) {
+  if (!M || (!M->isCopyAssignmentOperator() && !M->isMoveAssignmentOperator())) return false;
+  return M->isTrivial() || ((M->isDefaulted() || isPair(M->getParent())) && plain(M->getParent()));
+}
+
 ClassRepr Unit::repr(const RecordDecl *R) {
   static ClassRepr memory;
   R = R->getDefinition() ? R->getDefinition() : R;
@@ -29,7 +53,7 @@ ClassRepr Unit::repr(const RecordDecl *R) {
     ClassRepr no, y;
     if (!R->isCompleteDefinition() || R->isUnion() || R->isLambda()) return no;
     if (auto *D = dyn_cast<CXXRecordDecl>(R)) {
-      if (!D->isTriviallyCopyable() || !D->hasTrivialDestructor() || D->isDynamicClass() || D->isDependentContext()) return no;
+      if (D->isDependentContext() || D->isDynamicClass() || !plain(D)) return no;
       for (auto &B : D->bases()) if (!B.getType()->getAsCXXRecordDecl()->isEmpty()) return no;
     }
     int n = 0;
@@ -724,7 +748,7 @@ struct PureWalk {
         llvm::ArrayRef<const Expr *> A(E->getArgs(), E->getNumArgs());
         auto *M = dyn_cast<CXXMethodDecl>(D);
         if (M && !M->isStatic()) {
-          if ((M->isCopyAssignmentOperator() || M->isMoveAssignmentOperator()) && M->isTrivial()) return target(A[0]) && ok(A[0]) && ok(A[1]);
+          if (u.plainAssign(M)) return target(A[0]) && ok(A[0]) && ok(A[1]);
           return callee(D, A[0], false, A.drop_front());
         }
         return callee(D, nullptr, false, A);

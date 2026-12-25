@@ -285,7 +285,7 @@ struct Walk : RecursiveASTVisitor<Walk> {
   bool VisitUnaryOperator(UnaryOperator *E) { if (E->isIncrementDecrementOp()) assigned("increments and decrements", E); return true; }
   bool VisitCallExpr(CallExpr *E) {
     auto *M = dyn_cast_or_null<CXXMethodDecl>(E->getDirectCallee());
-    if (M && (M->isCopyAssignmentOperator() || M->isMoveAssignmentOperator()) && M->isTrivial()) assigned("assignments of whole objects", E);
+    if (M && u.plainAssign(M)) assigned("assignments of whole objects", E);
     return true;
   }
 

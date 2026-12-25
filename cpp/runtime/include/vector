@@ -3,11 +3,14 @@
 #include <memory>
 #include <string>
 namespace std {
-/// The same steps as in libstdc++ 15: when it grows, what it copies and what it moves, and in which order elements are made and destroyed.
+/// Whether an object can go to another place as bytes.
+template <class T> struct stla_moves_as_bytes : bool_constant<is_trivially_move_constructible_v<T> && is_trivially_destructible_v<T>> {};
+/// The same steps as in libstdc++ 13: when it grows, what it copies and what it moves, and in which order elements are made and destroyed.
 template <class T, class A = allocator<T>> class vector {
   T *m_begin, *m_end, *m_cap;
-  static constexpr bool relocates = is_nothrow_move_constructible_v<T> && is_nothrow_destructible_v<T>;
-  static T *get(size_t n) { return n ? static_cast<T *>(::operator new(n * sizeof(T))) : nullptr; }
+  static constexpr bool relocates = stla_moves_as_bytes<T>::value || (is_nothrow_move_constructible_v<T> && is_nothrow_destructible_v<T>);
+  static T *get(size_t n) { return n ? A().allocate(n) : nullptr; }
+  void give_back() { if (m_begin) A().deallocate(m_begin, m_cap - m_begin); }
   size_t grown(size_t n) const { size_t s = size(); return s + (s > n ? s : n); }
   static void drop(T *a, T *b) { if constexpr (!is_trivially_destructible_v<T>) for (; a != b; ++a) a->~T(); }
   static T *make(T *p, size_t n) { for (; n > 0; --n, ++p) ::new (static_cast<void *>(p)) T(); return p; }
@@ -17,13 +20,13 @@ template <class T, class A = allocator<T>> class vector {
   static T *keep_to(T *a, T *b, T *p) { for (; a != b; ++a, ++p) ::new (static_cast<void *>(p)) T(std::move_if_noexcept(*a)); return p; }
   /// To new memory. If that cannot fail each old element dies at once, else `take` destroys all of them later.
   static T *relocate(T *a, T *b, T *p) {
-    if constexpr (is_trivially_copyable_v<T>) { if (a != b) __builtin_memcpy(static_cast<void *>(p), a, (b - a) * sizeof(T)); return p + (b - a); }
+    if constexpr (stla_moves_as_bytes<T>::value) { if (a != b) __builtin_memcpy(static_cast<void *>(p), a, (b - a) * sizeof(T)); return p + (b - a); }
     else if constexpr (relocates) { for (; a != b; ++a, ++p) { ::new (static_cast<void *>(p)) T(std::move(*a)); a->~T(); } return p; }
     else return keep_to(a, b, p);
   }
   void take(T *p, T *q, size_t cap, bool dead) {
     if (!dead) drop(m_begin, m_end);
-    ::operator delete(m_begin);
+    give_back();
     m_begin = p;
     m_end = q;
     m_cap = p + cap;
@@ -70,7 +73,7 @@ public:
     if constexpr (forward_<I>) { size_t n = std::distance(a, b); m_begin = m_end = get(n); m_cap = m_begin + n; m_end = copy_to(a, b, m_begin); }
     else for (; a != b; ++a) emplace_back(*a);
   }
-  ~vector() { drop(m_begin, m_end); ::operator delete(m_begin); }
+  ~vector() { drop(m_begin, m_end); give_back(); }
   vector &operator=(const vector &o) { if (this != &o) assign(o.m_begin, o.m_end); return *this; }
   vector &operator=(vector &&o) noexcept { vector t(std::move(o)); t.swap(*this); return *this; }
   vector &operator=(initializer_list<T> l) { assign(l.begin(), l.end()); return *this; }
@@ -212,10 +215,37 @@ public:
   T *erase(const T *a, const T *b) { T *r = const_cast<T *>(a), *p = r, *q = const_cast<T *>(b); if (p != q) { for (; q != m_end; ++q, ++p) *p = std::move(*q); cut(p); } return r; }
   void swap(vector &o) noexcept { std::swap(m_begin, o.m_begin); std::swap(m_end, o.m_end); std::swap(m_cap, o.m_cap); }
 };
-/// Bits.
+/// Bits, 64 in a word. It has the same members as in libstdc++ and grows like there.
 template <class A> class vector<bool, A> {
-  vector<unsigned long> m_words;
-  size_t m_size = 0;
+  using W = typename stla_rebind<A, unsigned long>::type;
+  unsigned long *m_begin = nullptr;
+  unsigned m_zero = 0;
+  unsigned long *m_end = nullptr;  // the word in which the place behind the last bit is
+  unsigned m_bit = 0;
+  unsigned long *m_cap = nullptr;
+  static size_t words(size_t n) { return (n + 63) / 64; }
+  size_t room() const { return size_t(m_cap - m_begin) * 64; }
+  void set_size(size_t n) { m_end = m_begin + n / 64; m_bit = unsigned(n % 64); }
+  void give_back() { if (m_begin) W().deallocate(m_begin, m_cap - m_begin); }
+  void start(size_t n) { if (n) { m_begin = W().allocate(words(n)); m_cap = m_begin + words(n); set_size(n); } }
+  void move_to(size_t n) {
+    size_t s = size();
+    unsigned long *p = W().allocate(words(n));
+    for (size_t i = 0; i < words(s); ++i) p[i] = m_begin[i];
+    give_back();
+    m_begin = p;
+    m_cap = p + words(n);
+    set_size(s);
+  }
+  void copy_words(const vector &o) { for (size_t i = 0; i < words(o.size()); ++i) m_begin[i] = o.m_begin[i]; }
+  void fill_words(bool b) { for (unsigned long *p = m_begin; p != m_cap; ++p) *p = b ? ~0ul : 0; }
+  void add(size_t n, bool b) {
+    if (n == 0) return;
+    size_t s = size();
+    if (room() - s < n) move_to(s + (s > n ? s : n));
+    set_size(s + n);
+    for (size_t i = s; i < s + n; ++i) (*this)[i] = b;
+  }
 public:
   using value_type = bool;
   class reference {
@@ -245,23 +275,28 @@ public:
   using iterator = iter<vector, reference>;
   using const_iterator = iter<const vector, bool>;
   vector() {}
-  explicit vector(size_t n, bool b = false) { resize(n, b); }
+  explicit vector(size_t n, bool b = false) { start(n); fill_words(b); }
+  vector(const vector &o) { start(o.size()); copy_words(o); }
+  vector(vector &&o) noexcept : m_begin(o.m_begin), m_end(o.m_end), m_bit(o.m_bit), m_cap(o.m_cap) { o.m_begin = o.m_end = o.m_cap = nullptr; o.m_bit = 0; }
+  ~vector() { give_back(); }
+  vector &operator=(const vector &o) { if (this != &o) { if (o.size() > room()) { give_back(); m_begin = m_end = m_cap = nullptr; m_bit = 0; start(o.size()); } else set_size(o.size()); copy_words(o); } return *this; }
+  vector &operator=(vector &&o) noexcept { if (this != &o) { give_back(); m_begin = o.m_begin; m_end = o.m_end; m_bit = o.m_bit; m_cap = o.m_cap; o.m_begin = o.m_end = o.m_cap = nullptr; o.m_bit = 0; } return *this; }
   iterator begin() { return iterator(this, 0); }
-  iterator end() { return iterator(this, m_size); }
+  iterator end() { return iterator(this, size()); }
   const_iterator begin() const { return const_iterator(this, 0); }
-  const_iterator end() const { return const_iterator(this, m_size); }
-  size_t size() const { return m_size; }
-  bool empty() const { return m_size == 0; }
-  void clear() { m_size = 0; m_words.clear(); }
-  void reserve(size_t) {}
-  reference operator[](size_t i) { return reference(&m_words[i / 64], 1ul << (i % 64)); }
-  bool operator[](size_t i) const { return (m_words[i / 64] >> (i % 64)) & 1; }
-  reference back() { return (*this)[m_size - 1]; }
-  bool back() const { return (*this)[m_size - 1]; }
-  void push_back(bool b) { if (m_size % 64 == 0) m_words.push_back(0); ++m_size; (*this)[m_size - 1] = b; }
-  void pop_back() { --m_size; if (m_size % 64 == 0) m_words.pop_back(); }
-  void resize(size_t n, bool b = false) { while (m_size > n) pop_back(); while (m_size < n) push_back(b); }
-  void assign(size_t n, bool b) { clear(); resize(n, b); }
+  const_iterator end() const { return const_iterator(this, size()); }
+  size_t size() const { return size_t(m_end - m_begin) * 64 + m_bit; }
+  bool empty() const { return size() == 0; }
+  void clear() { set_size(0); }
+  void reserve(size_t n) { if (room() < n) move_to(n); }
+  reference operator[](size_t i) { return reference(&m_begin[i / 64], 1ul << (i % 64)); }
+  bool operator[](size_t i) const { return (m_begin[i / 64] >> (i % 64)) & 1; }
+  reference back() { return (*this)[size() - 1]; }
+  bool back() const { return (*this)[size() - 1]; }
+  void push_back(bool b) { add(1, b); }
+  void pop_back() { set_size(size() - 1); }
+  void resize(size_t n, bool b = false) { size_t s = size(); if (n < s) set_size(n); else add(n - s, b); }
+  void assign(size_t n, bool b) { size_t s = size(); if (n > s) { fill_words(b); add(n - s, b); } else { set_size(n); fill_words(b); } }
 };
 template <class I> vector(I, I) -> vector<typename iterator_traits<I>::value_type>;
 template <class T, class A> void swap(vector<T, A> &a, vector<T, A> &b) noexcept { a.swap(b); }
