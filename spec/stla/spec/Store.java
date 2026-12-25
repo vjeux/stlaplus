@@ -128,14 +128,14 @@ final class Store {
       for (int i = 0; i < 4; i++) if (plain[i] != null) { test[i] = Whole.test(plain[i], pack, i == STEP || i == IMPLIED ? 2 : 1); Mach m = new Mach(test[i], false); testSize[i] = m.n; testAt[i] = Machine.code(m.code()); if (testAt[i] == 0) return false; most = Math.max(most, test[i].regs); }
       regs = new long[Math.max(mach.slots, whole.inputs)]; now = new long[width + 1]; tregs = new long[most]; sure = test[STATE] == null || !Code.asks(test[STATE].all);
     } catch (Code.TooLong | StackOverflowError | OutOfMemoryError e) { return false; }
-    made = pack; lists = list = 0; return true;
+    made = pack; lists = 0; return true;
   }
   /**
    * Next states are made for some states ahead, because most of the time goes into waiting for memory, and the processor can wait for many places at
-   * once. This changes nothing: they depend on the row of their state alone, and are looked at one after the other. List `i` of `lists` begins at
-   * `at[i]` in `out`, and the first `list` of them are done.
+   * once. This changes nothing: they depend on the row of their state alone, and are looked at one after the other. Those of row `ahead` + i, for i
+   * below `lists`, stand in `out` from `at[i]` to `at[i + 1]`.
    */
-  private static final int AHEAD = 64; private final int[] at = new int[AHEAD + 1]; private int lists, list; private int touched;
+  private static final int AHEAD = Integer.getInteger("stla.compile.ahead", 64); private final int[] at = new int[AHEAD + 1]; private int ahead, lists; private int touched;
   private void expand(int me, int count) {
     int n = width; out[0] = 2;
     for (int i = 0; i < count; ) {
@@ -146,7 +146,7 @@ final class Store {
       if (k != 2) throw new IllegalStateException("the code for a whole state asks");
       out = Arrays.copyOf(out, out.length * 2);
     }
-    int end = (int) out[0], x = 0; long[] l = out, h = table; lists = count; list = 0; at[count] = end;
+    int end = (int) out[0], x = 0; long[] l = out, h = table; ahead = me; lists = count; at[count] = end;
     for (int p = 2; p < end; ) if (l[p] < 0) p += 2; else { x ^= (int) h[(int) (l[p + n + 1] >>> shift)]; p += n + 2; }
     for (int p = 2; p < end; ) if (l[p] < 0) p += 2; else { long y = l[p + n + 1], e = h[(int) (y >>> shift)]; if (e != 0 && (e ^ y) >>> 32 == 0) { int k = (int) e - 1; x ^= (int) rows[k >> BITS][(k & PART - 1) * n]; } p += n + 2; }
     touched = x;
@@ -195,16 +195,16 @@ final class Store {
     int count = 0; mine = null;
     while (head < size) {
       int me = head;
-      if (old != null && ghost(me)) { behind++; head = me + 1; if (list < lists) list++; continue; }
+      if (old != null && ghost(me)) { behind++; head = me + 1; continue; }
       int level = level(me);
       alone = EVERY > 0 && ++turn % EVERY == 0;
       if (made != pack) if (lessons > 0) { lessons--; alone = true; } else if (!make()) { leave(); return; }
       if (queue.wanted || level >= DEEP || LEAVE > 0 && ++count > LEAVE) { leave(); return; }
       int n = width, p = 0, end = 0;
       if (!alone) {
-        if (list == lists) expand(me, Math.min(EVERY > 0 || LEAVE > 0 ? 1 : AHEAD, size - me));
+        if (me - ahead >= lists) expand(me, Math.min(AHEAD, size - me));
         long[] part = rows[me >> BITS]; for (int j = 0, o = (me & PART - 1) * n; j < n; j++) now[1 + j] = part[o + j];
-        p = at[list]; end = at[++list];
+        p = at[me - ahead]; end = at[me - ahead + 1];
       }
       long[] l = out;
       if (!room((end - p) / 2)) { leave(); return; }
