@@ -92,8 +92,7 @@ same Blood text as before; the others are not looked at yet. All of tlapm's own 
 which stopped the program to mark everything. With the new one these are the same as with the original: the 579 modules, the 97
 modules with `--stretch 0.01`, and the 14 small programs, those also while it marks all the time and with a collection at every
 allocation. In 97 modules it marked all the time and searched everything again before each of 680 times when it gave memory back;
-nothing was missing. 28 mistakes were put into it, one at a time. `tests/programs/marking.ml` found 27 of them. For the last one it had
-to write more weak pointers at once, and now it finds that one too. Open points:
+nothing was missing. 28 mistakes were put into it, one at a time, and `tests/programs/marking.ml` finds all of them. Open points:
 
 - The sessions of the language server, Zenon, the sets of options, the damaged inputs, the provers that never answer and the random
   programs were not run with it yet, or are still running. In Zenon the names in a proof depend on when the collector runs, so more
@@ -455,5 +454,7 @@ directories it wants.
 - `tests/programs/marking.ml` moves references around while the collector marks, in every way in which a program can write or read
   one, and looks whether each object is still what it was.
 - `tests/model` has the rules of marking in steps as a model for Blood's model checker: a program with 3 objects and a weak pointer that
-  changes them in every possible way, with a step of the collector between any two of its own. `blood test --release` in that directory
-  runs it, and it also puts 15 mistakes in, all of which have to be found.
+  changes them in every possible way, with a step of the collector between any two of its own. `blood pkg lock` and then
+  `blood test --release --skip-tag huge` in that directory runs it in about 7 minutes, and it also puts 15 mistakes in, all of which
+  have to be found. The two tests with the tag `huge` have 4 objects. The one without a weak pointer was proved, the other one never
+  ended in the time it got.
