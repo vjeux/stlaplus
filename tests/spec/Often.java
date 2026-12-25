@@ -18,6 +18,7 @@ public class Often {
           int e = m.doPeriodicWork(); if (e != EC.NO_ERROR) { System.out.flush(); System.exit(EC.ExitStatus.errorConstantToExitStatus(e)); }
           n++;
         }
+      } catch (java.io.IOException e) { return; // TLC has come to its end meanwhile, and its main thread has deleted the files. Without this class, one thread does both.
       } catch (Throwable e) { e.printStackTrace(); System.exit(99); }
     });
     t.setDaemon(true); t.start(); tlc2.TLC.main(java.util.Arrays.copyOfRange(a, 1, a.length));
