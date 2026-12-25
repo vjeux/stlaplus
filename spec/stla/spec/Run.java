@@ -22,7 +22,7 @@ public final class Run {
   /** If the code would only ask, TLC does so many states before the next try with more forms. There are three tries. */
   private long idle; private int useless;
   public long compiled, evaluated;
-  private Run(Tool tool) { engine = new Engine(tool); actions = tool.getActions(); }
+  private Run(Tool tool) { engine = new Engine(tool); actions = tool.getActions(); if (!STORE || TLCGlobals.getNumWorkers() != 1) done = null; }
   /** Null if TLC shall do everything: also where it counts what it evaluates, or looks at each step. */
   public static Run of(Tool tool, tlc2.util.IStateWriter all, Worker w, boolean plain) {
     Run r = of(tool, all);
@@ -45,8 +45,24 @@ public final class Run {
   private long enter; private int wait = AGAIN; private Store in;
   /** There is no memory for all states, so there is no other try. */
   boolean full;
-  /** All states that TLC has done, as long as there are not many of them and it was TLC alone. */
+  /** All states that TLC has done, for the store: as long as there are not many of them, they are not large, and it was TLC alone. */
   private java.util.List<TLCState> done = new ArrayList<>(); private static final long MOST = Math.min(100000, Runtime.getRuntime().maxMemory() >> 14);
+  /** Bytes that these states may still take. */
+  private long left = Runtime.getRuntime().maxMemory() / 32;
+  private void keep(TLCState s) {
+    if (done.size() < MOST) { left -= 100; for (util.UniqueString n : engine.names(s)) if (left > 0) weigh((tlc2.value.impl.Value) s.lookup(n)); }
+    if (done.size() >= MOST || left <= 0) done = null; else done.add(s);
+  }
+  /** Takes a value off `left`: more than its bytes are, also where values share parts. Those that are not listed can hold anything, so they take all. */
+  private void weigh(tlc2.value.impl.Value v) {
+    left -= 64;
+    if (v instanceof tlc2.value.impl.TupleValue) weigh(((tlc2.value.impl.TupleValue) v).elems);
+    else if (v instanceof tlc2.value.impl.RecordValue) weigh(((tlc2.value.impl.RecordValue) v).values);
+    else if (v instanceof tlc2.value.impl.FcnRcdValue) { tlc2.value.impl.FcnRcdValue f = (tlc2.value.impl.FcnRcdValue) v; weigh(f.values); if (f.domain != null) weigh(f.domain); }
+    else if (v instanceof tlc2.value.impl.SetEnumValue) { tlc2.value.impl.ValueVec l = ((tlc2.value.impl.SetEnumValue) v).elems; left -= 32L * l.size(); for (int i = 0; i < l.size() && left > 0; i++) weigh(l.elementAt(i)); }
+    else if (!Engine.listed(v)) left = 0;
+  }
+  private void weigh(tlc2.value.impl.Value[] l) { left -= 32L * l.length; for (int i = 0; i < l.length && left > 0; i++) weigh(l[i]); }
   /**
    * Between two states: goes on in the store if the code is ready. Afterwards the worker takes the next state from the queue as always: one
    * that TLC has to do itself, or none if all are done.
@@ -74,7 +90,7 @@ public final class Run {
   /** Which of them TLC compares, and so whether it fails, depends on whether a set of them is sorted already. */
   private static boolean typed() { if (tlc2.value.impl.ModelValue.mvs != null) for (tlc2.value.impl.ModelValue m : tlc2.value.impl.ModelValue.mvs) if (m.type != 0) return true; return false; }
   // With a small `-maxSetSize`, TLC refuses sets that the code would make. A set of at most 63 members never gets there if the limit is 64 or more.
-  private static Run of(Tool tool, tlc2.util.IStateWriter all) { return !ON || tool.getActions().length > Engine.ACTIONS || typed() || TLCGlobals.setBound < 64 || all.isConstrained() || TLCGlobals.Coverage.isEnabled() || tool.getMode() != Tool.Mode.MC ? null : new Run(tool); }
+  private static Run of(Tool tool, tlc2.util.IStateWriter all) { return !ON || Engine.heap() < Engine.LEAST || tool.getActions().length > Engine.ACTIONS || typed() || TLCGlobals.setBound < 64 || all.isConstrained() || TLCGlobals.Coverage.isEnabled() || tool.getMode() != Tool.Mode.MC ? null : new Run(tool); }
 
   /** The search, if it takes fingerprints instead of states. */
   private Worker plain;
@@ -145,7 +161,7 @@ public final class Run {
   public void next(Tool tool, INextStateFunctor to, TLCState s) {
     if (in != null && in.next(tool, plain, s)) return;
     if (stored()) throw new IllegalStateException("a state that is not from the store");
-    if (done != null) if (plain == null || done.size() >= MOST) done = null; else done.add(s);
+    if (done != null) if (plain == null) done = null; else keep(s);
     if (off) { tool.getNextStates(to, s); return; }
     if (++seen <= next) {
       if (idle > 0) { idle--; tool.getNextStates(to, s); return; }

@@ -27,13 +27,19 @@ public final class Engine {
     return in;
   }
   /** Instructions that all code may have together, and that may be written for it: code must not take a large part of the memory, or of the time. */
-  private static final long ROOM = Math.max(5000, Math.min(500000, Runtime.getRuntime().maxMemory() / 10000)); private long left = ROOM, tries = 4 * ROOM;
+  private static final long ROOM = Math.max(5000, Math.min(500000, heap() / 10000)); private long left = ROOM, tries = 4 * ROOM;
   /** More actions than this get no code: each of them needs some memory of its own, however short it is. */
   static final long ACTIONS = ROOM / 20;
   /** What `Whole` may write for a state. */
   static final int MOST = (int) (2 * ROOM);
   /** Words that the next states of one state may take, and the lists of those that are made ahead. */
-  static final int WORDS = (int) Math.max(1 << 14, Math.min(1 << 23, Runtime.getRuntime().maxMemory() / 128));
+  static final int WORDS = (int) Math.max(1 << 14, Math.min(1 << 23, heap() / 128));
+  /** The part of the heap that a worker may count on: each has an engine of its own. */
+  static long heap() { return Runtime.getRuntime().maxMemory() / Math.max(1, tlc2.TLCGlobals.getNumWorkers()); }
+  /** With less than this for each worker, TLC does everything: what an engine needs besides its code would be too much. */
+  static final long LEAST = 10L << 20;
+  /** While code is made, it needs much more memory than afterwards. So only one worker at a time makes any. */
+  private static final Object MAKING = new Object();
   /** Drops all code. */
   void drop() { try { free(); } finally { codes = null; tests = null; later = null; machs = null; comp.code = null; } }
   /** Whether at least one action can do something. */
@@ -41,7 +47,7 @@ public final class Engine {
   /** Whether there is machine code, made for the forms as they are now. */
   boolean ready() { return at != null && codes != null; }
   /** Turns the code of all actions into machine code. Answers false where that is not possible. */
-  boolean machine() { try { return load(); } catch (LinkageError e) { free(); return false; } }
+  boolean machine() { synchronized (MAKING) { try { return load(); } catch (LinkageError e) { free(); return false; } } }
   private boolean load() {
     free(); machs = new Mach[codes.length]; at = new long[codes.length]; int most = 0;
     for (int i = 0; i < codes.length; i++) { machs[i] = new Mach(codes[i]); at[i] = Machine.code(machs[i].code()); if (at[i] == 0) { free(); return false; } most = Math.max(most, codes[i].regs); }
@@ -93,7 +99,7 @@ public final class Engine {
   /** Whether the last run of machine code came to its end. */
   boolean done;
   private UniqueString[] names;
-  private UniqueString[] names(TLCState s) { if (names == null) { UniqueString[] l = new UniqueString[s.getVars().length]; for (int i = 0; i < l.length; i++) l[i] = s.getVars()[i].getName(); names = l; } return names; }
+  UniqueString[] names(TLCState s) { if (names == null) { UniqueString[] l = new UniqueString[s.getVars().length]; for (int i = 0; i < l.length; i++) l[i] = s.getVars()[i].getName(); names = l; } return names; }
   /** The next states by the code of an action, in TLC's order; null if it asks. */
   List<TLCState> run(int action, TLCState s, long[] in) {
     List<V[]> out = new ArrayList<>(); List<long[]> regs = new ArrayList<>();
@@ -125,7 +131,8 @@ public final class Engine {
     old = new V[shapes.length]; int[] at = {1};
     for (int i = 0; i < old.length; i++) old[i] = shapes[i].value(at);
   }
-  void compile() {
+  void compile() { synchronized (MAKING) { compile1(); } }
+  private void compile1() {
     layout(); V[] old = this.old; left = ROOM; tries = 4 * ROOM;
     codes = new Code[actions.length];
     for (int i = 0; i < actions.length; i++) {
@@ -143,7 +150,7 @@ public final class Engine {
   /** Tests that are to be made, by action and EMIT. */
   private final List<int[]> wanted = new ArrayList<>();
   /** Makes them. This takes some time, so a worker does it when it holds no state. */
-  void make() { if (wanted.isEmpty()) return; List<int[]> l = new ArrayList<>(wanted); wanted.clear(); if (later != null) for (int[] w : l) make(w[0], w[1]); }
+  void make() { if (wanted.isEmpty()) return; List<int[]> l = new ArrayList<>(wanted); wanted.clear(); if (later != null) synchronized (MAKING) { for (int[] w : l) make(w[0], w[1]); } }
   /** The tests for the next state at `p`; null as long as there are none. With `after` = 1 they are made at once. */
   Tests tests(int action, int p, int after) {
     Tests t = later[action][(int) out[p]];

@@ -68,6 +68,9 @@ pub const Engine.null: Engine = Engine { r: 0 }
 @inline(always) @overflow(wrap) pub fn Engine.MOST_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[1239].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 @inline(always) @overflow(wrap) pub fn Engine.WORDS_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[1240].load(std.sync.Ordering.Relaxed).to_i32() }
 @inline(always) @overflow(wrap) pub fn Engine.WORDS_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[1240].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+pub const Engine.LEAST: i64 = 10485760i64
+@inline(always) pub fn Engine.MAKING_(vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Object { r: m[1241].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Engine.MAKING_set(v: Object, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[1241].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Engine.before_(this: Engine, vm: VM) -> TLCState { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; TLCState { r: m[this.r.to_u64() + 33].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn Engine.before_set(this: Engine, v: TLCState, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 33].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) @overflow(wrap) pub fn Engine.top_(this: Engine, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 34].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -202,6 +205,15 @@ pub fn Engine.read_TLCState_longs(this: Engine, s: TLCState, in_: LongArr, vm: V
 // More actions than this get no code: each of them needs some memory of its own, however short it is.
 // What `Whole` may write for a state.
 // Words that the next states of one state may take, and the lists of those that are made ahead.
+/// The part of the heap that a worker may count on: each has an engine of its own.
+@overflow(wrap)
+pub fn Engine.heap(vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(ldiv(Runtime.maxMemory_v(Runtime.getRuntime(Runtime.on(vm, mut th)?).keep(sf, vm).nn(0x7c6ec36)?, vm, mut th)?, Math.max_int_int(1, TLCGlobals.getNumWorkers(TLCGlobals.on(vm, mut th)?, mut th)?).to_i64())?, sf, mut th)
+}
+
+// With less than this for each worker, TLC does everything: what an engine needs besides its code would be too much.
+// While code is made, it needs much more memory than afterwards. So only one worker at a time makes any.
 /// Drops all code.
 pub fn Engine.drop(this: Engine, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
@@ -259,17 +271,37 @@ pub fn Engine.helps(this: Engine, vm: VM, mut th: Th) -> bool needs { Os } fails
 /// Turns the code of all actions into machine code. Answers false where that is not possible.
 pub fn Engine.machine(this: Engine, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
+    let mm1: Object = Engine.MAKING_(vm).nn(0x6764ec6)?
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
     try {
-        return leave(Engine.load(this, vm, mut th)?, sf, mut th)
-    } catch { ee1 => {
+        {
+            try {
+                let rr3: bool = Engine.load(this, vm, mut th)?
+                ff2 = true
+                mm1.exit(vm, mut th)
+                return leave(rr3, sf, mut th)
+            } catch { ee4 => {
+                if ff2 { fail ee4 }
+                th.sp = sf + 1
+                vm.drop(sf, sf + 1)
+                let xx5: Throwable = caught(ee4, sf, vm, mut th)
+                if LinkageError.is(xx5.r, vm) {
+                    let e: LinkageError = LinkageError { r: xx5.r }
+                    Engine.free(this, vm, mut th)?
+                    ff2 = true
+                    mm1.exit(vm, mut th)
+                    return leave(false, sf, mut th)
+                } else { fail ee4 }
+            } }
+        }
+    } catch { ee6 => {
+        if ff2 { fail ee6 }
         th.sp = sf + 1
         vm.drop(sf, sf + 1)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if LinkageError.is(xx2.r, vm) {
-            let e: LinkageError = LinkageError { r: xx2.r }
-            Engine.free(this, vm, mut th)?
-            return leave(false, sf, mut th)
-        } else { fail ee1 }
+        vm.st(sf, ee6.ref())
+        mm1.exit(vm, mut th)
+        fail ee6
     } }
     return false
 }
@@ -633,8 +665,27 @@ pub fn Engine.layout(this: Engine, vm: VM, mut th: Th) needs { Os } fails { Ex }
     th.sp = sf; return ()
 }
 
-@overflow(wrap)
 pub fn Engine.compile(this: Engine, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Engine.MAKING_(vm).nn(0x6764ec6)?
+    mm1.enter(vm, mut th)?
+    try {
+        {
+            Engine.compile1(this, vm, mut th)?
+        }
+    } catch { ee3 => {
+        th.sp = sf + 1
+        vm.drop(sf, sf + 1)
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn Engine.compile1(this: Engine, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(3, vm)?
     Engine.layout(this, vm, mut th)?
     let old: Arr = this.old_(vm).keep(sf, vm)
@@ -664,13 +715,26 @@ pub fn Engine.make(this: Engine, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_Collection(Collection { r: this.wanted_(vm).r }, vm, mut th)? }).r }.keep(sf, vm)
     Collection.clear_v(Collection { r: this.wanted_(vm).r }.nn(0x27d98d6)?, vm, mut th)?
     if this.later_(vm).r != 0 {
-        {
-            let i_: Iterator = Iterable.iterator_v(Iterable { r: l.r }.nn(0x3a75514)?, vm, mut th)?.keep(sf + 1, vm)
-            while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
-                let w: IntArr = IntArr.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?
-                let _ = Engine.make_int_int(this, w.at(0, 0x52553b4, vm)?, w.at(1, 0x52553b4, vm)?, vm, mut th)?
+        let mm1: Object = Engine.MAKING_(vm).nn(0x6764ec6)?
+        mm1.enter(vm, mut th)?
+        try {
+            {
+                {
+                    let i_: Iterator = Iterable.iterator_v(Iterable { r: l.r }.nn(0x3a75514)?, vm, mut th)?.keep(sf + 1, vm)
+                    while Iterator.hasNext_v(i_.nn(0x0ebda96)?, vm, mut th)? {
+                        let w: IntArr = IntArr.cast(Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?.r, vm)?
+                        let _ = Engine.make_int_int(this, w.at(0, 0x52553b4, vm)?, w.at(1, 0x52553b4, vm)?, vm, mut th)?
+                    }
+                }
             }
-        }
+        } catch { ee3 => {
+            th.sp = sf + 2
+            vm.drop(sf + 1, sf + 2)
+            vm.st(sf + 1, ee3.ref())
+            mm1.exit(vm, mut th)
+            fail ee3
+        } }
+        mm1.exit(vm, mut th)
     }
     th.sp = sf; return ()
 }
@@ -1243,7 +1307,7 @@ pub fn Engine.lambda_make_1(this: Engine, a: Arr, now: Arr, b: Arr, vm: VM, mut 
     th.sp = sf; return ()
 }
 
-pub fn Engine.lambda_compile_0(this: Engine, j: i32, old: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn Engine.lambda_compile1_0(this: Engine, j: i32, old: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(4, vm)?
     if Compiler.shared(this.comp_(vm).nn(0x68b0385)?, this.actions_(vm), j, old, vm, mut th)? {
         fail thrown(Compiler.ask(S_an_argument_that_several_actions_share, Compiler.on(vm, mut th)?, mut th)?.nn(0x4cd9819)?.r)
@@ -1256,10 +1320,11 @@ pub fn Engine.lambda_compile_0(this: Engine, j: i32, old: Arr, vm: VM, mut th: T
 @overflow(wrap)
 pub fn Engine.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    Engine.ROOM_set(Math.max_long_long(5000i64, Math.min_long_long(500000i64, Runtime.maxMemory_v(Runtime.getRuntime(Runtime.on(vm, mut th)?).keep(sf, vm).nn(0x7c6ec36)?, vm, mut th)? / 10000i64)), vm)
+    Engine.ROOM_set(Math.max_long_long(5000i64, Math.min_long_long(500000i64, Engine.heap(vm, mut th)? / 10000i64)), vm)
     Engine.ACTIONS_set(Engine.ROOM_(vm) / 20i64, vm)
     Engine.MOST_set((2i64 * Engine.ROOM_(vm)).to_i32(), vm)
-    Engine.WORDS_set(Math.max_long_long(16384i64, Math.min_long_long(8388608i64, Runtime.maxMemory_v(Runtime.getRuntime(Runtime.on(vm, mut th)?).keep(sf, vm).nn(0x7c6ec36)?, vm, mut th)? / 128i64)).to_i32(), vm)
+    Engine.WORDS_set(Math.max_long_long(16384i64, Math.min_long_long(8388608i64, Engine.heap(vm, mut th)? / 128i64)).to_i32(), vm)
+    Engine.MAKING_set(Object.new(vm, mut th)?, vm)
     th.sp = sf; return ()
 }
 @inline(always) pub fn Engine.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(1234) { return vm }; Engine.start(vm, mut th)?; vm }
@@ -1271,7 +1336,7 @@ pub fn Engine.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     initEnd(1234, vm)
 }
 
-// stla.spec.Engine$Part for stla.spec.Engine.lambda$compile$0(I[Lstla.spec.V;)V
+// stla.spec.Engine$Part for stla.spec.Engine.lambda$compile1$0(I[Lstla.spec.V;)V
 @derive(Copy, Eq) pub struct Engine_L1 { pub r: u32 }
 pub const Engine_L1.null: Engine_L1 = Engine_L1 { r: 0 }
 @inline(always) pub fn Engine_L1.nn(this: Engine_L1, site: u64) -> Engine_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
@@ -1291,7 +1356,7 @@ pub fn Engine_L1.new(c0: Engine, c1: i32, c2: Arr, vm: VM, mut th: Th) -> Engine
 }
 pub fn Engine_L1.write(this: Engine_L1, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    Engine.lambda_compile_0(this.c0_(vm).nn(0)?, this.c1_(vm), this.c2_(vm), vm, mut th)?
+    Engine.lambda_compile1_0(this.c0_(vm).nn(0)?, this.c1_(vm), this.c2_(vm), vm, mut th)?
     th.sp = sf; return ()
 }
 
