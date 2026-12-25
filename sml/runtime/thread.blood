@@ -73,16 +73,21 @@ const S_END: u32 = 2
 const S_AFTER: u32 = 3
 pub const S_WORDS: u32 = 4
 
+/// From this block on there will be no new objects. Answers whether that is so: not if there are some already.
+fn World.keep_free(w: World, b: u32) -> bool {
+    let end = seq_at(w.ctl, G_END)
+    if b >= end { return true }
+    if seq_at(w.ctl, G_TOP) > b { return false }
+    seq_set(w.ctl, G_END, b)
+    if seq_at(w.ctl, G_TOP) > b { seq_set(w.ctl, G_END, end); return false }
+    true
+}
 /// A segment of n words, or 0 if the heap has come too near. Nobody else does this at the same time.
 @overflow(wrap) pub fn World.new_segment(w: World, n: u32) -> u32 {
     let low = seq_at(w.ctl, G_LOW)
     if low <= n / BLOCK { return 0 }
     low -= n / BLOCK
-    let end = seq_at(w.ctl, G_END)
-    if low < end {
-        seq_set(w.ctl, G_END, low)
-        if seq_at(w.ctl, G_TOP) > low { seq_set(w.ctl, G_END, end); return 0 }
-    }
+    if !w.keep_free(low) { return 0 }
     seq_set(w.ctl, G_LOW, low)
     let s = low * BLOCK
     set_at(w.mem, s + S_BEFORE, 0)
@@ -95,10 +100,12 @@ pub const S_WORDS: u32 = 4
 @overflow(wrap) fn VM.next_segment(mut vm: VM, n: u32) -> bool {
     let s = vm.ld(vm.stack + S_AFTER)
     if s == 0 {
-        let size = vm.stack_end - vm.stack
+        let size = MORE_STACK
         vm.w.lock(G_THREAD_LOCK)
-        s = vm.w.new_segment(8 * size)
-        if s == 0 { s = vm.w.new_segment(2 * size) }
+        while s == 0 && size >= STACK { s = vm.w.new_segment(size); size = size / 2 }
+        // The recursion may go on, and later there would be objects: so room for one more is kept now.
+        let low = seq_at(vm.w.ctl, G_LOW)
+        if s != 0 && low > MORE_STACK / BLOCK { let _ = vm.w.keep_free(low - MORE_STACK / BLOCK) }
         vm.w.unlock(G_THREAD_LOCK)
         if s == 0 { return false }
         vm.st(vm.stack + S_AFTER, s)
