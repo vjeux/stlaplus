@@ -81,6 +81,7 @@ They have been compared with the originals one by one, and all together: with on
 ## What is missing
 
 - HTTPS, line editing in the REPL, and stack traces.
+- `-Xss` only changes the stack of the main thread, up to 100 MB. The workers of the model checker always have 7 MB, so a specification with deep recursion can end with a `StackOverflowError` where Java with a larger `-Xss` goes on.
 - For your own Java classes: names of languages and countries (`Locale.getDisplayLanguage`), currencies, and sorting by the rules of a language (`Collator`).
 - Speed: it starts faster than Java, but long runs of the model checker take two to three times as long.
 - The proof manager and its provers in the browser.

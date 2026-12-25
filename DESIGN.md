@@ -49,6 +49,8 @@ How threads take blocks from each other and stop for a collection is checked by 
 - A variable gets a set that depends on the state and that TLC does not list, like `SUBSET y`: the run ends with an exception.
 - A part of the specification that is never reached has an interval with very many members: the run ends with an exception.
 - An interval with more than 2^31 - 1 members is compared with a model value: TLC stops with an error, the code goes on.
+- Typed model values: a value of another kind is looked for in a set of them that TLC has not sorted yet, like `Nat \in {T_a, T_b}`: TLC stops with an error, the code goes on.
+- A recursive function of the specification is used as a whole in a part that is never reached: a later error message about this function has another text.
 - Two states differ only in characters above U+00FF, and those agree in their low eight bits: TLC takes them for one state, the search on plain numbers for two.
 - Very many next states for each state, or very many states at once, and a small heap: it can run out of memory where TLC does not.
 
