@@ -17,6 +17,12 @@ let memory pid =
   ignore (Str.search_forward (Str.regexp "VmRSS:[ \t]*\\([0-9]+\\)") s 0);
   int_of_string (Str.matched_group 1 s) / 1024
 
+(** OCaml has numbers of its own for signals: -11 is SIGTERM. *)
+let signal_name n =
+  match List.assoc_opt n Sys.[ sigsegv, "SIGSEGV"; sigterm, "SIGTERM"; sigkill, "SIGKILL"; sigabrt, "SIGABRT"; sigbus, "SIGBUS"; sigpipe, "SIGPIPE" ] with
+  | Some s -> s
+  | None -> Printf.sprintf "OCaml's signal %d" n
+
 let session server =
   let log = Unix.openfile (Filename.concat !dir "errors") [ O_WRONLY; O_CREAT; O_TRUNC ] 0o644 in
   let in_read, in_write = Unix.pipe ~cloexec:true () and out_read, out_write = Unix.pipe ~cloexec:true () in
@@ -67,7 +73,7 @@ let session server =
   | () -> ignore (finish ()); Ok (Buffer.contents seen, List.rev !used)
   | exception (End_of_file | Sys_error _) ->
       Unix.sleepf 0.2;
-      Error (Printf.sprintf "ended after %d answers%s" (Buffer.length seen / 16) (match finish () with WEXITED n -> Printf.sprintf ", exit code %d" n | WSIGNALED n | WSTOPPED n -> Printf.sprintf ", signal %d" n))
+      Error (Printf.sprintf "ended after %d answers%s" (Buffer.length seen / 16) (match finish () with WEXITED n -> Printf.sprintf ", exit code %d" n | WSIGNALED n | WSTOPPED n -> ", " ^ signal_name n))
 
 let () =
   let servers = ref [] in

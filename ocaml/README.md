@@ -75,32 +75,48 @@ Two more sets of options depend on time, and there the two programs do not alway
   run 8 more times on a busy machine: compared with the port 1 of the 16 results differed, and 2 of 16 when the original was compared
   with itself. With the collector before, both differed every time.
 
-**With which version.** On 25 December 2026 the translator got recursive values and the names of functions right, see the end of
-the next part. These comparisons were made again with the port as it is now, and all are the same, except where the table or
-the text says something else: the 579 modules; the same twice; with SANY as the parser; the sets of options for 97 of them; the
-provers that never answer; the 378 small modules, with SANY too; the damaged modules and answers of SANY; all situations; the
-sessions with 579 modules, those over TCP and the damaged ones; `translate`; the 521 obligations of Zenon; the small programs. Not made
-again are those with all other provers asked first, with real provers, the changed proofs, the four largest modules, Zenon with damaged
-inputs and with ordinary tables, and the tests of tla-ts. The Blood files of Zenon and `ptl_to_trp` are the same as before except for the
-numbers of their constants.
+**With which version.** On 25 December 2026 the port changed three times: the translator got recursive values and the names of functions
+right, a new collector came, and calls that are the last thing a function does became jumps. The table has the numbers of all
+comparisons, also of those that were made with an older port only. This was made again, and is the same as with the original, except where
+the text says something else:
 
-Programs made at random with recursive values: 6 sets are through, with 27,788 lines, and all of them are the same. A seventh set was
-stopped by the check of places in the source and has to be looked at. For 29 of the 50 older sets the translator of now writes the
-same Blood text as before; the others are not looked at yet. All of tlapm's own inline tests pass, translated with this version.
+| | with the new collector | with the jumps, as the port is now |
+|---|---|---|
+| the 579 modules, and the same twice | yes | yes |
+| with SANY as the parser | yes | yes |
+| the 97 modules with other sets of options | yes | still running |
+| with all other provers asked first; the four largest modules | yes | still running |
+| provers that never answer | yes | still running |
+| the 378 small modules, the modules with random damage | yes | yes |
+| the 129 situations of `tlapm` | yes, 125 of them | yes |
+| the situations of Zenon and of the server | yes | still running |
+| sessions with 579 modules | yes | 97 of them; the rest is still running |
+| the sessions over TCP, the damaged ones | yes | yes |
+| the 521 obligations of Zenon | yes | yes |
+| the 521 obligations with ordinary tables | yes | no |
+| `translate`, the 231 formulas | yes | yes |
+| the small programs | yes | yes |
+| programs made at random with recursive values | 3 new sets, 16,012 lines | 1 new set, 4,784 lines; more are running |
+| tlapm's own tests | yes | still running |
 
-**The collector** that marks in steps came last, on 25 December 2026. What is said above was compared with the collector before it,
-which stopped the program to mark everything. With the new one these are the same as with the original: the 579 modules, the 97
-modules with `--stretch 0.01`, and the 14 small programs, those also while it marks all the time and with a collection at every
-allocation. In 97 modules it marked all the time and searched everything again before each of 680 times when it gave memory back;
-nothing was missing. 28 mistakes were put into it, one at a time, and `tests/programs/marking.ml` finds all of them. Open points:
+Only an older port was compared with the 6,000 answers of SANY with damage, with real provers, with the changed proofs of Zenon, with its
+inputs with random damage, with the 2,000 random formulas and with the tests of tla-ts.
 
-- The sessions of the language server, Zenon, the sets of options, the damaged inputs, the provers that never answer and the random
-  programs were not run with it yet, or are still running. In Zenon the names in a proof depend on when the collector runs, so more
-  or fewer than 65 of its 521 proofs may differ in them.
-- One mistake of this collector was found only after the first of these tests had passed: it took numbers for references in a
-  recursive value whose block it had noted before the numbers were there. `tests/programs/recursive.ml` found it.
+**The collector** marks in steps since 25 December 2026. The 14 small programs gave the same also while it marked all the time, and with a
+collection at every allocation. In 97 modules it marked all the time, and before each of 678 times when it gave memory back it searched
+everything again; nothing was missing. 28 mistakes were put into it, one at a time, and `tests/programs/marking.ml` finds all of them.
+What one should know about it:
+
+- One mistake was found only after the first of these tests had passed: the collector took numbers for references in a recursive value
+  whose block it had noted before the numbers were there. `tests/programs/recursive.ml` found it.
 - The model does not have everything: what it leaves out is said at the head of `tests/model/marking_tests.blood`.
-- It needs more memory than before, see under Speed.
+- It needs more memory than the one before, see under Speed.
+
+**Long sessions.** The language server went from one fiber to the next by calls that were no jumps, so its stack grew by about 2 KB for each
+message and would have been full at some point. No comparison had shown it, since their sessions are short. Now 1.5 million requests in one
+session gave the same answers as the original (`tests/long_session.ml`). The memory of the port went up to 108 MB in that session, and
+the original stayed at 33 MB. The port collects everything for the first time when 32 MB are old. In a session with 300,000 requests
+in which it did that all the time (`always=1`) it stayed at 26 MB.
 
 **What stood beside the port.** For `tlapm`, `tlapm_lsp`, `zenon` and `ptl_to_trp`: the original programs, built with OCaml
 5.5.2. In the runs with recorded answers both programs get the same answers, which come from the original provers: Z3, Zenon,
@@ -127,11 +143,11 @@ server sends states every half second while it proves something; of those only t
 
 **Zenon** keeps its formulas in a weak hash table. When OCaml's collector clears an entry, a later formula gets a new name for
 its bound variable, so the names in Zenon's proofs depend on when the collector runs, which the port does not imitate exactly.
-Of the 521 obligations 456 gave the same output, and both programs found a proof for the other 65. In 64 of these proofs only
-such names differ, and in one a variable kept the name that it had in the input. To see that nothing else differs, both programs
+Of the 521 obligations 459 give the same output now. With the collector before it was 456, and both programs found a proof for the
+other 65. In 64 of these proofs only such names differ, and in one a variable kept the name that it had in the input. To see that nothing else differs, both programs
 were also built with the ordinary hash table that `expr.ml` has in a comment beside the weak one. With it, and with up to 8 GB
 of memory, 517 obligations gave the same output byte for byte, none differed, and 4 did not end within 400 seconds with either
-program. In 5 other ways to write the proofs 514 were the same, none differed, and 7 did not end within 60 seconds. The inputs
+program. With the new collector it was 516; the one that is missing did not end within that time with the original. In 5 other ways to write the proofs 514 were the same, none differed, and 7 did not end within 60 seconds. The inputs
 with random damage: 11,665 of 12,000 runs gave the same, 55 differed and 280 did not end within 20 seconds with one or both.
 Those that differed were run once more: this time 56 differed, and with the ordinary tables and up to 6 GB of memory 52 of these
 were the same, none differed, and 4 did not end within 60 seconds with either program. And 4,000 inputs with random damage were
@@ -269,8 +285,8 @@ program shows it, and these programs and the libraries that they use have no laz
 
 7 more were made for the checks of where results go and of OCaml's own code, and all 7 were noticed: recursive values without a
 block, with one of another size, made after its use, with the block of another value, or in another order, and names of functions that
-are made up. The first 56 were run with the translator before the last change and still have to be repeated with this one. The
-translator from before that change, with the new comparison beside OCaml's code added to it, is stopped by it for each of the 21
+are made up. All 63 were run again on 25 December 2026, with the same result, before calls became jumps. The
+translator from before the change for recursive values, with the new comparison beside OCaml's code added to it, is stopped by it for each of the 21
 functions named below.
 
 **Programs made at random.** `tests/random_programs.ml` writes OCaml programs that raise, print, change and match all the time.
@@ -324,7 +340,13 @@ Random programs and small tests found these, too. The four programs have no such
   translator stops at both. `tests/programs/refused.ml` has all kinds of code that it has to refuse, and it names each of the 5 places.
 - When the code of a character that is a constant was matched with numbers, the Blood text was refused by the compiler.
 
-**Known differences that remain.** `==` can say something else than in the original for constants, and for what a small function
+**Known differences that remain.** Some calls that are jumps in OCaml still need the stack here: those with more than six words of
+parameters, where the memory, the place on the stack of roots and the variables of outer functions count too. In the machine code there are
+220 of them from the translated programs to functions that are not known, and a few groups of functions that call each other like this:
+in the reader of format strings, in the manual pages of Cmdliner, and `normalize` in `m_elab.ml`. They go as deep as their input is
+long, and no input was found with which it matters. When the stack is full, the program ends with `Stack_overflow` where the original goes on.
+
+`==` can say something else than in the original for constants, and for what a small function
 makes from constants. OCaml keeps equal ones only once within a module, also equal floats; the port does that for some of them
 only. In a small test it also said yes once where OCaml says no, for an empty array. Of the 41 uses of `==` and `!=` in the four
 programs 10 compare numbers. The other 31, and 4 places that hand `==` to another function, were read. They compare formulas of
@@ -355,14 +377,14 @@ How long the program stands still for its collector, at the longest, in one run 
 |---|---|---|---|
 | `PConProof` | 1.4 ms | 1.1 ms | 28 ms |
 | `WellFoundedInduction_proofs` | 2.9 ms | 1.7 ms | 101 ms |
-| `VoteProof` | 8.3 ms | 2.1 ms | 658 ms |
+| `VoteProof` | 8.3 ms | 2.1 ms, and 2.6 ms since calls became jumps | 658 ms |
 | `BPConProof`, the largest module | 40.5 ms | 2.8 ms | 2,776 ms |
 
 The time for a whole module did not change: `VoteProof` took 32.9, 31.8 and 32.3 seconds of processor time with this collector and 33.4,
-33.2 and 32.7 with the one before. But it needs more memory: 1.27 GB for `VoteProof` where it was 1.08 before, and the original has
+33.2 and 32.7 with the one before. With the jumps it takes 32.5, 31.2 and 32.3, and the original 32.9, 31.6 and 32.9 beside it. But it needs more memory: 1.27 GB for `VoteProof` where it was 1.08 before, and the original has
 0.93, and 5.8 GB for `BPConProof`.
 
-The last line is the start of the program, which takes about 2 milliseconds longer. The four programs are one file of 11.5 MB; the
+The last line is the start of the program, which takes about 2 milliseconds longer. The four programs are one file of 11.3 MB; the
 original ones have 15.7 MB for `tlapm` alone.
 
 ## Reading the translation
