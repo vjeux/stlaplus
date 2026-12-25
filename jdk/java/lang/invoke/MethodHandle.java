@@ -10,7 +10,8 @@ public final class MethodHandle {
   private final int number;
   private final Class<?> spread; // the array that holds all arguments from `front` on, or null
   private final int front;
-  private MethodHandle(Method m, Class<?>[] types, Class<?> spread, int front) { this.m = m; this.types = types; this.spread = spread; this.front = front; isStatic = Modifier.isStatic(m.getModifiers()); number = m.number(); }
+  private final int[] plain; // see `limits`; null if a call has to look at its arguments one by one
+  private MethodHandle(Method m, Class<?>[] types, Class<?> spread, int front) { this.m = m; this.types = types; this.spread = spread; this.front = front; isStatic = Modifier.isStatic(m.getModifiers()); number = m.number(); plain = isStatic && number >= 0 && (spread == null || front == 0) ? limits(types) : null; }
   static MethodHandle of(Method m) {
     Class<?>[] t = m.getParameterTypes(), all = t;
     if (!Modifier.isStatic(m.getModifiers())) { all = new Class<?>[t.length + 1]; all[0] = m.getDeclaringClass(); System.arraycopy(t, 0, all, 1, t.length); }
@@ -27,15 +28,34 @@ public final class MethodHandle {
   public MethodHandle asFixedArity() { return this; }
 
   /** A call as the caller sees it: whether it has to be exact, and its types. */
-  private static final class Call { final String text; final Class<?> result; Call(String text, Class<?> result) { this.text = text; this.result = result; } }
+  private static final class Call {
+    final String text;
+    final Class<?> result;
+    final int from, to;
+    Call(String text, Class<?> result) { this.text = text; this.result = result; int[] l = result == null ? null : limits(result); from = l == null ? Integer.MAX_VALUE : l[0]; to = l == null ? Integer.MAX_VALUE : l[1]; }
+    Object kept(Object r) { return r == null || result == null || Reflection.within(r, from, to) ? r : result.cast(r); }
+  }
   private volatile Call last;
   /** `invoke` and `invokeExact`. The translator says what the caller gives and wants: see Build.handleCall. */
   public Object call(String text, Object[] a) throws Throwable {
     Call c = last;
     if (c == null || c.text != text) last = c = allowed(text);
-    Object r = invokeWithArguments(a);
-    return r == null || c.result == null ? r : c.result.cast(r);
+    // The usual case: every argument is of the class that the method wants, so there is nothing to convert and nothing to refuse.
+    Object v = spread == null ? a : a[0];
+    return c.kept(plain != null && (spread == null || a.length == 1) && Reflection.fit(plain, v) ? Reflection.straight(number, v) : invokeWithArguments(a));
   }
+  /** The same with one argument, which is an array that has all arguments of the method: then no other array is needed. */
+  public Object call(String text, Object a) throws Throwable {
+    Call c = last;
+    return c != null && c.text == text && plain != null && spread != null && Reflection.fit(plain, a) ? c.kept(Reflection.straight(number, a)) : call(text, new Object[] {a});
+  }
+  /** Two numbers for each type, which say what fits without any conversion, see `Reflection.within`. Null if they cannot. */
+  private static int[] limits(Class<?>... types) {
+    int[] r = new int[2 * types.length];
+    for (int i = 0; i < types.length; i++) if (!Reflection.limits(types[i].isPrimitive() ? box(types[i]) : types[i], r, 2 * i)) return null;
+    return r;
+  }
+  private static Class<?> box(Class<?> t) { int i = 0; while (PRIMITIVES[i] != t) i++; return BOXES[i]; }
   private Call allowed(String text) {
     String[] w = text.substring(2).trim().split(" ");
     Class<?>[] given = new Class<?>[w.length - 1], own = own();

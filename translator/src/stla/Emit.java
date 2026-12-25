@@ -727,7 +727,7 @@ static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.
       p.storeFails = true;
       // Parts of words are written by C code.
       if ("BCS".contains(p.ty)) fx |= Model.IO;
-      p.store = v -> fa.p() + ".set(" + fi.s + ", " + (Model.isRef(p.ty) ? v.p() + ".r" : v.s) + ", " + b.site(m, text) + ", vm)?";
+      p.store = v -> fa.p() + ".set(" + fi.s + ", " + (Model.isRef(p.ty) ? v.p() + ".r, " + elemCode(p.ty) : v.s) + ", " + b.site(m, text) + ", vm)?";
       return p;
     }
     Symbol s = TreeInfo.symbol(e);
@@ -938,13 +938,16 @@ static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.
     if (Build.byHandle(s)) {
       List<X> packed = new ArrayList<>();
       for (X a : args) packed.add(adapt(a, "Ljava.lang.Object;"));
+      Cls h = w.cls(f, (ClassSymbol) s.owner);
+      X text = constant(Build.handleCall(f, s), "Ljava.lang.String;");
+      if (packed.size() == 1) return adapt(call(lookup(h, "call", List.of("Ljava.lang.String;", "Ljava.lang.Object;"), "Ljava.lang.Object;", e), recv, List.of(text, packed.get(0)), nulls.invoke(e.meth)), ret);
       Seq q = seq(packed, true);
       gcPoint();
       StringBuilder l = new StringBuilder();
       for (X a : q.xs) l.append(l.length() == 0 ? "" : ", ").append(a.p()).append(".r");
       X arr = new X("Arr." + (args.isEmpty() ? "new(0" : "from([" + l + "]") + ", C_Object, vm, mut th)?", "[Ljava.lang.Object;").with(q).impure();
       arr.gc = arr.nn = true;
-      return adapt(call(lookup(w.cls(f, (ClassSymbol) s.owner), "call", List.of("Ljava.lang.String;", "[Ljava.lang.Object;"), "Ljava.lang.Object;", e), recv, List.of(constant(Build.handleCall(f, s), "Ljava.lang.String;"), block(q.pre, arr)), nulls.invoke(e.meth)), ret);
+      return adapt(call(lookup(h, "call", List.of("Ljava.lang.String;", "[Ljava.lang.Object;"), "Ljava.lang.Object;", e), recv, List.of(text, block(q.pre, arr)), nulls.invoke(e.meth)), ret);
     }
     if (s.isConstructor()) {
       Cls o = w.cls(f, (ClassSymbol) s.owner);

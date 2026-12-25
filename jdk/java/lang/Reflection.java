@@ -20,6 +20,21 @@ public final class Reflection {
   @Fx("gc") private static native String describe(int id);
   @Fx("gc io") private static native Object call(int member, Object self, Object[] args);
   @Fx("gc") private static native Annotation annotation(int number);
+  /** Whether an object is of a class with a number from `from` to `to`. If `to` is 0, `from` is the number of an interface; if it is -1, that of the elements of an array. */
+  @Fx("vm") public static native boolean within(Object o, int from, int to);
+  /** Whether `args` is an array of objects, as many as there are pairs of numbers, each null or within its pair. */
+  @Fx("vm") public static native boolean fit(int[] limits, Object args);
+  /** Calls a static method whose arguments fit. */
+  @Fx("gc io") public static native Object straight(int member, Object args);
+  /** The two numbers for `within`, for a class or an interface of the program and for arrays. False for all others. */
+  public static boolean limits(Class<?> c, int[] r, int at) {
+    if (c.user != null || c.isPrimitive()) return false;
+    r[at] = c == Object.class ? 0 : c.id();
+    r[at + 1] = c == Object.class ? Integer.MAX_VALUE : c.isArray() ? -1 : c.isInterface() ? 0 : last(c.id());
+    return true;
+  }
+  /** The last number of the classes below a class of the program. */
+  @Fx("vm") private static native int last(int id);
   private static Object any(int member, Object self, Object[] args) { return member < -1 ? Calls.reflect(member, self, args) : call(member, self, args); }
   /** A class whose objects send all calls to an InvocationHandler. */
   public static Class<?> proxy(ClassLoader l, Class<?>[] ifs) { return Calls.proxy(l, ifs); }
